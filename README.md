@@ -1,0 +1,47 @@
+# agent-commander
+
+Sovereign, zero-server, multi-agent command workspace for [`saorsa-labs/x0x`](https://github.com/saorsa-labs/x0x), written natively in [Blood](https://github.com/anomalyco/blood) (`0.0.23`).
+
+Inspired by the architecture and UX patterns of [`CopilotKit/OpenBot`](https://github.com/CopilotKit/OpenBot) (MIT), rebuilt from the ground up to be **100% `x0x`-compliant**: no central servers, no PostgreSQL, no S3, no Docker supervisor requirement, and no third-party license gate.
+
+> **Status:** Architecture & foundation (pre-alpha). Designed to unify local harness discovery/enrolment, multi-machine `x0x` agent orchestration, local Mac Studio inference (DeepSeek / Qwen via `x0x-compute` or OpenAI-compatible loopback endpoints), and [`saorsa-labs/Fae`](https://github.com/saorsa-labs/Fae) as the personal assistant & security-gate engine.
+
+## Why `agent-commander`?
+
+| Capability | OpenBot Template | `agent-commander` (x0x-native) |
+| --- | --- | --- |
+| **Control plane & transport** | Hono API + PostgreSQL + S3 | Local `x0xd` daemon (loopback REST/SSE/WS), QUIC P2P mesh, gossip, CRDTs, MLS groups |
+| **Identity & trust** | Accounts + RBAC + API keys | ML-DSA-65 signed `(user_id, agent_id, machine_id)` + `x0x` Web of Trust & ShareGrants |
+| **Memory & durable state** | CopilotKit Intelligence (separately licensed) | [`Fae`](https://github.com/saorsa-labs/Fae) encrypted vault (`redb` + XChaCha20-Poly1305) + `x0x` CRDT task lists |
+| **Policy & approval gates** | Cedar / CEL + approval cards | Fail-closed forbid-before-permit rules + `fae-gate` Ed25519 `ActionCapsule` + `x0x exec` ACLs |
+| **Agent discovery & enrolment** | Manual AG-UI endpoint registration | Auto-discovers local CLIs/harnesses (`claude`, `gemini`, `grok`, `agy`, `pi`, `omp`, `codex`, `droid`, `amp`, custom TOML profiles) and registers them with `x0xd` |
+| **Multi-machine & local LLMs** | Cloud providers / Ollama | Trusted-friends mesh (`x0x-compute`) + Mac Studio local DeepSeek (planner/reasoner) & Qwen (executor/coder) |
+| **Self-configuration via agent** | `update_my_settings`, `manage_approval_rules` | Agent-configurable via typed tools; **every safety-relaxing change requires an explicit owner Stage confirmation card** |
+| **Language & runtime** | TypeScript / React / Tauri | Native [Blood](https://github.com/anomalyco/blood) `0.0.23` (zero `unsafe`, explicit capability sets, native GPU UI) |
+
+## Relationship to Existing `saorsa-labs` Projects
+
+- **`x0x`** — The P2P mesh, identity, trust, gossip, harness wake supervisor, MCP server (`x0x mcp --as <label>`), and `exec` substrate.
+- **`Fae`** — Security-first pure-Rust personal assistant kernel (`fae-membrane` taint/secret barrier, `fae-gate` signed capsules, `fae-vault`, `fae-butler`, `fae-io-v1` NDJSON). **`agent-commander` is designed to be the unified Blood UI/interface that drives `fae --jsonl --confirm-notes --live`**, rather than duplicating Fae's security kernel or maintaining two competing Blood UIs.
+- **`x0x-applications`** — Shared Blood `x0x_base` primitives (`is_loopback`, `clean`, daemon discovery, `x0x` auto-install, verified self-upgrade, OS sandboxing). Note: `x0x-applications` currently pins Blood `0.0.22`; `agent-commander` targets Blood `0.0.23`.
+- **`x0x-compute`** — Trusted-friends compute mesh over `x0x` (`machine_id` / `agent_id` / `user_id`), capability gossip, and local model reservations for Mac Studio DeepSeek/Qwen.
+- **`x0x-symphony`** — Decentralized issue → isolated workspace → coding-agent → handoff pipeline over `x0x` CRDT task lists.
+
+## Documentation
+
+- [`docs/architecture.md`](docs/architecture.md) — Deep dive: OpenBot template mapping, SOTA 2026 protocol stack, local harness discovery & `x0x` registration, Fae relationship analysis, Mac Studio DeepSeek/Qwen roles, agent self-configuration, `x0x` compliance checklist, and Blood `0.0.23` notes.
+- [`docs/roadmap.md`](docs/roadmap.md) — Phased implementation plan (`M0`–`M5`).
+
+## Toolchain
+
+Targets **Blood `0.0.23`** (latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood), published 2026-12-25) and **`x0x` `>= 0.67.1`**.
+
+```bash
+blood toolchain install 0.0.23
+blood --version
+x0x --version
+```
+
+## License
+
+Dual-licensed under MIT OR Apache-2.0 (matching `x0x` and `x0x-applications`). UX/architecture concepts adapted from `CopilotKit/OpenBot` (MIT).

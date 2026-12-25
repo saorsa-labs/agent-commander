@@ -1,0 +1,202 @@
+# `agent-commander` Architecture & Deep Research
+
+> Renamed from `x0x-bot` → **`agent-commander`** (2026-12-25).
+> Written in **Blood `0.0.23`**; fully **`x0x`-compliant**; template-inspired by **`CopilotKit/OpenBot`** (MIT).
+
+---
+
+## 1. OpenBot Template Analysis (`CopilotKit/OpenBot`)
+
+OpenBot (16.8k★, MIT) is a production-grade open-source AI coworker workspace with several design ideas worth adopting verbatim — and several enterprise/centralized dependencies we must **explicitly replace** for `x0x` compliance.
+
+### What we adopt as our design template
+1. **Standing Roles & Bot Templates**: Every agent has a durable profile (name, title, role instructions, skills, allowed tools, default backend/harness, delegation order) — instantiated cleanly from reusable templates.
+2. **Unified Approval Model**:
+   - Modes: **Manual** (always ask on a card), **Auto** (safety check approves routine edits; holds back risky steps; stops after 3 consecutive or 20 total holds and reverts to Manual), **Skip approvals** (explicit, scoped to one conversation or one owned agent).
+   - **Never skip in Auto**: deleting, sharing, paying, credentials/keys, and security/safety policy changes.
+   - **Anti-accident rule from OpenBot**: when an agent *lowers* a safety setting for you (e.g., Manual → Auto, or widening an allowlist), it **must** show a before/after card and can **never** do so in a background routine.
+3. **Policy-as-Code (Cedar-style, Fail-Closed)**:
+   - Forbid (deny) rules evaluated before permit (allow) rules.
+   - Missing/malformed policy permits nothing (fail closed).
+   - `dry-run` mode logs decisions without blocking so operators can test rules safely.
+4. **Clean Separation of Routines / Goals / Proactivity**:
+   - **Routines**: scheduled work that *acts*.
+   - **Goals**: outcomes driven by routines or wake events.
+   - **Proactivity**: passive checks that *only tell you* (alerts), never act autonomously without escalation.
+5. **Agent-Configurable Control Plane**:
+   - Just like OpenBot's `update_my_settings`, `manage_approval_rules`, and template-creation cards, `agent-commander` exposes typed tools so a commander agent can configure your workspace, register harnesses, wire local models, and draft policy updates.
+6. **Three-band Attention UX**:
+   - Surface what is *Running*, *Needs You / Warning*, *Scheduled*, *Idle/Off* without polling external backends.
+
+### What we replace for strict `x0x` compliance
+| OpenBot component | Why we reject it | `x0x`-compliant replacement |
+| --- | --- | --- |
+| Hono API server + PostgreSQL | Centralized database & single point of failure | Local `x0xd` daemon (loopback only) + `x0x` CRDT task lists + `fae-vault` |
+| S3 object storage | Cloud / central artifact store | Local content-addressed store + optional **Autonomi** immutable pinning |
+| Docker Compose + Kubernetes + k3d | Heavyweight infra; violates zero-server desktop goal | Native Blood binary + `x0xd` + OS sandboxes (`sandbox-exec` Seatbelt / `bwrap` / Win32 AppContainer) |
+| CopilotKit Intelligence | Separately licensed external service | `Fae` local encrypted vault (`redb` + XChaCha20-Poly1305) + local DeepSeek/Qwen models |
+| Cloud auth / org RBAC | Centralized identity provider | ML-DSA-65 signed `(user_id, agent_id, machine_id)` + `x0x` Web of Trust & ShareGrants |
+| `COMPUTER_TOKEN` HTTP proxy | Shared secret for containers | `x0x exec` (`x0x-exec-v1\0` over gossip DM) with strict argv ACLs in `exec-acl.toml` |
+
+---
+
+## 2. SOTA 2026 Control-Plane Protocol Stack
+
+Modern multi-agent control planes converge on **three complementary wire protocols** plus **policy-as-code** and **isolated execution**:
+
+1. **MCP (Model Context Protocol)** — *Agent → Tool*:
+   - Already implemented by `x0x mcp --as <label>` (stdio JSON-RPC 2.0, supports `2024-11-05`, `2025-11-25`, `2026-07-28`, scoped rider token, never reads owner `api-token`).
+   - `agent-commander` exposes **control-plane tools** over MCP (discovery, enrolment, routing, policy editing, status) so any CLI agent (Claude, Gemini, Grok, Codex, Antigravity, etc.) can inspect and configure it.
+2. **A2A (Agent-to-Agent)** — *Peer → Peer discovery & delegation*:
+   - Already served by `x0xd` at `/.well-known/agent-card.json` (token-gated `OwnerAuth::SessionOrDurable`).
+   - Declares `x0x/1.0`, `x0x-direct/1.0`, `crdt-tasklist/1.0`, `foaf/1.0`, `mls/1.0`.
+3. **AG-UI / NDJSON Event Stream** — *Agent → Human UI*:
+   - Bidirectional streaming of progress, tool calls, state deltas, and human-in-the-loop approvals.
+   - Mapped directly onto `x0xd`'s SSE (`/rider/events`, `/events`) and WebSocket (`/ws?token=<session_token>`), plus Fae's `fae-io-v1` NDJSON protocol (`Input`/`Output`, `shown_sha256`, `decide`).
+4. **Policy-as-Code + Taint Barrier**:
+   - Combines OpenBot's Cedar-style forbid-before-permit evaluation with `Fae`'s compile-time `Origin × Effect × Taint` matrix (`fae-gate`) and 14 ReDoS-safe secret-redaction rules (`fae-membrane`).
+   - Untrusted peer messages are **never** allowed to trigger configuration changes, safety downgrades, or shell execution without explicit owner approval.
+5. **Deterministic Graph Orchestration (not free-form roleplay loops)**:
+   - SOTA 2026 local multi-agent consensus: unconstrained roleplay loops drift into circular tool calls on 14B–32B local models.
+   - Use explicit, checkpointed state machines (`Plan → Execute → Critique/Verify → Approval Gate → Commit/Retry`) with hard step caps.
+
+---
+
+## 3. Local Discovery, Harness Registration & `x0x` Lifecycle
+
+`agent-commander` treats the local machine as a first-class managed inventory:
+
+### Built-in harness discovery (aligned with `x0x/docs/harness-adapters.md`)
+Scans `PATH` and known install locations, checks CLI `--version`, and classifies **adapter verification** and **cross-owner (`foreign-wake`) safety** automatically:
+
+| Adapter | Binary | Verified version | Cross-owner mode (`foreign-wake`) | Notes |
+| --- | --- | --- | --- | --- |
+| `claude` | `claude` | `2.1.319` | **text-only** (default ON) | Hardened `--permission-mode dontAsk --strict-mcp-config` |
+| `pi` | `pi` | `0.80.3` | **text-only** (default ON) | Version-pinned |
+| `omp` | `omp` | `19.6.1` | **text-only** (default OFF) | Opt-in; escapes `@/abs/path` risk |
+| `gemini` | `gemini` | `0.46.0` | none (refused) | Same-owner only |
+| `grok` | `grok` | `1.0.3` | none (refused) | Same-owner only |
+| `agy` | `agy` | `1.6.1` | none (refused) | Same-owner only; no verified tool-disable flag yet (#2744) |
+| `codex` | `codex` | `0.159.2` | none (refused) | Same-owner `--sandbox read-only` |
+| `droid` | `droid` | `0.53.0` | none (refused) | Same-owner `--disabled-tools execute-cli` |
+| `amp` | `amp` | *unverified* | none (refused) | Flagged in UI as unverified |
+| `legacy` | `cursor` | n/a (frozen) | none (refused) | Existing entries only |
+| *custom* | `*.toml` | user-defined | none (refused) | `<data_dir>/harness-profiles/<name>.toml`; same-owner only, never run via shell |
+
+### `x0x` registration & lifecycle actions
+Every mutating action previews a **dry-run plan** first and requires explicit owner confirmation:
+- **Install / Start `x0x` & `x0xd`**: detect missing binary or stopped daemon; pin-gated verified auto-install (checksum + signed manifest + Developer ID/GPG).
+- **Discover & Register (`x0x setup` / `x0x harness enrol <label>`)**: generate sub-agent ML-DSA-65 key, mint v2 rider token, register with `x0xd` wake supervisor.
+- **Re-enrol safety warning**: surface `x0x`'s behavior clearly — re-enrolling resets `foreign-wake` to defaults (`claude`/`pi` ON, `omp` OFF), so offer to preserve the owner's prior setting automatically.
+- **Cross-owner toggle**: `x0x harness foreign-wake <label> on|off` and `x0x grant dm --harness <label>`.
+- **Wake mode**: background auto-wake vs `--no-auto-wake` (event-stream / MCP push only, with 30s `harness_unread_manual_wake` alerts).
+- **Observability**: `x0x harness list`, `who`, `status`, non-destructive `wakes` (`harness-wakes.jsonl`), `renew`, `remove`, `veto`, and `x0x setup --integrate <tool>` for MCP wiring.
+- **Push-only invariant**: `x0x` installs **no polling hooks**; `x0x harness setup` removes legacy polling hooks from older x0x versions.
+
+---
+
+## 4. Multi-Machine & Local Inference (Mac Studio DeepSeek / Qwen)
+
+Reuses `x0x-compute`'s **3-layer identity model**:
+- `machine_id` — concrete hardware serving inference or running harnesses (e.g. MacBook Pro, Mac Studio `studio1`, spare M2 Mac).
+- `agent_id` — portable compute/harness agent identity.
+- `user_id` — human owner/friend behind it.
+
+### Role-based local model routing
+Instead of forcing one local model to plan, code, and review:
+- **Commander / Reasoner / Critic**: **DeepSeek** (e.g. `DeepSeek-R1` / local DeepSeek served on Mac Studio) — decomposes tasks, builds the execution DAG, audits tool results, decides `PASS` vs `RETRY`.
+- **Executor / Coder / Tool-Caller**: **Qwen** (e.g. `Qwen3-Coder` / `Qwen3-Omni` served on Mac Studio) — fast deterministic JSON/MCP tool calling, code edits, structured extraction.
+- **Lightweight Local Butler (optional)**: `MiniCPM5-2B-Q4_K_M` via `llama-server` (exact model validated by `fae-butler`).
+
+### Connection modes
+1. **Direct loopback** (`http://127.0.0.1:<port>`) for local `omlx` / `llama-server` / `Ollama` / `vLLM` endpoints on the same machine.
+2. **Trusted mesh (`x0x-compute`)** for remote Mac Studio / friends' machines — capability gossip, slot reservations (`POST /v1/reservations`), OpenAI-compatible gateway (`/v1/openai/chat/completions`), strictly gated by `x0x` trust evaluation over both `agent_id` and `machine_id`.
+3. **Note on `studio1`**: respect machine role reservations (e.g. CI/build vs inference). `agent-commander` displays each machine's live reservation mode so an agent doesn't silently load heavy weights on a build-dedicated node.
+
+---
+
+## 5. How `agent-commander` Relates to `Fae`
+
+### What `Fae` already is (`saorsa-labs/Fae`)
+- **Pure-Rust security kernel** (`#![forbid(unsafe_code)]`, zero Python, zero native C build scripts):
+  - `fae-membrane`: `DataTier` egress lattice, `UntrustedText`/`OwnerText`/`TrustedPrompt` compile-time taint barrier, 14 ReDoS-safe secret-redaction rules (including homoglyphs/ANSI/zero-width disguises).
+  - `fae-gate`: `Origin × Effect × Taint` matrix, single-use Ed25519 `ActionCapsule`, fail-closed `0600` JSONL audit log with startup reconciliation, replay protection.
+  - `fae-vault`: Encrypted local `redb` + XChaCha20-Poly1305 vault for memories, open loops, and replay tracking.
+  - `fae-x0x`: Loopback-only HTTP/1.1 client with closed route allowlist.
+  - `fae-butler`: Small-model intent classifier (`{"intent","more"}` only — verbatim span extraction, cannot invent recipients or payloads).
+  - `fae-io-v1`: UI-free NDJSON wire protocol with `shown_sha256` and reserved speech extension points (`Via::Speech`, `State::Listening`, `State::Speaking`).
+- **`ui/fae-ui`**: A minimal macOS-only menu-bar front end (Glyph / Bar / Stage) written in Blood `0.0.22` + Objective-C shim that simply drives `fae --jsonl --confirm-notes --live`.
+
+### Verdict: Yes — `agent-commander` should be the interface `Fae` uses
+**Do NOT rewrite Fae's security kernel in Blood.** Blood `0.0.23` is pre-alpha and its crypto/TLS packages are unaudited, whereas Fae's Rust kernel is audited, `#![forbid(unsafe_code)]`, and holds hardened cryptographic/taint invariants.
+
+Instead, adopt a clean **two-tier architecture**:
+```
+┌────────────────────────────────────────────────────────────────┐
+│            agent-commander  (Blood 0.0.23, native UI)          │
+│  ┌──────────────┐ ┌──────────────┐ ┌────────────┐ ┌─────────┐  │
+│  │ Glyph / Bar  │ │ Agent Roster │ │  Approvals │ │ Routines│  │
+│  │ & Chat Panel │ │ & Discovery  │ │  & Stage   │ │ & Mesh  │  │
+│  └──────┬───────┘ └──────┬───────┘ └──────┬─────┘ └────┬────┘  │
+│         │                │                │            │       │
+│  Control Plane & MCP Config Engine (agent-configurable)        │
+└─────────┼────────────────┼────────────────┼────────────┼───────┘
+          │ fae-io-v1      │ loopback HTTP  │ x0x-compute│ CRDT /
+          │ (NDJSON stdio) │ SSE / WS       │ HTTP/gossip│ CLI
+          ▼                ▼                ▼            ▼
+     ┌─────────┐      ┌─────────┐     ┌──────────┐  ┌──────────┐
+     │   Fae   │      │  x0xd   │     │ MacStudio│  │ Symphony │
+     │ (Rust)  │      │ (Rust)  │     │ DeepSeek │  │  (Rust)  │
+     │ vault + │      │ P2P +   │     │  / Qwen  │  │  tasks + │
+     │  gate + │      │ harness │     │  server  │  │ handoffs │
+     │membrane │      │  + exec │     └──────────┘  └──────────┘
+     └─────────┘      └─────────┘
+```
+- **Fae** stays the small, rock-solid **Personal Assistant & Security Gate Engine** (secret redaction, taint tracking, encrypted memory, signed action capsules, speech-ready `fae-io-v1`).
+- **`agent-commander`** becomes the **single cross-platform Blood command interface** — replacing the need for a separate macOS-only `fae-ui` over time while adding full multi-agent, multi-machine, local-model, and harness-registration capabilities.
+- **Stage approval semantics inherited directly from `fae-ui`**: `shown_sha256` digest check before rendering, **400 ms keyboard lock**, **scroll-to-end required**, held key never counts, `Decline` always available, `Esc`/`Not now` keeps Glyph pending.
+
+---
+
+## 6. Agent-Configurable Control Plane
+
+Every setting in `agent-commander` is structured, versioned, and inspectable/editable by an authorized agent via MCP tools:
+- `inventory.discover` — scan local harnesses, versions, custom TOML profiles, local LLM endpoints, and `x0x` status.
+- `harness.plan_enrol` / `harness.enrol` / `harness.remove` / `harness.set_foreign_wake` — manage `x0xd` harness registrations (with dry-run preview).
+- `models.list` / `models.register` / `models.assign_role` — bind DeepSeek/Qwen/remote `x0x-compute` endpoints to Planner/Executor/Critic/Butler roles.
+- `policy.list` / `policy.draft` / `policy.dry_run` — edit Cedar-style forbid/permit rules and test against past actions before applying.
+- `settings.get` / `settings.update` — configure approval modes, wake policies, routines, and UI layout.
+- `templates.list` / `templates.instantiate` — create new agent/coworker setups from reusable templates.
+
+**Safety invariant**: Any agent call that *weakens* security (enabling `Auto` or `Skip approvals`, turning ON `foreign-wake`, widening `exec-acl`, registering an unverified adapter, or adding a remote inference endpoint) **always** emits a `Stage` confirmation card showing the exact before/after diff. Background routines can never approve or relax policies.
+
+---
+
+## 7. Full `x0x` Compliance Checklist
+
+1. **Zero servers, zero federation, zero required cloud APIs** — all P2P, gossip, CRDTs, and MLS run through local `x0xd`.
+2. **Loopback-only `x0xd` (`is_loopback`)** — accept only `127.0.0.1`, `localhost`, `[::1]` (prefer IP literals); reject remote hosts, `@` userinfo, and invalid ports so `api-token` never leaves the machine.
+3. **Short-lived WebSocket tokens** — exchange via `POST /auth/session` (10 min TTL) for `/ws?token=...`; never put durable `api-token` in a URL.
+4. **Untrusted-text sanitization (`clean`)** — strip ASCII/C1 controls, zero-width/bidi/BOM scalars, and cap display lengths on all peer-supplied strings before rendering.
+5. **Neutral writer provenance** — verified ML-DSA-65 writers show attribution; `Unverified`, `Unsigned`, and `Invalid` collapse identically to `"Unknown writer"`.
+6. **Push-only harnesses** — never install inbox polling hooks.
+7. **Auto-install `x0x`/`x0xd` if missing** — pin-gated verified download (checksum + signed release manifest + Developer ID/GPG).
+8. **Verified self-upgrade** — monotonic sequence numbers, expiry checks, ML-DSA-65 signature verification, startup journal recovery, post-render health confirmation, and rollback.
+9. **Fail-closed OS sandboxing** — `sandbox-exec` Seatbelt (macOS), `bwrap` (Linux), AppContainer/LPAC (Windows) when launching local CLIs outside `x0xd`.
+10. **No unaudited crypto in Blood** — delegate all cryptographic operations, signing, verification, TLS, and encrypted storage to `x0xd` and `Fae`.
+
+---
+
+## 8. Blood `0.0.23` Upgrade & Compatibility Notes
+
+Latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood): **`v0.0.23`** (published `2026-12-25T08:48:55Z`).
+
+Key differences from `0.0.22` (used by `x0x-applications`):
+- **Workspace cache moved** from `<repo>/.blood/` to `<cache>/v1/ws/<key>/f36/` (`BLOOD_CACHE_DIR`, `BLOOD_CACHE_MAX_GB`); locked packages live under `<cache>/v1/pkgs/`.
+- **Minimum checkout pin** raised to `0.0.23`.
+- **Explicit `namespace <pkg>`** required in external package files.
+- **Scoped dot-calls**: sibling packages must be listed in `deps` or `test_deps`.
+- **Hardening**: relative `rpath` refused, Git `replace` refs disabled on `pkg fetch`, uncaught `main` errors print only the error type name, `AlwaysShared` exception for `objc.SendableRetained` removed.
+- **Bug fixes**: fixes triangular pair loop miscompiles from `v0.0.21`/`v0.0.22`, ARM64 SIMD checked-int overflow, borrow-free returns from nested callback wrappers, and adds `pkg/ui` in-place tail appends.
+
+Because `x0x-applications` currently pins `0.0.22`, keep `0.0.22` installed alongside `0.0.23` and pin `0.0.23` explicitly in `agent-commander`.
