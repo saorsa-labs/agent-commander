@@ -1,0 +1,118 @@
+namespace identity_spaces.identity
+
+/// Trust tier in the 3-layer x0x identity & trust model.
+@derive(Copy, Eq, Show)
+pub enum TrustLevel {
+    Owner,
+    Trusted,
+    Known,
+    Pending,
+    Blocked,
+}
+
+/// Entity classification in the x0x identity graph.
+@derive(Copy, Eq, Show)
+pub enum EntityKind {
+    Human,
+    Machine,
+    Agent,
+}
+
+/// Record representing an owner's own or remote human, machine, or agent identity.
+@derive(Eq, Show)
+pub struct IdentityRecord {
+    pub id: str,
+    pub kind: EntityKind,
+    pub label: str,
+    pub machine_id: str,
+    pub owner_id: str,
+    pub trust: TrustLevel,
+    pub pinned: bool,
+    pub online: bool,
+}
+
+priv fn trust_rank(t: TrustLevel) -> u64 {
+    match t {
+        .Blocked => 0,
+        .Pending => 1,
+        .Known => 2,
+        .Trusted => 3,
+        .Owner => 4,
+    }
+}
+
+/// Returns true only when the identity is trusted for collaboration (Owner or Trusted).
+pub fn is_trusted_for_collab(rec: IdentityRecord) -> bool {
+    match rec.trust {
+        .Owner | .Trusted => true,
+        .Known | .Pending | .Blocked => false,
+    }
+}
+
+/// Returns true only when the identity satisfies x0x exec's cryptographic
+/// (agent_id, machine_id) pin invariant: Owner or Trusted, pinned, and non-empty machine_id.
+pub fn is_trusted_for_exec(rec: IdentityRecord) -> bool {
+    if !is_trusted_for_collab(rec) {
+        return false
+    }
+    if !rec.pinned {
+        return false
+    }
+    !rec.machine_id.trim().is_empty()
+}
+
+/// Human-readable label for a trust level.
+pub fn trust_label(t: TrustLevel) -> str {
+    match t {
+        .Owner => "Owner",
+        .Trusted => "Trusted",
+        .Known => "Known",
+        .Pending => "Pending",
+        .Blocked => "Blocked",
+    }
+}
+
+/// Human-readable label for an entity kind.
+pub fn kind_label(k: EntityKind) -> str {
+    match k {
+        .Human => "Human",
+        .Machine => "Machine",
+        .Agent => "Agent",
+    }
+}
+
+/// Always allows demoting or blocking; widening trust transitions are also permitted
+/// here and must be gated by `widens_trust` (e.g., via a Stage confirmation card).
+pub fn can_change_trust(from: TrustLevel, to: TrustLevel) -> bool {
+    match (from, to) {
+        _ => true,
+    }
+}
+
+/// Returns true when transitioning from `from` to `to` increases privilege.
+/// Callers use this to require explicit owner confirmation before applying.
+pub fn widens_trust(from: TrustLevel, to: TrustLevel) -> bool {
+    trust_rank(to) > trust_rank(from)
+}
+
+/// Counts records matching the specified entity kind.
+pub fn count_by_kind(records: Vec<IdentityRecord>, kind: EntityKind) -> u64 {
+    let n: u64 = 0
+    for rec in records {
+        if rec.kind == kind {
+            n = n + 1
+        }
+    }
+    n
+}
+
+/// Counts records that are trusted for collaboration (Owner or Trusted).
+pub fn count_trusted(records: Vec<IdentityRecord>) -> u64 {
+    let n: u64 = 0
+    for rec in records {
+        if is_trusted_for_collab(rec) {
+            n = n + 1
+        }
+    }
+    n
+}

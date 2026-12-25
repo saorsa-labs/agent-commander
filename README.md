@@ -32,15 +32,25 @@ Inspired by the architecture and UX patterns of [`CopilotKit/OpenBot`](https://g
 - [`docs/architecture.md`](docs/architecture.md) — Deep dive: OpenBot template mapping, SOTA 2026 protocol stack, local harness discovery & `x0x` registration, Fae relationship analysis, Mac Studio DeepSeek/Qwen roles, agent self-configuration, `x0x` compliance checklist, and Blood `0.0.23` notes.
 - [`docs/roadmap.md`](docs/roadmap.md) — Phased implementation plan (`M0`–`M5`).
 
-## Toolchain
+## Quickstart (Blood `0.0.23`)
 
 Targets **Blood `0.0.23`** (latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood), published 2026-12-25) and **`x0x` `>= 0.67.1`**.
 
 ```bash
 blood toolchain install 0.0.23
-blood --version
-x0x --version
+blood check && blood test
+blood build apps/agent_commander -o build/agent-commander
+./build/agent-commander
 ```
+
+**Workspace layout:**
+- `apps/agent_commander` — Native GPU (`1.6 MB`) **Spatial Obsidian** desktop app with 7 views (`Command` `⌘1`, `Harnesses` `⌘2`, `Models` `⌘3`, `Identity` `⌘4`, `Spaces` `⌘5`, `Approvals` `⌘6`, `Policy` `⌘7`), floating `⌘K` Command Palette, animated `400 ms` Stage approval lock, and live local discovery on startup.
+- `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).
+- `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
+- `packages/commander_core` — Provider- & hardware-agnostic endpoint/role registry, fail-closed forbid-before-permit policy/approval engine, and Stage-gate lock invariants.
+- `packages/local_discovery` — Live `PATH`/install-dir harness & `x0x`/`x0xd` scanner and custom `<data_dir>/harness-profiles/*.toml` discovery (no shell execution).
+- `packages/fae_client` — Pure `fae-io-v1` NDJSON protocol codec and `shown_sha256` digest verifier.
+- `packages/identity_spaces` — 3-layer `Human` / `Machine` / `Agent` identity & trust graph (`is_trusted_for_exec`, `widens_trust`) plus `x0x` Spaces, CRDT Docs (A10 32 KiB cap & neutral `"Unknown writer"` provenance), and Kanban Project Boards.
 
 ## License
 

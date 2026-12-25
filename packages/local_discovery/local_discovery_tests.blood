@@ -1,0 +1,131 @@
+namespace local_discovery.tests
+
+test "search_dirs_from_env deduplicates and drops empty and relative entries" {
+    let dirs = local_discovery.scanner.search_dirs_from_env(
+        ":relative/bin:./local:/usr/bin:/usr/local/bin:/usr/bin:  :/tmp/bin",
+        "/Users/alice",
+    )
+    assert dirs == [
+        "/usr/bin",
+        "/usr/local/bin",
+        "/tmp/bin",
+        "/Users/alice/.local/bin",
+        "/opt/homebrew/bin",
+    ]
+}
+
+test "search_dirs_from_env ignores relative or empty home" {
+    let dirs_empty = local_discovery.scanner.search_dirs_from_env("/bin", "")
+    assert dirs_empty == [
+        "/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+
+    let dirs_rel = local_discovery.scanner.search_dirs_from_env("/bin", "relative/home")
+    assert dirs_rel == [
+        "/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+}
+
+test "find_executable_in_dirs returns first matching regular file and ignores dirs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d1/claude")?
+        std.sys.Fs.make_dir_all("/d2")?
+        std.sys.Fs.make_dir_all("/d3")?
+        std.sys.Fs.write("/d2/claude", [35u8, 33u8])?
+        std.sys.Fs.write("/d3/claude", [35u8, 33u8])?
+
+        let found = local_discovery.scanner.find_executable_in_dirs(
+            "claude",
+            ["relative", "/d1", "/d2", "/d3"],
+        )
+        assert found == "/d2/claude"
+
+        assert local_discovery.scanner.find_executable_in_dirs("missing", ["/d1", "/d2", "/d3"]) == ""
+        assert local_discovery.scanner.find_executable_in_dirs("", ["/d2"]) == ""
+        assert local_discovery.scanner.find_executable_in_dirs("sub/claude", ["/d2"]) == ""
+    }
+}
+
+test "scan_local discovers binaries, adapters, and custom toml profiles" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/fake/bin")?
+        std.sys.Fs.make_dir_all("/fake/home/.local/bin")?
+        std.sys.Fs.make_dir_all("/fake/data/harness-profiles/subdir.toml")?
+
+        std.sys.Fs.write("/fake/bin/x0x", [1u8])?
+        std.sys.Fs.write("/fake/home/.local/bin/claude", [1u8])?
+        std.sys.Fs.write("/fake/data/harness-profiles/my-agent.toml", [1u8])?
+        std.sys.Fs.write("/fake/data/harness-profiles/README.md", [1u8])?
+        std.sys.Fs.write("/fake/data/harness-profiles/notes.txt", [1u8])?
+        std.sys.Fs.write("/fake/data/harness-profiles/.toml", [1u8])?
+
+        let report = local_discovery.scanner.scan_local(
+            "/fake/bin:./ignored",
+            "/fake/home",
+            "/fake/data",
+        )
+        assert report.x0x_path == "/fake/bin/x0x"
+        assert report.x0xd_path == ""
+        assert report.harnesses.len() == 10
+        assert report.custom_profile_names == ["my-agent"]
+        assert local_discovery.scanner.count_installed(report.clone()) == 1
+
+        let saw_claude = false
+        for h in report.harnesses {
+            if h.adapter_name == "claude" {
+                saw_claude = true
+                assert h.installed
+                assert h.found_path == "/fake/home/.local/bin/claude"
+                assert h.verified_version == "2.1.319"
+                assert h.verification == .Verified
+                assert h.foreign_wake == .TextOnlyDefaultOn
+            } else {
+                assert !h.installed
+                assert h.found_path == ""
+            }
+        }
+        assert saw_claude
+    }
+}
+
+test "count_installed counts installed harnesses accurately" {
+    let report = local_discovery.scanner.DiscoveryReport {
+        x0x_path: "/usr/local/bin/x0x",
+        x0xd_path: "",
+        harnesses: [
+            local_discovery.scanner.DiscoveredHarness {
+                adapter_name: "claude",
+                bin: "claude",
+                found_path: "/usr/local/bin/claude",
+                installed: true,
+                verified_version: "2.1.319",
+                verification: .Verified,
+                foreign_wake: .TextOnlyDefaultOn,
+            },
+            local_discovery.scanner.DiscoveredHarness {
+                adapter_name: "pi",
+                bin: "pi",
+                found_path: "",
+                installed: false,
+                verified_version: "0.80.3",
+                verification: .Verified,
+                foreign_wake: .TextOnlyDefaultOn,
+            },
+            local_discovery.scanner.DiscoveredHarness {
+                adapter_name: "grok",
+                bin: "grok",
+                found_path: "/opt/homebrew/bin/grok",
+                installed: true,
+                verified_version: "1.0.3",
+                verification: .Verified,
+                foreign_wake: .Refused,
+            },
+        ],
+        custom_profile_names: [],
+    }
+    assert local_discovery.scanner.count_installed(report) == 2
+}

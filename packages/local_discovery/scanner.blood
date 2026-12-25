@@ -1,0 +1,173 @@
+namespace local_discovery.scanner
+
+@derive(Eq, Show)
+pub struct DiscoveredHarness {
+    pub adapter_name: str,
+    pub bin: str,
+    pub found_path: str,
+    pub installed: bool,
+    pub verified_version: str,
+    pub verification: harness_registry.catalog.VerificationStatus,
+    pub foreign_wake: harness_registry.catalog.ForeignWakeSupport,
+}
+
+@derive(Eq, Show)
+pub struct DiscoveryReport {
+    pub x0x_path: str,
+    pub x0xd_path: str,
+    pub harnesses: Vec<DiscoveredHarness>,
+    pub custom_profile_names: Vec<str>,
+}
+
+priv fn push_unique_abs_dir(mut out: Vec<str>, raw: str) {
+    let entry = raw.trim()
+    if entry.is_empty() || !entry.starts_with("/") {
+        return
+    }
+    for existing in out {
+        if existing == entry {
+            return
+        }
+    }
+    out.push(entry)
+}
+
+/// Splits `path_env` on `:` and appends `$HOME/.local/bin`, `/opt/homebrew/bin`,
+/// and `/usr/local/bin` without duplicates. Empty and relative entries are ignored.
+pub fn search_dirs_from_env(path_env: str, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path_env.split(":") {
+        push_unique_abs_dir(mut out, part)
+    }
+    let trimmed_home = home.trim()
+    if !trimmed_home.is_empty() && trimmed_home.starts_with("/") {
+        push_unique_abs_dir(mut out, std.path.join(trimmed_home, ".local/bin"))
+    }
+    push_unique_abs_dir(mut out, "/opt/homebrew/bin")
+    push_unique_abs_dir(mut out, "/usr/local/bin")
+    out
+}
+
+/// Returns the full path of the first existing regular file named `bin` inside `dirs`, or `""`.
+pub fn find_executable_in_dirs(bin: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
+    if bin.is_empty() || bin.contains("/") || bin.contains("\0") {
+        return ""
+    }
+    for dir in dirs {
+        if dir.is_empty() || !dir.starts_with("/") {
+            continue
+        }
+        let candidate = std.path.join(dir, bin)
+        let is_file = try {
+            let st = std.sys.Fs.stat(candidate)?
+            st.kind == .File
+        } catch {
+            _ => false
+        }
+        if is_file {
+            return candidate
+        }
+    }
+    ""
+}
+
+priv fn list_custom_profile_names(data_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let trimmed = data_dir.trim()
+    if trimmed.is_empty() || !trimmed.starts_with("/") {
+        return names
+    }
+    let profiles_dir = std.path.join(trimmed, "harness-profiles")
+    let entries = try {
+        std.sys.Fs.list(profiles_dir)?
+    } catch {
+        _ => []
+    }
+    for entry in entries {
+        if entry.kind != .File {
+            continue
+        }
+        if !entry.name.ends_with(".toml") {
+            continue
+        }
+        let stem = entry.name.strip_suffix(".toml") ?? ""
+        if !stem.is_empty() {
+            names.push(stem)
+        }
+    }
+    names
+}
+
+/// Scans `x0x`, `x0xd`, all built-in adapters from `harness_registry.catalog.builtin_adapters()`,
+/// and `*.toml` stems under `<data_dir>/harness-profiles` if the directory exists.
+pub fn scan_local(path_env: str, home: str, data_dir: str) -> DiscoveryReport needs { std.sys.Fs } {
+    let dirs = search_dirs_from_env(path_env, home)
+    let x0x_path = find_executable_in_dirs("x0x", dirs.clone())
+    let x0xd_path = find_executable_in_dirs("x0xd", dirs.clone())
+
+    let harnesses: Vec<DiscoveredHarness> = []
+    for spec in harness_registry.catalog.builtin_adapters() {
+        let found = find_executable_in_dirs(spec.bin, dirs.clone())
+        let installed = !found.is_empty()
+        harnesses.push(DiscoveredHarness {
+            adapter_name: spec.name,
+            bin: spec.bin,
+            found_path: found,
+            installed,
+            verified_version: spec.verified_version,
+            verification: spec.verification,
+            foreign_wake: spec.foreign_wake,
+        })
+    }
+
+    let custom_profile_names = list_custom_profile_names(data_dir)
+    DiscoveryReport {
+        x0x_path,
+        x0xd_path,
+        harnesses,
+        custom_profile_names,
+    }
+}
+
+priv fn default_data_dir(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let xdg = (std.sys.Env.var("XDG_DATA_HOME") ?? "").trim()
+    if !xdg.is_empty() && xdg.starts_with("/") {
+        return std.path.join(xdg, "x0x")
+    }
+    let appdata = (std.sys.Env.var("APPDATA") ?? "").trim()
+    if !appdata.is_empty() {
+        return std.path.join_in(.Windows, appdata, "x0x")
+    }
+    let h = home.trim()
+    if h.is_empty() || !h.starts_with("/") {
+        return ""
+    }
+    let mac_dir = std.path.join(h, "Library/Application Support/x0x")
+    if (std.sys.Fs.exists(mac_dir) ?? false) {
+        return mac_dir
+    }
+    let linux_dir = std.path.join(h, ".local/share/x0x")
+    if (std.sys.Fs.exists(linux_dir) ?? false) {
+        return linux_dir
+    }
+    ""
+}
+
+/// Reads `PATH`, `HOME`, and the standard OS `x0x` data dir and delegates to `scan_local`.
+pub fn scan_now() -> DiscoveryReport needs { std.sys.Env, std.sys.Fs } {
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    let data_dir = default_data_dir(home)
+    scan_local(path_env, home, data_dir)
+}
+
+/// Returns the number of discovered built-in harnesses marked as installed.
+pub fn count_installed(report: DiscoveryReport) -> u64 {
+    let count: u64 = 0
+    for h in report.harnesses {
+        if h.installed {
+            count = count + 1
+        }
+    }
+    count
+}

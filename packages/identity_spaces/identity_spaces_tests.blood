@@ -1,0 +1,235 @@
+namespace identity_spaces.tests
+
+priv fn make_identity(
+    id: str,
+    kind: identity_spaces.identity.EntityKind,
+    label: str,
+    machine_id: str,
+    owner_id: str,
+    trust: identity_spaces.identity.TrustLevel,
+    pinned: bool,
+    online: bool,
+) -> identity_spaces.identity.IdentityRecord {
+    identity_spaces.identity.IdentityRecord {
+        id: id.clone(),
+        kind: kind,
+        label: label.clone(),
+        machine_id: machine_id.clone(),
+        owner_id: owner_id.clone(),
+        trust: trust,
+        pinned: pinned,
+        online: online,
+    }
+}
+
+test "is_trusted_for_collab allows only Owner and Trusted" {
+    let owner = make_identity("id-owner", .Human, "Owner A", "mach-1", "id-owner", .Owner, true, true)
+    let trusted = make_identity("id-trust", .Agent, "Worker A", "mach-2", "id-owner", .Trusted, true, true)
+    let known = make_identity("id-known", .Human, "Peer B", "mach-3", "id-known", .Known, true, false)
+    let pending = make_identity("id-pend", .Machine, "Node C", "mach-4", "id-owner", .Pending, false, true)
+    let blocked = make_identity("id-block", .Agent, "Agent X", "mach-5", "id-other", .Blocked, true, false)
+
+    assert identity_spaces.identity.is_trusted_for_collab(owner)
+    assert identity_spaces.identity.is_trusted_for_collab(trusted)
+    assert !identity_spaces.identity.is_trusted_for_collab(known)
+    assert !identity_spaces.identity.is_trusted_for_collab(pending)
+    assert !identity_spaces.identity.is_trusted_for_collab(blocked)
+}
+
+test "is_trusted_for_exec requires trust, pin, and non-empty machine_id" {
+    let ok_owner = make_identity("id-1", .Human, "Owner", "mach-1", "id-1", .Owner, true, true)
+    let ok_agent = make_identity("id-2", .Agent, "Runner", "mach-2", "id-1", .Trusted, true, false)
+    let unpinned = make_identity("id-3", .Agent, "Runner", "mach-2", "id-1", .Trusted, false, true)
+    let empty_mach = make_identity("id-4", .Agent, "Runner", "", "id-1", .Trusted, true, true)
+    let ws_mach = make_identity("id-5", .Agent, "Runner", "   ", "id-1", .Owner, true, true)
+    let known_pinned = make_identity("id-6", .Machine, "Node", "mach-3", "id-1", .Known, true, true)
+    let pending_pinned = make_identity("id-7", .Agent, "Agent", "mach-4", "id-1", .Pending, true, true)
+    let blocked_pinned = make_identity("id-8", .Agent, "Agent", "mach-5", "id-1", .Blocked, true, true)
+
+    assert identity_spaces.identity.is_trusted_for_exec(ok_owner)
+    assert identity_spaces.identity.is_trusted_for_exec(ok_agent)
+    assert !identity_spaces.identity.is_trusted_for_exec(unpinned)
+    assert !identity_spaces.identity.is_trusted_for_exec(empty_mach)
+    assert !identity_spaces.identity.is_trusted_for_exec(ws_mach)
+    assert !identity_spaces.identity.is_trusted_for_exec(known_pinned)
+    assert !identity_spaces.identity.is_trusted_for_exec(pending_pinned)
+    assert !identity_spaces.identity.is_trusted_for_exec(blocked_pinned)
+}
+
+test "trust_label and kind_label return expected strings" {
+    assert identity_spaces.identity.trust_label(.Owner) == "Owner"
+    assert identity_spaces.identity.trust_label(.Trusted) == "Trusted"
+    assert identity_spaces.identity.trust_label(.Known) == "Known"
+    assert identity_spaces.identity.trust_label(.Pending) == "Pending"
+    assert identity_spaces.identity.trust_label(.Blocked) == "Blocked"
+
+    assert identity_spaces.identity.kind_label(.Human) == "Human"
+    assert identity_spaces.identity.kind_label(.Machine) == "Machine"
+    assert identity_spaces.identity.kind_label(.Agent) == "Agent"
+}
+
+test "can_change_trust and widens_trust reflect privilege direction" {
+    assert identity_spaces.identity.can_change_trust(.Owner, .Blocked)
+    assert identity_spaces.identity.can_change_trust(.Trusted, .Known)
+    assert identity_spaces.identity.can_change_trust(.Pending, .Trusted)
+    assert identity_spaces.identity.can_change_trust(.Blocked, .Owner)
+
+    assert identity_spaces.identity.widens_trust(.Blocked, .Pending)
+    assert identity_spaces.identity.widens_trust(.Pending, .Known)
+    assert identity_spaces.identity.widens_trust(.Known, .Trusted)
+    assert identity_spaces.identity.widens_trust(.Trusted, .Owner)
+    assert identity_spaces.identity.widens_trust(.Blocked, .Owner)
+
+    assert !identity_spaces.identity.widens_trust(.Owner, .Owner)
+    assert !identity_spaces.identity.widens_trust(.Trusted, .Trusted)
+    assert !identity_spaces.identity.widens_trust(.Owner, .Trusted)
+    assert !identity_spaces.identity.widens_trust(.Trusted, .Known)
+    assert !identity_spaces.identity.widens_trust(.Known, .Pending)
+    assert !identity_spaces.identity.widens_trust(.Pending, .Blocked)
+}
+
+test "count_by_kind and count_trusted tally 3-layer records" {
+    let records = Vec.new()
+    records.push(make_identity("h-1", .Human, "Owner", "m-1", "h-1", .Owner, true, true))
+    records.push(make_identity("h-2", .Human, "Guest", "m-2", "h-2", .Known, false, false))
+    records.push(make_identity("m-1", .Machine, "Primary", "m-1", "h-1", .Trusted, true, true))
+    records.push(make_identity("a-1", .Agent, "Planner", "m-1", "h-1", .Trusted, true, true))
+    records.push(make_identity("a-2", .Agent, "Sandbox", "m-3", "h-2", .Pending, false, false))
+    records.push(make_identity("a-3", .Agent, "Denied", "m-4", "h-3", .Blocked, false, false))
+
+    assert identity_spaces.identity.count_by_kind(records.clone(), .Human) == 2
+    assert identity_spaces.identity.count_by_kind(records.clone(), .Machine) == 1
+    assert identity_spaces.identity.count_by_kind(records.clone(), .Agent) == 3
+    assert identity_spaces.identity.count_trusted(records) == 3
+}
+
+test "spaces access checks and labels enforce write permissions" {
+    assert identity_spaces.spaces.can_write_space(.OwnerAdmin)
+    assert identity_spaces.spaces.can_write_space(.ReadWrite)
+    assert !identity_spaces.spaces.can_write_space(.ReadOnly)
+    assert !identity_spaces.spaces.can_write_space(.Revoked)
+
+    assert identity_spaces.spaces.access_label(.OwnerAdmin) == "Owner Admin"
+    assert identity_spaces.spaces.access_label(.ReadWrite) == "Read/Write"
+    assert identity_spaces.spaces.access_label(.ReadOnly) == "Read Only"
+    assert identity_spaces.spaces.access_label(.Revoked) == "Revoked"
+
+    let space = identity_spaces.spaces.SpaceRecord {
+        space_id: "sp-1",
+        name: "Engineering",
+        topic: "x0x/spaces/eng",
+        access: .ReadWrite,
+        members_count: 4,
+        docs_count: 2,
+        tasks_count: 5,
+        synced: true,
+    }
+    assert space.synced
+    assert identity_spaces.spaces.can_write_space(space.access)
+}
+
+test "A10 storm-control constants and within_crdt_cap enforce 32 KiB limit" {
+    assert identity_spaces.spaces.MAX_CRDT_ELEMENT_BYTES == 32768
+    assert identity_spaces.spaces.CRDT_DEBOUNCE_MS == 400
+
+    assert identity_spaces.spaces.within_crdt_cap(0)
+    assert identity_spaces.spaces.within_crdt_cap(1024)
+    assert identity_spaces.spaces.within_crdt_cap(32768)
+    assert !identity_spaces.spaces.within_crdt_cap(32769)
+    assert !identity_spaces.spaces.within_crdt_cap(65536)
+}
+
+test "doc_writer_display falls back to neutral Unknown writer" {
+    let verified = identity_spaces.spaces.CrdtDoc {
+        doc_id: "d-1",
+        space_id: "sp-1",
+        title: "Design Notes",
+        byte_size: 2048,
+        writer_label: "peer-alpha",
+        writer_verified: true,
+    }
+    let unverified = identity_spaces.spaces.CrdtDoc {
+        doc_id: "d-2",
+        space_id: "sp-1",
+        title: "Draft Notes",
+        byte_size: 512,
+        writer_label: "spoofed-peer",
+        writer_verified: false,
+    }
+    let empty_label = identity_spaces.spaces.CrdtDoc {
+        doc_id: "d-3",
+        space_id: "sp-1",
+        title: "Untitled",
+        byte_size: 128,
+        writer_label: "",
+        writer_verified: true,
+    }
+    let blank_label = identity_spaces.spaces.CrdtDoc {
+        doc_id: "d-4",
+        space_id: "sp-1",
+        title: "Scratch",
+        byte_size: 64,
+        writer_label: "   ",
+        writer_verified: true,
+    }
+
+    assert identity_spaces.spaces.doc_writer_display(verified) == "peer-alpha"
+    assert identity_spaces.spaces.doc_writer_display(unverified) == "Unknown writer"
+    assert identity_spaces.spaces.doc_writer_display(empty_label) == "Unknown writer"
+    assert identity_spaces.spaces.doc_writer_display(blank_label) == "Unknown writer"
+}
+
+test "board column transitions, move_task_next, and count_tasks_in_col" {
+    assert identity_spaces.spaces.next_col(.Backlog) == .Todo
+    assert identity_spaces.spaces.next_col(.Todo) == .InProgress
+    assert identity_spaces.spaces.next_col(.InProgress) == .Review
+    assert identity_spaces.spaces.next_col(.Review) == .Done
+    assert identity_spaces.spaces.next_col(.Done) == .Done
+
+    assert identity_spaces.spaces.col_label(.Backlog) == "Backlog"
+    assert identity_spaces.spaces.col_label(.Todo) == "Todo"
+    assert identity_spaces.spaces.col_label(.InProgress) == "In Progress"
+    assert identity_spaces.spaces.col_label(.Review) == "Review"
+    assert identity_spaces.spaces.col_label(.Done) == "Done"
+
+    let tasks = Vec.new()
+    tasks.push(identity_spaces.spaces.BoardTask {
+        task_id: "t-1",
+        space_id: "sp-1",
+        title: "Draft schema",
+        col: .Backlog,
+        assignee: "agent-a",
+        priority_high: true,
+        writer_verified: true,
+    })
+    tasks.push(identity_spaces.spaces.BoardTask {
+        task_id: "t-2",
+        space_id: "sp-1",
+        title: "Verify sync",
+        col: .Done,
+        assignee: "agent-b",
+        priority_high: false,
+        writer_verified: true,
+    })
+    tasks.push(identity_spaces.spaces.BoardTask {
+        task_id: "t-3",
+        space_id: "sp-2",
+        title: "Other space task",
+        col: .Backlog,
+        assignee: "agent-c",
+        priority_high: false,
+        writer_verified: false,
+    })
+
+    assert identity_spaces.spaces.count_tasks_in_col(tasks.clone(), "sp-1", .Backlog) == 1
+    assert identity_spaces.spaces.count_tasks_in_col(tasks.clone(), "sp-1", .Todo) == 0
+    assert identity_spaces.spaces.count_tasks_in_col(tasks.clone(), "sp-1", .Done) == 1
+    assert identity_spaces.spaces.count_tasks_in_col(tasks.clone(), "sp-2", .Backlog) == 1
+
+    assert identity_spaces.spaces.move_task_next(mut tasks, "t-1")
+    assert identity_spaces.spaces.count_tasks_in_col(tasks.clone(), "sp-1", .Backlog) == 0
+    assert identity_spaces.spaces.count_tasks_in_col(tasks.clone(), "sp-1", .Todo) == 1
+
+    assert !identity_spaces.spaces.move_task_next(mut tasks, "t-2")
+    assert !identity_spaces.spaces.move_task_next(mut tasks, "missing")
+}

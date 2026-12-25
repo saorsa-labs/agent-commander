@@ -1,0 +1,909 @@
+/// Pure state, provenance helpers, and deterministic reducer for Agent Commander.
+namespace agent_commander.model
+
+pub const UNKNOWN_WRITER: str = "Unknown writer"
+pub const STAGE_LOCK_MS: u64 = 400
+
+@derive(Copy, Eq, Show)
+pub enum NavView {
+    Command
+    Harnesses
+    Models
+    Identity
+    Spaces
+    Approvals
+    Policy
+}
+
+pub fn NavView.label(v: NavView) -> str {
+    match v {
+        .Command => "Command"
+        .Harnesses => "Harnesses"
+        .Models => "Models"
+        .Identity => "Identity"
+        .Spaces => "Spaces"
+        .Approvals => "Approvals"
+        .Policy => "Policy"
+    }
+}
+
+pub fn NavView.subtitle(v: NavView) -> str {
+    match v {
+        .Command => "Attention-ranked fleet activity and quick dispatch"
+        .Harnesses => "Built-in x0x adapters, local discovery, and dry-run enrolment"
+        .Models => "Provider-agnostic endpoints and logical role bindings"
+        .Identity => "Users, machines, agents, and cryptographic trust graph"
+        .Spaces => "x0x Spaces, A10-capped CRDT docs, and project boards"
+        .Approvals => "Hardened Fae Stage Gate with digest, focus-lock, and scroll verification"
+        .Policy => "Fail-closed guardrails — FORBID always overrides AUTO & SKIP"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AttentionBand {
+    Running
+    NeedsYou
+    Scheduled
+    Idle
+}
+
+pub fn AttentionBand.label(b: AttentionBand) -> str {
+    match b {
+        .Running => "Running"
+        .NeedsYou => "Needs You"
+        .Scheduled => "Scheduled"
+        .Idle => "Idle"
+    }
+}
+
+@derive(Eq, Show)
+pub struct ActivityItem {
+    pub id: str
+    pub title: str
+    pub detail: str
+    pub agent: str
+    pub band: AttentionBand
+    pub verified_writer: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessRow {
+    pub adapter_name: str
+    pub bin: str
+    pub found_path: str
+    pub installed: bool
+    pub verified_version: str
+    pub verification: harness_registry.catalog.VerificationStatus
+    pub foreign_wake: harness_registry.catalog.ForeignWakeSupport
+    pub foreign_wake_enabled: bool
+}
+
+@derive(Eq, Show)
+pub struct ApprovalCard {
+    pub id: str
+    pub ask_id: str
+    pub title: str
+    pub summary: str
+    pub shown_sha256: str
+    pub actual_sha256: str
+    pub tainted: bool
+    pub relaxes_safety: bool
+    pub diff_before: str
+    pub diff_after: str
+    pub gate: commander_core.fae_bridge.StageGateState
+    pub resolved: bool
+    pub approved: bool
+}
+
+pub struct State {
+    pub view: NavView = .Command
+    pub palette_open: bool = false
+    pub filter_needs_you: bool = false
+    pub approval_mode: commander_core.policy.ApprovalMode = .Manual
+    pub auto_tracker: commander_core.policy.AutoTracker = commander_core.policy.AutoTracker {
+        consecutive_holds: 0,
+        total_holds: 0,
+    }
+    pub activity: Vec<ActivityItem> = []
+    pub harnesses: Vec<HarnessRow> = []
+    pub custom_profiles_count: u64 = 0
+    pub x0x_path: str = ""
+    pub x0xd_path: str = ""
+    pub endpoints: Vec<commander_core.models.Endpoint> = []
+    pub bindings: Vec<commander_core.models.ModelBinding> = []
+    pub identities: Vec<identity_spaces.identity.IdentityRecord> = []
+    pub spaces: Vec<identity_spaces.spaces.SpaceRecord> = []
+    pub docs: Vec<identity_spaces.spaces.CrdtDoc> = []
+    pub tasks: Vec<identity_spaces.spaces.BoardTask> = []
+    pub approvals: Vec<ApprovalCard> = []
+    pub rules: Vec<commander_core.policy.PolicyRule> = []
+    pub dry_run_policy: bool = true
+    pub draft_msg: str = ""
+    pub planned_argv: str = ""
+    pub toast: str = ""
+    pub last_tick_step: u64 = 0
+}
+
+@derive(Eq)
+pub enum Msg {
+    SwitchView(NavView)
+    TogglePalette
+    ClosePalette
+    SetFilterNeedsYou(bool)
+    RequestApprovalMode(commander_core.policy.ApprovalMode)
+    AdvanceGateTick(u64)
+    MarkScrolledToEnd(str)
+    ApproveCard(str)
+    DeclineCard(str)
+    ToggleRule(str)
+    ToggleDryRun
+    PlanEnrolHarness(str)
+    ToggleForeignWake(str)
+    ChangeTrust(str, identity_spaces.identity.TrustLevel)
+    AdvanceBoardTask(str)
+    SetDraft(str)
+    SubmitDraft
+    ClearToast
+    Rescan
+    Tick
+    Quit
+}
+
+/// Sanitizes untrusted text by stripping control/bidi chars and clamping length.
+pub fn safe_label(s: str, max_chars: u64) -> str {
+    x0x_base.text.clean_capped(s, max_chars)
+}
+
+/// Strict x0x provenance rule: never display an unverified writer identity.
+pub fn writer_label(verified: bool, name: str) -> str {
+    if !verified {
+        return UNKNOWN_WRITER
+    }
+    let cleaned = safe_label(name, 36)
+    if cleaned.is_empty() {
+        return UNKNOWN_WRITER
+    }
+    cleaned
+}
+
+pub fn pending_approvals_count(s: State) -> u64 {
+    let n: u64 = 0
+    for card in s.approvals {
+        if !card.resolved {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn installed_harnesses_count(s: State) -> u64 {
+    let n: u64 = 0
+    for h in s.harnesses {
+        if h.installed {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn active_rules_count(s: State) -> u64 {
+    let n: u64 = 0
+    for r in s.rules {
+        if r.enabled {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn mode_label(m: commander_core.policy.ApprovalMode) -> str {
+    match m {
+        .Manual => "Manual"
+        .Auto => "Auto"
+        .Skip => "Skip"
+    }
+}
+
+pub fn backend_kind_label(k: commander_core.models.BackendKind) -> str {
+    match k {
+        .OpenAiCompatLoopback => "Loopback OpenAI-Compat"
+        .X0xComputeMesh => "x0x Compute Mesh"
+        .RemoteOptIn => "Remote (Opt-In)"
+    }
+}
+
+pub fn reservation_label(r: commander_core.models.MachineReservation) -> str {
+    match r {
+        .Inference => "Inference"
+        .CiBuild => "CI / Build Reserved"
+        .General => "General"
+    }
+}
+
+pub fn role_label(r: commander_core.models.ModelRole) -> str {
+    match r {
+        .Planner => "Planner"
+        .Executor => "Executor"
+        .Critic => "Critic"
+        .Butler => "Butler"
+        .VoiceOmni => "Voice / Omni"
+    }
+}
+
+pub fn action_label(a: commander_core.policy.ActionKind) -> str {
+    match a {
+        .ReadOnly => "Read Only"
+        .RoutineEdit => "Routine Edit"
+        .SendMessage => "Send Message"
+        .Delete => "Delete"
+        .Share => "Share"
+        .Payment => "Payment"
+        .Credentials => "Credentials"
+        .SecuritySetting => "Security Setting"
+        .ExecCommand => "Exec Command"
+        .PolicyChange => "Policy Change"
+    }
+}
+
+pub fn foreign_wake_label(f: harness_registry.catalog.ForeignWakeSupport) -> str {
+    match f {
+        .TextOnlyDefaultOn => "text-only · default on"
+        .TextOnlyDefaultOff => "text-only · default off"
+        .Refused => "refused"
+    }
+}
+
+pub fn verification_label(v: harness_registry.catalog.VerificationStatus) -> str {
+    match v {
+        .Verified => "Verified"
+        .Unverified => "Unverified"
+        .FrozenLegacy => "Frozen Legacy"
+    }
+}
+
+pub fn format_argv(args: Vec<str>) -> str {
+    let out = "x0x"
+    for arg in args {
+        out.push(" ")
+        out.push(arg)
+    }
+    out
+}
+
+/// Applies a live `local_discovery` report while preserving user foreign-wake toggles.
+pub fn apply_discovery(mut s: State, r: local_discovery.scanner.DiscoveryReport) {
+    s.x0x_path = r.x0x_path.clone()
+    s.x0xd_path = r.x0xd_path.clone()
+    s.custom_profiles_count = r.custom_profile_names.len()
+
+    let updated: Vec<HarnessRow> = []
+    for dh in r.harnesses {
+        let fw_enabled = harness_registry.catalog.default_foreign_wake_on(
+            harness_registry.catalog.AdapterSpec {
+                name: dh.adapter_name.clone(),
+                bin: dh.bin.clone(),
+                verified_version: dh.verified_version.clone(),
+                verification: dh.verification,
+                foreign_wake: dh.foreign_wake,
+                notes: "",
+            },
+        )
+        for existing in s.harnesses {
+            if existing.adapter_name == dh.adapter_name {
+                fw_enabled = existing.foreign_wake_enabled
+            }
+        }
+        updated.push(HarnessRow {
+            adapter_name: dh.adapter_name.clone(),
+            bin: dh.bin.clone(),
+            found_path: dh.found_path.clone(),
+            installed: dh.installed,
+            verified_version: dh.verified_version.clone(),
+            verification: dh.verification,
+            foreign_wake: dh.foreign_wake,
+            foreign_wake_enabled: fw_enabled,
+        })
+    }
+    s.harnesses = updated
+}
+
+/// Default provider-agnostic starter state (zero vendor/hardware hardcoding).
+pub fn demo() -> State {
+    let harnesses: Vec<HarnessRow> = []
+    for spec in harness_registry.catalog.builtin_adapters() {
+        harnesses.push(HarnessRow {
+            adapter_name: spec.name.clone(),
+            bin: spec.bin.clone(),
+            found_path: "",
+            installed: false,
+            verified_version: spec.verified_version.clone(),
+            verification: spec.verification,
+            foreign_wake: spec.foreign_wake,
+            foreign_wake_enabled: harness_registry.catalog.default_foreign_wake_on(spec.clone()),
+        })
+    }
+
+    let activity: Vec<ActivityItem> = [
+        ActivityItem {
+            id: "act-1",
+            title: "Policy change queued for owner sign-off",
+            detail: "Stage Gate card requires digest match, 400ms focus lock, and scroll-end read.",
+            agent: "general-planner",
+            band: .NeedsYou,
+            verified_writer: true,
+        },
+        ActivityItem {
+            id: "act-2",
+            title: "Workspace harness scan ready",
+            detail: "10 built-in x0x adapters registered; dry-run enrolment never invokes a shell.",
+            agent: "local-butler",
+            band: .Running,
+            verified_writer: true,
+        },
+        ActivityItem {
+            id: "act-3",
+            title: "Unverified peer dispatch quarantined",
+            detail: "External room event lacked a verified sender signature and was held.",
+            agent: "untrusted-sender",
+            band: .NeedsYou,
+            verified_writer: false,
+        },
+        ActivityItem {
+            id: "act-4",
+            title: "Nightly policy dry-run audit",
+            detail: "Verifies all FORBID rules remain active before any Auto window opens.",
+            agent: "general-executor",
+            band: .Scheduled,
+            verified_writer: true,
+        },
+        ActivityItem {
+            id: "act-5",
+            title: "Loopback inference health monitor",
+            detail: "No outbound remote traffic configured; endpoints stay on loopback or mesh.",
+            agent: "local-butler",
+            band: .Idle,
+            verified_writer: true,
+        },
+    ]
+
+    let endpoints: Vec<commander_core.models.Endpoint> = [
+        commander_core.models.Endpoint {
+            id: "ep-loopback",
+            kind: .OpenAiCompatLoopback,
+            base_url: "http://127.0.0.1:8080/v1",
+            machine_id: "Loopback Inference Server",
+            reservation: .Inference,
+            enabled: true,
+        },
+        commander_core.models.Endpoint {
+            id: "ep-mesh",
+            kind: .X0xComputeMesh,
+            base_url: "x0x://mesh/compute/default",
+            machine_id: "Mesh Compute Node",
+            reservation: .General,
+            enabled: true,
+        },
+        commander_core.models.Endpoint {
+            id: "ep-ci",
+            kind: .X0xComputeMesh,
+            base_url: "x0x://mesh/compute/builder",
+            machine_id: "CI Build Node",
+            reservation: .CiBuild,
+            enabled: true,
+        },
+    ]
+
+    let bindings: Vec<commander_core.models.ModelBinding> = [
+        commander_core.models.ModelBinding {
+            role: .Planner,
+            endpoint_id: "ep-loopback",
+            model_id: "general-planner",
+        },
+        commander_core.models.ModelBinding {
+            role: .Executor,
+            endpoint_id: "ep-loopback",
+            model_id: "general-executor",
+        },
+        commander_core.models.ModelBinding {
+            role: .Critic,
+            endpoint_id: "ep-mesh",
+            model_id: "general-critic",
+        },
+        commander_core.models.ModelBinding {
+            role: .Butler,
+            endpoint_id: "ep-loopback",
+            model_id: "local-butler",
+        },
+        commander_core.models.ModelBinding {
+            role: .VoiceOmni,
+            endpoint_id: "ep-mesh",
+            model_id: "general-voice",
+        },
+    ]
+
+    let identities: Vec<identity_spaces.identity.IdentityRecord> = [
+        identity_spaces.identity.IdentityRecord {
+            id: "id-owner",
+            kind: .Human,
+            label: "Primary Owner",
+            machine_id: "machine-local",
+            owner_id: "id-owner",
+            trust: .Owner,
+            pinned: true,
+            online: true,
+        },
+        identity_spaces.identity.IdentityRecord {
+            id: "id-node-1",
+            kind: .Machine,
+            label: "Primary Workstation",
+            machine_id: "machine-local",
+            owner_id: "id-owner",
+            trust: .Trusted,
+            pinned: true,
+            online: true,
+        },
+        identity_spaces.identity.IdentityRecord {
+            id: "id-agent-1",
+            kind: .Agent,
+            label: "local-butler",
+            machine_id: "machine-local",
+            owner_id: "id-owner",
+            trust: .Trusted,
+            pinned: true,
+            online: true,
+        },
+        identity_spaces.identity.IdentityRecord {
+            id: "id-agent-2",
+            kind: .Agent,
+            label: "general-planner",
+            machine_id: "machine-mesh-1",
+            owner_id: "id-owner",
+            trust: .Known,
+            pinned: false,
+            online: true,
+        },
+        identity_spaces.identity.IdentityRecord {
+            id: "id-peer-1",
+            kind: .Human,
+            label: "External Collaborator",
+            machine_id: "",
+            owner_id: "",
+            trust: .Pending,
+            pinned: false,
+            online: false,
+        },
+    ]
+
+    let spaces: Vec<identity_spaces.spaces.SpaceRecord> = [
+        identity_spaces.spaces.SpaceRecord {
+            space_id: "sp-core",
+            name: "Core Engineering",
+            topic: "x0x/spaces/core-eng",
+            access: .OwnerAdmin,
+            members_count: 4,
+            docs_count: 2,
+            tasks_count: 5,
+            synced: true,
+        },
+        identity_spaces.spaces.SpaceRecord {
+            space_id: "sp-ops",
+            name: "Fleet Operations",
+            topic: "x0x/spaces/fleet-ops",
+            access: .ReadWrite,
+            members_count: 3,
+            docs_count: 1,
+            tasks_count: 2,
+            synced: true,
+        },
+        identity_spaces.spaces.SpaceRecord {
+            space_id: "sp-archive",
+            name: "Audit Archive",
+            topic: "x0x/spaces/audit-ro",
+            access: .ReadOnly,
+            members_count: 2,
+            docs_count: 1,
+            tasks_count: 0,
+            synced: false,
+        },
+    ]
+
+    let docs: Vec<identity_spaces.spaces.CrdtDoc> = [
+        identity_spaces.spaces.CrdtDoc {
+            doc_id: "doc-1",
+            space_id: "sp-core",
+            title: "Architecture Notes",
+            byte_size: 14280,
+            writer_label: "local-butler",
+            writer_verified: true,
+        },
+        identity_spaces.spaces.CrdtDoc {
+            doc_id: "doc-2",
+            space_id: "sp-core",
+            title: "Imported Peer Draft",
+            byte_size: 36400,
+            writer_label: "unverified-peer",
+            writer_verified: false,
+        },
+        identity_spaces.spaces.CrdtDoc {
+            doc_id: "doc-3",
+            space_id: "sp-ops",
+            title: "Release Checklist",
+            byte_size: 4096,
+            writer_label: "Primary Owner",
+            writer_verified: true,
+        },
+    ]
+
+    let tasks: Vec<identity_spaces.spaces.BoardTask> = [
+        identity_spaces.spaces.BoardTask {
+            task_id: "t-1",
+            space_id: "sp-core",
+            title: "Draft zero-server onboarding spec",
+            col: .Backlog,
+            assignee: "general-planner",
+            priority_high: false,
+            writer_verified: true,
+        },
+        identity_spaces.spaces.BoardTask {
+            task_id: "t-2",
+            space_id: "sp-core",
+            title: "Verify Stage Gate digest lock",
+            col: .Todo,
+            assignee: "local-butler",
+            priority_high: true,
+            writer_verified: true,
+        },
+        identity_spaces.spaces.BoardTask {
+            task_id: "t-3",
+            space_id: "sp-core",
+            title: "Audit foreign-wake defaults",
+            col: .InProgress,
+            assignee: "general-executor",
+            priority_high: true,
+            writer_verified: true,
+        },
+        identity_spaces.spaces.BoardTask {
+            task_id: "t-4",
+            space_id: "sp-core",
+            title: "Review CRDT 32 KiB cap badge",
+            col: .Review,
+            assignee: "Primary Owner",
+            priority_high: false,
+            writer_verified: true,
+        },
+        identity_spaces.spaces.BoardTask {
+            task_id: "t-5",
+            space_id: "sp-core",
+            title: "Enrol local harness catalog",
+            col: .Done,
+            assignee: "local-butler",
+            priority_high: false,
+            writer_verified: true,
+        },
+    ]
+
+    let approvals: Vec<ApprovalCard> = [
+        ApprovalCard {
+            id: "card-1",
+            ask_id: "ask-0101",
+            title: "Allow foreign-wake text-only relay",
+            summary: "Enables text-only foreign-wake messages for the local harness profile with no shell exec.",
+            shown_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            actual_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            tainted: false,
+            relaxes_safety: true,
+            diff_before: "foreign_wake: off",
+            diff_after: "foreign_wake: text-only (no auto-exec)",
+            gate: commander_core.fae_bridge.StageGateState {
+                digest_matches: true,
+                keyboard_focused_ms: 0,
+                scrolled_to_end: false,
+                key_held_down: false,
+            },
+            resolved: false,
+            approved: false,
+        },
+        ApprovalCard {
+            id: "card-2",
+            ask_id: "ask-0102",
+            title: "Unverified peer asked to share room log",
+            summary: "Payload digest mismatch detected after taint flag; approval button remains hard-locked.",
+            shown_sha256: "11223344556677889900aabbccddeeff",
+            actual_sha256: "deadbeef00112233445566778899aabb",
+            tainted: true,
+            relaxes_safety: true,
+            diff_before: "share: deny",
+            diff_after: "share: allow external peer",
+            gate: commander_core.fae_bridge.StageGateState {
+                digest_matches: false,
+                keyboard_focused_ms: 0,
+                scrolled_to_end: false,
+                key_held_down: false,
+            },
+            resolved: false,
+            approved: false,
+        },
+    ]
+
+    let rules: Vec<commander_core.policy.PolicyRule> = [
+        commander_core.policy.PolicyRule { id: "forbid-payment", forbid: true, action: .Payment, enabled: true },
+        commander_core.policy.PolicyRule { id: "forbid-credentials", forbid: true, action: .Credentials, enabled: true },
+        commander_core.policy.PolicyRule { id: "forbid-delete", forbid: true, action: .Delete, enabled: true },
+        commander_core.policy.PolicyRule { id: "ask-share", forbid: false, action: .Share, enabled: true },
+        commander_core.policy.PolicyRule { id: "ask-security", forbid: false, action: .SecuritySetting, enabled: true },
+        commander_core.policy.PolicyRule { id: "ask-policy-change", forbid: false, action: .PolicyChange, enabled: true },
+    ]
+
+    State {
+        view: .Command,
+        palette_open: false,
+        filter_needs_you: false,
+        approval_mode: .Manual,
+        auto_tracker: commander_core.policy.AutoTracker { consecutive_holds: 0, total_holds: 0 },
+        activity,
+        harnesses,
+        custom_profiles_count: 0,
+        x0x_path: "",
+        x0xd_path: "",
+        endpoints,
+        bindings,
+        identities,
+        spaces,
+        docs,
+        tasks,
+        approvals,
+        rules,
+        dry_run_policy: true,
+        draft_msg: "",
+        planned_argv: "",
+        toast: "",
+        last_tick_step: 0,
+    }
+}
+
+priv fn push_mode_downgrade_card(
+    mut s: State,
+    from: commander_core.policy.ApprovalMode,
+    to: commander_core.policy.ApprovalMode,
+) {
+    let idx = s.approvals.len() + 1
+    let id = "mode-card-$idx"
+    let ask_id = "ask-mode-$idx"
+    let digest = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    s.approvals.push(ApprovalCard {
+        id,
+        ask_id,
+        title: "Relax approval mode: ${mode_label(from)} → ${mode_label(to)}",
+        summary: "Safety downgrades cannot apply directly. Verify diff, wait 400ms lock, and scroll to end.",
+        shown_sha256: digest.clone(),
+        actual_sha256: digest,
+        tainted: false,
+        relaxes_safety: true,
+        diff_before: "approval_mode: ${mode_label(from)}",
+        diff_after: "approval_mode: ${mode_label(to)}",
+        gate: commander_core.fae_bridge.StageGateState {
+            digest_matches: true,
+            keyboard_focused_ms: 0,
+            scrolled_to_end: false,
+            key_held_down: false,
+        },
+        resolved: false,
+        approved: false,
+    })
+    s.view = .Approvals
+    s.toast = "Safety downgrade intercepted — Stage confirmation card queued."
+}
+
+/// Pure deterministic state reducer for unit testing and UI updates.
+pub fn reduce(mut s: State, move msg: Msg) {
+    match move msg {
+        .SwitchView(v) => {
+            s.view = v
+            s.palette_open = false
+        }
+        .TogglePalette => {
+            s.palette_open = !s.palette_open
+        }
+        .ClosePalette => {
+            s.palette_open = false
+        }
+        .SetFilterNeedsYou(on) => {
+            s.filter_needs_you = on
+        }
+        .RequestApprovalMode(target) => {
+            if target == s.approval_mode {
+                return
+            }
+            if commander_core.policy.is_safety_downgrade(s.approval_mode, target) {
+                push_mode_downgrade_card(mut s, s.approval_mode, target)
+            } else {
+                s.approval_mode = target
+                s.toast = "Approval mode tightened to ${mode_label(target)}."
+            }
+        }
+        .AdvanceGateTick(delta_ms) => {
+            s.last_tick_step += 1
+            for i in 0..s.approvals.len() {
+                if !s.approvals[i].resolved {
+                    let cur = s.approvals[i].gate.keyboard_focused_ms
+                    let next = cur + delta_ms
+                    s.approvals[i].gate.keyboard_focused_ms = if next > 1000 { 1000 } else { next }
+                }
+            }
+        }
+        .MarkScrolledToEnd(id) => {
+            for i in 0..s.approvals.len() {
+                if s.approvals[i].id == id {
+                    s.approvals[i].gate.scrolled_to_end = true
+                }
+            }
+        }
+        .ApproveCard(id) => {
+            for i in 0..s.approvals.len() {
+                if s.approvals[i].id == id && !s.approvals[i].resolved {
+                    let card_digest_ok = s.approvals[i].shown_sha256 == s.approvals[i].actual_sha256
+                    let effective_gate = commander_core.fae_bridge.StageGateState {
+                        digest_matches: s.approvals[i].gate.digest_matches && card_digest_ok,
+                        keyboard_focused_ms: s.approvals[i].gate.keyboard_focused_ms,
+                        scrolled_to_end: s.approvals[i].gate.scrolled_to_end,
+                        key_held_down: s.approvals[i].gate.key_held_down,
+                    }
+                    if !commander_core.fae_bridge.can_approve_stage(effective_gate) {
+                        s.toast = "Stage Gate locked — digest, 400ms focus, and scroll-end required."
+                        return
+                    }
+                    s.approvals[i].resolved = true
+                    s.approvals[i].approved = true
+                    s.toast = "Approved ${s.approvals[i].ask_id} via Stage Gate."
+                    return
+                }
+            }
+        }
+        .DeclineCard(id) => {
+            for i in 0..s.approvals.len() {
+                if s.approvals[i].id == id && !s.approvals[i].resolved {
+                    s.approvals[i].resolved = true
+                    s.approvals[i].approved = false
+                    s.auto_tracker.consecutive_holds += 1
+                    s.auto_tracker.total_holds += 1
+                    if commander_core.policy.should_revert_auto_to_manual(s.auto_tracker)
+                        && s.approval_mode == .Auto
+                    {
+                        s.approval_mode = .Manual
+                        s.toast = "Declined; Auto reverted to Manual after hold threshold."
+                    } else {
+                        s.toast = "Declined ${s.approvals[i].ask_id}."
+                    }
+                    return
+                }
+            }
+        }
+        .ToggleRule(id) => {
+            for i in 0..s.rules.len() {
+                if s.rules[i].id == id {
+                    s.rules[i].enabled = !s.rules[i].enabled
+                    let st_label = if s.rules[i].enabled { "enabled" } else { "disabled" }
+                    s.toast = "Rule ${id} $st_label."
+                    return
+                }
+            }
+        }
+        .ToggleDryRun => {
+            s.dry_run_policy = !s.dry_run_policy
+            s.toast = if s.dry_run_policy {
+                "Policy dry-run simulation enabled."
+            } else {
+                "Policy enforcement armed."
+            }
+        }
+        .PlanEnrolHarness(adapter_name) => {
+            for h in s.harnesses {
+                if h.adapter_name == adapter_name {
+                    let fw_opt: Option<bool> = match h.foreign_wake {
+                        .Refused => .None
+                        .TextOnlyDefaultOn | .TextOnlyDefaultOff => .Some(h.foreign_wake_enabled)
+                    }
+                    let args = harness_registry.plan.to_x0x_args(
+                        .Enrol {
+                            label: h.adapter_name.clone(),
+                            bin: h.bin.clone(),
+                            no_auto_wake: true,
+                            foreign_wake_on: fw_opt,
+                        },
+                    )
+                    s.planned_argv = format_argv(args)
+                    s.toast = "Planned dry-run argv for ${h.adapter_name}."
+                    return
+                }
+            }
+        }
+        .ToggleForeignWake(adapter_name) => {
+            for i in 0..s.harnesses.len() {
+                if s.harnesses[i].adapter_name == adapter_name {
+                    if s.harnesses[i].foreign_wake is .Refused {
+                        s.toast = "${adapter_name} refuses foreign-wake by adapter policy."
+                        return
+                    }
+                    s.harnesses[i].foreign_wake_enabled = !s.harnesses[i].foreign_wake_enabled
+                    let next_on = s.harnesses[i].foreign_wake_enabled
+                    let args = harness_registry.plan.to_x0x_args(
+                        .SetForeignWake { label: adapter_name.clone(), enabled: next_on },
+                    )
+                    s.planned_argv = format_argv(args)
+                    s.toast = "Planned foreign-wake update for ${adapter_name}."
+                    return
+                }
+            }
+        }
+        .ChangeTrust(id, target) => {
+            for i in 0..s.identities.len() {
+                if s.identities[i].id == id {
+                    let from = s.identities[i].trust
+                    if from == target {
+                        return
+                    }
+                    if identity_spaces.identity.widens_trust(from, target) {
+                        let idx = s.approvals.len() + 1
+                        let digest = "7a6b5c4d3e2f109876543210fedcba98"
+                        let lbl = safe_label(s.identities[i].label, 48)
+                        s.approvals.push(ApprovalCard {
+                            id: "trust-card-$idx",
+                            ask_id: "ask-trust-$idx",
+                            title: "Widen trust for $lbl: ${identity_spaces.identity.trust_label(from)} → ${identity_spaces.identity.trust_label(target)}",
+                            summary: "Widening identity trust increases privilege. Verify digest, 400ms focus lock, and scroll to end.",
+                            shown_sha256: digest.clone(),
+                            actual_sha256: digest,
+                            tainted: false,
+                            relaxes_safety: true,
+                            diff_before: "trust($id): ${identity_spaces.identity.trust_label(from)}",
+                            diff_after: "trust($id): ${identity_spaces.identity.trust_label(target)}",
+                            gate: commander_core.fae_bridge.StageGateState {
+                                digest_matches: true,
+                                keyboard_focused_ms: 0,
+                                scrolled_to_end: false,
+                                key_held_down: false,
+                            },
+                            resolved: false,
+                            approved: false,
+                        })
+                        s.view = .Approvals
+                        s.toast = "Trust widening intercepted — Stage confirmation card queued."
+                    } else {
+                        s.identities[i].trust = target
+                        s.toast = "Updated trust to ${identity_spaces.identity.trust_label(target)}."
+                    }
+                    return
+                }
+            }
+        }
+        .AdvanceBoardTask(task_id) => {
+            if identity_spaces.spaces.move_task_next(mut s.tasks, task_id) {
+                s.toast = "Advanced task $task_id to next column."
+            }
+        }
+        .SetDraft(text) => {
+            s.draft_msg = safe_label(text, 240)
+        }
+        .SubmitDraft => {
+            let cleaned = safe_label(s.draft_msg, 120)
+            if cleaned.is_empty() {
+                return
+            }
+            let next_n = s.activity.len() + 1
+            s.activity.push(ActivityItem {
+                id: "act-$next_n",
+                title: cleaned,
+                detail: "Queued via Command quick dispatch (dry-run local queue).",
+                agent: "local-butler",
+                band: .Running,
+                verified_writer: true,
+            })
+            s.draft_msg = ""
+            s.toast = "Dispatched to local queue."
+        }
+        .ClearToast => {
+            s.toast = ""
+        }
+        .Rescan | .Tick | .Quit => {}
+    }
+}

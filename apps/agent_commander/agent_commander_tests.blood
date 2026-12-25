@@ -1,0 +1,134 @@
+/// Unit and headless ui.Scene tests for Agent Commander.
+namespace agent_commander.tests
+
+test "all seven views render headless" {
+    let s = agent_commander.model.demo()
+    let sc = ui.Scene.open<agent_commander.model.Msg>(512, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+
+    let views: Vec<agent_commander.model.NavView> = [
+        .Command,
+        .Harnesses,
+        .Models,
+        .Identity,
+        .Spaces,
+        .Approvals,
+        .Policy,
+    ]
+    for v in views {
+        s.view = v
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.view.draw(s, mut view) })
+    }
+}
+
+test "safety downgrade inserts stage card" {
+    let s = agent_commander.model.demo()
+    let before_count = s.approvals.len()
+    assert s.approval_mode == .Manual
+
+    agent_commander.model.reduce(mut s, .RequestApprovalMode(.Auto))
+    assert s.approval_mode == .Manual
+    assert s.approvals.len() == before_count + 1
+    assert s.view == .Approvals
+    assert s.approvals[s.approvals.len() - 1].relaxes_safety
+}
+
+test "approve card enforces stage gate" {
+    let s = agent_commander.model.demo()
+    let id = "card-1"
+
+    // Initially locked (0ms focus, not scrolled).
+    agent_commander.model.reduce(mut s, .ApproveCard(id.clone()))
+    assert !s.approvals[0].resolved
+
+    // Focus >= 400ms but still not scrolled.
+    agent_commander.model.reduce(mut s, .AdvanceGateTick(450))
+    agent_commander.model.reduce(mut s, .ApproveCard(id.clone()))
+    assert !s.approvals[0].resolved
+
+    // Scrolled to end + key held down => still blocked.
+    agent_commander.model.reduce(mut s, .MarkScrolledToEnd(id.clone()))
+    s.approvals[0].gate.key_held_down = true
+    agent_commander.model.reduce(mut s, .ApproveCard(id.clone()))
+    assert !s.approvals[0].resolved
+
+    // Release key => approval succeeds.
+    s.approvals[0].gate.key_held_down = false
+    agent_commander.model.reduce(mut s, .ApproveCard(id))
+    assert s.approvals[0].resolved
+    assert s.approvals[0].approved
+
+    // Digest mismatch card (card-2) can never be approved even after focus + scroll.
+    agent_commander.model.reduce(mut s, .MarkScrolledToEnd("card-2"))
+    agent_commander.model.reduce(mut s, .ApproveCard("card-2"))
+    assert !s.approvals[1].resolved
+}
+
+test "plan enrol builds exact argv" {
+    let s = agent_commander.model.demo()
+    agent_commander.model.reduce(mut s, .PlanEnrolHarness("claude"))
+    assert s.planned_argv == "x0x harness enrol claude --bin claude --no-auto-wake --allow-foreign-wake --foreign-wake-profile text-only"
+}
+
+test "writer label unknown when unverified" {
+    assert agent_commander.model.writer_label(false, "attacker") == "Unknown writer"
+    assert agent_commander.model.writer_label(true, "alice") == "alice"
+    assert agent_commander.model.writer_label(true, "") == "Unknown writer"
+}
+
+test "safe label strips control and bidi" {
+    let dirty = "hi\u{202e}\u{0007}world\u{200b}!"
+    let clean = agent_commander.model.safe_label(dirty, 32)
+    assert clean == "hiworld!"
+    assert !clean.contains("\u{202e}")
+    assert !clean.contains("\u{0007}")
+}
+
+test "palette toggle and view switch" {
+    let s = agent_commander.model.demo()
+    assert !s.palette_open
+    agent_commander.model.reduce(mut s, .TogglePalette)
+    assert s.palette_open
+
+    let sc = ui.Scene.open<agent_commander.model.Msg>(512, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.view.draw(s, mut view) })
+
+    agent_commander.model.reduce(mut s, .SwitchView(.Policy))
+    assert s.view == .Policy
+    assert !s.palette_open
+}
+
+test "widening trust pushes stage approval card" {
+    let s = agent_commander.model.demo()
+    let before_approvals = s.approvals.len()
+    // id-agent-2 starts as Known. Promoting to Trusted widens trust => Stage card!
+    assert s.identities[3].id == "id-agent-2"
+    assert s.identities[3].trust == .Known
+
+    agent_commander.model.reduce(mut s, .ChangeTrust("id-agent-2", .Trusted))
+    assert s.identities[3].trust == .Known
+    assert s.approvals.len() == before_approvals + 1
+    assert s.view == .Approvals
+    assert s.approvals[s.approvals.len() - 1].relaxes_safety
+
+    // Demoting/blocking applies immediately without a Stage card.
+    agent_commander.model.reduce(mut s, .ChangeTrust("id-agent-2", .Blocked))
+    assert s.identities[3].trust == .Blocked
+    assert s.approvals.len() == before_approvals + 1
+}
+
+test "advance board task moves Todo to InProgress" {
+    let s = agent_commander.model.demo()
+    assert s.tasks[1].task_id == "t-2"
+    assert s.tasks[1].col == .Todo
+
+    agent_commander.model.reduce(mut s, .AdvanceBoardTask("t-2"))
+    assert s.tasks[1].col == .InProgress
+}
+
+test "doc writer display returns Unknown writer when unverified" {
+    let s = agent_commander.model.demo()
+    assert identity_spaces.spaces.doc_writer_display(s.docs[0]) == "local-butler"
+    assert identity_spaces.spaces.doc_writer_display(s.docs[1]) == "Unknown writer"
+}

@@ -1,0 +1,23 @@
+/// Agent Commander: native GPU desktop control plane for x0x harnesses.
+namespace agent_commander
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { ui.WindowHost } {
+        let s = agent_commander.model.demo()
+        let report = local_discovery.scanner.scan_now()
+        agent_commander.model.apply_discovery(mut s, report)
+
+        let r = ui.app.Runner.open<ui.app.Main, agent_commander.model.Msg>()
+        defer r.close()
+        while r.next(
+            mut s,
+            { _, mut sh =>
+                sh.window(ui.app.MAIN, "Agent Commander", 1280.0, 800.0)
+                sh.every("tick", std.time.millis(100), .Tick)
+            },
+            { _, s, mut v => agent_commander.view.draw(s, mut v) },
+            { mut s, move msg, mut cmds => agent_commander.view.on(mut s, move msg, mut cmds) },
+        ) {}
+        0
+    }
+}

@@ -1,0 +1,176 @@
+/// Pure NDJSON wire codec matching saorsa-labs/Fae's `fae-io-v1` contract.
+/// Capability-free: no FFI, no unsafe code, no network or process I/O.
+namespace fae_client.protocol
+
+/// Outbound command encoded as a single NDJSON line to `fae --jsonl`.
+@derive(Eq, Show)
+pub enum FaeInput {
+    Say { text: str },
+    Pasted { text: str },
+    Decide { ask_id: str, shown_sha256: str, approve: bool },
+}
+
+/// Approval prompt emitted by Fae before executing a gated action.
+@derive(Eq, Show)
+pub struct AskPrompt {
+    pub ask_id: str,
+    pub summary: str,
+    pub shown_sha256: str,
+    pub tainted: bool,
+}
+
+/// Inbound event decoded/classified from Fae's NDJSON stdout stream.
+@derive(Eq, Show)
+pub enum FaeOutput {
+    Ready,
+    Reply { text: str },
+    Ask(AskPrompt),
+    Status { line: str },
+    Error { message: str },
+    Invalid,
+}
+
+priv fn push_hex_digit(mut out: str, nibble: u64) {
+    match nibble {
+        0 => out.push("0"),
+        1 => out.push("1"),
+        2 => out.push("2"),
+        3 => out.push("3"),
+        4 => out.push("4"),
+        5 => out.push("5"),
+        6 => out.push("6"),
+        7 => out.push("7"),
+        8 => out.push("8"),
+        9 => out.push("9"),
+        10 => out.push("a"),
+        11 => out.push("b"),
+        12 => out.push("c"),
+        13 => out.push("d"),
+        14 => out.push("e"),
+        _ => out.push("f"),
+    }
+}
+
+/// Escapes `"`, `\`, `\n`, `\r`, `\t`, and ASCII control characters `< 32` as `\u00xx`.
+pub fn json_escape(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == 34 {
+            out.push("\\\"")
+        } else if c == 92 {
+            out.push("\\\\")
+        } else if c == 10 {
+            out.push("\\n")
+        } else if c == 13 {
+            out.push("\\r")
+        } else if c == 9 {
+            out.push("\\t")
+        } else if c < 32 {
+            let v: u64 = c.to_u64()
+            out.push("\\u00")
+            push_hex_digit(mut out, v / 16)
+            push_hex_digit(mut out, v % 16)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    move out
+}
+
+/// Encodes a `FaeInput` value as a single JSON line (without trailing newline).
+pub fn encode_input_line(input: FaeInput) -> str {
+    match input {
+        .Say { text } => {
+            let esc = json_escape(text)
+            "{\"type\":\"say\",\"text\":\"$esc\"}"
+        }
+        .Pasted { text } => {
+            let esc = json_escape(text)
+            "{\"type\":\"pasted\",\"text\":\"$esc\"}"
+        }
+        .Decide { ask_id, shown_sha256, approve } => {
+            let esc_id = json_escape(ask_id)
+            let esc_sha = json_escape(shown_sha256)
+            let appr = if approve { "true" } else { "false" }
+            "{\"type\":\"decide\",\"ask_id\":\"$esc_id\",\"shown_sha256\":\"$esc_sha\",\"approve\":$appr}"
+        }
+    }
+}
+
+/// Builds the CLI arguments for spawning `fae`.
+/// Always includes `"--jsonl"`, includes `"--confirm-notes"` when `confirm_notes` is true,
+/// and selects either `"--live"` or `"--transport", "mock"`.
+pub fn launch_args(live: bool, confirm_notes: bool, transport_mock: bool) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    args.push("--jsonl")
+    if confirm_notes {
+        args.push("--confirm-notes")
+    }
+    if transport_mock || !live {
+        args.push("--transport")
+        args.push("mock")
+    } else {
+        args.push("--live")
+    }
+    move args
+}
+
+priv fn is_lower_hex_digest(s: str) -> bool {
+    if s.len() != 64 {
+        return false
+    }
+    let count: u64 = 0
+    for c in s.chars() {
+        let digit = c >= 48 && c <= 57
+        let lower_hex = c >= 97 && c <= 102
+        if !digit && !lower_hex {
+            return false
+        }
+        count += 1
+    }
+    count == 64
+}
+
+/// Verifies a SHA-256 digest pair for an AskPrompt approval gate.
+/// Fails closed unless both strings are exactly 64 lowercase hex characters and equal.
+pub fn verify_ask_digest(expected_sha256: str, actual_sha256: str) -> bool {
+    if !is_lower_hex_digest(expected_sha256) {
+        return false
+    }
+    if !is_lower_hex_digest(actual_sha256) {
+        return false
+    }
+    expected_sha256 == actual_sha256
+}
+
+priv fn has_type_tag(trimmed: str, tag: str) -> bool {
+    trimmed.contains("\"type\":\"$tag\"") || trimmed.contains("\"type\": \"$tag\"")
+}
+
+/// Classifies an inbound NDJSON line into its `fae-io-v1` output kind without panicking.
+/// Returns `"ready"`, `"reply"`, `"ask"`, `"status"`, `"error"`, or `"invalid"`.
+pub fn classify_output_kind(line: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 {
+        return "invalid"
+    }
+    if !trimmed.starts_with("{") || !trimmed.ends_with("}") {
+        return "invalid"
+    }
+    if has_type_tag(trimmed, "ready") {
+        return "ready"
+    }
+    if has_type_tag(trimmed, "reply") {
+        return "reply"
+    }
+    if has_type_tag(trimmed, "ask") {
+        return "ask"
+    }
+    if has_type_tag(trimmed, "status") {
+        return "status"
+    }
+    if has_type_tag(trimmed, "error") {
+        return "error"
+    }
+    "invalid"
+}

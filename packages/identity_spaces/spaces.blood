@@ -1,0 +1,147 @@
+namespace identity_spaces.spaces
+
+/// A10 storm-control bound: maximum CRDT element payload size in bytes (32 KiB).
+pub const MAX_CRDT_ELEMENT_BYTES: u64 = 32768
+
+/// A10 storm-control bound: CRDT write debounce window in milliseconds.
+pub const CRDT_DEBOUNCE_MS: u64 = 400
+
+/// Access level granted within an x0x space.
+@derive(Copy, Eq, Show)
+pub enum SpaceAccess {
+    OwnerAdmin,
+    ReadWrite,
+    ReadOnly,
+    Revoked,
+}
+
+/// Kanban column for project board tasks.
+@derive(Copy, Eq, Show)
+pub enum BoardCol {
+    Backlog,
+    Todo,
+    InProgress,
+    Review,
+    Done,
+}
+
+/// Metadata summary for a collaborative x0x space.
+@derive(Eq, Show)
+pub struct SpaceRecord {
+    pub space_id: str,
+    pub name: str,
+    pub topic: str,
+    pub access: SpaceAccess,
+    pub members_count: u64,
+    pub docs_count: u64,
+    pub tasks_count: u64,
+    pub synced: bool,
+}
+
+/// Collaborative CRDT document belonging to a space.
+@derive(Eq, Show)
+pub struct CrdtDoc {
+    pub doc_id: str,
+    pub space_id: str,
+    pub title: str,
+    pub byte_size: u64,
+    pub writer_label: str,
+    pub writer_verified: bool,
+}
+
+/// Project board task belonging to a space.
+@derive(Eq, Show)
+pub struct BoardTask {
+    pub task_id: str,
+    pub space_id: str,
+    pub title: str,
+    pub col: BoardCol,
+    pub assignee: str,
+    pub priority_high: bool,
+    pub writer_verified: bool,
+}
+
+/// Advances a Kanban column one step forward, saturating at `Done`.
+pub fn next_col(c: BoardCol) -> BoardCol {
+    match c {
+        .Backlog => .Todo,
+        .Todo => .InProgress,
+        .InProgress => .Review,
+        .Review => .Done,
+        .Done => .Done,
+    }
+}
+
+/// Human-readable label for a Kanban column.
+pub fn col_label(c: BoardCol) -> str {
+    match c {
+        .Backlog => "Backlog",
+        .Todo => "Todo",
+        .InProgress => "In Progress",
+        .Review => "Review",
+        .Done => "Done",
+    }
+}
+
+/// Human-readable label for a space access level.
+pub fn access_label(a: SpaceAccess) -> str {
+    match a {
+        .OwnerAdmin => "Owner Admin",
+        .ReadWrite => "Read/Write",
+        .ReadOnly => "Read Only",
+        .Revoked => "Revoked",
+    }
+}
+
+/// Returns true only when the access level permits writes (`OwnerAdmin` or `ReadWrite`).
+pub fn can_write_space(a: SpaceAccess) -> bool {
+    match a {
+        .OwnerAdmin | .ReadWrite => true,
+        .ReadOnly | .Revoked => false,
+    }
+}
+
+/// Returns true when the CRDT element byte size fits within the A10 32 KiB cap.
+pub fn within_crdt_cap(byte_size: u64) -> bool {
+    byte_size <= MAX_CRDT_ELEMENT_BYTES
+}
+
+/// Returns the verified writer label, or neutral "Unknown writer" when unverified or empty.
+pub fn doc_writer_display(doc: CrdtDoc) -> str {
+    if !doc.writer_verified {
+        return "Unknown writer"
+    }
+    if doc.writer_label.trim().is_empty() {
+        return "Unknown writer"
+    }
+    doc.writer_label.clone()
+}
+
+/// Advances the matching task to the next Kanban column.
+/// Returns true if the task was found and moved forward, false if missing or already `Done`.
+pub fn move_task_next(mut tasks: Vec<BoardTask>, task_id: str) -> bool {
+    let n = tasks.len()
+    let i: u64 = 0
+    while i < n {
+        if tasks[i].task_id == task_id {
+            if tasks[i].col == .Done {
+                return false
+            }
+            tasks[i].col = next_col(tasks[i].col)
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// Counts tasks in a given space that reside in the specified column.
+pub fn count_tasks_in_col(tasks: Vec<BoardTask>, space_id: str, col: BoardCol) -> u64 {
+    let n: u64 = 0
+    for t in tasks {
+        if t.space_id == space_id && t.col == col {
+            n = n + 1
+        }
+    }
+    n
+}

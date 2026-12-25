@@ -1,0 +1,133 @@
+namespace fae_client.tests
+
+test "json_escape escapes quotes backslashes whitespace and control chars" {
+    assert fae_client.protocol.json_escape("") == ""
+    assert fae_client.protocol.json_escape("hello world") == "hello world"
+    assert fae_client.protocol.json_escape("a\"b\\c") == "a\\\"b\\\\c"
+    assert fae_client.protocol.json_escape("line1\nline2\r\tend") == "line1\\nline2\\r\\tend"
+    assert fae_client.protocol.json_escape("\x00\x07\x1b") == "\\u0000\\u0007\\u001b"
+}
+
+test "encode_input_line encodes Say Pasted and Decide" {
+    let say_line = fae_client.protocol.encode_input_line(
+        .Say { text: "hi \"fae\"\nnext" },
+    )
+    assert say_line == "{\"type\":\"say\",\"text\":\"hi \\\"fae\\\"\\nnext\"}"
+
+    let pasted_line = fae_client.protocol.encode_input_line(
+        .Pasted { text: "a\\b\tc" },
+    )
+    assert pasted_line == "{\"type\":\"pasted\",\"text\":\"a\\\\b\\tc\"}"
+
+    let approve_line = fae_client.protocol.encode_input_line(
+        .Decide {
+            ask_id: "ask-1",
+            shown_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            approve: true,
+        },
+    )
+    assert approve_line == "{\"type\":\"decide\",\"ask_id\":\"ask-1\",\"shown_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"approve\":true}"
+
+    let decline_line = fae_client.protocol.encode_input_line(
+        .Decide {
+            ask_id: "ask-2",
+            shown_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            approve: false,
+        },
+    )
+    assert decline_line == "{\"type\":\"decide\",\"ask_id\":\"ask-2\",\"shown_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"approve\":false}"
+}
+
+test "encode_input_line escapes control chars in Decide fields" {
+    let line = fae_client.protocol.encode_input_line(
+        .Decide {
+            ask_id: "id\"\n1",
+            shown_sha256: "sha\\2",
+            approve: false,
+        },
+    )
+    assert line == "{\"type\":\"decide\",\"ask_id\":\"id\\\"\\n1\",\"shown_sha256\":\"sha\\\\2\",\"approve\":false}"
+}
+
+test "launch_args builds live and mock configurations" {
+    let live_confirm = fae_client.protocol.launch_args(true, true, false)
+    assert live_confirm.len() == 3
+    assert live_confirm[0] == "--jsonl"
+    assert live_confirm[1] == "--confirm-notes"
+    assert live_confirm[2] == "--live"
+
+    let live_no_confirm = fae_client.protocol.launch_args(true, false, false)
+    assert live_no_confirm.len() == 2
+    assert live_no_confirm[0] == "--jsonl"
+    assert live_no_confirm[1] == "--live"
+
+    let mock_confirm = fae_client.protocol.launch_args(false, true, true)
+    assert mock_confirm.len() == 4
+    assert mock_confirm[0] == "--jsonl"
+    assert mock_confirm[1] == "--confirm-notes"
+    assert mock_confirm[2] == "--transport"
+    assert mock_confirm[3] == "mock"
+
+    let mock_override = fae_client.protocol.launch_args(true, false, true)
+    assert mock_override.len() == 3
+    assert mock_override[0] == "--jsonl"
+    assert mock_override[1] == "--transport"
+    assert mock_override[2] == "mock"
+
+    let neither_live_nor_mock = fae_client.protocol.launch_args(false, false, false)
+    assert neither_live_nor_mock.len() == 3
+    assert neither_live_nor_mock[0] == "--jsonl"
+    assert neither_live_nor_mock[1] == "--transport"
+    assert neither_live_nor_mock[2] == "mock"
+}
+
+test "verify_ask_digest accepts valid matching 64-hex and fails closed otherwise" {
+    let a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    let upper = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+    let non_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"
+    let short = "0123456789abcdef"
+
+    assert fae_client.protocol.verify_ask_digest(a, a)
+    assert !fae_client.protocol.verify_ask_digest(a, b)
+    assert !fae_client.protocol.verify_ask_digest("", "")
+    assert !fae_client.protocol.verify_ask_digest(a, "")
+    assert !fae_client.protocol.verify_ask_digest("", a)
+    assert !fae_client.protocol.verify_ask_digest(short, short)
+    assert !fae_client.protocol.verify_ask_digest(upper, upper)
+    assert !fae_client.protocol.verify_ask_digest(a, upper)
+    assert !fae_client.protocol.verify_ask_digest(non_hex, non_hex)
+}
+
+test "classify_output_kind classifies all valid kinds and handles malformed input" {
+    assert fae_client.protocol.classify_output_kind("{\"type\":\"ready\"}") == "ready"
+    assert fae_client.protocol.classify_output_kind("  { \"type\": \"ready\" }  \n") == "ready"
+    assert fae_client.protocol.classify_output_kind("{\"type\":\"reply\",\"text\":\"ok\"}") == "reply"
+    assert fae_client.protocol.classify_output_kind("{\"type\": \"ask\", \"ask_id\": \"a1\"}") == "ask"
+    assert fae_client.protocol.classify_output_kind("{\"type\":\"status\",\"line\":\"thinking\"}") == "status"
+    assert fae_client.protocol.classify_output_kind("{\"type\":\"error\",\"message\":\"boom\"}") == "error"
+
+    assert fae_client.protocol.classify_output_kind("") == "invalid"
+    assert fae_client.protocol.classify_output_kind("   \t\n  ") == "invalid"
+    assert fae_client.protocol.classify_output_kind("not json") == "invalid"
+    assert fae_client.protocol.classify_output_kind("{\"type\":\"ready\"") == "invalid"
+    assert fae_client.protocol.classify_output_kind("\"type\":\"ready\"}") == "invalid"
+    assert fae_client.protocol.classify_output_kind("{\"type\":\"unknown\"}") == "invalid"
+    assert fae_client.protocol.classify_output_kind("{}") == "invalid"
+    assert fae_client.protocol.classify_output_kind("[]") == "invalid"
+}
+
+test "AskPrompt and FaeOutput types construct cleanly" {
+    let prompt = fae_client.protocol.AskPrompt {
+        ask_id: "ask-9",
+        summary: "Send note",
+        shown_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        tainted: true,
+    }
+    assert prompt.tainted
+    let out: fae_client.protocol.FaeOutput = .Ask(prompt)
+    match out {
+        .Ask(p) => assert p.ask_id == "ask-9",
+        _ => assert false,
+    }
+}

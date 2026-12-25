@@ -1,0 +1,1191 @@
+/// Spatial Obsidian GPU view for Agent Commander (Blood 0.0.23).
+namespace agent_commander.view
+
+const CANVAS_INK: u32 = 0x070a12u32
+const RAIL_INK: u32 = 0x0c111du32
+const SURFACE_INK: u32 = 0x111827u32
+const CARD_INK: u32 = 0x161f33u32
+const HOVER_INK: u32 = 0x1e2a44u32
+const PRESSED_INK: u32 = 0x253556u32
+const BORDER_INK: u32 = 0x263352u32
+
+const TEXT_INK: u32 = 0xf1f5ffu32
+const SECONDARY_INK: u32 = 0x94a3c8u32
+const MUTED_INK: u32 = 0x647491u32
+
+const EMERALD: u32 = 0x34d399u32
+const SAPPHIRE: u32 = 0x60a5fau32
+const AMBER: u32 = 0xfbbf24u32
+const ROSE: u32 = 0xfb7185u32
+const VIOLET: u32 = 0xa78bfau32
+
+priv fn ink(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+priv fn pill(key: str, label: str, fg: u32, bg: u32, mut v: ui.View<agent_commander.model.Msg>) {
+    let box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 999.0,
+        corners: .Capsule,
+        bg: .Some(ink(bg, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(fg, 0.5)),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(ink(fg, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: box_st }) { mut v =>
+        v.text("lbl", label, txt_st)
+    }
+}
+
+priv fn nav_button(
+    s: agent_commander.model.State,
+    target: agent_commander.model.NavView,
+    key: str,
+    shortcut: str,
+    mut v: ui.View<agent_commander.model.Msg>,
+) {
+    let active = s.view == target
+    let pending = agent_commander.model.pending_approvals_count(s)
+    let installed = agent_commander.model.installed_harnesses_count(s)
+
+    let face = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 9.0),
+        radius: 10.0,
+        corners: .Squircle,
+        bg: .Some(ink(if active { CARD_INK } else { RAIL_INK }, if active { 1.0 } else { 0.0 })),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        pressed_bg: .Some(ink(PRESSED_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(if active { SAPPHIRE } else { BORDER_INK }, if active { 0.7 } else { 0.0 })),
+        transition: .Curve(ui.motion.SETTLE.enter),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(ink(if active { TEXT_INK } else { SECONDARY_INK }, 1.0)),
+        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+    })
+    let kbd_st = v.style(ui.Style {
+        color: .Some(ink(MUTED_INK, 1.0)),
+        font: ui.Font.sized(10.5, ui.FACE_MEDIUM),
+    })
+
+    v.row(key, ui.Box { align: .Center, gap: 8.0, style: face }) { mut v =>
+        v.on_click(.SwitchView(target))
+        v.text("label", target.label(), lbl_st)
+        v.space()
+        match target {
+            .Approvals => {
+                if pending > 0 {
+                    let b_st = v.style(ui.Style {
+                        pad: ui.Insets.xy(6.0, 1.0),
+                        radius: 999.0,
+                        corners: .Capsule,
+                        bg: .Some(ink(AMBER, 0.18)),
+                        border_w: 1.0,
+                        border: .Some(ink(AMBER, 0.7)),
+                        color: .Some(ink(AMBER, 1.0)),
+                        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD),
+                    })
+                    v.text("badge", "$pending", b_st)
+                } else {
+                    v.text("kbd", shortcut, kbd_st)
+                }
+            }
+            .Harnesses => {
+                let dot_st = v.style(ui.Style {
+                    corners: .Capsule,
+                    bg: .Some(ink(if installed > 0 { EMERALD } else { MUTED_INK }, 1.0)),
+                })
+                v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+                v.text("cnt", "$installed", kbd_st)
+            }
+            .Models => {
+                v.text("cnt", "${s.endpoints.len()}", kbd_st)
+            }
+            .Identity => {
+                v.text("cnt", "${s.identities.len()}", kbd_st)
+            }
+            .Spaces => {
+                v.text("cnt", "${s.spaces.len()}", kbd_st)
+            }
+            .Policy => {
+                v.text("cnt", "${agent_commander.model.active_rules_count(s)}", kbd_st)
+            }
+            .Command => {
+                v.text("kbd", shortcut, kbd_st)
+            }
+        }
+    }
+}
+
+priv fn left_rail(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let rail_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 16.0,
+        corners: .Squircle,
+        bg: .Some(ink(RAIL_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.8)),
+    })
+    let brand_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+    })
+    let cap_st = v.style(ui.Style {
+        color: .Some(ink(MUTED_INK, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    let mark_st = v.style(ui.Style {
+        corners: .Squircle,
+        radius: 8.0,
+        bg: .Some(ink(SAPPHIRE, 0.22)),
+        border_w: 1.0,
+        border: .Some(ink(SAPPHIRE, 0.7)),
+    })
+    let footer_st = v.style(ui.Style {
+        pad: ui.Insets.all(10.0),
+        radius: 10.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.7)),
+    })
+    let foot_lbl = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+    })
+    let dot_ok = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(EMERALD, 1.0)) })
+    let dot_warn = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(AMBER, 1.0)) })
+
+    let x0xd_found = !s.x0xd_path.is_empty()
+
+    v.col("rail", ui.Box { w: .Fixed(220.0), h: .Fill, gap: 14.0, style: rail_st }) { mut v =>
+        v.row("brand", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.rect("mark", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: mark_st })
+            v.col("titles", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                v.text("name", "Agent Commander", brand_st)
+                v.text("ver", "x0x · Blood 0.0.23", cap_st)
+            }
+        }
+        v.col("nav", ui.Box { gap: 4.0 }) { mut v =>
+            nav_button(s, .Command, "nav_command", "⌘1", mut v)
+            nav_button(s, .Harnesses, "nav_harnesses", "⌘2", mut v)
+            nav_button(s, .Models, "nav_models", "⌘3", mut v)
+            nav_button(s, .Identity, "nav_identity", "⌘4", mut v)
+            nav_button(s, .Spaces, "nav_spaces", "⌘5", mut v)
+            nav_button(s, .Approvals, "nav_approvals", "⌘6", mut v)
+            nav_button(s, .Policy, "nav_policy", "⌘7", mut v)
+        }
+        v.space()
+        v.col("footer", ui.Box { gap: 6.0, style: footer_st }) { mut v =>
+            v.text("fh", "Zero-Server Status", cap_st)
+            v.row("fx0xd", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: if x0xd_found { dot_ok } else { dot_warn } })
+                v.text("t", if x0xd_found { "x0xd · detected" } else { "x0xd · offline" }, foot_lbl)
+            }
+            v.row("ffae", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_ok })
+                v.text("t", "Fae · Stage Gate armed", foot_lbl)
+            }
+            v.row("floop", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_ok })
+                v.text("t", "Loopback Only", foot_lbl)
+            }
+        }
+    }
+}
+
+priv fn mode_segment(
+    s: agent_commander.model.State,
+    m: commander_core.policy.ApprovalMode,
+    key: str,
+    mut v: ui.View<agent_commander.model.Msg>,
+) {
+    let active = s.approval_mode == m
+    let accent = match m {
+        .Manual => EMERALD
+        .Auto => AMBER
+        .Skip => ROSE
+    }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 5.0),
+        radius: 8.0,
+        corners: .Squircle,
+        bg: .Some(ink(if active { accent } else { SURFACE_INK }, if active { 0.2 } else { 0.0 })),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        pressed_bg: .Some(ink(PRESSED_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(if active { accent } else { BORDER_INK }, if active { 0.8 } else { 0.0 })),
+        color: .Some(ink(if active { accent } else { SECONDARY_INK }, 1.0)),
+        font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+    })
+    v.button_styled(key, agent_commander.model.mode_label(m), st, .RequestApprovalMode(m))
+}
+
+priv fn top_bar(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+    })
+    let seg_wrap = v.style(ui.Style {
+        pad: ui.Insets.all(3.0),
+        radius: 10.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.9)),
+    })
+    let cmdk_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 6.0),
+        radius: 9.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        pressed_bg: .Some(ink(PRESSED_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.9)),
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    let needs_on = s.filter_needs_you
+    let needs_cnt = agent_commander.model.pending_approvals_count(s)
+    let needs_fg = if needs_cnt > 0 { AMBER } else { EMERALD }
+    let needs_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 6.0),
+        radius: 999.0,
+        corners: .Capsule,
+        bg: .Some(ink(if needs_on { needs_fg } else { SURFACE_INK }, if needs_on { 0.22 } else { 1.0 })),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(needs_fg, if needs_on { 0.9 } else { 0.55 })),
+        color: .Some(ink(needs_fg, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+
+    v.row("topbar", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        v.col("heading", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+            v.text("title", s.view.label(), title_st)
+            v.text("sub", s.view.subtitle(), sub_st)
+        }
+        v.space()
+        v.row("mode_seg", ui.Box { w: .Hug, align: .Center, gap: 3.0, style: seg_wrap }) { mut v =>
+            mode_segment(s, .Manual, "mode_manual", mut v)
+            mode_segment(s, .Auto, "mode_auto", mut v)
+            mode_segment(s, .Skip, "mode_skip", mut v)
+        }
+        v.button_styled("cmdk_btn", "⌘K", cmdk_st, .TogglePalette)
+        v.button_styled("needs_pill", "Needs You · $needs_cnt", needs_st, .SetFilterNeedsYou(!needs_on))
+    }
+}
+
+priv fn kpi_card(
+    key: str,
+    label: str,
+    value: str,
+    accent: u32,
+    mut v: ui.View<agent_commander.model.Msg>,
+) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 13.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.85)),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(ink(accent, 1.0)),
+        font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD),
+    })
+    v.col(key, ui.Box { w: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.text("lbl", label, lbl_st)
+        v.text("val", value, val_st)
+    }
+}
+
+priv fn command_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let installed = agent_commander.model.installed_harnesses_count(s)
+    let pending = agent_commander.model.pending_approvals_count(s)
+    let rules_on = agent_commander.model.active_rules_count(s)
+
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.85)),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD),
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(ink(MUTED_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR),
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 8.0),
+        radius: 10.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 1.0)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+    })
+    let send_st = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 9.0),
+        radius: 10.0,
+        corners: .Squircle,
+        bg: .Some(ink(SAPPHIRE, 0.24)),
+        hover_bg: .Some(ink(SAPPHIRE, 0.36)),
+        pressed_bg: .Some(ink(SAPPHIRE, 0.45)),
+        border_w: 1.0,
+        border: .Some(ink(SAPPHIRE, 0.8)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD),
+    })
+
+    v.col("command_body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+        v.row("kpis", ui.Box { gap: 12.0 }) { mut v =>
+            kpi_card("kpi_h", "Installed Harnesses", "$installed / ${s.harnesses.len()}", EMERALD, mut v)
+            kpi_card("kpi_a", "Pending Approvals", "$pending", if pending > 0 { AMBER } else { EMERALD }, mut v)
+            kpi_card("kpi_r", "Active Rules", "$rules_on", VIOLET, mut v)
+            kpi_card("kpi_e", "Endpoints", "${s.endpoints.len()}", SAPPHIRE, mut v)
+        }
+        v.scroll("feed", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+            for i in 0..s.activity.len() {
+                let item = s.activity[i]
+                if s.filter_needs_you && !(item.band is .NeedsYou) {
+                    continue
+                }
+                let band_fg = match item.band {
+                    .NeedsYou => AMBER
+                    .Running => EMERALD
+                    .Scheduled => SAPPHIRE
+                    .Idle => MUTED_INK
+                }
+                let writer = agent_commander.model.writer_label(item.verified_writer, item.agent)
+                let is_unknown = writer == agent_commander.model.UNKNOWN_WRITER
+                v.col_at("act", i, ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                    v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        pill("band", item.band.label(), band_fg, SURFACE_INK, mut v)
+                        v.text("title", agent_commander.model.safe_label(item.title, 80), title_st)
+                        v.space()
+                        pill(
+                            "writer",
+                            if is_unknown { writer } else { "Verified · $writer" },
+                            if is_unknown { ROSE } else { EMERALD },
+                            SURFACE_INK,
+                            mut v,
+                        )
+                    }
+                    v.text_box("detail", agent_commander.model.safe_label(item.detail, 180), .Fill, .Hug, body_st)
+                    v.text("id", "id: ${item.id}", muted_st)
+                }
+            }
+        }
+        v.row("dispatch_bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.field(
+                "dispatch_field",
+                "Dispatch a task to the local queue (dry-run)...",
+                s.draft_msg,
+                ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: field_st },
+                { move text => .SetDraft(text) },
+            )
+            v.button_styled("dispatch_send", "Send", send_st, .SubmitDraft)
+        }
+    }
+}
+
+priv fn harnesses_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let header_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.9)),
+    })
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: 11.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.8)),
+    })
+    let banner_st = v.style(ui.Style {
+        pad: ui.Insets.all(11.0),
+        radius: 10.0,
+        corners: .Squircle,
+        bg: .Some(ink(0x0f1f3du32, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(SAPPHIRE, 0.65)),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR),
+    })
+    let btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: 8.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        pressed_bg: .Some(ink(PRESSED_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 1.0)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+    })
+    let argv_st = v.style(ui.Style {
+        color: .Some(ink(SAPPHIRE, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+
+    let x0x_disp = if s.x0x_path.is_empty() { "not found on PATH" } else { s.x0x_path.clone() }
+    let x0xd_disp = if s.x0xd_path.is_empty() { "not found on PATH" } else { s.x0xd_path.clone() }
+
+    v.col("harnesses_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("disc_header", ui.Box { align: .Center, gap: 12.0, style: header_st }) { mut v =>
+            v.col("paths", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text("xp", "x0x: ${agent_commander.model.safe_label(x0x_disp, 90)}", sub_st)
+                v.text("xdp", "x0xd: ${agent_commander.model.safe_label(x0xd_disp, 90)}   ·   custom profiles: ${s.custom_profiles_count}", sub_st)
+            }
+            v.button_styled("rescan_btn", "Rescan", btn_st, .Rescan)
+        }
+        if !s.planned_argv.is_empty() {
+            v.row("argv_preview", ui.Box { align: .Center, gap: 8.0, style: banner_st }) { mut v =>
+                pill("dry_tag", "DRY-RUN ARGV", SAPPHIRE, CANVAS_INK, mut v)
+                v.text_box("argv_txt", s.planned_argv.clone(), .Fill, .Hug, argv_st)
+            }
+        }
+        v.scroll("h_list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            for i in 0..s.harnesses.len() {
+                let h = s.harnesses[i]
+                let dot_st = v.style(ui.Style {
+                    corners: .Capsule,
+                    bg: .Some(ink(if h.installed { EMERALD } else { MUTED_INK }, 1.0)),
+                })
+                let ver = if h.verified_version.is_empty() { "unpinned" } else { "v${h.verified_version}" }
+                let fw_fg = match h.foreign_wake {
+                    .Refused => MUTED_INK
+                    .TextOnlyDefaultOn | .TextOnlyDefaultOff => if h.foreign_wake_enabled { EMERALD } else { AMBER }
+                }
+                v.row_at("hrow", i, ui.Box { align: .Center, gap: 10.0, style: row_st }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot_st })
+                    v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        v.row("nm_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("name", h.adapter_name.clone(), title_st)
+                            v.text("ver", ver, sub_st)
+                            pill("verif", agent_commander.model.verification_label(h.verification), SAPPHIRE, SURFACE_INK, mut v)
+                            pill("fw", agent_commander.model.foreign_wake_label(h.foreign_wake), fw_fg, SURFACE_INK, mut v)
+                        }
+                        v.text(
+                            "path",
+                            if h.installed { agent_commander.model.safe_label(h.found_path, 90) } else { "binary '${h.bin}' not found" },
+                            sub_st,
+                        )
+                    }
+                    v.button_styled("plan_btn", "Plan Enrol", btn_st, .PlanEnrolHarness(h.adapter_name.clone()))
+                    v.button_styled(
+                        "fw_btn",
+                        if h.foreign_wake_enabled { "FW: On" } else { "FW: Off" },
+                        btn_st,
+                        .ToggleForeignWake(h.adapter_name.clone()),
+                    )
+                }
+            }
+        }
+    }
+}
+
+priv fn models_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let sec_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+    })
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.85)),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+
+    v.scroll("models_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        v.text("ep_head", "Configured Inference Endpoints", sec_st)
+        for i in 0..s.endpoints.len() {
+            let ep = s.endpoints[i]
+            let is_ci = ep.reservation is .CiBuild
+            let leaves = commander_core.models.leaves_local_machine(ep.kind)
+            v.col_at("ep", i, ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.text("mid", agent_commander.model.safe_label(ep.machine_id, 60), title_st)
+                    pill("kind", agent_commander.model.backend_kind_label(ep.kind), SAPPHIRE, SURFACE_INK, mut v)
+                    pill(
+                        "res",
+                        agent_commander.model.reservation_label(ep.reservation),
+                        if is_ci { AMBER } else { EMERALD },
+                        SURFACE_INK,
+                        mut v,
+                    )
+                    v.space()
+                    pill(
+                        "net",
+                        if leaves { "Remote Opt-In" } else { "Local / Mesh" },
+                        if leaves { ROSE } else { EMERALD },
+                        SURFACE_INK,
+                        mut v,
+                    )
+                }
+                v.text("url", ep.base_url.clone(), sub_st)
+                if is_ci {
+                    v.text("warn", "⚠ CI / Build reservation blocks heavy inference bindings.", v.style(ui.Style {
+                        color: .Some(ink(AMBER, 1.0)),
+                        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+                    }))
+                }
+            }
+        }
+        v.text("bind_head", "Role Bindings Matrix", sec_st)
+        for i in 0..s.bindings.len() {
+            let b = s.bindings[i]
+            v.row_at("bind", i, ui.Box { align: .Center, gap: 12.0, style: card_st }) { mut v =>
+                pill("role", agent_commander.model.role_label(b.role), VIOLET, SURFACE_INK, mut v)
+                v.text("model", b.model_id.clone(), title_st)
+                v.space()
+                v.text("ep", "endpoint: ${b.endpoint_id}", sub_st)
+            }
+        }
+    }
+}
+
+priv fn trust_color(t: identity_spaces.identity.TrustLevel) -> u32 {
+    match t {
+        .Owner => VIOLET
+        .Trusted => EMERALD
+        .Known => SAPPHIRE
+        .Pending => AMBER
+        .Blocked => ROSE
+    }
+}
+
+priv fn identity_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let trusted_cnt = identity_spaces.identity.count_trusted(s.identities)
+    let humans = identity_spaces.identity.count_by_kind(s.identities, .Human)
+    let machines = identity_spaces.identity.count_by_kind(s.identities, .Machine)
+    let agents = identity_spaces.identity.count_by_kind(s.identities, .Agent)
+
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.85)),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR),
+    })
+    let btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: 8.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        pressed_bg: .Some(ink(PRESSED_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 1.0)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+    })
+    let block_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: 8.0,
+        corners: .Squircle,
+        bg: .Some(ink(ROSE, 0.14)),
+        hover_bg: .Some(ink(ROSE, 0.25)),
+        border_w: 1.0,
+        border: .Some(ink(ROSE, 0.65)),
+        color: .Some(ink(ROSE, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+    })
+
+    v.col("identity_body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+        v.row("id_kpis", ui.Box { gap: 12.0 }) { mut v =>
+            kpi_card("kpi_trusted", "Trusted / Owner", "$trusted_cnt", EMERALD, mut v)
+            kpi_card("kpi_hum", "Humans", "$humans", VIOLET, mut v)
+            kpi_card("kpi_mac", "Machines", "$machines", SAPPHIRE, mut v)
+            kpi_card("kpi_agt", "Agents", "$agents", AMBER, mut v)
+        }
+        v.scroll("id_list", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+            for i in 0..s.identities.len() {
+                let rec = s.identities[i]
+                let t_fg = trust_color(rec.trust)
+                let exec_ok = identity_spaces.identity.is_trusted_for_exec(rec)
+                let dot_st = v.style(ui.Style {
+                    corners: .Capsule,
+                    bg: .Some(ink(if rec.online { EMERALD } else { MUTED_INK }, 1.0)),
+                })
+                let mid_disp = if rec.machine_id.is_empty() { "no machine pin" } else { rec.machine_id.clone() }
+                v.row_at("idrow", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
+                    v.rect("online_dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot_st })
+                    v.col("info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                        v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("label", agent_commander.model.safe_label(rec.label, 60), title_st)
+                            pill("kind", identity_spaces.identity.kind_label(rec.kind), SAPPHIRE, SURFACE_INK, mut v)
+                            pill("trust", identity_spaces.identity.trust_label(rec.trust), t_fg, SURFACE_INK, mut v)
+                            if exec_ok {
+                                pill("exec", "Exec Ready", EMERALD, SURFACE_INK, mut v)
+                            } else if rec.pinned {
+                                pill("pin", "Pinned", VIOLET, SURFACE_INK, mut v)
+                            }
+                        }
+                        v.text("meta", "id: ${rec.id}  ·  $mid_disp", sub_st)
+                    }
+                    if rec.trust != .Owner && rec.trust != .Trusted {
+                        v.button_styled("promote_btn", "Promote", btn_st, .ChangeTrust(rec.id.clone(), .Trusted))
+                    }
+                    if rec.trust != .Owner && rec.trust != .Blocked {
+                        v.button_styled("block_btn", "Block", block_st, .ChangeTrust(rec.id.clone(), .Blocked))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn spaces_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let sec_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+    })
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(13.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.85)),
+    })
+    let col_st = v.style(ui.Style {
+        pad: ui.Insets.all(10.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.75)),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR),
+    })
+    let adv_st = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 5.0),
+        radius: 7.0,
+        corners: .Squircle,
+        bg: .Some(ink(SAPPHIRE, 0.18)),
+        hover_bg: .Some(ink(SAPPHIRE, 0.32)),
+        border_w: 1.0,
+        border: .Some(ink(SAPPHIRE, 0.65)),
+        color: .Some(ink(SAPPHIRE, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+
+    v.scroll("spaces_body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+        v.text("sp_head", "Accessible x0x Spaces", sec_st)
+        for i in 0..s.spaces.len() {
+            let sp = s.spaces[i]
+            let writable = identity_spaces.spaces.can_write_space(sp.access)
+            v.row_at("space", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
+                v.col("sinfo", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                    v.row("stop", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("sname", agent_commander.model.safe_label(sp.name, 60), title_st)
+                        pill(
+                            "access",
+                            identity_spaces.spaces.access_label(sp.access),
+                            if writable { EMERALD } else { AMBER },
+                            SURFACE_INK,
+                            mut v,
+                        )
+                        pill(
+                            "sync",
+                            if sp.synced { "Synced" } else { "Pending Sync" },
+                            if sp.synced { SAPPHIRE } else { MUTED_INK },
+                            SURFACE_INK,
+                            mut v,
+                        )
+                    }
+                    v.text("topic", "${sp.topic}  ·  ${sp.members_count} members  ·  ${sp.docs_count} docs  ·  ${sp.tasks_count} tasks", sub_st)
+                }
+            }
+        }
+
+        v.text("doc_head", "CRDT Documents (A10 32 KiB Cap)", sec_st)
+        for i in 0..s.docs.len() {
+            let doc = s.docs[i]
+            let in_cap = identity_spaces.spaces.within_crdt_cap(doc.byte_size)
+            let writer = identity_spaces.spaces.doc_writer_display(doc)
+            let is_unknown = writer == "Unknown writer"
+            v.row_at("doc", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
+                v.col("dinfo", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("dtitle", agent_commander.model.safe_label(doc.title, 70), title_st)
+                    v.text("dmeta", "space: ${doc.space_id}  ·  ${doc.byte_size} B", sub_st)
+                }
+                pill(
+                    "cap",
+                    if in_cap { "≤ 32 KiB OK" } else { "OVER 32 KiB" },
+                    if in_cap { EMERALD } else { ROSE },
+                    SURFACE_INK,
+                    mut v,
+                )
+                pill(
+                    "writer",
+                    if is_unknown { writer } else { "Verified · $writer" },
+                    if is_unknown { ROSE } else { EMERALD },
+                    SURFACE_INK,
+                    mut v,
+                )
+            }
+        }
+
+        v.text("board_head", "Project Board", sec_st)
+        v.row("board_cols", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            let cols: Vec<identity_spaces.spaces.BoardCol> = [.Backlog, .Todo, .InProgress, .Review, .Done]
+            for c_idx in 0..cols.len() {
+                let col = cols[c_idx]
+                let c_cnt = identity_spaces.spaces.count_tasks_in_col(s.tasks, "sp-core", col)
+                v.col_at("bcol", c_idx, ui.Box { w: .Fill, gap: 8.0, style: col_st }) { mut v =>
+                    v.row("chead", ui.Box { align: .Center }) { mut v =>
+                        v.text("clbl", identity_spaces.spaces.col_label(col), title_st)
+                        v.space()
+                        v.text("ccnt", "$c_cnt", sub_st)
+                    }
+                    for t_idx in 0..s.tasks.len() {
+                        let task = s.tasks[t_idx]
+                        if task.col != col {
+                            continue
+                        }
+                        v.col_at("btask", t_idx, ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                            v.text_box("ttitle", agent_commander.model.safe_label(task.title, 70), .Fill, .Hug, title_st)
+                            v.text("tassign", task.assignee.clone(), sub_st)
+                            if col != .Done {
+                                v.button_styled("adv_btn", "Advance →", adv_st, .AdvanceBoardTask(task.task_id.clone()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn approvals_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(16.0),
+        radius: 14.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.9)),
+    })
+    let diff_st = v.style(ui.Style {
+        pad: ui.Insets.all(10.0),
+        radius: 9.0,
+        corners: .Squircle,
+        bg: .Some(ink(CANVAS_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.7)),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD),
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(ink(SECONDARY_INK, 1.0)),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+    })
+    let before_st = v.style(ui.Style {
+        color: .Some(ink(ROSE, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    let after_st = v.style(ui.Style {
+        color: .Some(ink(EMERALD, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    let track_st = v.style(ui.Style {
+        radius: 999.0,
+        corners: .Capsule,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+    })
+    let sec_btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 7.0),
+        radius: 9.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 1.0)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    let decline_st = v.style(ui.Style {
+        pad: ui.Insets.xy(13.0, 7.0),
+        radius: 9.0,
+        corners: .Squircle,
+        bg: .Some(ink(ROSE, 0.16)),
+        hover_bg: .Some(ink(ROSE, 0.28)),
+        border_w: 1.0,
+        border: .Some(ink(ROSE, 0.75)),
+        color: .Some(ink(ROSE, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+
+    v.scroll("approvals_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        for i in 0..s.approvals.len() {
+            let card = s.approvals[i]
+            let digest_ok = card.shown_sha256 == card.actual_sha256 && card.gate.digest_matches
+            let eff_gate = commander_core.fae_bridge.StageGateState {
+                digest_matches: digest_ok,
+                keyboard_focused_ms: card.gate.keyboard_focused_ms,
+                scrolled_to_end: card.gate.scrolled_to_end,
+                key_held_down: card.gate.key_held_down,
+            }
+            let can_approve = !card.resolved && commander_core.fae_bridge.can_approve_stage(eff_gate)
+            let clamped_ms = if card.gate.keyboard_focused_ms >= agent_commander.model.STAGE_LOCK_MS {
+                agent_commander.model.STAGE_LOCK_MS
+            } else {
+                card.gate.keyboard_focused_ms
+            }
+            let target_w: f32 = clamped_ms.to_f32() / agent_commander.model.STAGE_LOCK_MS.to_f32() * 260.0
+            let smooth_w = v.spring("lock_w_${card.id}", target_w, ui.motion.SETTLE)
+            let fill_st = v.style(ui.Style {
+                radius: 999.0,
+                corners: .Capsule,
+                bg: .Some(ink(if clamped_ms >= 400 { EMERALD } else { AMBER }, 1.0)),
+            })
+            let approve_st = v.style(ui.Style {
+                pad: ui.Insets.xy(14.0, 7.0),
+                radius: 9.0,
+                corners: .Squircle,
+                bg: .Some(ink(if can_approve { EMERALD } else { SURFACE_INK }, if can_approve { 0.22 } else { 1.0 })),
+                hover_bg: .Some(ink(if can_approve { EMERALD } else { SURFACE_INK }, if can_approve { 0.34 } else { 1.0 })),
+                border_w: 1.0,
+                border: .Some(ink(if can_approve { EMERALD } else { BORDER_INK }, if can_approve { 0.85 } else { 0.6 })),
+                color: .Some(ink(if can_approve { EMERALD } else { MUTED_INK }, 1.0)),
+                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+            })
+
+            v.col_at("card", i, ui.Box { gap: 10.0, style: card_st }) { mut v =>
+                v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.text("title", agent_commander.model.safe_label(card.title, 90), title_st)
+                    pill(
+                        "digest",
+                        if digest_ok { "SHA-256 Verified" } else { "SHA-256 MISMATCH" },
+                        if digest_ok { EMERALD } else { ROSE },
+                        SURFACE_INK,
+                        mut v,
+                    )
+                    if card.tainted {
+                        pill("taint", "TAINTED", ROSE, CANVAS_INK, mut v)
+                    }
+                    v.space()
+                    if card.resolved {
+                        pill(
+                            "res",
+                            if card.approved { "Approved" } else { "Declined" },
+                            if card.approved { EMERALD } else { ROSE },
+                            SURFACE_INK,
+                            mut v,
+                        )
+                    }
+                }
+                v.text_box("sum", agent_commander.model.safe_label(card.summary, 200), .Fill, .Hug, body_st)
+                if card.relaxes_safety {
+                    v.col("diff", ui.Box { gap: 4.0, style: diff_st }) { mut v =>
+                        v.text("before", "− ${card.diff_before}", before_st)
+                        v.text("after", "+ ${card.diff_after}", after_st)
+                    }
+                }
+                v.row("lock_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    v.text("ltxt", "400 ms focus lock · ${clamped_ms} ms", body_st)
+                    v.row("track", ui.Box { w: .Fixed(260.0), h: .Fixed(8.0), style: track_st }) { mut v =>
+                        v.rect("fill", ui.Box { w: .Fixed(smooth_w), h: .Fixed(8.0), style: fill_st })
+                    }
+                }
+                if !card.resolved {
+                    v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.button_styled(
+                            "scroll_btn",
+                            if card.gate.scrolled_to_end { "Read (Scroll End) ✓" } else { "Mark Read (Scroll End)" },
+                            sec_btn_st,
+                            .MarkScrolledToEnd(card.id.clone()),
+                        )
+                        v.space()
+                        v.button_styled("decline_btn", "Decline", decline_st, .DeclineCard(card.id.clone()))
+                        v.button_styled(
+                            "approve_btn",
+                            if can_approve { "Approve" } else { "Approve (Locked)" },
+                            approve_st,
+                            .ApproveCard(card.id.clone()),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn policy_view(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    let banner_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: 12.0,
+        corners: .Squircle,
+        bg: .Some(ink(0x2d1620u32, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(ROSE, 0.75)),
+    })
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(13.0),
+        radius: 11.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.85)),
+    })
+    let banner_txt = v.style(ui.Style {
+        color: .Some(ink(ROSE, 1.0)),
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+    let dry_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0),
+        radius: 999.0,
+        corners: .Capsule,
+        bg: .Some(ink(if s.dry_run_policy { AMBER } else { EMERALD }, 0.2)),
+        border_w: 1.0,
+        border: .Some(ink(if s.dry_run_policy { AMBER } else { EMERALD }, 0.8)),
+        color: .Some(ink(if s.dry_run_policy { AMBER } else { EMERALD }, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    let toggle_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 6.0),
+        radius: 8.0,
+        corners: .Squircle,
+        bg: .Some(ink(SURFACE_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 1.0)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+    })
+
+    v.col("policy_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("invariant", ui.Box { align: .Center, gap: 12.0, style: banner_st }) { mut v =>
+            v.text("inv_lbl", "FORBID always overrides AUTO & SKIP", banner_txt)
+            v.space()
+            v.button_styled(
+                "dry_run_btn",
+                if s.dry_run_policy { "Dry-Run: ON" } else { "Dry-Run: OFF" },
+                dry_st,
+                .ToggleDryRun,
+            )
+        }
+        v.scroll("rules", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            for i in 0..s.rules.len() {
+                let r = s.rules[i]
+                let kind_fg = if r.forbid { ROSE } else { AMBER }
+                v.row_at("rule", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
+                    pill("kind", if r.forbid { "FORBID" } else { "ASK OWNER" }, kind_fg, SURFACE_INK, mut v)
+                    v.text("id", r.id.clone(), title_st)
+                    pill("action", agent_commander.model.action_label(r.action), SAPPHIRE, SURFACE_INK, mut v)
+                    v.space()
+                    v.button_styled(
+                        "toggle",
+                        if r.enabled { "Enabled" } else { "Disabled" },
+                        toggle_st,
+                        .ToggleRule(r.id.clone()),
+                    )
+                }
+            }
+        }
+    }
+}
+
+priv fn palette_overlay(mut v: ui.View<agent_commander.model.Msg>) {
+    let scrim_st = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(ink(CANVAS_INK, 0.72)),
+    })
+    let modal_st = v.style(ui.Style {
+        pad: ui.Insets.all(16.0),
+        radius: 16.0,
+        corners: .Squircle,
+        bg: .Some(ink(RAIL_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(SAPPHIRE, 0.65)),
+    })
+    let head_st = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD),
+    })
+    let item_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 9.0),
+        radius: 9.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        hover_bg: .Some(ink(HOVER_INK, 1.0)),
+        pressed_bg: .Some(ink(PRESSED_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(BORDER_INK, 0.8)),
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM),
+    })
+
+    v.col("palette_scrim", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: scrim_st }) { mut v =>
+        v.col("palette_modal", ui.Box { w: .Fixed(420.0), gap: 8.0, style: modal_st }) { mut v =>
+            v.row("phead", ui.Box { align: .Center }) { mut v =>
+                v.text("pt", "Quick Command Palette", head_st)
+                v.space()
+                v.button_styled("pclose", "Esc", item_st, .ClosePalette)
+            }
+            v.button_styled("p_cmd", "Jump → Command (⌘1)", item_st, .SwitchView(.Command))
+            v.button_styled("p_har", "Jump → Harnesses (⌘2)", item_st, .SwitchView(.Harnesses))
+            v.button_styled("p_mod", "Jump → Models (⌘3)", item_st, .SwitchView(.Models))
+            v.button_styled("p_id", "Jump → Identity (⌘4)", item_st, .SwitchView(.Identity))
+            v.button_styled("p_sp", "Jump → Spaces (⌘5)", item_st, .SwitchView(.Spaces))
+            v.button_styled("p_app", "Jump → Approvals (⌘6)", item_st, .SwitchView(.Approvals))
+            v.button_styled("p_pol", "Jump → Policy (⌘7)", item_st, .SwitchView(.Policy))
+            v.button_styled("p_rescan", "Action → Rescan Harnesses", item_st, .Rescan)
+            v.button_styled("p_dry", "Action → Toggle Policy Dry-Run", item_st, .ToggleDryRun)
+        }
+    }
+}
+
+/// Renders the full Agent Commander window.
+pub fn draw(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+    v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods { cmd: true }, .SwitchView(.Command))
+    v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods { cmd: true }, .SwitchView(.Harnesses))
+    v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true }, .SwitchView(.Models))
+    v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods { cmd: true }, .SwitchView(.Identity))
+    v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods { cmd: true }, .SwitchView(.Spaces))
+    v.key(ui.KeyIn.Char { ch: '6' }, ui.Mods { cmd: true }, .SwitchView(.Approvals))
+    v.key(ui.KeyIn.Char { ch: '7' }, ui.Mods { cmd: true }, .SwitchView(.Policy))
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, .TogglePalette)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .ClosePalette)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+
+    let root_st = v.style(ui.Style {
+        pad: ui.Insets.all(16.0),
+        bg: .Some(ink(CANVAS_INK, 1.0)),
+    })
+    let toast_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 7.0),
+        radius: 9.0,
+        corners: .Squircle,
+        bg: .Some(ink(CARD_INK, 1.0)),
+        border_w: 1.0,
+        border: .Some(ink(SAPPHIRE, 0.7)),
+    })
+    let toast_txt = v.style(ui.Style {
+        color: .Some(ink(TEXT_INK, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+            left_rail(s, mut v)
+            v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+                top_bar(s, mut v)
+                if !s.toast.is_empty() {
+                    v.row("toast", ui.Box { align: .Center, gap: 10.0, style: toast_st }) { mut v =>
+                        v.text("msg", agent_commander.model.safe_label(s.toast, 140), toast_txt)
+                        v.space()
+                        v.button_styled("dismiss", "Dismiss", toast_txt, .ClearToast)
+                    }
+                }
+                match s.view {
+                    .Command => command_view(s, mut v)
+                    .Harnesses => harnesses_view(s, mut v)
+                    .Models => models_view(s, mut v)
+                    .Identity => identity_view(s, mut v)
+                    .Spaces => spaces_view(s, mut v)
+                    .Approvals => approvals_view(s, mut v)
+                    .Policy => policy_view(s, mut v)
+                }
+            }
+        }
+        if s.palette_open {
+            palette_overlay(mut v)
+        }
+    }
+}
+
+/// Handles UI messages, including live local discovery rescans and 100ms ticks.
+pub fn on(
+    mut s: agent_commander.model.State,
+    move msg: agent_commander.model.Msg,
+    mut cmds: ui.Cmds<agent_commander.model.Msg>,
+) needs { std.sys.Env, std.sys.Fs } {
+    match move msg {
+        .Quit => cmds.quit()
+        .Rescan => {
+            let report = local_discovery.scanner.scan_now()
+            agent_commander.model.apply_discovery(mut s, report)
+            s.toast = "Rescanned local harnesses."
+            s.palette_open = false
+        }
+        .Tick => {
+            agent_commander.model.reduce(mut s, .AdvanceGateTick(100))
+        }
+        other => {
+            agent_commander.model.reduce(mut s, move other)
+        }
+    }
+}
