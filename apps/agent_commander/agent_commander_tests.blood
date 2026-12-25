@@ -132,3 +132,21 @@ test "doc writer display returns Unknown writer when unverified" {
     assert identity_spaces.spaces.doc_writer_display(s.docs[0]) == "local-butler"
     assert identity_spaces.spaces.doc_writer_display(s.docs[1]) == "Unknown writer"
 }
+
+test "apply_daemon_snapshot updates live status cleanly" {
+    let s = agent_commander.model.demo()
+    let snap = live_runtime.probe.DaemonSnapshot {
+        data_dir: "/tmp/x0x-test",
+        api_url: "http://127.0.0.1:12700",
+        loopback_ok: true,
+        has_token: true,
+        healthy: true,
+        summary: "loopback configured (token present)",
+    }
+    agent_commander.model.apply_daemon_snapshot(mut s, snap, "/usr/local/bin/fae")
+    assert s.x0x_loopback_ok
+    assert s.x0x_has_token
+    assert s.x0x_api_url == "http://127.0.0.1:12700"
+    assert s.x0x_summary == "loopback configured (token present)"
+    assert s.fae_bin_path == "/usr/local/bin/fae"
+}

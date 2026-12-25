@@ -157,8 +157,28 @@ priv fn left_rail(s: agent_commander.model.State, mut v: ui.View<agent_commander
     })
     let dot_ok = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(EMERALD, 1.0)) })
     let dot_warn = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(AMBER, 1.0)) })
+    let dot_err = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(ROSE, 1.0)) })
+    let dot_muted = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(MUTED_INK, 1.0)) })
 
-    let x0xd_found = !s.x0xd_path.is_empty()
+    let x0x_ready = s.x0x_loopback_ok && s.x0x_has_token
+    let x0x_rejected = s.x0x_summary.contains("non-loopback")
+    let x0xd_dot = if x0x_ready {
+        dot_ok
+    } else if x0x_rejected {
+        dot_err
+    } else {
+        dot_warn
+    }
+    let x0xd_lbl = if x0x_ready {
+        "x0xd · loopback + token"
+    } else if x0x_rejected {
+        "x0xd · non-loopback!"
+    } else if !s.x0xd_path.is_empty() {
+        "x0xd · installed"
+    } else {
+        "x0xd · offline"
+    }
+    let fae_found = !s.fae_bin_path.is_empty()
 
     v.col("rail", ui.Box { w: .Fixed(220.0), h: .Fill, gap: 14.0, style: rail_st }) { mut v =>
         v.row("brand", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
@@ -181,12 +201,12 @@ priv fn left_rail(s: agent_commander.model.State, mut v: ui.View<agent_commander
         v.col("footer", ui.Box { gap: 6.0, style: footer_st }) { mut v =>
             v.text("fh", "Zero-Server Status", cap_st)
             v.row("fx0xd", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
-                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: if x0xd_found { dot_ok } else { dot_warn } })
-                v.text("t", if x0xd_found { "x0xd · detected" } else { "x0xd · offline" }, foot_lbl)
+                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: x0xd_dot })
+                v.text("t", x0xd_lbl, foot_lbl)
             }
             v.row("ffae", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
-                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_ok })
-                v.text("t", "Fae · Stage Gate armed", foot_lbl)
+                v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: if fae_found { dot_ok } else { dot_muted } })
+                v.text("t", if fae_found { "Fae · binary found" } else { "Fae · absent" }, foot_lbl)
             }
             v.row("floop", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
                 v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_ok })
@@ -472,6 +492,7 @@ priv fn harnesses_view(s: agent_commander.model.State, mut v: ui.View<agent_comm
             v.col("paths", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 v.text("xp", "x0x: ${agent_commander.model.safe_label(x0x_disp, 90)}", sub_st)
                 v.text("xdp", "x0xd: ${agent_commander.model.safe_label(x0xd_disp, 90)}   ·   custom profiles: ${s.custom_profiles_count}", sub_st)
+                v.text("ds", "daemon: ${agent_commander.model.safe_label(s.x0x_summary, 100)}", sub_st)
             }
             v.button_styled("rescan_btn", "Rescan", btn_st, .Rescan)
         }
@@ -1178,7 +1199,12 @@ pub fn on(
         .Rescan => {
             let report = local_discovery.scanner.scan_now()
             agent_commander.model.apply_discovery(mut s, report)
-            s.toast = "Rescanned local harnesses."
+            let snap = live_runtime.probe.inspect_daemon_now()
+            let path_env = std.sys.Env.var("PATH") ?? ""
+            let home = std.sys.Env.var("HOME") ?? ""
+            let fae_path = live_runtime.probe.locate_fae_bin(path_env, home)
+            agent_commander.model.apply_daemon_snapshot(mut s, snap, fae_path)
+            s.toast = "Rescanned local harnesses and daemon status."
             s.palette_open = false
         }
         .Tick => {

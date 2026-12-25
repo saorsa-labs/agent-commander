@@ -1,0 +1,115 @@
+/// Read-only local daemon and binary inspection helpers.
+/// Never leaks bearer token bytes into snapshots or summary strings.
+namespace live_runtime.probe
+
+@derive(Eq, Show)
+pub struct DaemonSnapshot {
+    pub data_dir: str,
+    pub api_url: str,
+    pub loopback_ok: bool,
+    pub has_token: bool,
+    pub healthy: bool,
+    pub summary: str,
+}
+
+priv fn normalize_api_url(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed
+    }
+    "http://$trimmed"
+}
+
+/// Inspects `<data_dir>/api.port` and `<data_dir>/api-token` without returning or logging
+/// any token contents.
+pub fn inspect_daemon_at(data_dir: str) -> DaemonSnapshot needs { std.sys.Fs } {
+    let dir = data_dir.trim()
+    if dir.is_empty() {
+        return DaemonSnapshot {
+            data_dir: "",
+            api_url: "",
+            loopback_ok: false,
+            has_token: false,
+            healthy: false,
+            summary: "missing x0x data directory",
+        }
+    }
+
+    let port_path = std.path.join(dir, "api.port")
+    let raw_port = try {
+        std.sys.Fs.read_text(port_path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            return DaemonSnapshot {
+                data_dir: dir,
+                api_url: "",
+                loopback_ok: false,
+                has_token: false,
+                healthy: false,
+                summary: "stopped or missing api.port",
+            }
+        }
+    }
+
+    let api_url = normalize_api_url(raw_port)
+    if api_url.is_empty() {
+        return DaemonSnapshot {
+            data_dir: dir,
+            api_url: "",
+            loopback_ok: false,
+            has_token: false,
+            healthy: false,
+            summary: "stopped or missing api.port",
+        }
+    }
+
+    let loopback_ok = x0x_base.daemon.is_loopback_base(api_url)
+    if !loopback_ok {
+        return DaemonSnapshot {
+            data_dir: dir,
+            api_url: "",
+            loopback_ok: false,
+            has_token: false,
+            healthy: false,
+            summary: "rejected non-loopback api.port",
+        }
+    }
+
+    let token_path = std.path.join(dir, "api-token")
+    let has_token = try {
+        let raw_token = std.sys.Fs.read_text(token_path)?
+        x0x_base.daemon.is_valid_token(raw_token.trim())
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+
+    let summary = if has_token {
+        "loopback configured (token present)"
+    } else {
+        "loopback configured (missing token)"
+    }
+
+    DaemonSnapshot {
+        data_dir: dir,
+        api_url,
+        loopback_ok: true,
+        has_token,
+        healthy: has_token,
+        summary,
+    }
+}
+
+/// Resolves the OS-standard `x0x` data directory and delegates to `inspect_daemon_at`.
+pub fn inspect_daemon_now() -> DaemonSnapshot needs { std.sys.Env, std.sys.Fs } {
+    let dir = x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes())
+    inspect_daemon_at(dir)
+}
+
+/// Locates the `fae` executable in `path_env` and standard per-user bin dirs.
+pub fn locate_fae_bin(path_env: str, home: str) -> str needs { std.sys.Fs } {
+    let dirs = local_discovery.scanner.search_dirs_from_env(path_env, home)
+    local_discovery.scanner.find_executable_in_dirs("fae", dirs)
+}

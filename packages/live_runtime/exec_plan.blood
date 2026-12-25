@@ -1,0 +1,134 @@
+/// Fail-closed execution of owner-confirmed `x0x` harness actions.
+/// Invokes `std.sys.Process` directly with argv (never through a shell).
+namespace live_runtime.exec_plan
+
+@derive(Eq, Show)
+pub struct ExecOutcome {
+    pub ok: bool,
+    pub exit_code: i64,
+    pub output: str,
+}
+
+pub const ACTION_TIMEOUT_NS: u64 = 15_000_000_000
+pub const MAX_OUTPUT_CHARS: u64 = 512
+
+pub fn build_confirmed_x0x_argv(action: harness_registry.plan.HarnessAction) -> Vec<str> {
+    harness_registry.plan.to_x0x_args(action)
+}
+
+/// Accepts only absolute POSIX binary paths with no `..` traversal, control chars, or whitespace.
+pub fn is_safe_x0x_binary(path: str) -> bool {
+    let n = path.len()
+    if n == 0 {
+        return false
+    }
+    if path.byte(0) != 47u8 {
+        return false
+    }
+    for i in 0..n {
+        let b = path.byte(i)
+        if b <= 32u8 || b == 127u8 {
+            return false
+        }
+    }
+    for seg in path.split("/") {
+        if seg == ".." {
+            return false
+        }
+    }
+    true
+}
+
+priv fn combine_output(stdout: str, stderr: str) -> str {
+    let raw = if stdout.is_empty() {
+        stderr.clone()
+    } else if stderr.is_empty() {
+        stdout.clone()
+    } else {
+        "$stdout\n$stderr"
+    }
+    x0x_base.text.clean_capped(raw, MAX_OUTPUT_CHARS)
+}
+
+/// Executes an owner-confirmed `x0x` harness action directly via argv without invoking a shell.
+/// Fail-closed: refuses without spawning when `owner_confirmed` is false or `x0x_bin` is unsafe.
+pub fn run_confirmed_action(
+    x0x_bin: str,
+    action: harness_registry.plan.HarnessAction,
+    owner_confirmed: bool,
+) -> ExecOutcome needs { std.sys.Process } {
+    if !owner_confirmed {
+        return ExecOutcome {
+            ok: false,
+            exit_code: -1,
+            output: "refused: owner confirmation required",
+        }
+    }
+    if !is_safe_x0x_binary(x0x_bin) {
+        return ExecOutcome {
+            ok: false,
+            exit_code: -1,
+            output: "refused: invalid x0x binary path",
+        }
+    }
+
+    let argv = build_confirmed_x0x_argv(action)
+    let cmd = std.sys.Command {
+        program: x0x_bin.clone(),
+        args: argv,
+        cwd: "",
+        env: .None,
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: ACTION_TIMEOUT_NS,
+    }
+
+    let out = match try std.sys.Process.run_status(cmd) {
+        .Ok(o) => o
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {
+            return ExecOutcome {
+                ok: false,
+                exit_code: -1,
+                output: "failed to spawn x0x: binary not found",
+            }
+        }
+        .Err(std.sys.IoError { kind: .Denied, .. }) => {
+            return ExecOutcome {
+                ok: false,
+                exit_code: -1,
+                output: "failed to spawn x0x: permission denied",
+            }
+        }
+        .Err(_) => {
+            return ExecOutcome {
+                ok: false,
+                exit_code: -1,
+                output: "failed to spawn x0x process",
+            }
+        }
+    }
+
+    if out.timed_out {
+        return ExecOutcome {
+            ok: false,
+            exit_code: -1,
+            output: "x0x action timed out",
+        }
+    }
+
+    match out.status {
+        .Code { code } => {
+            let exit_code: i64 = code.to_i64()
+            ExecOutcome {
+                ok: code == 0u8,
+                exit_code,
+                output: combine_output(out.stdout, out.stderr),
+            }
+        }
+        _ => ExecOutcome {
+            ok: false,
+            exit_code: -1,
+            output: "x0x action terminated abnormally",
+        },
+    }
+}

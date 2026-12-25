@@ -1,0 +1,198 @@
+namespace live_runtime.tests
+
+priv layer RecordingProcess(
+    move calls: std.sync.Shared<std.sync.Mutex<u64>>,
+    move last_program: std.sync.Shared<std.sync.Mutex<str>>,
+    move last_args: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+    code: u8,
+    fake_stdout: str,
+    fake_stderr: str,
+): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        calls.with_mutex({ mut c => c += 1 })
+        last_program.with_mutex({ mut p => p = cmd.program.clone() })
+        last_args.with_mutex({ mut a => a = cmd.args.clone() })
+        std.sys.Output {
+            status: std.sys.Exit.Code { code },
+            stdout: fake_stdout.clone(),
+            stderr: fake_stderr.clone(),
+        }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/test" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+test "inspect_daemon_at accepts loopback and never leaks token bytes" {
+    let secret = "super-secret-bearer-token-9f8e7d6c"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x0x")?
+        std.sys.write_text("/x0x/api.port", "127.0.0.1:12700\n")?
+        std.sys.write_text("/x0x/api-token", "$secret\n")?
+
+        let snap = live_runtime.probe.inspect_daemon_at("/x0x")
+        assert snap.data_dir == "/x0x"
+        assert snap.api_url == "http://127.0.0.1:12700"
+        assert snap.loopback_ok
+        assert snap.has_token
+        assert snap.healthy
+        assert snap.summary == "loopback configured (token present)"
+        assert !snap.summary.contains(secret)
+        assert !snap.api_url.contains(secret)
+    }
+}
+
+test "inspect_daemon_at rejects non-loopback api.port" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x0x")?
+        std.sys.write_text("/x0x/api.port", "example.com:12700\n")?
+        std.sys.write_text("/x0x/api-token", "secret-token-value\n")?
+
+        let snap = live_runtime.probe.inspect_daemon_at("/x0x")
+        assert !snap.loopback_ok
+        assert !snap.has_token
+        assert !snap.healthy
+        assert snap.api_url == ""
+        assert snap.summary == "rejected non-loopback api.port"
+        assert !snap.summary.contains("secret-token-value")
+    }
+}
+
+test "inspect_daemon_at handles missing api.port and missing token" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/empty")?
+        let missing = live_runtime.probe.inspect_daemon_at("/empty")
+        assert !missing.loopback_ok
+        assert !missing.has_token
+        assert !missing.healthy
+        assert missing.summary == "stopped or missing api.port"
+
+        std.sys.Fs.make_dir_all("/notok")?
+        std.sys.write_text("/notok/api.port", "127.0.0.1:12700")?
+        let no_tok = live_runtime.probe.inspect_daemon_at("/notok")
+        assert no_tok.loopback_ok
+        assert !no_tok.has_token
+        assert !no_tok.healthy
+        assert no_tok.summary == "loopback configured (missing token)"
+    }
+}
+
+test "locate_fae_bin finds fae inside search dirs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/fake/home/.local/bin")?
+        std.sys.Fs.write("/fake/home/.local/bin/fae", [1u8])?
+        let found = live_runtime.probe.locate_fae_bin("/usr/bin", "/fake/home")
+        assert found == "/fake/home/.local/bin/fae"
+        assert live_runtime.probe.locate_fae_bin("/usr/bin", "/missing") == ""
+    }
+}
+
+test "is_safe_x0x_binary validates path shape" {
+    assert live_runtime.exec_plan.is_safe_x0x_binary("/Users/me/.local/bin/x0x")
+    assert !live_runtime.exec_plan.is_safe_x0x_binary("x0x")
+    assert !live_runtime.exec_plan.is_safe_x0x_binary("/tmp/../bin/x0x")
+    assert !live_runtime.exec_plan.is_safe_x0x_binary("")
+    assert !live_runtime.exec_plan.is_safe_x0x_binary("/tmp/bad path/x0x")
+    assert !live_runtime.exec_plan.is_safe_x0x_binary("/tmp/bad\nx0x")
+}
+
+test "build_confirmed_x0x_argv matches harness_registry.plan.to_x0x_args" {
+    let action = harness_registry.plan.HarnessAction.Enrol {
+        label: "claude-main",
+        bin: "/Users/me/.local/bin/claude",
+        no_auto_wake: true,
+        foreign_wake_on: .Some(true),
+    }
+    assert live_runtime.exec_plan.build_confirmed_x0x_argv(action.clone())
+        == harness_registry.plan.to_x0x_args(action)
+}
+
+test "run_confirmed_action refuses without spawning when owner_confirmed is false" {
+    let calls = std.sync.Shared.new_mutex<u64>(0u64)
+    defer std.sync.Shared.release_mutex(move calls)
+    let last_program = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move last_program)
+    let empty_args: Vec<str> = []
+    let last_args = std.sync.Shared.new_mutex<Vec<str>>(empty_args)
+    defer std.sync.Shared.release_mutex(move last_args)
+    let action = harness_registry.plan.HarnessAction.Renew { label: "claude" }
+
+    let pcalls = calls.share()
+    let pprog = last_program.share()
+    let pargs = last_args.share()
+    provide { RecordingProcess(move pcalls, move pprog, move pargs, 0u8, "ok", "") } {
+        let out = live_runtime.exec_plan.run_confirmed_action(
+            "/Users/me/.local/bin/x0x",
+            action,
+            false,
+        )
+        assert !out.ok
+        assert out.exit_code == -1
+        assert out.output == "refused: owner confirmation required"
+    }
+    let count = calls.with_mutex({ c => c })
+    assert count == 0u64
+}
+
+test "run_confirmed_action refuses invalid binary path even when confirmed" {
+    let calls = std.sync.Shared.new_mutex<u64>(0u64)
+    defer std.sync.Shared.release_mutex(move calls)
+    let last_program = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move last_program)
+    let empty_args: Vec<str> = []
+    let last_args = std.sync.Shared.new_mutex<Vec<str>>(empty_args)
+    defer std.sync.Shared.release_mutex(move last_args)
+    let action = harness_registry.plan.HarnessAction.Remove { label: "claude" }
+
+    let pcalls = calls.share()
+    let pprog = last_program.share()
+    let pargs = last_args.share()
+    provide { RecordingProcess(move pcalls, move pprog, move pargs, 0u8, "ok", "") } {
+        let out = live_runtime.exec_plan.run_confirmed_action(
+            "/tmp/../bin/x0x",
+            action,
+            true,
+        )
+        assert !out.ok
+        assert out.exit_code == -1
+        assert out.output == "refused: invalid x0x binary path"
+    }
+    let count = calls.with_mutex({ c => c })
+    assert count == 0u64
+}
+
+test "run_confirmed_action spawns argv directly and sanitizes output when confirmed" {
+    let calls = std.sync.Shared.new_mutex<u64>(0u64)
+    defer std.sync.Shared.release_mutex(move calls)
+    let last_program = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move last_program)
+    let empty_args: Vec<str> = []
+    let last_args = std.sync.Shared.new_mutex<Vec<str>>(empty_args)
+    defer std.sync.Shared.release_mutex(move last_args)
+    let action = harness_registry.plan.HarnessAction.SetForeignWake {
+        label: "claude",
+        enabled: true,
+    }
+
+    let pcalls = calls.share()
+    let pprog = last_program.share()
+    let pargs = last_args.share()
+    provide { RecordingProcess(move pcalls, move pprog, move pargs, 0u8, "  updated\u{0007}  ", "") } {
+        let out = live_runtime.exec_plan.run_confirmed_action(
+            "/Users/me/.local/bin/x0x",
+            action,
+            true,
+        )
+        assert out.ok
+        assert out.exit_code == 0
+        assert out.output == "updated"
+    }
+    let count = calls.with_mutex({ c => c })
+    assert count == 1u64
+    let prog = last_program.with_mutex({ p => p.clone() })
+    assert prog == "/Users/me/.local/bin/x0x"
+    let args = last_args.with_mutex({ a => a.clone() })
+    assert args == ["harness", "foreign-wake", "claude", "text-only"]
+}

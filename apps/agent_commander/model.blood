@@ -109,6 +109,11 @@ pub struct State {
     pub custom_profiles_count: u64 = 0
     pub x0x_path: str = ""
     pub x0xd_path: str = ""
+    pub x0x_api_url: str = ""
+    pub x0x_loopback_ok: bool = false
+    pub x0x_has_token: bool = false
+    pub x0x_summary: str = "demo mode"
+    pub fae_bin_path: str = ""
     pub endpoints: Vec<commander_core.models.Endpoint> = []
     pub bindings: Vec<commander_core.models.ModelBinding> = []
     pub identities: Vec<identity_spaces.identity.IdentityRecord> = []
@@ -305,6 +310,20 @@ pub fn apply_discovery(mut s: State, r: local_discovery.scanner.DiscoveryReport)
         })
     }
     s.harnesses = updated
+}
+
+/// Applies a read-only `live_runtime.probe.DaemonSnapshot` and `fae` binary path.
+/// Never stores or displays bearer token bytes.
+pub fn apply_daemon_snapshot(
+    mut s: State,
+    snap: live_runtime.probe.DaemonSnapshot,
+    fae_path: str,
+) {
+    s.x0x_api_url = safe_label(snap.api_url, 120)
+    s.x0x_loopback_ok = snap.loopback_ok
+    s.x0x_has_token = snap.has_token
+    s.x0x_summary = safe_label(snap.summary, 120)
+    s.fae_bin_path = safe_label(fae_path, 180)
 }
 
 /// Default provider-agnostic starter state (zero vendor/hardware hardcoding).
