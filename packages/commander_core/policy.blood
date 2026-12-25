@@ -1,0 +1,133 @@
+namespace commander_core.policy
+
+/// Approval mode controlling default handling for non-forbidden, non-always-ask actions.
+@derive(Copy, Eq, Show)
+pub enum ApprovalMode {
+    Manual,
+    Auto,
+    Skip,
+}
+
+/// Classification of an action evaluated by the policy engine.
+@derive(Copy, Eq, Show)
+pub enum ActionKind {
+    ReadOnly,
+    RoutineEdit,
+    SendMessage,
+    Delete,
+    Share,
+    Payment,
+    Credentials,
+    SecuritySetting,
+    ExecCommand,
+    PolicyChange,
+}
+
+/// Fail-closed policy decision.
+@derive(Copy, Eq, Show)
+pub enum Decision {
+    Allow,
+    AskOwner,
+    Deny,
+}
+
+/// A single policy rule evaluated with forbid-before-permit precedence.
+@derive(Eq, Show)
+pub struct PolicyRule {
+    pub id: str,
+    pub forbid: bool,
+    pub action: ActionKind,
+    pub enabled: bool,
+}
+
+/// Tracks holds encountered during Auto approval mode for automatic revert to Manual.
+@derive(Copy, Eq, Show)
+pub struct AutoTracker {
+    pub consecutive_holds: u64,
+    pub total_holds: u64,
+}
+
+/// Actions that always require explicit owner confirmation regardless of approval mode.
+pub fn always_asks_owner(action: ActionKind) -> bool {
+    match action {
+        .Delete
+        | .Share
+        | .Payment
+        | .Credentials
+        | .SecuritySetting
+        | .PolicyChange => true,
+        .ReadOnly | .RoutineEdit | .SendMessage | .ExecCommand => false,
+    }
+}
+
+/// Returns true when changing approval mode strictly weakens safety checks.
+pub fn is_safety_downgrade(from: ApprovalMode, to: ApprovalMode) -> bool {
+    match (from, to) {
+        (.Manual, .Auto) | (.Manual, .Skip) | (.Auto, .Skip) => true,
+        _ => false,
+    }
+}
+
+/// Auto mode reverts to Manual after 3 consecutive holds or 20 total holds.
+pub fn should_revert_auto_to_manual(t: AutoTracker) -> bool {
+    t.consecutive_holds >= 3 || t.total_holds >= 20
+}
+
+priv fn is_risky_for_routine(action: ActionKind) -> bool {
+    match action {
+        .SendMessage | .ExecCommand => true,
+        .ReadOnly
+        | .RoutineEdit
+        | .Delete
+        | .Share
+        | .Payment
+        | .Credentials
+        | .SecuritySetting
+        | .PolicyChange => false,
+    }
+}
+
+/// Evaluates an action using fail-closed, forbid-before-permit semantics.
+/// An enabled matching forbid rule always returns Deny, even in Skip mode.
+pub fn evaluate_action(
+    mode: ApprovalMode,
+    action: ActionKind,
+    rules: Vec<PolicyRule>,
+    from_routine: bool,
+) -> Decision {
+    for r in rules {
+        if r.enabled && r.forbid && r.action == action {
+            return .Deny
+        }
+    }
+    if always_asks_owner(action) {
+        return .AskOwner
+    }
+    if action is .ReadOnly {
+        return .Allow
+    }
+    if from_routine && is_risky_for_routine(action) {
+        return .AskOwner
+    }
+    match mode {
+        .Manual => .AskOwner,
+        .Auto => .Allow,
+        .Skip => .Allow,
+    }
+}
+
+/// Guards agent self-configuration: routines can never relax safety, and
+/// any safety-relaxing change requires an explicit owner confirmation card.
+pub fn allow_agent_config_change(
+    from_routine: bool,
+    relaxes_safety: bool,
+    owner_confirmed_card: bool,
+) -> bool {
+    if from_routine && relaxes_safety {
+        return false
+    }
+    if relaxes_safety && !owner_confirmed_card {
+        return false
+    }
+    true
+}

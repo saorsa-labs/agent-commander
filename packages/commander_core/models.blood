@@ -1,0 +1,76 @@
+namespace commander_core.models
+
+/// Provider-agnostic inference transport kind.
+@derive(Copy, Eq, Show)
+pub enum BackendKind {
+    OpenAiCompatLoopback,
+    X0xComputeMesh,
+    RemoteOptIn,
+}
+
+/// Logical role that any configured model endpoint can fulfill.
+@derive(Copy, Eq, Show)
+pub enum ModelRole {
+    Planner,
+    Executor,
+    Critic,
+    Butler,
+    VoiceOmni,
+}
+
+/// Reservation class for a participating machine.
+@derive(Copy, Eq, Show)
+pub enum MachineReservation {
+    Inference,
+    CiBuild,
+    General,
+}
+
+/// A configured inference endpoint. Completely provider- and hardware-agnostic.
+@derive(Eq, Show)
+pub struct Endpoint {
+    pub id: str,
+    pub kind: BackendKind,
+    pub base_url: str,
+    pub machine_id: str,
+    pub reservation: MachineReservation,
+    pub enabled: bool,
+}
+
+/// Binding of a logical model role to a user-configured endpoint and model identifier.
+@derive(Eq, Show)
+pub struct ModelBinding {
+    pub role: ModelRole,
+    pub endpoint_id: str,
+    pub model_id: str,
+}
+
+/// Returns true only when inference traffic leaves the local machine/mesh boundary.
+pub fn leaves_local_machine(kind: BackendKind) -> bool {
+    match kind {
+        .RemoteOptIn => true,
+        .OpenAiCompatLoopback | .X0xComputeMesh => false,
+    }
+}
+
+/// Returns false for machines reserved strictly for CI builds.
+pub fn allows_heavy_inference(res: MachineReservation) -> bool {
+    match res {
+        .CiBuild => false,
+        .Inference | .General => true,
+    }
+}
+
+/// Validates whether a role may be bound to the given endpoint.
+pub fn can_bind_role(ep: Endpoint, allow_remote: bool) -> bool {
+    if !ep.enabled {
+        return false
+    }
+    if !allows_heavy_inference(ep.reservation) {
+        return false
+    }
+    if leaves_local_machine(ep.kind) && !allow_remote {
+        return false
+    }
+    true
+}

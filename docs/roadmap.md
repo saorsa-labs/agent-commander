@@ -21,10 +21,10 @@
 - Native Blood **Glyph / Bar / Stage** UI surfaces inheriting `fae-ui`'s hardened approval invariants (`shown_sha256`, 400 ms keyboard lock, scroll-to-end, no background approval).
 - Optional compact menu-bar mode alongside full workspace window.
 
-## M4 — Mac Studio Local Inference (DeepSeek / Qwen) & `x0x-compute`
-- Discover loopback OpenAI-compatible servers (`omlx`, `llama-server`, `Ollama`, `vLLM`) and trusted-friends `x0x-compute` peers.
-- Role assignment UI: Commander/Reasoner (**DeepSeek**), Executor/Coder (**Qwen**), Butler (**MiniCPM5-2B**).
-- Respect machine reservations (e.g. CI/build vs inference).
+## M4 — Provider-Agnostic Local Inference & `x0x-compute`
+- Discover loopback OpenAI-compatible servers (`Ollama`, `LM Studio`, `llama-server`, `vLLM`, `MLX`, `omlx`, `SGLang`, etc.) and trusted-friends `x0x-compute` peers.
+- Generic role assignment UI: bind any registered model/endpoint to `planner`/`reasoner`/`critic`, `executor`/`coder`, `butler`, or `voice`/`omni` roles (e.g. DeepSeek/Qwen on Mac Studio is just one preset, never hardcoded).
+- Respect machine role reservations (e.g. `inference` vs `ci-build` vs `general`).
 - Deterministic `Plan → Execute → Critique → Gate` state machine with hard step caps.
 
 ## M5 — Multi-Machine Fleet, `x0x-symphony` Kanban & Agent Self-Config

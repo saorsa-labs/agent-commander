@@ -4,7 +4,7 @@ Sovereign, zero-server, multi-agent command workspace for [`saorsa-labs/x0x`](ht
 
 Inspired by the architecture and UX patterns of [`CopilotKit/OpenBot`](https://github.com/CopilotKit/OpenBot) (MIT), rebuilt from the ground up to be **100% `x0x`-compliant**: no central servers, no PostgreSQL, no S3, no Docker supervisor requirement, and no third-party license gate.
 
-> **Status:** Architecture & foundation (pre-alpha). Designed to unify local harness discovery/enrolment, multi-machine `x0x` agent orchestration, local Mac Studio inference (DeepSeek / Qwen via `x0x-compute` or OpenAI-compatible loopback endpoints), and [`saorsa-labs/Fae`](https://github.com/saorsa-labs/Fae) as the personal assistant & security-gate engine.
+> **Status:** Architecture & foundation (pre-alpha). Designed to unify local harness discovery/enrolment, multi-machine `x0x` agent orchestration, **provider- and hardware-agnostic** local/mesh inference (any OpenAI-compatible backend or `x0x-compute` node — e.g. Ollama, LM Studio, `llama-server`, vLLM, MLX, `omlx`, SGLang), and [`saorsa-labs/Fae`](https://github.com/saorsa-labs/Fae) as the personal assistant & security-gate engine.
 
 ## Why `agent-commander`?
 
@@ -15,7 +15,7 @@ Inspired by the architecture and UX patterns of [`CopilotKit/OpenBot`](https://g
 | **Memory & durable state** | CopilotKit Intelligence (separately licensed) | [`Fae`](https://github.com/saorsa-labs/Fae) encrypted vault (`redb` + XChaCha20-Poly1305) + `x0x` CRDT task lists |
 | **Policy & approval gates** | Cedar / CEL + approval cards | Fail-closed forbid-before-permit rules + `fae-gate` Ed25519 `ActionCapsule` + `x0x exec` ACLs |
 | **Agent discovery & enrolment** | Manual AG-UI endpoint registration | Auto-discovers local CLIs/harnesses (`claude`, `gemini`, `grok`, `agy`, `pi`, `omp`, `codex`, `droid`, `amp`, custom TOML profiles) and registers them with `x0xd` |
-| **Multi-machine & local LLMs** | Cloud providers / Ollama | Trusted-friends mesh (`x0x-compute`) + Mac Studio local DeepSeek (planner/reasoner) & Qwen (executor/coder) |
+| **Multi-machine & local LLMs** | Cloud providers / Ollama | Provider-agnostic: any local OpenAI-compatible server or `x0x-compute` peer (e.g. Ollama, LM Studio, `llama-server`, vLLM, MLX, `omlx`) mapped to roles |
 | **Self-configuration via agent** | `update_my_settings`, `manage_approval_rules` | Agent-configurable via typed tools; **every safety-relaxing change requires an explicit owner Stage confirmation card** |
 | **Language & runtime** | TypeScript / React / Tauri | Native [Blood](https://github.com/anomalyco/blood) `0.0.23` (zero `unsafe`, explicit capability sets, native GPU UI) |
 

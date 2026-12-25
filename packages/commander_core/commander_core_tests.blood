@@ -1,0 +1,201 @@
+namespace commander_core.tests
+
+test "leaves_local_machine classifies backend kinds" {
+    assert !commander_core.models.leaves_local_machine(.OpenAiCompatLoopback)
+    assert !commander_core.models.leaves_local_machine(.X0xComputeMesh)
+    assert commander_core.models.leaves_local_machine(.RemoteOptIn)
+}
+
+test "allows_heavy_inference blocks CiBuild reservations" {
+    assert commander_core.models.allows_heavy_inference(.Inference)
+    assert commander_core.models.allows_heavy_inference(.General)
+    assert !commander_core.models.allows_heavy_inference(.CiBuild)
+}
+
+test "can_bind_role enforces enabled, reservation, and remote opt-in" {
+    let loopback = commander_core.models.Endpoint {
+        id: "local-1",
+        kind: .OpenAiCompatLoopback,
+        base_url: "http://127.0.0.1:8080/v1",
+        machine_id: "node-a",
+        reservation: .Inference,
+        enabled: true,
+    }
+    let mesh = commander_core.models.Endpoint {
+        id: "mesh-1",
+        kind: .X0xComputeMesh,
+        base_url: "x0x://peer-b",
+        machine_id: "node-b",
+        reservation: .General,
+        enabled: true,
+    }
+    let ci_node = commander_core.models.Endpoint {
+        id: "ci-1",
+        kind: .X0xComputeMesh,
+        base_url: "x0x://peer-ci",
+        machine_id: "node-ci",
+        reservation: .CiBuild,
+        enabled: true,
+    }
+    let remote = commander_core.models.Endpoint {
+        id: "remote-1",
+        kind: .RemoteOptIn,
+        base_url: "https://example.invalid/v1",
+        machine_id: "external",
+        reservation: .Inference,
+        enabled: true,
+    }
+    let disabled = commander_core.models.Endpoint {
+        id: "off-1",
+        kind: .OpenAiCompatLoopback,
+        base_url: "http://127.0.0.1:9090/v1",
+        machine_id: "node-a",
+        reservation: .Inference,
+        enabled: false,
+    }
+    let binding = commander_core.models.ModelBinding {
+        role: .Planner,
+        endpoint_id: loopback.id.clone(),
+        model_id: "custom-model",
+    }
+
+    assert binding.role == .Planner
+    assert commander_core.models.can_bind_role(loopback, false)
+    assert commander_core.models.can_bind_role(mesh, false)
+    assert !commander_core.models.can_bind_role(ci_node, true)
+    assert !commander_core.models.can_bind_role(remote, false)
+    assert commander_core.models.can_bind_role(remote, true)
+    assert !commander_core.models.can_bind_role(disabled, true)
+}
+
+test "always_asks_owner identifies high-impact actions" {
+    assert commander_core.policy.always_asks_owner(.Delete)
+    assert commander_core.policy.always_asks_owner(.Share)
+    assert commander_core.policy.always_asks_owner(.Payment)
+    assert commander_core.policy.always_asks_owner(.Credentials)
+    assert commander_core.policy.always_asks_owner(.SecuritySetting)
+    assert commander_core.policy.always_asks_owner(.PolicyChange)
+
+    assert !commander_core.policy.always_asks_owner(.ReadOnly)
+    assert !commander_core.policy.always_asks_owner(.RoutineEdit)
+    assert !commander_core.policy.always_asks_owner(.SendMessage)
+    assert !commander_core.policy.always_asks_owner(.ExecCommand)
+}
+
+test "is_safety_downgrade detects strictly weaker modes" {
+    assert commander_core.policy.is_safety_downgrade(.Manual, .Auto)
+    assert commander_core.policy.is_safety_downgrade(.Manual, .Skip)
+    assert commander_core.policy.is_safety_downgrade(.Auto, .Skip)
+
+    assert !commander_core.policy.is_safety_downgrade(.Manual, .Manual)
+    assert !commander_core.policy.is_safety_downgrade(.Auto, .Auto)
+    assert !commander_core.policy.is_safety_downgrade(.Skip, .Skip)
+    assert !commander_core.policy.is_safety_downgrade(.Auto, .Manual)
+    assert !commander_core.policy.is_safety_downgrade(.Skip, .Auto)
+    assert !commander_core.policy.is_safety_downgrade(.Skip, .Manual)
+}
+
+test "should_revert_auto_to_manual triggers at 3 consecutive or 20 total holds" {
+    assert !commander_core.policy.should_revert_auto_to_manual(
+        commander_core.policy.AutoTracker { consecutive_holds: 2, total_holds: 19 },
+    )
+    assert commander_core.policy.should_revert_auto_to_manual(
+        commander_core.policy.AutoTracker { consecutive_holds: 3, total_holds: 3 },
+    )
+    assert commander_core.policy.should_revert_auto_to_manual(
+        commander_core.policy.AutoTracker { consecutive_holds: 0, total_holds: 20 },
+    )
+    assert commander_core.policy.should_revert_auto_to_manual(
+        commander_core.policy.AutoTracker { consecutive_holds: 5, total_holds: 25 },
+    )
+}
+
+test "evaluate_action enforces forbid-before-permit even in Skip mode" {
+    let rules = Vec.new()
+    rules.push(commander_core.policy.PolicyRule {
+        id: "deny-exec",
+        forbid: true,
+        action: .ExecCommand,
+        enabled: true,
+    })
+    rules.push(commander_core.policy.PolicyRule {
+        id: "disabled-deny-edit",
+        forbid: true,
+        action: .RoutineEdit,
+        enabled: false,
+    })
+    rules.push(commander_core.policy.PolicyRule {
+        id: "deny-read",
+        forbid: true,
+        action: .ReadOnly,
+        enabled: true,
+    })
+
+    // Enabled forbid rule beats Skip, Auto, and ReadOnly.
+    assert commander_core.policy.evaluate_action(.Skip, .ExecCommand, rules, false) == .Deny
+    assert commander_core.policy.evaluate_action(.Auto, .ExecCommand, rules, false) == .Deny
+    assert commander_core.policy.evaluate_action(.Manual, .ExecCommand, rules, false) == .Deny
+    assert commander_core.policy.evaluate_action(.Skip, .ReadOnly, rules, false) == .Deny
+
+    // Disabled forbid rule does not block.
+    assert commander_core.policy.evaluate_action(.Auto, .RoutineEdit, rules, false) == .Allow
+}
+
+test "evaluate_action respects always_asks_owner, ReadOnly, routines, and modes" {
+    let empty: Vec<commander_core.policy.PolicyRule> = Vec.new()
+
+    // Always-ask actions cannot be bypassed even in Skip mode.
+    assert commander_core.policy.evaluate_action(.Skip, .Delete, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Skip, .Share, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Skip, .Payment, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Skip, .Credentials, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Skip, .SecuritySetting, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Skip, .PolicyChange, empty, false) == .AskOwner
+
+    // ReadOnly allowed without matching forbid rule.
+    assert commander_core.policy.evaluate_action(.Manual, .ReadOnly, empty, true) == .Allow
+
+    // Routine risky actions ask owner even in Auto/Skip.
+    assert commander_core.policy.evaluate_action(.Auto, .SendMessage, empty, true) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Skip, .ExecCommand, empty, true) == .AskOwner
+
+    // Non-routine actions follow ApprovalMode.
+    assert commander_core.policy.evaluate_action(.Manual, .SendMessage, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Auto, .SendMessage, empty, false) == .Allow
+    assert commander_core.policy.evaluate_action(.Skip, .ExecCommand, empty, false) == .Allow
+    assert commander_core.policy.evaluate_action(.Manual, .RoutineEdit, empty, false) == .AskOwner
+    assert commander_core.policy.evaluate_action(.Auto, .RoutineEdit, empty, true) == .Allow
+}
+
+test "allow_agent_config_change blocks routine relaxation and unconfirmed relaxation" {
+    assert !commander_core.policy.allow_agent_config_change(true, true, false)
+    assert !commander_core.policy.allow_agent_config_change(true, true, true)
+    assert !commander_core.policy.allow_agent_config_change(false, true, false)
+
+    assert commander_core.policy.allow_agent_config_change(false, true, true)
+    assert commander_core.policy.allow_agent_config_change(true, false, false)
+    assert commander_core.policy.allow_agent_config_change(false, false, false)
+}
+
+test "can_approve_stage enforces digest, 400ms focus, scroll, and released key" {
+    let valid = commander_core.fae_bridge.StageGateState {
+        digest_matches: true,
+        keyboard_focused_ms: 400,
+        scrolled_to_end: true,
+        key_held_down: false,
+    }
+    assert commander_core.fae_bridge.can_approve_stage(valid)
+
+    assert !commander_core.fae_bridge.can_approve_stage(
+        commander_core.fae_bridge.StageGateState { digest_matches: false, ..valid },
+    )
+    assert !commander_core.fae_bridge.can_approve_stage(
+        commander_core.fae_bridge.StageGateState { keyboard_focused_ms: 399, ..valid },
+    )
+    assert !commander_core.fae_bridge.can_approve_stage(
+        commander_core.fae_bridge.StageGateState { scrolled_to_end: false, ..valid },
+    )
+    assert !commander_core.fae_bridge.can_approve_stage(
+        commander_core.fae_bridge.StageGateState { key_held_down: true, ..valid },
+    )
+}

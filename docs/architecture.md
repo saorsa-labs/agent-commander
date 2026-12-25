@@ -95,23 +95,27 @@ Every mutating action previews a **dry-run plan** first and requires explicit ow
 
 ---
 
-## 4. Multi-Machine & Local Inference (Mac Studio DeepSeek / Qwen)
+## 4. Multi-Machine & Provider-Agnostic Local Inference
+
+`agent-commander` makes **no hardcoded assumptions** about your hardware, inference server, or model family. Every user has a different setup — laptop + Ollama, dual-GPU Linux box + vLLM, Mac Studio + `omlx` (e.g. DeepSeek / Qwen), or a trusted-friends mesh via `x0x-compute` — and all of them plug into the same role-based abstraction.
 
 Reuses `x0x-compute`'s **3-layer identity model**:
-- `machine_id` — concrete hardware serving inference or running harnesses (e.g. MacBook Pro, Mac Studio `studio1`, spare M2 Mac).
+- `machine_id` — concrete hardware serving inference or running harnesses (any Mac, Linux, or Windows box).
 - `agent_id` — portable compute/harness agent identity.
 - `user_id` — human owner/friend behind it.
 
-### Role-based local model routing
-Instead of forcing one local model to plan, code, and review:
-- **Commander / Reasoner / Critic**: **DeepSeek** (e.g. `DeepSeek-R1` / local DeepSeek served on Mac Studio) — decomposes tasks, builds the execution DAG, audits tool results, decides `PASS` vs `RETRY`.
-- **Executor / Coder / Tool-Caller**: **Qwen** (e.g. `Qwen3-Coder` / `Qwen3-Omni` served on Mac Studio) — fast deterministic JSON/MCP tool calling, code edits, structured extraction.
-- **Lightweight Local Butler (optional)**: `MiniCPM5-2B-Q4_K_M` via `llama-server` (exact model validated by `fae-butler`).
+### Generic role-based model routing
+Instead of hardcoding models or forcing one model to do everything, users bind **any** registered endpoint + model ID to logical roles (and can swap them live or via an agent):
+- **`planner` / `reasoner` / `critic`** — decomposes tasks, builds the execution DAG, audits tool results, decides `PASS` vs `RETRY`. *(Example preset: DeepSeek-R1 on a Mac Studio, or a cloud reasoning model.)*
+- **`executor` / `coder` / `tool_caller`** — fast deterministic JSON/MCP tool calling, code edits, structured extraction. *(Example preset: Qwen3-Coder on Ollama/vLLM/`omlx`, or a CLI harness.)*
+- **`butler`** *(optional)* — small, fast intent router for natural-language commands. *(Example preset: `MiniCPM5-2B-Q4_K_M` via `llama-server`, the model validated by `fae-butler`.)*
+- **`voice` / `omni`** *(optional)* — reserved for future speech/multimodal backends matching `fae-io-v1` extension points.
 
-### Connection modes
-1. **Direct loopback** (`http://127.0.0.1:<port>`) for local `omlx` / `llama-server` / `Ollama` / `vLLM` endpoints on the same machine.
-2. **Trusted mesh (`x0x-compute`)** for remote Mac Studio / friends' machines — capability gossip, slot reservations (`POST /v1/reservations`), OpenAI-compatible gateway (`/v1/openai/chat/completions`), strictly gated by `x0x` trust evaluation over both `agent_id` and `machine_id`.
-3. **Note on `studio1`**: respect machine role reservations (e.g. CI/build vs inference). `agent-commander` displays each machine's live reservation mode so an agent doesn't silently load heavy weights on a build-dedicated node.
+### Supported backend classes
+1. **Direct loopback** (`http://127.0.0.1:<port>`) — any OpenAI-compatible server (`Ollama`, `LM Studio`, `llama-server`, `vLLM`, `omlx`, `MLX`, `SGLang`, etc.).
+2. **Trusted mesh (`x0x-compute`)** — remote machines owned by you or trusted friends, via capability gossip, slot reservations (`POST /v1/reservations`), and the OpenAI-compatible gateway (`/v1/openai/chat/completions`), strictly gated by `x0x` trust evaluation over both `agent_id` and `machine_id`.
+3. **Optional opt-in cloud endpoints** — never required for `x0x` compliance; explicitly labelled as leaving the local machine and governed by policy/egress rules.
+4. **Machine role reservations** — nodes can advertise roles/reservations (e.g. `inference`, `ci-build`, `general`) so an agent doesn't silently load heavy weights onto a machine reserved for builds or other work.
 
 ---
 

@@ -1,0 +1,151 @@
+namespace harness_registry.plan
+
+@derive(Eq, Show)
+pub enum HarnessAction {
+    Enrol {
+        label: str,
+        bin: str,
+        no_auto_wake: bool,
+        foreign_wake_on: Option<bool>,
+    },
+    SetForeignWake {
+        label: str,
+        enabled: bool,
+    },
+    Remove {
+        label: str,
+    },
+    Renew {
+        label: str,
+    },
+    Veto {
+        label: str,
+    },
+}
+
+pub fn to_x0x_args(action: HarnessAction) -> Vec<str> {
+    match action {
+        .Enrol { label, bin, no_auto_wake, foreign_wake_on } => {
+            let args: Vec<str> = ["harness", "enrol", label.clone(), "--bin", bin.clone()]
+            if no_auto_wake {
+                args.push("--no-auto-wake")
+            }
+            match foreign_wake_on {
+                .Some(true) => {
+                    args.push("--allow-foreign-wake")
+                    args.push("--foreign-wake-profile")
+                    args.push("text-only")
+                }
+                .Some(false) => {
+                    args.push("--no-foreign-wake")
+                }
+                .None => {}
+            }
+            args
+        }
+        .SetForeignWake { label, enabled } => {
+            let mode = if enabled { "text-only" } else { "off" }
+            ["harness", "foreign-wake", label.clone(), mode]
+        }
+        .Remove { label } => ["harness", "remove", label.clone()],
+        .Renew { label } => ["harness", "renew", label.clone()],
+        .Veto { label } => ["harness", "veto", label.clone()],
+    }
+}
+
+pub fn needs_reenrol_foreign_wake_restore(adapter_name: str, desired_on: bool) -> bool {
+    match harness_registry.catalog.lookup_adapter(adapter_name) {
+        .Some(spec) => harness_registry.catalog.default_foreign_wake_on(spec) != desired_on,
+        .None => false,
+    }
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_control_byte(b: u8) -> bool {
+    b < 32 || b == 127
+}
+
+priv fn has_control_char(s: str) -> bool {
+    let n = s.len()
+    for i in 0..n {
+        if is_control_byte(s.byte(i)) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn validate_label(label: str) -> bool {
+    let n = label.len()
+    if n == 0 || n > 48 {
+        return false
+    }
+    if !is_ascii_alnum(label.byte(0)) {
+        return false
+    }
+    for i in 1..n {
+        let b = label.byte(i)
+        if !is_ascii_alnum(b) && b != 45 && b != 95 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn has_parent_dir_segment(path: str) -> bool {
+    for seg in path.split("/") {
+        if seg == ".." {
+            return true
+        }
+    }
+    false
+}
+
+priv fn path_basename(path: str) -> str {
+    let segs = path.split("/")
+    let n = segs.len()
+    if n == 0 {
+        return ""
+    }
+    segs[n - 1].clone()
+}
+
+pub fn validate_custom_profile_name(
+    file_stem: str,
+    declared_name: str,
+    bin: str,
+    bin_path: str,
+) -> bool {
+    if file_stem.is_empty() || declared_name.is_empty() || bin.is_empty() || bin_path.is_empty() {
+        return false
+    }
+    if has_control_char(file_stem)
+        || has_control_char(declared_name)
+        || has_control_char(bin)
+        || has_control_char(bin_path)
+    {
+        return false
+    }
+    if file_stem != declared_name {
+        return false
+    }
+    if !validate_label(file_stem) {
+        return false
+    }
+    if bin_path.byte(0) != 47 {
+        return false
+    }
+    if has_parent_dir_segment(bin_path) {
+        return false
+    }
+    if bin.contains("/") || bin == "." || bin == ".." {
+        return false
+    }
+    if path_basename(bin_path) != bin {
+        return false
+    }
+    true
+}

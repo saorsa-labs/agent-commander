@@ -1,0 +1,291 @@
+namespace harness_registry.tests
+
+test "builtin_adapters contains all 10 adapters with exact metadata" {
+    let list = harness_registry.catalog.builtin_adapters()
+    assert list.len() == 10
+
+    let claude = harness_registry.catalog.lookup_adapter("claude")
+    assert claude is .Some(_)
+    if claude is .Some(s) {
+        assert s.bin == "claude"
+        assert s.verified_version == "2.1.319"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .TextOnlyDefaultOn
+    }
+
+    let pi = harness_registry.catalog.lookup_adapter("pi")
+    assert pi is .Some(_)
+    if pi is .Some(s) {
+        assert s.bin == "pi"
+        assert s.verified_version == "0.80.3"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .TextOnlyDefaultOn
+    }
+
+    let omp = harness_registry.catalog.lookup_adapter("omp")
+    assert omp is .Some(_)
+    if omp is .Some(s) {
+        assert s.bin == "omp"
+        assert s.verified_version == "19.6.1"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .TextOnlyDefaultOff
+    }
+
+    let gemini = harness_registry.catalog.lookup_adapter("gemini")
+    assert gemini is .Some(_)
+    if gemini is .Some(s) {
+        assert s.bin == "gemini"
+        assert s.verified_version == "0.46.0"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .Refused
+    }
+
+    let grok = harness_registry.catalog.lookup_adapter("grok")
+    assert grok is .Some(_)
+    if grok is .Some(s) {
+        assert s.bin == "grok"
+        assert s.verified_version == "1.0.3"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .Refused
+    }
+
+    let agy = harness_registry.catalog.lookup_adapter("agy")
+    assert agy is .Some(_)
+    if agy is .Some(s) {
+        assert s.bin == "agy"
+        assert s.verified_version == "1.6.1"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .Refused
+    }
+
+    let codex = harness_registry.catalog.lookup_adapter("codex")
+    assert codex is .Some(_)
+    if codex is .Some(s) {
+        assert s.bin == "codex"
+        assert s.verified_version == "0.159.2"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .Refused
+    }
+
+    let droid = harness_registry.catalog.lookup_adapter("droid")
+    assert droid is .Some(_)
+    if droid is .Some(s) {
+        assert s.bin == "droid"
+        assert s.verified_version == "0.53.0"
+        assert s.verification == .Verified
+        assert s.foreign_wake == .Refused
+    }
+
+    let amp = harness_registry.catalog.lookup_adapter("amp")
+    assert amp is .Some(_)
+    if amp is .Some(s) {
+        assert s.bin == "amp"
+        assert s.verified_version == ""
+        assert s.verification == .Unverified
+        assert s.foreign_wake == .Refused
+    }
+
+    let legacy = harness_registry.catalog.lookup_adapter("legacy")
+    assert legacy is .Some(_)
+    if legacy is .Some(s) {
+        assert s.bin == "cursor"
+        assert s.verified_version == ""
+        assert s.verification == .FrozenLegacy
+        assert s.foreign_wake == .Refused
+    }
+}
+
+test "lookup_adapter and lookup_by_bin handle known and unknown entries" {
+    assert harness_registry.catalog.lookup_adapter("nonexistent") is .None
+    assert harness_registry.catalog.lookup_by_bin("nonexistent") is .None
+
+    let by_cursor = harness_registry.catalog.lookup_by_bin("cursor")
+    assert by_cursor is .Some(_)
+    if by_cursor is .Some(s) {
+        assert s.name == "legacy"
+        assert s.verification == .FrozenLegacy
+    }
+
+    let by_agy = harness_registry.catalog.lookup_by_bin("agy")
+    assert by_agy is .Some(_)
+    if by_agy is .Some(s) {
+        assert s.name == "agy"
+    }
+}
+
+test "default_foreign_wake_on matches support tier" {
+    let claude = harness_registry.catalog.lookup_adapter("claude")
+    if claude is .Some(s) {
+        assert harness_registry.catalog.default_foreign_wake_on(s)
+    } else {
+        assert false
+    }
+
+    let pi = harness_registry.catalog.lookup_adapter("pi")
+    if pi is .Some(s) {
+        assert harness_registry.catalog.default_foreign_wake_on(s)
+    } else {
+        assert false
+    }
+
+    let omp = harness_registry.catalog.lookup_adapter("omp")
+    if omp is .Some(s) {
+        assert !harness_registry.catalog.default_foreign_wake_on(s)
+    } else {
+        assert false
+    }
+
+    let gemini = harness_registry.catalog.lookup_adapter("gemini")
+    if gemini is .Some(s) {
+        assert !harness_registry.catalog.default_foreign_wake_on(s)
+    } else {
+        assert false
+    }
+}
+
+test "to_x0x_args builds enrol argv variants" {
+    let a1 = harness_registry.plan.to_x0x_args(.Enrol {
+        label: "claude",
+        bin: "claude",
+        no_auto_wake: false,
+        foreign_wake_on: .None,
+    })
+    assert a1 == ["harness", "enrol", "claude", "--bin", "claude"]
+
+    let a2 = harness_registry.plan.to_x0x_args(.Enrol {
+        label: "omp",
+        bin: "omp",
+        no_auto_wake: true,
+        foreign_wake_on: .Some(true),
+    })
+    assert a2 == [
+        "harness",
+        "enrol",
+        "omp",
+        "--bin",
+        "omp",
+        "--no-auto-wake",
+        "--allow-foreign-wake",
+        "--foreign-wake-profile",
+        "text-only",
+    ]
+
+    let a3 = harness_registry.plan.to_x0x_args(.Enrol {
+        label: "claude",
+        bin: "claude",
+        no_auto_wake: false,
+        foreign_wake_on: .Some(false),
+    })
+    assert a3 == ["harness", "enrol", "claude", "--bin", "claude", "--no-foreign-wake"]
+}
+
+test "to_x0x_args builds lifecycle action argvs" {
+    assert harness_registry.plan.to_x0x_args(.SetForeignWake { label: "omp", enabled: true })
+        == ["harness", "foreign-wake", "omp", "text-only"]
+    assert harness_registry.plan.to_x0x_args(.SetForeignWake { label: "claude", enabled: false })
+        == ["harness", "foreign-wake", "claude", "off"]
+    assert harness_registry.plan.to_x0x_args(.Remove { label: "grok" })
+        == ["harness", "remove", "grok"]
+    assert harness_registry.plan.to_x0x_args(.Renew { label: "gemini" })
+        == ["harness", "renew", "gemini"]
+    assert harness_registry.plan.to_x0x_args(.Veto { label: "amp" })
+        == ["harness", "veto", "amp"]
+}
+
+test "needs_reenrol_foreign_wake_restore detects default mismatches" {
+    assert harness_registry.plan.needs_reenrol_foreign_wake_restore("claude", false)
+    assert !harness_registry.plan.needs_reenrol_foreign_wake_restore("claude", true)
+
+    assert harness_registry.plan.needs_reenrol_foreign_wake_restore("pi", false)
+    assert !harness_registry.plan.needs_reenrol_foreign_wake_restore("pi", true)
+
+    assert harness_registry.plan.needs_reenrol_foreign_wake_restore("omp", true)
+    assert !harness_registry.plan.needs_reenrol_foreign_wake_restore("omp", false)
+
+    assert harness_registry.plan.needs_reenrol_foreign_wake_restore("gemini", true)
+    assert !harness_registry.plan.needs_reenrol_foreign_wake_restore("gemini", false)
+
+    assert !harness_registry.plan.needs_reenrol_foreign_wake_restore("unknown", true)
+    assert !harness_registry.plan.needs_reenrol_foreign_wake_restore("unknown", false)
+}
+
+test "validate_label enforces x0x label rules" {
+    assert harness_registry.plan.validate_label("claude")
+    assert harness_registry.plan.validate_label("a")
+    assert harness_registry.plan.validate_label("agent-01_prod")
+    assert harness_registry.plan.validate_label("123abc")
+    // Exact max length 48
+    assert harness_registry.plan.validate_label("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    // Length 49 rejected
+    assert !harness_registry.plan.validate_label("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+    assert !harness_registry.plan.validate_label("")
+    assert !harness_registry.plan.validate_label("-leading")
+    assert !harness_registry.plan.validate_label("_leading")
+    assert !harness_registry.plan.validate_label("has space")
+    assert !harness_registry.plan.validate_label("has.dot")
+    assert !harness_registry.plan.validate_label("has/slash")
+    assert !harness_registry.plan.validate_label("bad\nchar")
+}
+
+test "validate_custom_profile_name enforces invariants" {
+    assert harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "my-agent",
+        "my-agent",
+        "/usr/local/bin/my-agent",
+    )
+    assert harness_registry.plan.validate_custom_profile_name(
+        "custom_1",
+        "custom_1",
+        "custom-bin",
+        "/opt/tools/custom-bin",
+    )
+
+    // Mismatched stem and declared name
+    assert !harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "other-agent",
+        "my-agent",
+        "/usr/local/bin/my-agent",
+    )
+    // Empty inputs
+    assert !harness_registry.plan.validate_custom_profile_name("", "", "bin", "/bin/bin")
+    assert !harness_registry.plan.validate_custom_profile_name("a", "a", "", "/bin/a")
+    assert !harness_registry.plan.validate_custom_profile_name("a", "a", "a", "")
+    // Relative bin_path
+    assert !harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "my-agent",
+        "my-agent",
+        "usr/local/bin/my-agent",
+    )
+    // Parent directory traversal
+    assert !harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "my-agent",
+        "my-agent",
+        "/usr/local/../bin/my-agent",
+    )
+    // Basename mismatch
+    assert !harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "my-agent",
+        "other",
+        "/usr/local/bin/my-agent",
+    )
+    // Slash in bin
+    assert !harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "my-agent",
+        "bin/my-agent",
+        "/usr/local/bin/my-agent",
+    )
+    // Control char in path
+    assert !harness_registry.plan.validate_custom_profile_name(
+        "my-agent",
+        "my-agent",
+        "my-agent",
+        "/usr/local/bin/my-agent\n",
+    )
+}
