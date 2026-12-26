@@ -72,6 +72,58 @@ pub fn next_col(c: BoardCol) -> BoardCol {
     }
 }
 
+/// Moves a Kanban column one step backward, saturating at `Backlog`.
+pub fn prev_col(c: BoardCol) -> BoardCol {
+    match c {
+        .Backlog => .Backlog,
+        .Todo => .Backlog,
+        .InProgress => .Todo,
+        .Review => .InProgress,
+        .Done => .Review,
+    }
+}
+
+/// Maps a 0-based column index (`0..=4`) to `BoardCol`, clamping out-of-range values.
+pub fn col_from_index(ix: i64) -> BoardCol {
+    if ix <= 0 {
+        .Backlog
+    } else if ix == 1 {
+        .Todo
+    } else if ix == 2 {
+        .InProgress
+    } else if ix == 3 {
+        .Review
+    } else {
+        .Done
+    }
+}
+
+/// Maps a `BoardCol` to its 0-based index (`0..=4`).
+pub fn col_index(c: BoardCol) -> i64 {
+    match c {
+        .Backlog => 0,
+        .Todo => 1,
+        .InProgress => 2,
+        .Review => 3,
+        .Done => 4,
+    }
+}
+
+/// Moves the matching task directly to `target_col` (used by drag-and-drop and direct actions).
+/// Returns true if a matching task was found (even if already in `target_col`? No — returns true when updated).
+pub fn move_task_to_col(mut tasks: Vec<BoardTask>, task_id: str, target_col: BoardCol) -> bool {
+    for i in 0..tasks.len() {
+        if tasks[i].task_id == task_id {
+            if tasks[i].col == target_col {
+                return false
+            }
+            tasks[i].col = target_col
+            return true
+        }
+    }
+    false
+}
+
 /// Human-readable label for a Kanban column.
 pub fn col_label(c: BoardCol) -> str {
     match c {

@@ -204,3 +204,11 @@ Key differences from `0.0.22` (used by `x0x-applications`):
 - **Bug fixes**: fixes triangular pair loop miscompiles from `v0.0.21`/`v0.0.22`, ARM64 SIMD checked-int overflow, borrow-free returns from nested callback wrappers, and adds `pkg/ui` in-place tail appends.
 
 Because `x0x-applications` currently pins `0.0.22`, keep `0.0.22` installed alongside `0.0.23` and pin `0.0.23` explicitly in `agent-commander`.
+
+## 9. Brand & Colour Scheme — Loch & Sandstone (Standing Rule)
+
+All Saorsa Labs / MootStone UIs use the **Loch & Sandstone** Scottish pastel colour scheme (light mode is the **lead look**, with paired dark mode supported alongside it; WCAG 2.2 AA/AAA verified):
+
+- **Light (lead):** bg `#F7F4EE`, alt/rail `#ECE7DE`, surface `#FCFBF8`, hover `#EEF3F2`, statement `#DFECEB`, ink `#213034`, muted `#415358`, loch-teal accent `#256265`, primary CTA `#245B5E` / `#F9F7F3`, heather dusk-blush `#8C4E51`, hairline `#D5CFC4`, UI border `#68787A`.
+- **Dark (paired):** bg `#172225`, alt/rail `#1D2B2E`, surface `#233337`, hover `#2A3D42`, statement `#213336`, ink `#F2F1EC`, muted `#C4D2D3`, loch-teal accent `#8ECAC8`, primary CTA `#8CC7C5` / `#162326`, heather blush `#E3B2A8`, hairline `#314448`, UI border `#7D979A`.
+- **Never** fall back to generic dark navy or bright neon accents.

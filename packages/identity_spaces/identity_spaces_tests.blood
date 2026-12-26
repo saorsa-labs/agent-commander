@@ -233,3 +233,34 @@ test "board column transitions, move_task_next, and count_tasks_in_col" {
     assert !identity_spaces.spaces.move_task_next(mut tasks, "t-2")
     assert !identity_spaces.spaces.move_task_next(mut tasks, "missing")
 }
+
+test "move_task_to_col, prev_col, and col_index roundtrip" {
+    assert identity_spaces.spaces.prev_col(.Backlog) == .Backlog
+    assert identity_spaces.spaces.prev_col(.Todo) == .Backlog
+    assert identity_spaces.spaces.prev_col(.InProgress) == .Todo
+    assert identity_spaces.spaces.prev_col(.Review) == .InProgress
+    assert identity_spaces.spaces.prev_col(.Done) == .Review
+
+    assert identity_spaces.spaces.col_index(.Backlog) == 0
+    assert identity_spaces.spaces.col_index(.Done) == 4
+    assert identity_spaces.spaces.col_from_index(-3) == .Backlog
+    assert identity_spaces.spaces.col_from_index(2) == .InProgress
+    assert identity_spaces.spaces.col_from_index(99) == .Done
+
+    let tasks = Vec.new()
+    tasks.push(identity_spaces.spaces.BoardTask {
+        task_id: "t-dnd",
+        space_id: "sp-1",
+        title: "Drag me",
+        col: .Todo,
+        assignee: "agent-a",
+        priority_high: false,
+        writer_verified: true,
+    })
+    assert identity_spaces.spaces.move_task_to_col(mut tasks, "t-dnd", .Review)
+    assert tasks[0].col == .Review
+    assert !identity_spaces.spaces.move_task_to_col(mut tasks, "t-dnd", .Review)
+    assert identity_spaces.spaces.move_task_to_col(mut tasks, "t-dnd", .Backlog)
+    assert tasks[0].col == .Backlog
+    assert !identity_spaces.spaces.move_task_to_col(mut tasks, "missing", .Done)
+}

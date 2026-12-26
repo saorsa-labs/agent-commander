@@ -97,6 +97,7 @@ pub struct ApprovalCard {
 
 pub struct State {
     pub view: NavView = .Command
+    pub dark_mode: bool = false
     pub palette_open: bool = false
     pub filter_needs_you: bool = false
     pub approval_mode: commander_core.policy.ApprovalMode = .Manual
@@ -120,6 +121,9 @@ pub struct State {
     pub spaces: Vec<identity_spaces.spaces.SpaceRecord> = []
     pub docs: Vec<identity_spaces.spaces.CrdtDoc> = []
     pub tasks: Vec<identity_spaces.spaces.BoardTask> = []
+    pub dragging_task_id: str = ""
+    pub drag_target_col: Option<identity_spaces.spaces.BoardCol> = .None
+    pub drag_card_w: f32 = 180.0
     pub approvals: Vec<ApprovalCard> = []
     pub rules: Vec<commander_core.policy.PolicyRule> = []
     pub dry_run_policy: bool = true
@@ -129,9 +133,9 @@ pub struct State {
     pub last_tick_step: u64 = 0
 }
 
-@derive(Eq)
 pub enum Msg {
     SwitchView(NavView)
+    ToggleTheme
     TogglePalette
     ClosePalette
     SetFilterNeedsYou(bool)
@@ -146,6 +150,11 @@ pub enum Msg {
     ToggleForeignWake(str)
     ChangeTrust(str, identity_spaces.identity.TrustLevel)
     AdvanceBoardTask(str)
+    MoveBoardTaskBack(str)
+    DragTaskStart(str, identity_spaces.spaces.BoardCol, f32)
+    DragTaskMove(f32)
+    DragTaskEnd
+    DragTaskCancel
     SetDraft(str)
     SubmitDraft
     ClearToast
@@ -713,11 +722,23 @@ priv fn push_mode_downgrade_card(
     s.toast = "Safety downgrade intercepted — Stage confirmation card queued."
 }
 
+priv fn round_f32_to_i64(x: f32) -> i64 {
+    if x >= 0.0 {
+        (x + 0.5).to_i64()
+    } else {
+        -(((-x) + 0.5).to_i64())
+    }
+}
+
 /// Pure deterministic state reducer for unit testing and UI updates.
 pub fn reduce(mut s: State, move msg: Msg) {
     match move msg {
         .SwitchView(v) => {
             s.view = v
+            s.palette_open = false
+        }
+        .ToggleTheme => {
+            s.dark_mode = !s.dark_mode
             s.palette_open = false
         }
         .TogglePalette => {
@@ -896,9 +917,71 @@ pub fn reduce(mut s: State, move msg: Msg) {
             }
         }
         .AdvanceBoardTask(task_id) => {
-            if identity_spaces.spaces.move_task_next(mut s.tasks, task_id) {
+            if identity_spaces.spaces.move_task_next(mut s.tasks, task_id.clone()) {
                 s.toast = "Advanced task $task_id to next column."
             }
+        }
+        .MoveBoardTaskBack(task_id) => {
+            for i in 0..s.tasks.len() {
+                if s.tasks[i].task_id == task_id {
+                    let cur = s.tasks[i].col
+                    let prev = identity_spaces.spaces.prev_col(cur)
+                    if prev != cur {
+                        s.tasks[i].col = prev
+                        let title = safe_label(s.tasks[i].title, 48)
+                        s.toast = "Moved '$title' → ${identity_spaces.spaces.col_label(prev)}"
+                    }
+                    return
+                }
+            }
+        }
+        .DragTaskStart(task_id, source_col, card_w) => {
+            s.dragging_task_id = task_id
+            s.drag_target_col = .Some(source_col)
+            s.drag_card_w = if card_w > 40.0 { card_w } else { 180.0 }
+        }
+        .DragTaskMove(dx) => {
+            if s.dragging_task_id.is_empty() {
+                return
+            }
+            let src_idx: i64 = -1
+            for t in s.tasks {
+                if t.task_id == s.dragging_task_id {
+                    src_idx = identity_spaces.spaces.col_index(t.col)
+                }
+            }
+            if src_idx < 0 {
+                return
+            }
+            let step = if s.drag_card_w > 40.0 { s.drag_card_w + 10.0 } else { 190.0 }
+            let delta = round_f32_to_i64(dx / step)
+            let target = identity_spaces.spaces.col_from_index(src_idx + delta)
+            s.drag_target_col = .Some(target)
+        }
+        .DragTaskEnd => {
+            if !s.dragging_task_id.is_empty() {
+                match s.drag_target_col {
+                    .Some(target) => {
+                        let tid = s.dragging_task_id.clone()
+                        if identity_spaces.spaces.move_task_to_col(mut s.tasks, tid.clone(), target) {
+                            let title = tid.clone()
+                            for t in s.tasks {
+                                if t.task_id == tid {
+                                    title = safe_label(t.title, 48)
+                                }
+                            }
+                            s.toast = "Moved '$title' → ${identity_spaces.spaces.col_label(target)}"
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            s.dragging_task_id = ""
+            s.drag_target_col = .None
+        }
+        .DragTaskCancel => {
+            s.dragging_task_id = ""
+            s.drag_target_col = .None
         }
         .SetDraft(text) => {
             s.draft_msg = safe_label(text, 240)

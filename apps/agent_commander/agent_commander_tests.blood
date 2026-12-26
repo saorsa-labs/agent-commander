@@ -150,3 +150,79 @@ test "apply_daemon_snapshot updates live status cleanly" {
     assert s.x0x_summary == "loopback configured (token present)"
     assert s.fae_bin_path == "/usr/local/bin/fae"
 }
+
+test "default theme is Loch and Sandstone Light and ToggleTheme flips" {
+    let s = agent_commander.model.demo()
+    assert !s.dark_mode
+    agent_commander.model.reduce(mut s, .ToggleTheme)
+    assert s.dark_mode
+    agent_commander.model.reduce(mut s, .ToggleTheme)
+    assert !s.dark_mode
+}
+
+test "both Light and Dark modes render all seven views headless" {
+    let sc = ui.Scene.open<agent_commander.model.Msg>(512, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let views: Vec<agent_commander.model.NavView> = [
+        .Command,
+        .Harnesses,
+        .Models,
+        .Identity,
+        .Spaces,
+        .Approvals,
+        .Policy,
+    ]
+    let modes: Vec<bool> = [false, true]
+    for dm in modes {
+        let s = agent_commander.model.demo()
+        s.dark_mode = dm
+        for v in views {
+            s.view = v
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.view.draw(s, mut view) })
+        }
+    }
+}
+
+test "drag and drop moves task across columns and cancel leaves untouched" {
+    let s = agent_commander.model.demo()
+    // t-2 starts in Todo (index 1).
+    assert s.tasks[1].task_id == "t-2"
+    assert s.tasks[1].col == .Todo
+
+    // Drag right by ~2 columns (card_w=180, step=190) => Review (index 3).
+    agent_commander.model.reduce(mut s, .DragTaskStart("t-2", .Todo, 180.0))
+    assert s.dragging_task_id == "t-2"
+    agent_commander.model.reduce(mut s, .DragTaskMove(380.0))
+    assert s.drag_target_col == .Some(.Review)
+    agent_commander.model.reduce(mut s, .DragTaskEnd)
+    assert s.tasks[1].col == .Review
+    assert s.dragging_task_id.is_empty()
+    assert s.drag_target_col == .None
+
+    // Drag left by ~3 columns => Backlog (index 0).
+    agent_commander.model.reduce(mut s, .DragTaskStart("t-2", .Review, 180.0))
+    agent_commander.model.reduce(mut s, .DragTaskMove(-570.0))
+    assert s.drag_target_col == .Some(.Backlog)
+    agent_commander.model.reduce(mut s, .DragTaskEnd)
+    assert s.tasks[1].col == .Backlog
+
+    // Start drag and cancel => leaves task untouched.
+    agent_commander.model.reduce(mut s, .DragTaskStart("t-2", .Backlog, 180.0))
+    agent_commander.model.reduce(mut s, .DragTaskMove(380.0))
+    agent_commander.model.reduce(mut s, .DragTaskCancel)
+    assert s.tasks[1].col == .Backlog
+    assert s.dragging_task_id.is_empty()
+}
+
+test "MoveBoardTaskBack moves left and saturates at Backlog" {
+    let s = agent_commander.model.demo()
+    // t-2 starts in Todo => Backlog => stays Backlog.
+    assert s.tasks[1].task_id == "t-2"
+    assert s.tasks[1].col == .Todo
+
+    agent_commander.model.reduce(mut s, .MoveBoardTaskBack("t-2"))
+    assert s.tasks[1].col == .Backlog
+
+    agent_commander.model.reduce(mut s, .MoveBoardTaskBack("t-2"))
+    assert s.tasks[1].col == .Backlog
+}
