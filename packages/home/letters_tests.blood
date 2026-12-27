@@ -1,0 +1,63 @@
+namespace home.letters
+
+fn said(id: u64, mine: bool, at: u64, text: str) -> home.act.Line { home.act.Line { id, mine, to: "", text: text.clone(), at_ms: at, state: if mine { "delivered" } else { "" } } }
+
+fn rowan() -> home.model.Person { home.model.Person { id: "u", name: "Rowan", standing: .Here, agents: ["r1", "r2"] } }
+
+test "somebody's message waits until you have read it, and an answer from an agent is not a person's message" {
+    let talks: Vec<Talk> = [Talk { agent: "r1", lines: [said(1, false, 10, "Old"), said(2, true, 20, "Mine")] }, Talk { agent: "r2", lines: [said(3, false, 30, "Are you there?"), said(4, false, 40, "claude [auto]: Done.")] }]
+    let seen = Map.new<str, u64>()
+    assert (waiting(rowan(), talks, seen, 15) ?? said(0, true, 0, "")).text == "Are you there?"
+    assert read(rowan(), talks, mut seen)
+    assert waiting(rowan(), talks, seen, 15).is_none() && !read(rowan(), talks, mut seen)
+    talks[0].lines.push(said(5, false, 50, "Hello again"))
+    assert waiting(rowan(), talks, seen, 15).is_some()
+}
+
+test "a message from a clock that is behind counts from when it came here" {
+    let talks: Vec<Talk> = [Talk { agent: "r1", lines: [home.act.Line { got_ms: 500, ..said(1, false, 3, "Hello") }] }]
+    let seen = Map.new<str, u64>()
+    seen.insert("r1", 400)
+    assert waiting(rowan(), talks, seen, 0).is_some()
+    assert read(rowan(), talks, mut seen) && (seen.get("r1") ?? 0) == 500
+}
+
+test "what somebody asks an agent of yours is no message to you" {
+    let talks: Vec<Talk> = [Talk { agent: "r1", lines: [home.act.Line { to: "kestrel", ..said(1, false, 90, "How is the build?") }] }]
+    let seen = Map.new<str, u64>()
+    assert waiting(rowan(), talks, seen, 0).is_none() && !read(rowan(), talks, mut seen)
+}
+
+test "the talk with a person is one talk, in order" {
+    let talks: Vec<Talk> = [Talk { agent: "r1", lines: [said(1, false, 30, "c")] }, Talk { agent: "r2", lines: [said(2, true, 10, "a"), said(3, false, 20, "b")] }, Talk { agent: "zz", lines: [said(9, false, 1, "no")] }]
+    let all = with(rowan(), talks)
+    assert all.len() == 3 && all[0].text == "a" && all[2].text == "c"
+}
+
+test "an agent's answers are told apart from what others said on the same machine" {
+    let q = home.act.Line { to: "sub", ..said(1, true, 10, "Why is it slow?") }
+    let talks: Vec<Talk> = [Talk { agent: "host", lines: [q, said(2, false, 20, "grok [auto]: Not me"), said(3, false, 30, "Claude [auto]: The disk is full.")] }]
+    let got = asked(Door { host: "host", sub: "sub", name: "claude" }, talks)
+    assert got.len() == 2 && got[1].text == "The disk is full." && silent(got, 99).is_none()
+    assert silent([got[0].clone()], 400_010) == .Some(400_000)
+}
+
+test "a failed wake is said to be one" {
+    let .Some(a) = answer_of("[auto] harness claude wake failed (exit 1): no key") else { assert false; return }
+    assert a.0 == "claude" && a.1.contains("wake failed")
+}
+
+test "a talk is read again only when something changed or is still on its way" {
+    let d = home.wire.Door { base: "http://127.0.0.1:1", key: "t" }
+    let a = "aaaaaaaaaaaaaaaa"
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/history/scopes", 200, "{\"scopes\":[{\"scope\":\"dm:$a\",\"newest_seen_at_ms\":5},{\"scope\":\"dm:bbbbbbbbbbbbbbbb\",\"newest_seen_at_ms\":5},{\"scope\":\"group:g\",\"newest_seen_at_ms\":5}],\"next_after_scope\":\"group:g\"}")
+        http.ClientStubCtrl.on_get("/history", 200, r#"{"records":[{"id":1,"direction":"Inbound","content_type":"text/plain","payload":"SGk=","sent_at_ms":4}]}"#)
+        let talks: Vec<Talk> = []
+        freshen(d, [a.clone()], mut talks)?
+        assert talks.len() == 1 && talks[0].lines.len() == 1
+        let n = http.ClientStubCtrl.requests().len()
+        freshen(d, [a], mut talks)?
+        assert http.ClientStubCtrl.requests().len() == n + 1
+    }
+}

@@ -18,7 +18,7 @@ pub const ISLE_H: f32 = 100.0
 @derive(Copy, Eq, Show)
 pub struct Spot { pub at: u64, pub x: f32, pub y: f32 }
 
-/// The near shore's right end, kept for you and the standing stone.
+/// The near shore's right end, kept for you and your Fae.
 pub const MOOT_W: f32 = 160.0
 
 pub struct Places {
@@ -39,27 +39,28 @@ pub fn horizon(h: f32) -> f32 { std.f32.min(std.f32.max(h * 0.21, 104.0), h * 0.
 
 pub fn shore(h: f32) -> f32 { h * 0.748 }
 
-/// The centre of the standing stone, in a loch `w` wide.
-pub fn moot_x(w: f32) -> f32 { w - 58.0 }
+/// The centre of your boat, in a loch `w` wide. Your Fae is above it.
+pub fn boat_x(w: f32) -> f32 { w - 86.0 }
 
-/// The centre of your boat, drawn up beside the stone.
-pub fn boat_x(w: f32) -> f32 { w - 134.0 }
+/// How big your Fae is, in a loch `h` high.
+pub fn fae_size(h: f32) -> f32 { std.f32.clamp(h * 0.115, 46.0, 88.0) }
 
-/// How high the stone stands: a little taller than a machine, so that it is a place on the shore and not the view.
-pub fn moot_tall(h: f32) -> f32 {
-    let sand = h - shore(h)
-    std.f32.clamp(std.f32.min(sand * 0.36, sand - 30.0), 20.0, 72.0)
-}
+/// Where her picture starts, from the top.
+pub fn fae_y(h: f32) -> f32 { h - 104.0 - fae_size(h) }
+
+/// How big somebody else's Fae is, and how far her middle is from the middle of their house.
+pub const THEIR_FAE: f32 = 50.0
+pub const THEIR_FAE_X: f32 = 46.0
 
 priv fn has_share(h: home.model.Home, id: str) -> bool { h.shares.any({ s => s.person == id }) }
 
-/// People with a share in force first, so that no stone floats without its person.
+/// People who wrote to you first, then those with a share in force, so that no stone floats without its person.
 priv fn chosen_people(h: home.model.Home, room: u64) -> Vec<u64> {
     let out: Vec<u64> = []
-    for turn in 0..4 {
+    for turn in 0..5 {
         for i in 0..h.people.len() {
             let p = h.people[i]
-            let rank: u64 = if has_share(h, p.id) { 0 } else if p.yours { 1 } else if p.standing.here() { 2 } else { 3 }
+            let rank: u64 = if h.wrote.contains(p.id) { 0 } else if has_share(h, p.id) { 1 } else if p.yours { 2 } else if p.standing.here() { 3 } else { 4 }
             if rank == turn && out.len() < room { out.push(i) }
         }
     }
@@ -100,6 +101,8 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         let tall = 48.0 + 36.0 * std.num.min(home.machines[m.at].agents.len(), p.rows).to_f32()
         taken.push(Taken { x: m.x, y: m.y - tall, w: 144.0, h: tall })
     }
+    // Your Fae, where she reaches out over the water.
+    taken.push(Taken { x: boat_x(w), y: fae_y(h) - 8.0, w: 120.0, h: h - fae_y(h) })
     let isles = if deep < ISLE_H { 0 } else { std.num.min(home.spaces.len(), std.num.min(MAX_SPACES, (w / 200.0).to_u64())) }
     let across: [f32; 3] = [0.33, 0.66, 0.5]
     let down: [f32; 3] = [0.0, 0.26, 0.72]
@@ -109,8 +112,11 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         p.spaces.push(Spot { at: i, x, y })
         taken.push(Taken { x, y, w: ISLE_W, h: ISLE_H })
     }
+    let faes: u64 = 0
     for i in 0..home.shares.len() {
-        if p.shares.len() == MAX_SHARES { break }
+        // Somebody's Fae is with their house.
+        if home.shares[i].is_fae() { faes += 1; continue }
+        if p.shares.len() == MAX_SHARES { continue }
         // A stone whose person is not drawn would float with nobody behind it.
         let .Some(who) = p.people.find({ s => home.people[s.at].id == home.shares[i].person }) else { continue }
         let near = who.x
@@ -131,6 +137,6 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         taken.push(Taken { x: s.x, y: s.y, w: STONE_W, h: STONE_H })
     }
     let all = home.people.len() + home.machines.len() + home.spaces.len() + home.shares.len()
-    p.more = all - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len()
+    p.more = all - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len() - faes
     p
 }

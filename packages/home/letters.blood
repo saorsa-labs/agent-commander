@@ -1,0 +1,129 @@
+/// What was said between you and people, and between you and your agents, as far as x0x keeps it. Pure.
+namespace home.letters
+
+/// The talk with one x0x agent.
+@derive(Eq, Show)
+pub struct Talk { pub agent: str, pub newest: u64 = 0, pub lines: Vec<home.act.Line> = [] }
+
+/// How long an agent may be silent before it is worth asking about.
+pub const QUIET_MS: u64 = 360_000
+
+const FAILED: str = "[auto] harness "
+
+/// Whose words an incoming line is: an agent that x0x woke answers as `Claude [auto]: ...`, everything else is
+/// what the other side typed.
+pub fn answer_of(text: str) -> Option<(str, str)> {
+    if text.starts_with(FAILED) {
+        let rest = text[FAILED.len()..]
+        let at = rest.find(" ") ?? return .None
+        return .Some((rest[..at].clone(), "It could not answer: ${rest[at..].trim()}"))
+    }
+    let at = text.find(" [auto]: ") ?? return .None
+    let name = text[..at]
+    if name.len() > 60 || name.contains("\n") { return .None }
+    .Some((name.clone(), text[at + 9..].clone()))
+}
+
+/// Everything said with a person, oldest first. Somebody can have several agents, and it is one talk.
+pub fn with(p: home.model.Person, talks: [Talk]) -> Vec<home.act.Line> {
+    let out: Vec<home.act.Line> = []
+    for t in talks { if p.agents.contains(t.agent) { for l in t.lines { if l.to.is_empty() { out.push(l.clone()) } } } }
+    out.sort_by({ a, b => if a.at_ms != b.at_ms { a.at_ms.cmp(b.at_ms) } else { a.id.cmp(b.id) } })
+    out
+}
+
+/// The newest message a person typed to you that you have not seen, if there is one. `seen` says up to when you
+/// have read each agent's messages, and `since` counts for the others.
+pub fn waiting(p: home.model.Person, talks: [Talk], seen: Map<str, u64>, since: u64) -> Option<home.act.Line> {
+    let best: Option<home.act.Line> = .None
+    for t in talks {
+        if !p.agents.contains(t.agent) { continue }
+        let upto = seen.get(t.agent) ?? since
+        for l in t.lines {
+            if l.mine || !l.to.is_empty() || l.came() <= upto || answer_of(l.text).is_some() { continue }
+            if best is .Some(b) { if b.came() >= l.came() { continue } }
+            best = .Some(l.clone())
+        }
+    }
+    best
+}
+
+/// Marks everything a person has said as read.
+pub fn read(p: home.model.Person, talks: [Talk], mut seen: Map<str, u64>) -> bool {
+    let changed = false
+    for t in talks {
+        if !p.agents.contains(t.agent) { continue }
+        let last: u64 = 0
+        for l in t.lines { if !l.mine && l.to.is_empty() && l.came() > last { last = l.came() } }
+        if (seen.get(t.agent) ?? 0) < last { seen.insert(t.agent.clone(), last); changed = true }
+    }
+    changed
+}
+
+/// Where an agent of yours is asked: the x0x agent of the machine it is on, and its own id.
+@derive(Eq, Show)
+pub struct Door { pub host: str, pub sub: str, pub name: str }
+
+pub fn door(h: home.model.Home, agent: str) -> Option<Door> {
+    for m in h.machines {
+        for a in m.agents { if a.id == agent && !m.own.is_empty() && !a.id.is_empty() { return .Some(Door { host: m.own.clone(), sub: a.id.clone(), name: a.name.clone() }) } }
+    }
+    .None
+}
+
+/// What you asked an agent and what it answered, oldest first.
+pub fn asked(d: Door, talks: [Talk]) -> Vec<home.act.Line> {
+    let out: Vec<home.act.Line> = []
+    for t in talks {
+        if t.agent != d.host { continue }
+        for l in t.lines {
+            if l.mine { if l.to == d.sub { out.push(l.clone()) }; continue }
+            if answer_of(l.text) is .Some(a) { if a.0.lower() == d.name.lower() { out.push(home.act.Line { text: a.1.clone(), ..l.clone() }) } }
+        }
+    }
+    out
+}
+
+/// How long the last question has been waiting for its answer, in milliseconds.
+pub fn silent(lines: [home.act.Line], now_ms: u64) -> Option<u64> {
+    if lines.is_empty() { return .None }
+    let l = lines[lines.len() - 1]
+    if !l.mine || l.state == "failed" || l.state == "expired" || l.state.starts_with("pending") { return .None }
+    .Some(if now_ms > l.at_ms { now_ms - l.at_ms } else { 0 })
+}
+
+/// x0x's word for a message of yours, as a person would say it.
+pub fn state(l: home.act.Line, who: str) -> str {
+    if !l.mine { return "" }
+    match l.state {
+        "pending" => "waiting until $who can be reached"
+        "pending_approval" => "waiting for $who to let you in"
+        "delivered" => "delivered"
+        "expired" => "not delivered; x0x stopped trying after a day"
+        "failed" => "not delivered"
+        "ack_unknown" => "sent, but not confirmed"
+        _ => "handed to x0x"
+    }
+}
+
+/// Reads the talks that have changed, or where something is still on its way. `whose` are the agents that matter.
+pub fn freshen(d: home.wire.Door, whose: [str], mut talks: Vec<Talk>) needs { http.Client } fails { home.wire.Trouble } {
+    for (agent, newest) in home.act.talks(d)? {
+        if !whose.any({ w => w == agent }) { continue }
+        let i = talks.find_index({ t => t.agent == agent })
+        if i is .Some(i) {
+            let going = talks[i].lines.any({ l => l.mine && (l.state == "pending" || l.state == "pending_approval" || l.state == "ack_unknown") })
+            if talks[i].newest == newest && !going { continue }
+        }
+        let fresh = Talk { agent: agent.clone(), newest, lines: home.act.talk(d, agent)? }
+        if i is .Some(i) { talks[i] = move fresh } else { talks.push(move fresh) }
+    }
+}
+
+/// The x0x agents whose talks matter here: everybody you know, and your own machines, where your agents answer.
+pub fn whose(h: home.model.Home) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in h.people { for a in p.agents { out.push(a.clone()) } }
+    for m in h.machines { if !m.own.is_empty() { out.push(m.own.clone()) } }
+    out
+}

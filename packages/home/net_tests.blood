@@ -1,0 +1,33 @@
+namespace home.net
+
+fn wire(id: str, rx: u64) -> Wire { Wire { peer_id: id.clone(), generation: 1, udp_rx_bytes: rx, udp_tx_bytes: 0, rtt_ms: .Some(40), packet_loss_rate: .Some(0.0), connected: .Some(true) } }
+
+fn status(peers: u64) -> Status { Status { connected_peers: peers, avg_rtt_ms: .Some(40), relayed_connections: .None, can_receive_direct: .Some(false), is_relaying: .None } }
+
+fn raw(rx: u64) -> Raw {
+    Raw { status: status(3), wires: [wire("m-laptop", rx), wire("m-heron", 0), wire("m-x", 0), wire(SEEDS[0].machine, 0)], machines: [Known { machine_id: "m-x" }, Known { machine_id: "m-y" }, Known { machine_id: "m-desktop" }] }
+}
+
+const SEEN: [(str, str); 3] = [("a-rowan", "m-heron"), ("a-stranger", "m-x"), ("a-tam", "")]
+
+test "you, yours, people you know and the seeds have names; everybody else is only counted" {
+    let n = make(raw(0), home.demo.make(), SEEN, .None, 1000)
+    assert many(n.nodes, .Yours) == 2 && many(n.nodes, .Theirs) == 1 && many(n.nodes, .Seed) == 1 && many(n.nodes, .Other) == 2 && n.strangers == 2
+    for x in n.nodes { assert (x.role == .Other) == x.name.is_empty() && x.x * x.x + x.y * x.y <= 1.0 }
+    assert !n.nodes.any({ x => x.machine == "m-desktop" })
+}
+
+test "speed is measured between two readings, and nobody moves" {
+    let a = make(raw(1000), home.demo.make(), SEEN, .None, 1000)
+    let where = a.nodes.map({ x => (x.x, x.y) })
+    let b = make(raw(5000), home.demo.make(), SEEN, .Some(a), 3000)
+    assert b.down == 2000.0
+    for i in 0..b.nodes.len() { assert b.nodes[i].x == where[i].0 && b.nodes[i].y == where[i].1 }
+    assert (reach(b, "m-laptop") ?? "").contains("40 ms") && (reach(b, "m-wren") ?? "").contains("Not connected")
+}
+
+test "a network that is down says so first" {
+    let n = make(Raw { status: status(0) }, home.demo.make(), SEEN, .None, 1)
+    assert health(n).len() == 1 && health(n)[0].starts_with("Not connected to anybody")
+    assert size(820.0) == "820 bytes" && size(12_340.0) == "12 kB" && size(3_400_000.0) == "3.4 MB"
+}

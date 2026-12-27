@@ -9,7 +9,7 @@ fn posed() -> State {
 
 fn says(list: [Block], part: str) -> bool {
     for b in list {
-        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Fact(_, t) => t, .Row(t, _) => t, .Yours(t) => t, .Hers(t) => t, .Wake => "Wake Fae" }
+        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Fact(_, t) => t, .Row(t, _) => t, .Yours(t) => t, .Hers(t) => t, .Wake => "Wake Fae", .Theirs(t, _) => t, .Mine(t, _) => t, .Code(t) => t, .Held(t, _, _, _) => t, .Find(t) => t, .One { name, .. } => name, .Press(_) => "" }
         if text.contains(part) { return true }
     }
     false
@@ -95,6 +95,7 @@ test "typing a name opens it, offers several, or says there is none" {
     press(mut s, typed("rowan"))
     press(mut s, .Go)
     assert s.topic == .Person("u-rowan") && s.draft.text.is_empty()
+    press(mut s, .Open(.Fae))
     press(mut s, typed("ro"))
     press(mut s, .Go)
     assert s.topic == .Fae && says(page(s), "3 things here with \"ro\"")
@@ -148,6 +149,7 @@ test "typing to Fae asks her, and names that match are offered without her" {
     assert s.talk.outbox.len() == 1 && s.draft.text == "tam" && !s.notice.is_empty()
     press(mut s, .Pick(.Person("u-tam")))
     assert s.topic == .Person("u-tam") && s.draft.text.is_empty() && s.notice.is_empty()
+    press(mut s, .Open(.Fae))
     press(mut s, .Typed("rowan", .Pasted))
     s.talk.receive(.Status { state: .Ready }, 0)
     press(mut s, .Go)
@@ -301,19 +303,22 @@ fn sketch(s: State, mut view: ui.View<Msg>) {
 
 test "a click on each thing on the loch opens that thing" {
     let s = posed()
+    s.take(home.demo.with_fae(), "20:41")
     let sc = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
     let sh = ui.FakeShell {}
     let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => sketch(s, mut view) })
     let size = mootstone.shore_view.loch_size(1280.0, 800.0)
-    let h = home.demo.make()
+    let h = home.demo.with_fae()
     let where = home.place.place(h, size.w, size.h)
+    let rowan = where.people.find({ p => h.people[p.at].id == "u-rowan" }) ?? where.people[0]
     let marks: Vec<(f32, f32, home.words.Topic)> = []
     for p in where.people { marks.push((p.x, p.y + 20.0, home.words.Topic.Person(h.people[p.at].id.clone()))) }
     for p in where.spaces { marks.push((p.x, p.y + 40.0, home.words.Topic.Space(h.spaces[p.at].id.clone()))) }
     for p in where.shares { marks.push((p.x, p.y + 24.0, home.words.Topic.Share(h.shares[p.at].id.clone()))) }
     for p in where.machines { marks.push((p.x, p.y - 24.0, home.words.Topic.Machine(h.machines[p.at].id.clone()))) }
-    marks.push((home.place.boat_x(size.w), 740.0, .You))
-    marks.push((home.place.moot_x(size.w), 700.0, .Fae))
+    marks.push((home.place.boat_x(size.w), 750.0, .You))
+    marks.push((home.place.boat_x(size.w), home.place.fae_y(size.h) + 40.0, .Fae))
+    marks.push((rowan.x + 50.0, rowan.y - 10.0, home.words.Topic.FaeOf("u-rowan")))
     for m in marks {
         s.topic = if m.2 is .Fae { .You } else { .Fae }
         for input in [ui.Input.Move { x: m.0, y: m.1 }, ui.Input.Down { x: m.0, y: m.1 }, ui.Input.Up { x: m.0, y: m.1 }] {

@@ -1,4 +1,5 @@
-/// Reads the local x0x daemon. Only `GET`, only over loopback, and nothing here changes anything.
+/// Reads the local x0x daemon, over loopback only. `give` and `take_back` change what is shared; `home.act`
+/// holds everything else that has an effect.
 namespace home.wire
 
 @derive(std.Json)
@@ -171,7 +172,7 @@ priv fn meet(d: Door) needs { http.Client } fails { Trouble } {
     if !x0x_base.daemon.looks_like_x0xd_health(who) { fail Trouble.Odd("whether it is x0x") }
 }
 
-priv fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Trouble } {
+fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Trouble } {
     let signed = try { http.ClientRequest.get("${d.base}$path").with_bearer(d.key)? } catch { _ => fail Trouble.Refused }
     try { http.Client.execute((move signed).with_timeout(x0x_base.daemon.default_limits()))?.filter_status_ok()?.json<T>()? } catch {
         http.ClientError.Request { .. } => fail Trouble.Silent
@@ -223,4 +224,81 @@ priv fn missed(mut raw: Raw, why: Trouble, what: str) -> bool {
     if why is .NoOwner { return false }
     raw.missing.push(what.clone())
     true
+}
+
+/// What became of something that was asked of x0x.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// It is done. How many of the machines concerned are still to be told.
+    Done { waiting: u64 }
+    /// x0x said no, or was never asked, so nothing changed. Why, in plain words.
+    Refused(str)
+    /// The answer did not come, or could not be read. It may have been done.
+    Unknown
+}
+
+@derive(std.Json)
+struct Reach { delivered: bool = false }
+@derive(std.Json)
+struct Given { ok: bool = false, delivery: Vec<Reach> = [] }
+@derive(std.Json)
+struct Pushed { recipients: u64 = 0 }
+@derive(std.Json)
+struct Taken { revoked: bool = false, push: Option<Pushed> }
+@derive(std.Json)
+struct Said { error: Option<str> }
+
+/// Signing and telling others takes x0x longer than an answer from memory does.
+priv fn patient() -> http.ClientTimeout { http.ClientTimeout { connect_ms: 2_000, headers_ms: 60_000, total_ms: 60_000, idle_ms: 60_000 } }
+
+fn act<T: std.Json>(d: Door, move req: http.ClientRequest) -> std.Result<T, Outcome> needs { http.Client } {
+    if (try meet(d)) is .Err(t) { return .Err(.Refused(t.say())) }
+    let signed = try { (move req).with_bearer(d.key)?.with_timeout(patient()) } catch { _ => return .Err(.Refused(Trouble.Refused.say())) }
+    let got = try { http.Client.execute(signed)? } catch { _ => return .Err(.Unknown) }
+    if got.is_ok() { return try { .Ok(got.json<T>()?) } catch { _ => .Err(.Unknown) } }
+    let why = try { x0x_base.text.clean_capped(got.json<Said>()?.error ?? "", 300) } catch { _ => "" }
+    .Err(match got.status {
+        400 | 403 | 409 | 422 | 429 if !why.is_empty() => .Refused(because(why))
+        400 | 409 | 422 | 429 => .Refused("x0x refused.")
+        401 | 403 => .Refused(Trouble.Refused.say())
+        404 | 405 => .Refused("This x0x cannot do that. It may be too old.")
+        _ => .Unknown
+    })
+}
+
+/// x0x's reason for a refusal, in plain words where it is one that a person can do something about.
+priv fn because(why: str) -> str {
+    match why {
+        "recipient_blocked" => "You blocked them, so nothing is sent."
+        "recipient_rejected" => "They do not take messages from you."
+        "owner_rider_requires_same_owner" => "Only its owner can ask this agent."
+        "outbox_full" => "Too many messages to them are still waiting."
+        _ => "x0x refused: $why"
+    }
+}
+
+// Two shapes, because x0x wants exactly one of the two names.
+@derive(std.Json)
+struct ToUser { grantee_user: str, agents: Vec<str>, caps: Vec<str>, ttl_secs: u64 }
+@derive(std.Json)
+struct ToAgent { grantee_agent: str, agents: Vec<str>, caps: Vec<str>, ttl_secs: u64 }
+
+/// Shares what the person agreed to.
+pub fn give(d: Door, o: home.deed.Offer) -> Outcome needs { http.Client } {
+    let (agents, caps) = (o.agents.clone(), o.caps.clone())
+    let req = http.ClientRequest.post("${d.base}/grants")
+    let asked = if o.lone { (move req).with_json(ToAgent { grantee_agent: o.to.clone(), agents, caps, ttl_secs: o.secs }) } else { (move req).with_json(ToUser { grantee_user: o.to.clone(), agents, caps, ttl_secs: o.secs }) }
+    match act<Given>(d, move asked) {
+        .Ok(g) => if g.ok { .Done { waiting: g.delivery.filter({ r => !r.delivered }).len() } } else { .Unknown }
+        .Err(o) => o
+    }
+}
+
+/// Ends one share of yours. `id` is only ever one that x0x itself listed.
+pub fn take_back(d: Door, id: str) -> Outcome needs { http.Client } {
+    if id.is_empty() || !std.bytes.of_str(id).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }) { return .Refused("This share has no usable id.") }
+    match act<Taken>(d, http.ClientRequest.delete("${d.base}/grants/$id")) {
+        .Ok(t) => if t.revoked { .Done { waiting: if t.push is .Some(p) { p.recipients } else { 0 } } } else { .Unknown }
+        .Err(o) => o
+    }
 }

@@ -1,0 +1,91 @@
+namespace home.act
+
+const HEALTH: str = r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#
+const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const S: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+fn door() -> home.wire.Door { home.wire.Door { base: "http://127.0.0.1:1", key: "t" } }
+
+fn last() -> http.ClientRequest needs { http.ClientStubCtrl } {
+    let all = http.ClientStubCtrl.requests()
+    all[all.len() - 1].clone()
+}
+
+fn body_of(r: http.ClientRequest) -> str { match r.body { .Json { data } => data.clone(), .Text { data } => data.clone(), .Bytes { data } => std.text.from_utf8_lossy(data.view_of()), .Empty => "" } }
+
+test "a talk is read oldest first, with x0x's own word for each message" {
+    let inner = encoded("look at this")
+    let wrapped = encoded("x0x-owner-rider-dm:{\"v\":1,\"target_sub_agent_id\":\"$S\",\"body_b64\":\"$inner\",\"owner_provenance\":{\"cert_b64\":\"x\"}}")
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_get("/history", 200, "{\"records\":[{\"id\":3,\"direction\":\"inbound\",\"content_type\":\"text/plain\",\"payload\":\"${encoded("Hello\u{1b}[31m\nthere")}\",\"sent_at_ms\":30},{\"id\":1,\"direction\":\"outbound\",\"content_type\":\"text/plain\",\"payload\":\"${encoded("Hi")}\",\"sent_at_ms\":10,\"delivery_state\":\"pending\"},{\"id\":2,\"direction\":\"outbound\",\"content_type\":\"x0x-owner-rider\",\"payload\":\"$wrapped\",\"sent_at_ms\":20,\"target_sub_agent_id\":\"$S\",\"delivery_state\":\"delivered\"},{\"id\":4,\"direction\":\"inbound\",\"content_type\":\"text/plain\",\"payload\":\"${encoded("{\"type\":\"ping\"}")}\",\"sent_at_ms\":40}]}")
+        let got = talk(door(), A)?
+        assert got.len() == 3
+        assert got[0].text == "Hi" && got[0].mine && got[0].state == "pending"
+        assert got[1].text == "look at this" && got[1].to == S && got[1].state == "delivered"
+        assert !got[2].mine && got[2].text.starts_with("Hello") && !got[2].text.contains("\u{1b}") && got[2].text.contains("\nthere")
+        assert last().url.contains("scope=dm:$A")
+    }
+}
+
+test "a message is handed over with its own key, and only to a usable address" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_post("/direct/send", 202, r#"{"ok":true,"outcome":"queued","logical_id":"k"}"#)
+        assert send(door(), Letter { to: A, text: "Hi", key: "moot-1", until_ms: 99 }) == .Done { waiting: 1 }
+        let body = body_of(last())
+        assert body.contains("\"logical_id\":\"moot-1\"") && body.contains("\"deliver_until_ms\":99") && body.contains(encoded("Hi")) && !body.contains("target_sub_agent_id")
+        assert send(door(), Letter { to: A, sub: S, text: "Hi", key: "moot-2", until_ms: 99 }) == .Done { waiting: 1 }
+        assert body_of(last()).contains("\"target_sub_agent_id\":\"$S\"")
+        let n = http.ClientStubCtrl.requests().len()
+        assert send(door(), Letter { to: "../../x", text: "Hi", key: "k", until_ms: 1 }) is .Refused(_)
+        assert http.ClientStubCtrl.requests().len() == n
+    }
+}
+
+test "a refused message says why" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_post("/direct/send", 403, r#"{"ok":false,"error":"recipient_blocked"}"#)
+        let .Refused(why) = send(door(), Letter { to: A, text: "Hi", key: "k", until_ms: 1 }) else { assert false; return }
+        assert why.contains("blocked")
+    }
+}
+
+test "a command is started, watched, and says how it ended" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_post("/exec/run", 202, r#"{"ok":true,"request_id":"0123456789abcdef0123456789abcdef","state":"running"}"#)
+        let .Ok(id) = run(door(), A, ["/bin/hostname"]) else { assert false; return }
+        let body = body_of(last())
+        assert body.contains("\"argv\":[\"/bin/hostname\"]") && body.contains("\"async\":true")
+        http.ClientStubCtrl.on_get("/exec/run/$id", 200, "{\"ok\":true,\"code\":0,\"signal\":null,\"duration_ms\":12,\"stdout_b64\":\"${encoded("wren\n")}\",\"stderr_b64\":\"\",\"truncated\":false,\"denial_reason\":null}")
+        assert ran(door(), id)? == .Ended { code: 0, ms: 12, out: "wren", all: true }
+    }
+}
+
+test "a command that was refused says so in plain words" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_get("/exec/run/0123456789abcdef0123456789abcdef", 200, r#"{"ok":true,"code":null,"denial_reason":"argv_not_allowed"}"#)
+        let .Refused(why) = ran(door(), "0123456789abcdef0123456789abcdef")? else { assert false; return }
+        assert why.contains("not on that machine's list")
+    }
+}
+
+test "a line is split into a program and its words, and is never a shell" {
+    assert split("  df -h '/a b' \"\" ") == .Ok(["df", "-h", "/a b", ""])
+    assert split("echo \"open") is .Err(_)
+    assert split("   ") is .Err(_)
+    for bad in ["ls; rm x", "a | b", "echo $$HOME", "a > b", "a `b`", "a && b"] { assert split(bad) is .Err(_) }
+}
+
+test "the list of allowed commands says who may, and what stands in the settings file" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_get("/acl/exec", 200, r#"{"ok":true,"enabled":true,"floor_path":"/etc/x0x/exec-acl.toml","entries":[{"id":"file:1","origin":"file","entry":{"principal":"owner","commands":[{"argv":["uptime"]}]}},{"id":"api:2","origin":"api","added_at_unix_ms":1,"entry":{"principal":"grant","commands":[{"argv":["df","-h"]}]}}]}"#)
+        let g = gate(door())?
+        assert g.on && g.list.len() == 2 && g.list[0].fixed && !g.list[1].fixed && g.list[1].who.contains("lent")
+        assert disallow(door(), "../grants") is .Refused(_)
+    }
+}

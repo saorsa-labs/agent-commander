@@ -1,0 +1,163 @@
+/// The work that x0x is asked to do for you, one thing at a time, and what became of it. The window puts a `Job`
+/// in, and `work` answers with `News`. Every job comes from something you pressed.
+namespace mootstone.desk
+
+pub enum Job {
+    /// The number is that of the receipt that waits for the answer.
+    Give(u64, home.deed.Offer)
+    TakeBack(u64, str)
+    Send(u64, home.act.Letter)
+    /// Where, and the program with its words.
+    Run(u64, str, Vec<str>)
+    /// How a command that was started stands.
+    Look(u64, str)
+    Stop(u64, str, str)
+    LetIn(u64, str, bool)
+    TurnAway(u64, str, bool)
+    Gate
+    Allow(u64, Vec<str>)
+    Disallow(u64, str)
+    Net
+    /// Asks for a picture for this thing.
+    Face(str, Vec<(str, str)>)
+    /// Deletes the file of a picture that is no longer wanted.
+    Forget(str)
+}
+
+pub enum News {
+    Came(u64, home.wire.Outcome)
+    Started(u64, str)
+    Ran(u64, home.act.Ran)
+    /// A command that could not be stopped, and why.
+    Kept(u64, str)
+    Gate(home.act.Gate)
+    NoGate(str)
+    Net(home.net.Raw)
+    NoNet(str)
+    /// For what, and the name of its file; that is empty when none was chosen.
+    Face(str, str)
+    NoFace(str)
+}
+
+/// How a receipt stands.
+@derive(Eq, Show)
+pub enum Stage {
+    /// Asked of x0x, which has not answered yet.
+    Going
+    /// A command that runs, by its number.
+    Running(str)
+    Done
+    Refused(str)
+    /// Nobody knows whether it was done.
+    Unknown
+}
+
+/// What a receipt is for.
+@derive(Copy, Eq, Show)
+pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule }
+
+/// A receipt: one thing you did, and what became of it.
+pub struct Slip {
+    pub n: u64
+    pub sort: Sort
+    /// The page it belongs to.
+    pub about: home.words.Topic
+    /// What you did, in the words you agreed to.
+    pub what: str
+    /// The id of the share, the person, the machine or the command it concerns.
+    pub key: str = ""
+    pub at: str = ""
+    pub at_ms: u64 = 0
+    pub stage: Stage = .Going
+    /// What came of it, in words.
+    pub said: str = ""
+    /// What a command printed. It is never kept on disk.
+    pub out: str = ""
+    /// The same thing done to several at once has one group.
+    pub group: u64 = 0
+    /// A message, so that it can be sent once more without making two of it.
+    pub letter: Option<home.act.Letter> = .None
+}
+
+pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) }
+
+/// Which of the three hands does a job. A command, or an open file window, must not hold up a message.
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) => 2, _ => 0 } }
+
+/// `dir` is x0x's folder and `own` is this app's.
+pub fn work(dir: str, own: str, move job: Job) -> News needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+    if job is .Face(key, env) { return try { News.Face(key.clone(), mootstone.faces.pick(own, key, env)?) } catch { x => News.NoFace(x.why) } }
+    if job is .Forget(file) { mootstone.faces.forget(own, file); return .Kept(0, "") }
+    let d = try { home.wire.find(dir)? } catch { t => return undone(move job, t.say()) }
+    match move job {
+        .Give(n, o) => .Came(n, home.wire.give(d, o))
+        .TakeBack(n, id) => .Came(n, home.wire.take_back(d, id))
+        .Send(n, l) => .Came(n, home.act.send(d, l))
+        .Run(n, to, argv) => match home.act.run(d, to, argv) { .Ok(id) => .Started(n, id), .Err(o) => .Came(n, o) }
+        .Look(n, id) => try { News.Ran(n, home.act.ran(d, id)?) } catch { _ => News.Ran(n, .Running) }
+        // Whoever looks at the command sees it end, so only a refusal is news.
+        .Stop(n, to, id) => .Kept(n, match home.act.stop(d, to, id) { .Refused(why) => why.clone(), .Unknown => "x0x did not answer.", _ => "" })
+        .LetIn(n, id, always) => .Came(n, home.act.let_in(d, id, always))
+        .TurnAway(n, id, block) => .Came(n, home.act.turn_away(d, id, block))
+        .Gate => try { News.Gate(home.act.gate(d)?) } catch { t => News.NoGate(t.say()) }
+        .Allow(n, argv) => .Came(n, home.act.allow(d, argv))
+        .Disallow(n, id) => .Came(n, home.act.disallow(d, id))
+        .Face(_, _) => .NoFace("")
+        .Forget(_) => .Kept(0, "")
+        .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
+    }
+}
+
+/// x0x could not even be asked, so nothing was done.
+priv fn undone(move job: Job, why: str) -> News {
+    match move job {
+        .Give(n, _) | .TakeBack(n, _) | .Send(n, _) | .Run(n, _, _) | .LetIn(n, _, _) | .TurnAway(n, _, _) | .Allow(n, _) | .Disallow(n, _) => .Came(n, .Refused(why.clone()))
+        .Look(n, _) => .Ran(n, .Running)
+        .Stop(n, _, _) => .Kept(n, why.clone())
+        .Gate => .NoGate(why.clone())
+        .Net => .NoNet(why.clone())
+        .Face(_, _) => .NoFace(why.clone())
+        .Forget(_) => .Kept(0, "")
+    }
+}
+
+/// A command that was run on a machine before, and whether it was let.
+@derive(Eq, Show)
+pub struct Past { pub machine: str, pub line: str, pub ran: bool }
+
+/// What this app keeps between two starts. No message, command, output or key is in it.
+@derive(std.Json)
+pub struct Kept {
+    /// Up to when each x0x agent's messages were read, in Unix milliseconds.
+    pub read: Map<str, u64> = Map.new<str, u64>()
+    /// Messages older than this never count as new: the first time this app was opened.
+    pub since: u64 = 0
+    /// The names of the picture files you chose, by what they stand for.
+    pub pictures: Map<str, str> = Map.new<str, str>()
+}
+
+const PAST_MAX: u64 = 200
+
+/// Puts a command at the end of the list, once.
+pub fn recall(mut past: Vec<Past>, machine: str, line: str, ran: bool) {
+    past.retain({ p => p.machine != machine || p.line != line })
+    past.push(Past { machine: machine.clone(), line: line.clone(), ran })
+    if past.len() > PAST_MAX { let _ = try past.remove(0) }
+}
+
+/// This app's own folder.
+pub fn folder(os: std.os.Os, h: x0x_base.places.Homes) -> str {
+    let x0x = x0x_base.places.data_dir(os, h)
+    if x0x.is_empty() { "" } else { std.path.join(try { std.path.parent(x0x)? } catch { _ => return "" }, "MootStone") }
+}
+
+pub fn load(dir: str) -> Kept needs { std.sys.Fs } {
+    if dir.is_empty() { return Kept {} }
+    try { std.json.decode<Kept>(std.sys.Fs.read_text(std.path.join(dir, "home.json"))?)? } catch { _ => Kept {} }
+}
+
+pub fn save(dir: str, k: Kept) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "home.json"), std.bytes.of_str(std.json.encode(k)))
+}
