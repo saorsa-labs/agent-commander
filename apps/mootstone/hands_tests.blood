@@ -1,0 +1,30 @@
+/// That hands is built in whole: its loop, its tools and its fence, as they come from their own repository.
+namespace mootstone.hands_tests
+
+/// Writes a file, looks beyond the project, and is done.
+priv layer Heron: hands.Model {
+    fn ask(words: [hands.Word], tools: [hands.Tool], most: u64, on: (str) -> bool) -> hands.Answer fails { hands.Trouble } {
+        if words.len() > 2 { return hands.Answer { text: "The nest is mended." } }
+        hands.Answer { calls: [
+            hands.Call { id: "a", tool: "write", args: r#"{"path":"nest.txt","content":"twigs\n"}"# }
+            hands.Call { id: "b", tool: "bash", args: r#"{"command":"cat ../secret.txt"}"# }
+        ] }
+    }
+    fn window() -> Option<u64> { .None }
+}
+
+test "a model works in its folder, and only there" {
+    provide { std.sys.Host } {
+        let top = std.sys.Fs.resolve(std.r#test.TempDir.keep(move std.r#test.TempDir.new()?))?
+        let (project, own) = ("$top/project", "$top/own")
+        std.sys.Fs.create_dir_mode(project, 0o700)?
+        std.sys.Fs.create_dir_mode(own, 0o700)?
+        std.sys.write_text("$top/secret.txt", "heather")?
+        let ground = hands.fence.ground(project, own, std.sys.Env.var("HOME") ?? "", [], false)?
+        provide { Heron, hands.Fence.Os(ground) } {
+            let f = hands.work.work(hands.Job { task: "Mend the nest." }, |_: hands.Call| -> hands.Verdict { .Yes }, |_: hands.Event| -> bool { true })
+            assert f.close == .Done("The nest is mended.") && std.sys.Fs.read_text("$project/nest.txt")? == "twigs\n"
+            assert !"${f.words}".contains("heather")
+        }
+    }
+}
