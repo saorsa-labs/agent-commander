@@ -1,8 +1,16 @@
-/// Blood `fae-cli` stdio NDJSON runner speaking `fae-io-v1` directly to `ui/fae-ui`.
-/// Uses a bounded 32 KiB line buffer and mock-only `fae_butler` core (no network or vault access).
+/// Blood `fae-cli` stdio NDJSON runner speaking `fae-io-v1` directly to MootStone's
+/// `packages/fae_client` (`Talk.begin()` two-greeting handshake + `ready` terminator per turn).
+/// Supports `--jsonl`, `--confirm-notes`, `--version`, and `--help`.
 namespace fae_cli
 
+pub const VERSION: str = "0.1.0-blood"
+pub const FLAG_JSONL: str = "--jsonl"
+pub const FLAG_CONFIRM_NOTES: str = "--confirm-notes"
+
 /// Process a single raw JSONL line through `fae_butler` and return encoded output lines.
+/// Mirrors `fae-io-v1` framing expected by `fae_client.talk.Talk`:
+/// - `Say` emits `thinking` -> `reply` -> `ready`
+/// - `Pasted` / `Decide` end with `ready`
 pub fn process_line(
     mut b: fae_butler.Butler,
     raw_line: str,
@@ -13,10 +21,19 @@ pub fn process_line(
     let inp = fae_io_v1.parse_input_line(trimmed) catch {
         _ => return [fae_io_v1.encode_output_line(.Reply { text: "Malformed input frame." })]
     }
+    let is_say = inp is .Say { .. }
+    // `Talk.send()` follows every `decide` with a `hello` and expects only one `ready` (from `hello`).
+    let is_turn = is_say || inp is .Pasted { .. }
     let frames = b.handle_input(inp, now)
     let out: Vec<str> = []
+    if is_say && b.session_state() == .Ready {
+        out.push(fae_io_v1.encode_output_line(.Status { state: .Thinking }))
+    }
     for f in frames {
         out.push(fae_io_v1.encode_output_line(f))
+    }
+    if is_turn && b.session_state() == .Ready {
+        out.push(fae_io_v1.encode_output_line(.Status { state: .Ready }))
     }
     out
 }
@@ -25,6 +42,7 @@ pub fn process_line(
 pub struct LineRunner {
     priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
     priv skipping: bool = false
+    priv step_ms: u64 = 0
 }
 
 pub fn LineRunner.new() -> LineRunner { LineRunner {} }
@@ -33,7 +51,7 @@ pub fn LineRunner.feed(
     mut r: LineRunner,
     mut b: fae_butler.Butler,
     chunk: [u8],
-    now: fae_gate.ClockReading,
+    base_now: fae_gate.ClockReading,
 ) -> Vec<str> {
     let out: Vec<str> = []
     for byte in chunk {
@@ -50,6 +68,11 @@ pub fn LineRunner.feed(
                     }
                 }
                 r.buf.clear()
+                let now = fae_gate.ClockReading {
+                    wall_ms: base_now.wall_ms + r.step_ms
+                    mono_ms: base_now.mono_ms + r.step_ms
+                }
+                r.step_ms = r.step_ms + 1
                 let replies = process_line(mut b, line, now)
                 for rep in replies {
                     out.push(rep.clone())
@@ -83,14 +106,44 @@ priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
     }
 }
 
+pub fn startup_greeting() -> str {
+    fae_io_v1.encode_output_line(.Status { state: .Ready })
+}
+
 pub fn main() {
     provide { std.sys.Host } {
+        let args = std.os.args()
+        let jsonl = false
+        let confirm_notes = false
+        for a in args {
+            if a == FLAG_JSONL {
+                jsonl = true
+            } else if a == FLAG_CONFIRM_NOTES {
+                confirm_notes = true
+            } else if a == "--version" {
+                let _ = write_line("fae_cli ${VERSION} (protocol fae-io-v1; ${FLAG_CONFIRM_NOTES}; digest fae.io.v1.shown)")
+                return
+            } else if a == "--help" || a == "-h" {
+                let _ = write_line("usage: fae_cli [--jsonl] [--confirm-notes] [--version]")
+                return
+            }
+        }
+        let mode_note = if confirm_notes { "confirm-notes on" } else { "confirm-notes default" }
+        let canned = "Fae (Blood mock core, ${mode_note}) received your message."
+        if !jsonl {
+            let _ = write_line(canned)
+            return
+        }
         let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
         let backend = fae_inference.TextBackend.Mock {
-            backend: fae_inference.MockBackend { canned_reply: "Fae (Blood mock core) received your message." }
+            backend: fae_inference.MockBackend { canned_reply: canned }
         }
         let butler = fae_butler.Butler.new(now, move backend)
         let runner = LineRunner.new()
+        // Greeting #1 for `fae_client.talk.Talk.begin()` (greeting #2 follows `hello`).
+        if !write_line(startup_greeting()) {
+            return
+        }
         let chunk = std.bytes.Bytes.new()
         let running = true
         while running {
@@ -103,6 +156,7 @@ pub fn main() {
                 for line in lines {
                     if !write_line(line) {
                         running = false
+                        break
                     }
                 }
                 if butler.session_state() == .Stopped {
