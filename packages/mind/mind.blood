@@ -1,0 +1,168 @@
+/// The language model that Fae thinks with. It runs on this machine, and only while she is awake.
+///
+/// Nothing is fetched here. The model is a file, and the program that runs it lies beside this app.
+namespace mind
+
+/// The model that Fae was tested with. She asks for it by this name.
+pub const MODEL: str = "MiniCPM5-2B-Q4_K_M.gguf"
+pub const RUNNER: str = "llama-server"
+
+/// How long it may take to be ready before Fae wakes without it.
+const PATIENCE_MS: u64 = 60_000
+/// One that ran for less than this has failed, and one that ran for longer has only stopped.
+const STEADY_MS: u64 = 60_000
+
+/// How much of one line of its output is kept. The line that matters is short.
+const LINE: u64 = 4_096
+
+/// It ends in some hundredths of a second. The guard goes on by itself with one that does not.
+const ENDING_NS: u64 = 1_000_000_000
+
+/// Runs the program after it, and ends it when the pipe on its own input closes. That happens however this app
+/// ends, so a model never goes on alone in the background.
+const GUARD: str = r#"exec 3<&0 2>&1
+"$@" 3<&- </dev/null &
+p=$!
+{ read -r _ <&3; kill "$p"; for _ in 1 2 3; do sleep 1; kill -0 "$p" || exit 0; done; kill -9 "$p"; } >/dev/null 2>&1 &
+w=$!
+wait "$p"
+c=$?
+kill "$w" 2>/dev/null
+exit "$c"
+"#
+
+/// The program and the model. Both are `""` when either is missing.
+@derive(Eq, Show)
+pub struct Place {
+    pub runner: str = ""
+    pub model: str = ""
+    /// Fae has been given a model server of her own.
+    pub given: bool = false
+}
+
+pub fn Place.here(p: Place) -> bool { !p.runner.is_empty() && !p.model.is_empty() }
+
+@derive(std.Json)
+struct Config { butler_url: Option<str> }
+
+/// Finds both without running anything. `beside` is the folder of this app, `own` is where it keeps its files, and
+/// `fae` is Fae's own folder. When she has been given a model server there, it is hers and this stays out of the way.
+pub fn find(beside: str, own: str, fae: str) -> Place needs { std.sys.Fs } {
+    if beside.is_empty() || own.is_empty() || fae.is_empty() { return Place {} }
+    let config = try { std.sys.Fs.read_text(std.path.join(fae, "config.json"))? } catch { _ => "" }
+    if (try { std.json.decode<Config>(config)?.butler_url } catch { _ => .None }).is_some() { return Place { given: true } }
+    let runner = std.path.join(beside, RUNNER)
+    let model = std.path.join(own, "models/$MODEL")
+    if (std.sys.Fs.exists(runner) ?? false) && (std.sys.Fs.exists(model) ?? false) { Place { runner, model } } else { Place {} }
+}
+
+/// What the guard is started with. The model listens only on this machine, on a port that the system picks, and
+/// answers no page in a browser. The other settings are the ones that Fae was tested with.
+fn args(p: Place) -> Vec<str> {
+    let out: Vec<str> = ["-c", GUARD.clone(), "guard", p.runner.clone(), "-m", p.model.clone()]
+    for a in ["--host", "127.0.0.1", "--port", "0", "--cors-origins", "localhost", "--no-ui", "--no-slots", "--offline", "-c", "4096", "-np", "1", "--jinja", "--reasoning", "off", "--reasoning-budget", "0"] { out.push(a.clone()) }
+    out
+}
+
+@derive(Eq, Show)
+pub enum Stands {
+    /// Not running, and not wanted.
+    Off
+    Loading
+    /// Ready, at this address.
+    Ready(str)
+    /// It ended by itself, or never became ready.
+    Gone
+}
+
+/// The part of a line that has come so far.
+struct Ear { line: str = "" }
+
+pub struct Mind {
+    priv kid: Vec<std.sys.IoChild> = []
+    priv ear: Ear = Ear {}
+    priv since_ms: u64 = 0
+    /// How many in a row failed.
+    priv failed: u64 = 0
+    pub stands: Stands = .Off
+}
+
+pub fn Mind.none() -> Mind { Mind {} }
+
+/// Starts it with only this environment. One that failed twice in a row is left alone until `rest`.
+pub fn Mind.start(mut m: Mind, p: Place, env: [(str, str)], now_ms: u64) needs { std.sys.Process } {
+    m.stop()
+    if !p.here() || m.failed > 1 { return }
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = args(p)
+    let vars: Vec<str> = []
+    for (k, v) in env { if !v.is_empty() { vars.push("$k=$v") } }
+    cmd.env = .Some(move vars)
+    m.since_ms = now_ms
+    m.stands = try { m.kid.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?); .Loading } catch { _ => .Gone }
+}
+
+/// Reads what it has said by now, without waiting, and brings `stands` up to date.
+pub fn Mind.look(mut m: Mind, now_ms: u64) needs { std.sys.Process } {
+    if m.kid.is_empty() { return }
+    let into = std.bytes.Bytes.new()
+    let gone = m.stands is .Loading && now_ms > m.since_ms + PATIENCE_MS
+    // Bounded, so that a flood cannot hold the window.
+    for _ in 0..64 {
+        into.clear()
+        let n = try { m.kid[0].read_stdout_within(mut into, 0)? } catch { e => { if !(e.kind is .TimedOut) { gone = true }; break } }
+        if n == 0 { gone = true; break }
+        if m.stands is .Loading && m.ear.hear(std.text.from_utf8_lossy(into.view_of())) is .Some(url) { m.stands = .Ready(url) }
+    }
+    if gone {
+        m.failed = if m.stands is .Ready(_) && now_ms > m.since_ms + STEADY_MS { 0 } else { m.failed + 1 }
+        m.stop()
+        m.stands = .Gone
+    }
+}
+
+/// Takes in a piece of its output. Its address, once it says that it is ready.
+fn Ear.hear(mut e: Ear, piece: str) -> Option<str> {
+    e.line.push(piece)
+    let from: u64 = 0
+    while (try e.line[from..].find("\n")) is .Ok(n) {
+        if address(e.line[from..from + n]) is .Some(url) { e.line = ""; return .Some(url) }
+        from += n + 1
+    }
+    e.line = e.line[from..].clone()
+    if e.line.len() > LINE { e.line = "" }
+    .None
+}
+
+/// The address in the line with which it says that it is ready. Fae takes a number there, and no name.
+fn address(line: str) -> Option<str> {
+    let port = try {
+        let rest = line[line.find("listening on http://")?..].trim()
+        std.num.parse_u64(rest[rest.rfind(":")? + 1..])?
+    } catch { _ => 0 }
+    if port > 0 && port < 65_536 { .Some("http://127.0.0.1:$port") } else { .None }
+}
+
+/// Lets it go for good.
+pub fn Mind.end(move m: Mind) needs { std.sys.Process } {
+    let Mind { kid, .. } = move m
+    release(move kid)
+}
+
+fn release(move kid: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    for c in move kid {
+        c.close_stdin()
+        let _ = try { c.wait_within(ENDING_NS)? } catch { _ => .None }
+        c.abort()
+    }
+}
+
+/// Lets it go. The guard ends it.
+pub fn Mind.stop(mut m: Mind) needs { std.sys.Process } {
+    release(move std.mem.take(mut m.kid))
+    m.ear = Ear {}
+    m.stands = .Off
+}
+
+/// Forgets earlier failures, because you asked for Fae.
+pub fn Mind.rest(mut m: Mind) { m.failed = 0 }

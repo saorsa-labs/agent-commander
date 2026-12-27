@@ -20,6 +20,13 @@ if [[ -n "$LEND" && ! -x "$LEND" ]]; then
     exit 1
 fi
 
+# Set MIND to a built `llama-server` to put it beside MootStone. It runs Fae's language model, once there is one.
+MIND="${MIND:-}"
+if [[ -n "$MIND" && ! -x "$MIND" ]]; then
+    echo "error: $MIND is not a program" >&2
+    exit 1
+fi
+
 OS="$(uname -s)"
 if [[ "$OS" != "Darwin" ]]; then
     mkdir -p "$ROOT/dist"
@@ -33,6 +40,10 @@ if [[ "$OS" != "Darwin" ]]; then
     if [[ -n "$LEND" ]]; then
         install -m 755 "$LEND" "$ROOT/build/x0x-lend"
         WITH+=(x0x-lend)
+    fi
+    if [[ -n "$MIND" ]]; then
+        install -m 755 "$MIND" "$ROOT/build/llama-server"
+        WITH+=(llama-server)
     fi
     tar -czf "$PKG" -C "$ROOT/build" "${WITH[@]}"
     echo "packaged: $PKG"
@@ -52,6 +63,10 @@ fi
 if [[ -n "$LEND" ]]; then
     install -m 755 "$LEND" "$APP_DIR/Contents/MacOS/x0x-lend"
     codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/x0x-lend"
+fi
+if [[ -n "$MIND" ]]; then
+    install -m 755 "$MIND" "$APP_DIR/Contents/MacOS/llama-server"
+    codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/llama-server"
 fi
 # Made from bundle/icon.svg, which is the mark of mootstone.com on a plate.
 cp "$ROOT/apps/mootstone/bundle/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"

@@ -130,7 +130,8 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 [Fae](https://github.com/saorsa-labs/Fae) is a program of her own. MootStone looks for her beside itself, on the path and in the Applications folders, and reads the file to tell her from an older, unrelated program of the same name, which it never starts. There are no released builds of her yet: build her with `cargo build -p fae-cli --release --locked`, then start MootStone with `--fae FILE`, or package both with `FAE=path/to/fae scripts/package.sh`.
 
 - **Waking her the first time is up to you**, because it makes her private folder and its key. After that she wakes with the app, and *Let her sleep* stops her.
-- **What she says is shown as she said it.** The buttons over the box need no language model. Plain words need one, set up as Fae's own README describes.
+- **What she says is shown as she said it.** The buttons over the box need no language model. Plain words need one: see below.
+- **Her language model runs only while she is awake.** Put `MiniCPM5-2B-Q4_K_M.gguf`, the model that Fae was tested with, into `models` in MootStone's own folder, which is `~/Library/Application Support/MootStone` on macOS and `~/.local/share/MootStone` on Linux. MootStone then starts it before Fae and ends it with her, also after a crash. It listens only on this computer, on a port that changes each time. The program that runs it, `llama-server`, has to lie beside MootStone: `MIND="$(scripts/mind.sh)" scripts/package.sh` builds it and puts it there. The released app does not have it yet, and nothing is fetched for you. A model server that you named in Fae's `config.json` is used instead, and left to you.
 - **She asks before she sends or saves.** The question shows her exact words, checked against her checksum. *Approve* works only while the window is in front, the end of the question has been seen, and 400 ms have passed since. Enter in the box never approves. A question that waits for almost two minutes is declined.
 - **Pasted text cannot make her act.** She may look things up with it, and that is all.
 - **Names are found without her.** While you type, matching things on the loch appear above the box.
@@ -150,6 +151,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
 - `packages/moot_core` — Provider- & hardware-agnostic endpoint/role registry, fail-closed forbid-before-permit policy/approval engine, and Stage-gate lock invariants.
 - `packages/local_discovery` — Live `PATH`/install-dir harness & `x0x`/`x0xd` scanner and custom `<data_dir>/harness-profiles/*.toml` discovery (no shell execution).
+- `packages/mind` — Runs Fae's language model while she is awake.
 - `packages/fae_client` — Finds and runs Fae, speaks `fae-io-v1` with her, and holds the rules for approving what she asks.
 - `packages/identity_spaces` — 3-layer `Human` / `Machine` / `Agent` identity & trust graph (`is_trusted_for_exec`, `widens_trust`) plus `x0x` Spaces, CRDT Docs (A10 32 KiB cap & neutral `"Unknown writer"` provenance), and Kanban Project Boards.
 
