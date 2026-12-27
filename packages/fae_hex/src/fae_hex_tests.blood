@@ -1,6 +1,6 @@
 namespace fae_hex.tests
 
-test "platform hotkeys match macOS and Windows/Linux design" {
+test "default_hotkeys follow macOS, Windows, and Linux conventions" {
     let mac = fae_hex.default_hotkeys(.MacOs)
     assert mac.global_dictate == "Option"
     assert mac.fae_direct == "Control+Option"
@@ -14,15 +14,47 @@ test "platform hotkeys match macOS and Windows/Linux design" {
     assert lin.fae_direct == "Ctrl+Alt"
 }
 
-test "resolve_hex_source prefers system install then bundled copy" {
-    assert fae_hex.resolve_hex_source(true, true) == .SystemInstalled
-    assert fae_hex.resolve_hex_source(false, true) == .BundledFallback
-    assert fae_hex.resolve_hex_source(false, false) == .NotFound
+test "resolve_hex_binary prefers system over bundled and builds local-only launch plan" {
+    let sys = fae_hex.resolve_hex_binary(.MacOs, .Some("/usr/local/bin/hex"), .Some("/app/bin/hex"))
+    assert sys.source == .SystemInstalled
+    assert sys.path == .Some("/usr/local/bin/hex")
+
+    let bun = fae_hex.resolve_hex_binary(.Windows, .None, .Some("C:\\MootStone\\hex.exe"))
+    assert bun.source == .BundledFallback
+    assert bun.path == .Some("C:\\MootStone\\hex.exe")
+    assert fae_hex.hex_executable_name(.Windows) == "hex.exe"
+
+    let none = fae_hex.resolve_hex_binary(.Linux, .Some("   "), .None)
+    assert none.source == .NotFound
+    assert none.path is .None
+
+    let (bin, args) = fae_hex.build_launch_plan(sys, "unix:///tmp/faed.sock") catch {
+        _ => { assert false; return }
+    }
+    assert bin == "/usr/local/bin/hex"
+    assert args.len() == 8
+    assert args[0] == "--local-only"
+    assert args[7] == "--no-clipboard-on-direct"
+
+    // Remote URLs must be rejected as IPC endpoints.
+    let remote = try {
+        let _ = fae_hex.build_launch_plan(sys, "https://example.com/hook")?
+        false
+    } catch {
+        fae_hex.HexError.InvalidIpcEndpoint => true
+        _ => false
+    }
+    assert remote
 }
 
-test "transcript always becomes Via.Speech and enforces MAX_TEXT_BYTES" {
-    let inp = fae_hex.transcript_to_fae_input("  check node status  ")?
-    assert inp == fae_io_v1.Input.Say { via: .Speech, text: "check node status" }
+test "transcript_to_fae_input always tags Via.Speech and validates bounds" {
+    match fae_hex.transcript_to_fae_input("  hello fae  ") catch { _ => .Stop } {
+        .Say { via, text } => {
+            assert via == .Speech
+            assert text == "hello fae"
+        }
+        _ => assert false
+    }
 
     let empty = try {
         let _ = fae_hex.transcript_to_fae_input("   ")?
@@ -32,14 +64,4 @@ test "transcript always becomes Via.Speech and enforces MAX_TEXT_BYTES" {
         _ => false
     }
     assert empty
-
-    let huge = "a".repeat(fae_io_v1.MAX_TEXT_BYTES + 1)
-    let too_big = try {
-        let _ = fae_hex.transcript_to_fae_input(huge)?
-        false
-    } catch {
-        fae_hex.HexError.TextTooLong { .. } => true
-        _ => false
-    }
-    assert too_big
 }

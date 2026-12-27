@@ -1,0 +1,141 @@
+/// Real authenticated encryption at rest for Fae's vault (`packages/fae_memory`):
+/// Uses Blood 0.0.23's built-in Wycheproof-tested `std.crypto.chacha20_poly1305_seal`
+/// and `std.crypto.chacha20_poly1305_open` — zero C/libsodium FFI, zero mock sealers.
+///
+/// Envelope layout (fixed header + ciphertext + 16-byte Poly1305 tag):
+///   `[magic="FVE1" (4B)] [alg=1u8 (1B)] [seq:u64 BE (8B)] [nonce (12B)] [ct+tag]`
+/// AAD binds `(magic, alg, seq)` so records cannot be replayed across sequence slots
+/// or downgraded to another algorithm ID.
+namespace fae_memory
+
+pub const ENVELOPE_ALG_CHACHA20_POLY1305: u8 = 1
+pub const ENVELOPE_HEADER_LEN: u64 = 25
+pub const CHACHA_TAG_LEN: u64 = 16
+
+@derive(Eq, Show)
+pub enum VaultCryptoError {
+    BadHeader
+    UnsupportedAlgorithm { alg: u8 }
+    SeqMismatch { expected: u64, got: u64 }
+    AuthFailed
+}
+
+priv fn push_u64_be(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte(((v >> 56) & 0xFF).to_u8())
+    out.push_byte(((v >> 48) & 0xFF).to_u8())
+    out.push_byte(((v >> 40) & 0xFF).to_u8())
+    out.push_byte(((v >> 32) & 0xFF).to_u8())
+    out.push_byte(((v >> 24) & 0xFF).to_u8())
+    out.push_byte(((v >> 16) & 0xFF).to_u8())
+    out.push_byte(((v >> 8) & 0xFF).to_u8())
+    out.push_byte((v & 0xFF).to_u8())
+}
+
+priv fn read_u64_be(buf: [u8], off: u64) -> u64 {
+    (buf[off].to_u64() << 56)
+        | (buf[off + 1].to_u64() << 48)
+        | (buf[off + 2].to_u64() << 40)
+        | (buf[off + 3].to_u64() << 32)
+        | (buf[off + 4].to_u64() << 24)
+        | (buf[off + 5].to_u64() << 16)
+        | (buf[off + 6].to_u64() << 8)
+        | buf[off + 7].to_u64()
+}
+
+priv fn build_aad(seq: u64) -> std.bytes.Bytes {
+    let aad = std.bytes.Bytes.with_capacity(13)
+    aad.push_str("FVE1")
+    aad.push_byte(ENVELOPE_ALG_CHACHA20_POLY1305)
+    push_u64_be(mut aad, seq)
+    aad
+}
+
+/// Derive a unique 12-byte nonce deterministically from `(epoch_salt, seq)` for a single
+/// writer key. Never reuse `(key, nonce)`.
+pub fn derive_seq_nonce(epoch_salt: u32, seq: u64) -> [u8; 12] {
+    let n: [u8; 12] = [0; 12]
+    n[0] = ((epoch_salt >> 24) & 0xFF).to_u8()
+    n[1] = ((epoch_salt >> 16) & 0xFF).to_u8()
+    n[2] = ((epoch_salt >> 8) & 0xFF).to_u8()
+    n[3] = (epoch_salt & 0xFF).to_u8()
+    n[4] = ((seq >> 56) & 0xFF).to_u8()
+    n[5] = ((seq >> 48) & 0xFF).to_u8()
+    n[6] = ((seq >> 40) & 0xFF).to_u8()
+    n[7] = ((seq >> 32) & 0xFF).to_u8()
+    n[8] = ((seq >> 24) & 0xFF).to_u8()
+    n[9] = ((seq >> 16) & 0xFF).to_u8()
+    n[10] = ((seq >> 8) & 0xFF).to_u8()
+    n[11] = (seq & 0xFF).to_u8()
+    n
+}
+
+/// Seal `plaintext` into a self-describing `FVE1` ChaCha20-Poly1305 envelope.
+pub fn seal_record_aead(
+    key: [u8; 32],
+    nonce: [u8; 12],
+    seq: u64,
+    plaintext: [u8],
+) -> std.bytes.Bytes fails { VaultCryptoError } {
+    let aad = build_aad(seq)
+    let sealed = std.bytes.Bytes.with_capacity(plaintext.len() + CHACHA_TAG_LEN)
+    std.crypto.chacha20_poly1305_seal(key, nonce, aad.view_of(), plaintext, mut sealed) catch {
+        _ => fail VaultCryptoError.BadHeader
+    }
+    let out = std.bytes.Bytes.with_capacity(ENVELOPE_HEADER_LEN + sealed.len())
+    out.push_str("FVE1")
+    out.push_byte(ENVELOPE_ALG_CHACHA20_POLY1305)
+    push_u64_be(mut out, seq)
+    let i: u64 = 0
+    while i < 12 {
+        out.push_byte(nonce[i])
+        i = i + 1
+    }
+    let sv = sealed.view_of()
+    let j: u64 = 0
+    while j < sv.len() {
+        out.push_byte(sv[j])
+        j = j + 1
+    }
+    out
+}
+
+/// Open and authenticate an `FVE1` ChaCha20-Poly1305 envelope, enforcing exact
+/// `expected_seq` and refusing unknown algorithm IDs or downgrades.
+pub fn open_record_aead(
+    key: [u8; 32],
+    expected_seq: u64,
+    envelope: [u8],
+) -> std.bytes.Bytes fails { VaultCryptoError } {
+    if envelope.len() < ENVELOPE_HEADER_LEN + CHACHA_TAG_LEN {
+        fail VaultCryptoError.BadHeader
+    }
+    if envelope[0] != 'F' || envelope[1] != 'V' || envelope[2] != 'E' || envelope[3] != '1' {
+        fail VaultCryptoError.BadHeader
+    }
+    let alg = envelope[4]
+    if alg != ENVELOPE_ALG_CHACHA20_POLY1305 {
+        fail VaultCryptoError.UnsupportedAlgorithm { alg: alg }
+    }
+    let seq = read_u64_be(envelope, 5)
+    if seq != expected_seq {
+        fail VaultCryptoError.SeqMismatch { expected: expected_seq, got: seq }
+    }
+    let nonce: [u8; 12] = [0; 12]
+    let i: u64 = 0
+    while i < 12 {
+        nonce[i] = envelope[13 + i]
+        i = i + 1
+    }
+    let ct_bytes = std.bytes.Bytes.with_capacity(envelope.len() - ENVELOPE_HEADER_LEN)
+    let j: u64 = ENVELOPE_HEADER_LEN
+    while j < envelope.len() {
+        ct_bytes.push_byte(envelope[j])
+        j = j + 1
+    }
+    let aad = build_aad(seq)
+    let plain = std.bytes.Bytes.with_capacity(ct_bytes.len())
+    std.crypto.chacha20_poly1305_open(key, nonce, aad.view_of(), ct_bytes.view_of(), mut plain) catch {
+        _ => fail VaultCryptoError.AuthFailed
+    }
+    plain
+}

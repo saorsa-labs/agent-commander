@@ -1,8 +1,12 @@
-/// `anomalyco/hex` local STT dictation integration contract for Fae.
+/// `anomalyco/hex` local STT dictation integration contract & discovery helpers for Fae.
 /// Supports detecting a system-installed Hex first, falling back to a bundled copy,
-/// and routing the Fae-specific global hotkey directly into `fae_io_v1.Input.Say`
-/// with `Via.Speech` (never `OwnerTyped`, never clobbering the clipboard).
+/// building cross-platform launch commands, and routing the Fae-specific global hotkey
+/// directly into `fae_io_v1.Input.Say` with `Via.Speech` (never `OwnerTyped`, never
+/// clobbering the clipboard, never able to confirm irreversible commits).
 namespace fae_hex
+
+pub const HEX_BINARY_NAME: str = "hex"
+pub const HEX_BINARY_NAME_WIN: str = "hex.exe"
 
 @derive(Copy, Eq, Show)
 pub enum Platform {
@@ -45,10 +49,93 @@ pub fn resolve_hex_source(system_installed: bool, bundled_available: bool) -> He
     }
 }
 
+/// Candidate executable name for the target platform.
+pub fn hex_executable_name(platform: Platform) -> str {
+    match platform {
+        .Windows => HEX_BINARY_NAME_WIN
+        .MacOs => HEX_BINARY_NAME
+        .Linux => HEX_BINARY_NAME
+    }
+}
+
+/// Resolve the preferred Hex binary path given optional system and bundled paths.
+/// Always prefers a non-empty system path over bundled fallback.
+@derive(Eq, Show)
+pub struct ResolvedHex {
+    source: HexSource
+    path: Option<str>
+    hotkeys: HotkeyConfig
+}
+
+pub fn resolve_hex_binary(
+    platform: Platform,
+    system_path: Option<str>,
+    bundled_path: Option<str>,
+) -> ResolvedHex {
+    let sys_ok = match system_path {
+        .Some(p) => !p.trim().is_empty()
+        .None => false
+    }
+    let bun_ok = match bundled_path {
+        .Some(p) => !p.trim().is_empty()
+        .None => false
+    }
+    let src = resolve_hex_source(sys_ok, bun_ok)
+    let chosen: Option<str> = match src {
+        .SystemInstalled => match system_path {
+            .Some(p) => .Some(p.trim().clone())
+            .None => .None
+        }
+        .BundledFallback => match bundled_path {
+            .Some(p) => .Some(p.trim().clone())
+            .None => .None
+        }
+        .NotFound => .None
+    }
+    ResolvedHex { source: src, path: chosen, hotkeys: default_hotkeys(platform) }
+}
+
+/// Standardized CLI args for launching Hex in local Fae-direct dictation mode.
+/// Avoids clipboard writes when targeting Fae directly.
+pub fn fae_direct_launch_args(hotkeys: HotkeyConfig, ipc_endpoint: str) -> Vec<str> {
+    [
+        "--local-only"
+        "--hotkey-global"
+        hotkeys.global_dictate.clone()
+        "--hotkey-direct"
+        hotkeys.fae_direct.clone()
+        "--direct-ipc"
+        ipc_endpoint.clone()
+        "--no-clipboard-on-direct"
+    ]
+}
+
 @derive(Eq, Show)
 pub enum HexError {
     EmptyTranscript
     TextTooLong { len: u64, max: u64 }
+    HexUnavailable
+    InvalidIpcEndpoint
+}
+
+/// Validate that a local IPC endpoint is non-empty and never a remote URL.
+pub fn validate_ipc_endpoint(endpoint: str) -> () fails { HexError } {
+    let t = endpoint.trim()
+    if t.is_empty() || t.starts_with("http://") || t.starts_with("https://") || t.starts_with("ws://") || t.starts_with("wss://") {
+        fail HexError.InvalidIpcEndpoint
+    }
+}
+
+/// Build the full launch plan `(binary_path, args)` or fail closed if Hex isn't installed.
+pub fn build_launch_plan(
+    resolved: ResolvedHex,
+    ipc_endpoint: str,
+) -> (str, Vec<str>) fails { HexError } {
+    validate_ipc_endpoint(ipc_endpoint)?
+    match resolved.path {
+        .Some(p) => (p.clone(), fae_direct_launch_args(resolved.hotkeys, ipc_endpoint.trim()))
+        .None => fail HexError.HexUnavailable
+    }
 }
 
 /// Convert a Hex STT transcript into a `fae-io-v1` input frame.
