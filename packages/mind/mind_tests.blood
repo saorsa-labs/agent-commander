@@ -1,0 +1,42 @@
+namespace mind
+
+test "the address is taken only from the line that says it is ready" {
+    assert address("0.00.605.950 I srv  server_on_li: listening on http://localhost:58885") == .Some("http://127.0.0.1:58885")
+    assert address("listening on http://127.0.0.1:1") == .Some("http://127.0.0.1:1")
+    for x in ["", "model loaded", "listening on http://127.0.0.1", "listening on http://127.0.0.1:0", "listening on http://127.0.0.1:70000", "listening on http://127.0.0.1:80/x"] { assert address(x).is_none() }
+}
+
+test "a line that comes in pieces is heard, and a flood without one is not kept" {
+    let e = Ear {}
+    assert e.hear("model loaded\nlistening on http://local").is_none() && e.hear("host:4242").is_none()
+    assert e.hear("4\nmore") == .Some("http://127.0.0.1:42424")
+    let f = Ear {}
+    for _ in 0..200 { let _ = f.hear("................................................") }
+    assert f.line.len() <= LINE
+}
+
+test "it listens only on this machine, and to no page in a browser" {
+    let all = args(Place { runner: "/a b/llama-server", model: "/c d/m.gguf" })
+    let text = ""
+    for a in all { text.push(a); text.push("|") }
+    assert all[3] == "/a b/llama-server" && all[5] == "/c d/m.gguf"
+    assert text.contains("--host|127.0.0.1|--port|0|--cors-origins|localhost|") && text.contains("--offline|") && !text.contains("0.0.0.0")
+}
+
+test "both files have to be here, and a server that Fae was given is left to her" {
+    provide { std.sys.MemFs } {
+        assert !find("/app", "/own", "/fae").here()
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.make_dir_all("/own/models")?
+        std.sys.Fs.make_dir_all("/fae")?
+        std.sys.Fs.write("/app/llama-server", std.bytes.of_str("x"))?
+        assert !find("/app", "/own", "/fae").here()
+        std.sys.Fs.write("/own/models/$MODEL", std.bytes.of_str("x"))?
+        assert find("/app", "/own", "/fae") == Place { runner: "/app/llama-server", model: "/own/models/$MODEL" }
+        assert !find("", "/own", "/fae").here()
+        std.sys.Fs.write("/fae/config.json", std.bytes.of_str("{\"schema_version\":1}"))?
+        assert find("/app", "/own", "/fae").here()
+        std.sys.Fs.write("/fae/config.json", std.bytes.of_str("{\"schema_version\":1,\"butler_url\":\"http://127.0.0.1:9\"}"))?
+        assert find("/app", "/own", "/fae") == Place { given: true }
+    }
+}

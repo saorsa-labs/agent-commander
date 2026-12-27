@@ -24,6 +24,8 @@ struct Options {
     classic: bool = false
     /// Where Fae is, if you say so.
     fae: str = ""
+    mind: str = ""
+    runner: str = ""
     /// The invented Fae has a question.
     question: bool = false
     sight: mootstone.shore.Sight = .Loch
@@ -42,7 +44,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -67,6 +69,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--machines" => out.kind = .Machines
             "--spaces" => out.kind = .Spaces
             "--fae" => { out.fae = next; i += 1 }
+            "--mind" => { out.mind = next; i += 1 }
+            "--runner" => { out.runner = next; i += 1 }
             "--classic" => out.classic = true
             "--help" => out.help = true
             "--picture" if next.is_empty() || next.starts_with("--") => out.help = true
@@ -209,7 +213,12 @@ priv fn find_fae(wanted: str) -> fae_client.find.Found needs { std.sys.Env, std.
 /// The program that lends models: the one that was asked for, or the one beside this app.
 priv fn lender(wanted: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if !wanted.is_empty() { return wanted.clone() }
-    home.lend.beside(try { std.path.parent(std.sys.Process.self_path()?)? } catch { _ => "" })
+    home.lend.beside(beside())
+}
+
+/// The folder that this app was started from.
+priv fn beside() -> str needs { std.sys.Process } {
+    try { std.path.parent(std.sys.Process.self_path()?)? } catch { _ => "" }
 }
 
 /// Finds Fae without running her, and says whether she can be woken from here. Returns her path.
@@ -226,11 +235,19 @@ priv fn meet_fae(mut s: mootstone.shore.State, opts: Options) -> str needs { std
     found.path()
 }
 
-/// Starts Fae. She gets the few settings she needs, and no other part of this app's environment.
-priv fn wake_fae(mut s: mootstone.shore.State, path: str) -> fae_client.voice.Voice needs { std.sys.Env, std.sys.Process } {
+/// The few settings that Fae and her model need. They get no other part of this app's environment.
+priv fn few() -> Vec<(str, str)> needs { std.sys.Env } {
     let env: Vec<(str, str)> = []
     for k in ["HOME", "XDG_DATA_HOME", "TMPDIR", "LANG"] { env.push((k.clone(), std.sys.Env.var(k) ?? "")) }
-    let (voice, why) = fae_client.voice.wake(path, ["--jsonl", "--confirm-notes", "--live"], env)
+    env
+}
+
+/// Starts Fae, with her model if it is ready.
+priv fn wake_fae(mut s: mootstone.shore.State, path: str, thinks: mind.Stands) -> fae_client.voice.Voice needs { std.sys.Env, std.sys.Process } {
+    let args: Vec<str> = ["--jsonl", "--confirm-notes", "--live"]
+    s.fae_mind = false
+    if thinks is .Ready(url) { args.push("--butler-url"); args.push(url.clone()); s.fae_mind = true }
+    let (voice, why) = fae_client.voice.wake(path, args, few())
     if why.is_empty() { s.talk.begin(); s.fae_new = false } else { s.talk.lose("Fae could not be started: ${x0x_base.text.clean_capped(why, 300)}") }
     s.hear()
     // Her page has something new to say, so it moves to its end.
@@ -330,6 +347,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if opts.demo { pose(mut s, opts) }
         let fae_path = if opts.demo { "" } else { meet_fae(mut s, opts) }
         let voice = fae_client.voice.Voice.nobody()
+        let place_of_mind = if opts.demo { mind.Place {} } else if opts.mind.is_empty() { mind.find(beside(), own, s.fae_folder) } else { mind.Place { runner: if opts.runner.is_empty() { std.path.join(beside(), mind.RUNNER) } else { opts.runner.clone() }, model: opts.mind.clone() } }
+        let thinks = mind.Mind.none()
+        // Fae wakes because her model stopped, and not because you asked for her.
+        let again = false
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
         let news = std.sync.Channel.new<mootstone.desk.News>(64)
@@ -439,11 +460,20 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if win.focused && !front { mootstone.pages.again(mut s) }
                 front = win.focused
                 s.front = win.focused || !opts.picture.is_empty()
-                if s.wake {
+                thinks.look(now_ms())
+                if s.wake && thinks.stands is .Off {
+                    if !again { thinks.rest() }
+                    again = false
+                    thinks.start(place_of_mind, few(), now_ms())
+                }
+                // She is told of her model when she wakes, so she waits until it is ready or is known not to be.
+                if s.wake && !(thinks.stands is .Loading) {
                     s.wake = false
                     // Nobody yet, but a running program has to be ended before it is let go of.
                     let _ = voice.end(false)
-                    voice = wake_fae(mut s, fae_path)
+                    voice = wake_fae(mut s, fae_path, thinks.stands)
+                    if place_of_mind.given { s.fae_mind = true }
+                    if !voice.here() { thinks.stop() }
                 }
                 if voice.here() {
                     let here = listen(mut s, mut voice)
@@ -453,6 +483,16 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         voice = fae_client.voice.Voice.nobody()
                         s.talk.lose(if s.sleep { "You let Fae sleep." } else { mootstone.shore.parting(complaint) })
                         s.hear()
+                        thinks.stop()
+                    } else if s.fae_mind && thinks.stands is .Gone && !s.talk.busy() && !s.talk.asking() && !s.talk.approving() {
+                        // Another program could take its address, so she is never left with one that nobody answers.
+                        let _ = voice.end(false)
+                        voice = fae_client.voice.Voice.nobody()
+                        s.talk.lose("Fae's language model stopped, so she is waking again.")
+                        s.hear()
+                        thinks.stop()
+                        s.wake = true
+                        again = true
                     }
                 }
                 s.sleep = false
@@ -517,7 +557,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -543,6 +583,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // still be on its way.
         for line in std.mem.take(mut s.talk.outbox) { let _ = voice.tell(line) }
         let _ = voice.end(s.talk.approving())
+        thinks.end()
         if unheard && place is .Some(h) { upkeep.renewal.drop(h) }
         if s.renew && place is .Some(h) { upkeep.renewal.renew(h, args, unix_now()) }
         0

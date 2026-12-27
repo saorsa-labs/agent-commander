@@ -23,7 +23,7 @@ notarize() {
 }
 
 # Programs that were packaged beside the app are signed before what holds them.
-for BESIDE in fae x0x-lend; do
+for BESIDE in fae x0x-lend llama-server; do
   if [[ -f "$BUNDLE/Contents/MacOS/$BESIDE" ]]; then
     codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE/Contents/MacOS/$BESIDE"
   fi
