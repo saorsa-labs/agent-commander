@@ -3,7 +3,7 @@
 # with, and prints where it is. It needs git and Rust.
 set -euo pipefail
 
-REV="e841babb601a3187a0061b491eeaff7e4d078a90"
+REV="6b4b3172f88b996e514e94ec5990299d62cdb597"
 FROM="https://github.com/saorsa-labs/x0x-symphony"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="$ROOT/build/x0x-symphony"
