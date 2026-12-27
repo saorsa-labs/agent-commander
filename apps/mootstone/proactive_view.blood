@@ -1,0 +1,78 @@
+/// Read-only view helpers for Proactive Inbuilt Fae inside MootStone's Fae island:
+/// renders ambient Loch cues, Morning Brief rows (`<=5`), Memory Timeline summary,
+/// and Skills drawer rows directly from zero-cap `fae_proactive_bridge` view-models.
+/// Zero edits to PR #10/#11/#13/#14/#18/#19 files.
+namespace mootstone.proactive_view
+
+pub fn cue_label(cue: fae_proactive_bridge.LochCue) -> str {
+    match cue {
+        .Idle => "Quiet"
+        .DreamTide { epoch_id } => "Dream epoch ${epoch_id}"
+        .RoutineRipple { pending_count } => "${pending_count} routine(s) due"
+        .DeviceSyncTwinDot { peer_count } => "${peer_count} linked device(s)"
+        .FriendModelHalo { redacted_handles } => "Lent model (${redacted_handles} redacted)"
+    }
+}
+
+pub fn draw_snapshot(
+    s: mootstone.shore.State,
+    mut v: ui.View<mootstone.shore.Msg>,
+    cue: fae_proactive_bridge.LochCue,
+    summary: fae_proactive_bridge.TimelineSummary,
+    brief_rows: [fae_proactive_bridge.BriefCardRow],
+    skill_rows: [fae_proactive_bridge.SkillDrawerRow],
+    wide: f32,
+) {
+    let p = s.palette()
+    let bg = v.style(ui.Style { bg: .Some(mootstone.shore_view.ink(p.bg_alt)) })
+    let head = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.ink)), font: ui.Font.sized(21.0, mootstone.shore_view.SERIF) })
+    let title_st = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.ink)), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let soft = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    let accent = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.accent)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+
+    v.col("proactive", ui.Box { w: .Fixed(wide), gap: 16.0, pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 16.0 }, style: bg }) { mut v =>
+        v.row("hdr", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.text("h", "Fae — Proactive", head)
+            v.describe_heading()
+            v.text("cue", cue_label(cue), accent)
+        }
+        v.text_box(
+            "stats",
+            "WAL ${summary.wal_records} · Epochs ${summary.epochs} · Facts ${summary.facts} · Stage-0 drop ${summary.stage0_drop_pct}% · Interrupts ${summary.interrupts_used}/3",
+            .Fill,
+            .Hug,
+            soft,
+        )
+        v.col("brief", ui.Box { gap: 6.0 }) { mut v =>
+            v.text("bh", "Morning Brief", title_st)
+            if brief_rows.is_empty() {
+                v.text_box("bnone", "Nothing needing attention this morning.", .Fill, .Hug, soft)
+            } else {
+                for i in 0..brief_rows.len() {
+                    let row = brief_rows[i]
+                    v.row_at("br", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("badge", row.badge, accent)
+                        v.text_box("title", row.title, .Fill, .Hug, title_st)
+                        v.text("conf", "${row.confidence_pct}% (${row.taint_label})", soft)
+                    }
+                }
+            }
+        }
+        v.col("skills", ui.Box { gap: 6.0 }) { mut v =>
+            v.text("sh", "Skills", title_st)
+            if skill_rows.is_empty() {
+                v.text_box("snone", "No self-authored skills yet.", .Fill, .Hug, soft)
+            } else {
+                for i in 0..skill_rows.len() {
+                    let row = skill_rows[i]
+                    let repair = if row.repair_needed { " · repair queued" } else { "" }
+                    v.row_at("sr", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("sb", row.status_badge, accent)
+                        v.text_box("sn", "${row.id} v${row.version}", .Fill, .Hug, title_st)
+                        v.text("sema", "${row.ema_pct}%${repair}", soft)
+                    }
+                }
+            }
+        }
+    }
+}
