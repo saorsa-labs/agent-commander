@@ -1,5 +1,5 @@
-/// The home screen's state, and what every tap and key does to it. Reading only: nothing here can
-/// change a share, send a message or start a program.
+/// The home screen's state, and what every tap and key does to it. Nothing here can change a share or send a
+/// message. What Fae wants to send or save goes through `fae_client.talk`, which needs your approval.
 namespace mootstone.shore
 
 pub enum Msg {
@@ -7,16 +7,41 @@ pub enum Msg {
     Open(home.words.Topic)
     ToggleWords
     NextTheme
-    Typed(str)
+    Typed(str, fae_client.draft.Edit)
+    /// Enter in the box, or its button: asks Fae, or finds by name while she is not awake.
     Go
+    /// A thing found while typing.
+    Pick(home.words.Topic)
+    /// One of `QUICK`.
+    Quick(u64)
+    Wake
+    Sleep
+    /// The number of the question that was pressed on.
+    Approve(u64)
+    Decline(u64)
     Back
     Quit
 }
 
-/// One line of the record. `at` is the time of day, such as `09:12`.
-pub struct Fact { pub at: str, pub text: str }
+/// Who a line comes from.
+@derive(Copy, Eq, Show)
+pub enum Who {
+    /// This app's record, written by rules.
+    Record
+    You
+    /// Fae's own words, as she said them.
+    Fae
+    /// This app, about Fae.
+    App
+}
 
-const RECORD_MAX: u64 = 60
+/// One line on Fae's page. `at` is the time of day, such as `09:12`, on a line of the record.
+pub struct Fact { pub at: str = "", pub text: str, pub who: Who = .Record }
+
+const RECORD_MAX: u64 = 200
+
+/// What Fae can be asked with one press, and the command that asks it. They need no language model.
+pub const QUICK: [(str, str); 4] = [("What needs me?", "/brief"), ("Messages", "/inbox"), ("Open loops", "/loops"), ("Her contacts", "/peers")]
 
 pub struct State {
     /// `.None` until x0x has been read once.
@@ -30,7 +55,9 @@ pub struct State {
     pub topic: home.words.Topic = .Fae
     /// Show lists instead of the loch.
     pub words: bool = false
-    pub typed: str = ""
+    pub draft: fae_client.draft.Draft = fae_client.draft.Draft.new()
+    /// Why the last thing you asked for was not done.
+    pub notice: str = ""
     /// What the last search found. `.None` when nothing was searched for.
     pub found: Option<Vec<(str, home.words.Topic)>> = .None
     pub searched: str = ""
@@ -39,7 +66,26 @@ pub struct State {
     pub demo: bool = false
     /// The last good reading is older than it should be.
     pub slow: bool = false
-    pub fae_here: bool = false
+    pub talk: fae_client.talk.Talk = fae_client.talk.Talk.new()
+    /// She has never been awake here, so her folder will be made.
+    pub fae_new: bool = false
+    pub fae_folder: str = ""
+    /// Why she cannot be woken from this window, or `""`.
+    pub fae_off: str = ""
+    /// You asked for Fae to be woken. The window does it.
+    pub wake: bool = false
+    /// You asked for Fae to go to sleep. The window does it.
+    pub sleep: bool = false
+    /// The window is in front, so that what is on it can be read.
+    pub front: bool = false
+    /// A clock that only goes forward.
+    pub now_ms: u64 = 0
+    /// Counts what you, Fae and this app said to each other, so that the page can follow it.
+    pub turns: u64 = 0
+    /// Counts every line, the record's too.
+    pub lines: u64 = 0
+    /// How tall the log was when last drawn.
+    pub log_h: f32 = 0.0
     pub theme: x0x_base.palette.ThemePref = .System
     pub system_dark: bool = false
     /// Hold the water still: the person asked for less motion, or the window is not in front.
@@ -89,30 +135,127 @@ pub fn State.fail(mut s: State, why: str, at: str) {
     s.trouble = why.clone()
 }
 
-pub fn State.note(mut s: State, at: str, text: str) {
-    s.record.push(Fact { at: at.clone(), text: text.clone() })
+pub fn State.note(mut s: State, at: str, text: str) { s.add(Fact { at: at.clone(), text: text.clone() }) }
+
+priv fn State.say(mut s: State, who: Who, text: str) { s.add(Fact { text: text.clone(), who }) }
+
+priv fn State.add(mut s: State, move f: Fact) {
+    s.lines += 1
+    if !(f.who is .Record) { s.turns += 1 }
+    s.record.push(move f)
     if s.record.len() > RECORD_MAX { let _ = try s.record.remove(0) }
+}
+
+/// Something other than the record is on this page.
+priv fn State.spoken(s: State) -> bool { s.record.any({ f => !(f.who is .Record) }) }
+
+/// Puts what Fae said on her page.
+pub fn State.hear(mut s: State) {
+    for n in std.mem.take(mut s.talk.news) {
+        match n {
+            .Hers(text) => s.say(.Fae, tidy(text))
+            .Notice(text) => s.say(.App, tidy(text))
+        }
+    }
+}
+
+/// A text of several lines, safe to draw. The names and messages in it can come from anybody.
+priv fn tidy(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        if !out.is_empty() { out.push("\n") }
+        out.push(x0x_base.text.clean(line, fae_client.wire.MAX_TEXT_BYTES))
+    }
+    out
+}
+
+/// What this app says when Fae stopped, from the end of her error output.
+pub fn parting(complaint: str) -> str {
+    let last = ""
+    for line in complaint.lines() { if !line.trim().is_empty() { last = x0x_base.text.clean_capped(line, 300) } }
+    if last.contains("already running") { return "Fae is already awake in another window or app, and there is only one of her. Close her there, then wake her here." }
+    if last.is_empty() { "Fae stopped." } else { "Fae stopped. The last thing she reported: $last" }
+}
+
+/// Things on the loch whose name matches what is being typed to Fae, so that finding never waits for her.
+pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
+    let want = s.draft.text.trim()
+    if !s.talk.awake() || want.len() < 2 || want.starts_with("/") { return [] }
+    let .Some(h) = s.home else { return [] }
+    let got = home.words.find(h, want)
+    got.truncate(4)
+    got
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => {}
         .Open(topic) => { s.topic = move topic; s.found = .None }
+        .Pick(topic) => { s.topic = move topic; s.found = .None; s.clear() }
         .ToggleWords => s.words = !s.words
         .NextTheme => s.theme = x0x_base.palette.next_pref(s.theme)
-        .Typed(text) => s.typed = move text
-        .Go => go(mut s)
+        .Typed(text, how) => { s.draft.edit(move text, how); s.notice = "" }
+        .Go => if s.talk.awake() { ask(mut s) } else { go(mut s) }
+        .Quick(i) => { if i < QUICK.len() { let _ = send(mut s, QUICK[i].0, QUICK[i].1, false) } }
+        .Wake => { if s.talk.life is .Asleep && s.fae_off.is_empty() { s.wake = true } }
+        .Sleep => {
+            // Ended now, nobody would know whether an approved message went out.
+            if s.talk.approving() { s.notice = "Fae is still doing what you approved. Try again in a moment." } else if s.demo { s.notice = "This home is invented, so Fae stays as she is." } else if s.talk.awake() { s.sleep = true }
+        }
+        .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
+        .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
         .Back => { if s.found.is_some() { s.found = .None } else if s.topic != .Fae { s.topic = .Fae } else { s.words = false } }
         .Quit => cmds.quit()
     }
 }
 
+/// An invented talk with Fae, for the invented home.
+pub fn pretend(mut s: State, question: bool) {
+    s.talk.begin()
+    for _ in 0..2 { s.talk.receive(.Status { state: .Ready }, 0) }
+    s.say(.You, QUICK[0].0)
+    s.say(.Fae, "Nothing needs your attention.")
+    if question {
+        s.say(.You, "/send Rowan The ferry is late. Start without me.")
+        let shown = "Send DM to Rowan (compartment: dm): The ferry is late. Start without me."
+        s.talk.receive(.Ask { ask_id: "invented", shown, shown_sha256: fae_client.wire.shown_digest(shown) }, s.now_ms)
+    }
+    s.talk.outbox = []
+}
+
+priv fn State.clear(mut s: State) { s.draft.clear(); s.notice = "" }
+
+/// In the invented home nobody is behind the page, so nothing may wait for an answer.
+priv fn invented(mut s: State) {
+    if !s.demo { return }
+    s.talk.outbox = []
+    s.talk.receive(.Status { state: .Ready }, s.now_ms)
+    s.say(.App, "This home is invented, so nothing was sent.")
+}
+
+priv fn ask(mut s: State) {
+    let text = s.draft.text.trim()
+    if text.is_empty() { return }
+    if send(mut s, text, text, s.draft.is_pasted()) { s.clear() }
+}
+
+/// Asks Fae `text`, shown on her page as `label`. The page opens, because her answer comes there.
+priv fn send(mut s: State, label: str, text: str, pasted: bool) -> bool {
+    s.topic = .Fae
+    s.found = .None
+    s.notice = s.talk.ask(text, pasted)
+    if !s.notice.is_empty() { return false }
+    s.say(.You, tidy(label))
+    invented(mut s)
+    true
+}
+
 /// One match opens; several are offered on Fae's page; none says so.
 priv fn go(mut s: State) {
-    let want = s.typed.trim()
+    let want = s.draft.text.trim()
     if want.is_empty() { return }
     let got = if s.home is .Some(h) { home.words.find(h, want) } else { [] }
-    s.typed = ""
+    s.clear()
     if got.len() == 1 || (got.len() > 1 && got[0].0.lower() == want.lower() && got[1].0.lower() != want.lower()) {
         s.topic = got[0].1.clone()
         s.found = .None
@@ -128,6 +271,11 @@ priv fn go(mut s: State) {
 pub enum Block {
     /// Something this app says, by rule.
     Say(str)
+    Yours(str)
+    /// Fae's own words.
+    Hers(str)
+    /// The button that wakes her.
+    Wake
     /// A line of the record: when, and what.
     Fact(str, str)
     Head(str)
@@ -137,9 +285,19 @@ pub enum Block {
     Small(str)
 }
 
+/// How Fae is, in a word or two.
+priv fn mood(s: State) -> str {
+    match s.talk.life {
+        .Absent => "not on this machine"
+        .Other => "another program of that name is here"
+        .Asleep => if s.wake { "waking" } else { "asleep" }
+        .Awake => if s.talk.asking() { "waiting for your answer" } else if s.talk.busy() { "thinking" } else { "awake" }
+    }
+}
+
 /// The page's title and what stands beside it, or `.None` when its subject has gone.
 pub fn title(s: State) -> Option<(str, str)> {
-    if s.topic is .Fae { return .Some(("Fae", if s.fae_here { "on this machine, not connected yet" } else { "not on this machine" })) }
+    if s.topic is .Fae { return .Some(("Fae", mood(s))) }
     let .Some(h) = s.home else { return .None }
     match s.topic {
         .Fae => .None
@@ -238,25 +396,51 @@ priv fn shares(h: home.model.Home, mut out: Vec<Block>, head: str, keep: |home.m
 }
 
 priv fn fae(s: State, mut out: Vec<Block>) {
-    for f in s.record { out.push(.Fact(f.at.clone(), f.text.clone())) }
+    if s.home is .Some(h) {
+        if h.strangers > 0 { out.push(.Say("${home.words.count(h.strangers, "share")} came from somebody this app cannot match to a person you know. They are only counted here.")) }
+        if h.barred > 0 { out.push(.Say("${home.words.count(h.barred, "share")} of yours can still be used by somebody you blocked. Take it back in x0x.")) }
+    } else { out.push(.Say(if s.trouble.is_empty() { "Reading x0x." } else { s.trouble.clone() })) }
+    for f in s.record {
+        out.push(match f.who {
+            .Record => .Fact(f.at.clone(), f.text.clone())
+            .You => .Yours(f.text.clone())
+            .Fae => .Hers(f.text.clone())
+            .App => .Say(f.text.clone())
+        })
+    }
     if s.found is .Some(got) {
         out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} here with \"${s.searched}\" in the name:" }))
         for x in got { out.push(.Row(x.0.clone(), x.1.clone())) }
         return
     }
-    if s.home.is_none() {
-        out.push(.Say(if s.trouble.is_empty() { "Reading x0x." } else { s.trouble.clone() }))
-        return
+    state(s, mut out)
+}
+
+priv const PLAIN: str = "The lines above are the record, written by plain rules and not by a model."
+
+/// What to know about Fae now, and what can be done about it.
+priv fn state(s: State, mut out: Vec<Block>) {
+    match s.talk.life {
+        .Absent => out.push(.Say("Fae is not on this machine, so nobody is thinking for you here yet. $PLAIN"))
+        .Other => out.push(.Say("The program called fae on this machine is not one that MootStone can talk with, so it was left alone. $PLAIN"))
+        .Asleep => {
+            if !s.fae_off.is_empty() { out.push(.Say(s.fae_off.clone())); return }
+            if s.wake { return }
+            if s.fae_new {
+                out.push(.Say("Fae is on this machine and has never been awake. Waking her makes a private folder for her notes, locked with a key that lies beside them."))
+                out.push(.Say("She acts as you on x0x. She can read your messages there, and asks you before she sends or saves anything."))
+                out.push(.Say("Keep a copy of the key, vault.key, somewhere else. Without it nobody can read her notes."))
+                out.push(.Small("Her folder: ${s.fae_folder}"))
+            } else if !s.spoken() { out.push(.Say("Fae is asleep.")) }
+            out.push(.Wake)
+        }
+        .Awake => {
+            if s.spoken() { return }
+            out.push(.Say("Fae is awake. Ask her with the buttons below, or type to her. She asks you before she sends or saves anything."))
+            out.push(.Say("She understands plain words once she has a language model of her own on this machine. Until then she takes commands, such as /remember and what to remember."))
+            return
+        }
     }
-    if s.home is .Some(h) {
-        if h.strangers > 0 { out.push(.Say("${home.words.count(h.strangers, "share")} came from somebody this app cannot match to a person you know. They are only counted here.")) }
-        if h.barred > 0 { out.push(.Say("${home.words.count(h.barred, "share")} of yours can still be used by somebody you blocked. Take it back in x0x.")) }
-    }
-    out.push(.Say(if s.fae_here {
-        "Fae is on this machine, but this version cannot talk with her yet. Until then the lines above are the record, written by plain rules and not by a model."
-    } else {
-        "Fae is not on this machine, so nobody is thinking for you here yet. The lines above are the record, written by plain rules and not by a model."
-    }))
     out.push(.Say("Tap anything on the loch, or type a name to find it. You cannot share or take back from here yet."))
 }
 

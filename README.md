@@ -57,7 +57,17 @@ blood build apps/mootstone -o build/mootstone
 - **The standing stone** is the meeting place. It opens Fae's page, where everything will be talked over.
 - **The page** beside the loch belongs to Fae. Tap anything, or type its name, and the page tells you about it. *In words* shows everything as lists.
 
-This version only reads. It cannot share, take back or send anything, and it does not talk with Fae yet: the page is a record written by plain rules, and says so.
+MootStone itself only reads x0x. It cannot share or take back yet. What it notices is a record written by plain rules, in its own type, and never passed off as Fae.
+
+### Talking with Fae
+
+[Fae](https://github.com/saorsa-labs/Fae) is a program of her own. MootStone looks for her beside itself, on the path and in the Applications folders, and reads the file to tell her from an older, unrelated program of the same name, which it never starts. There are no released builds of her yet: build her with `cargo build -p fae-cli --release --locked`, then start MootStone with `--fae FILE`, or package both with `FAE=path/to/fae scripts/package.sh`.
+
+- **Waking her the first time is up to you**, because it makes her private folder and its key. After that she wakes with the app, and *Let her sleep* stops her.
+- **What she says is shown as she said it.** The buttons over the box need no language model. Plain words need one, set up as Fae's own README describes.
+- **She asks before she sends or saves.** The question shows her exact words, checked against her checksum. *Approve* works only while the window is in front, the end of the question has been seen, and 400 ms have passed since. Enter in the box never approves. A question that waits for almost two minutes is declined.
+- **Pasted text cannot make her act.** She may look things up with it, and that is all.
+- **Names are found without her.** While you type, matching things on the loch appear above the box.
 
 ```bash
 ./build/mootstone --demo                          # an invented home; nothing is read
@@ -72,7 +82,7 @@ This version only reads. It cannot share, take back or send anything, and it doe
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
 - `packages/moot_core` — Provider- & hardware-agnostic endpoint/role registry, fail-closed forbid-before-permit policy/approval engine, and Stage-gate lock invariants.
 - `packages/local_discovery` — Live `PATH`/install-dir harness & `x0x`/`x0xd` scanner and custom `<data_dir>/harness-profiles/*.toml` discovery (no shell execution).
-- `packages/fae_client` — Pure `fae-io-v1` NDJSON protocol codec and `shown_sha256` digest verifier.
+- `packages/fae_client` — Finds and runs Fae, speaks `fae-io-v1` with her, and holds the rules for approving what she asks.
 - `packages/identity_spaces` — 3-layer `Human` / `Machine` / `Agent` identity & trust graph (`is_trusted_for_exec`, `widens_trust`) plus `x0x` Spaces, CRDT Docs (A10 32 KiB cap & neutral `"Unknown writer"` provenance), and Kanban Project Boards.
 
 ## License

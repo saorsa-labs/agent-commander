@@ -19,10 +19,14 @@ struct Options {
     wide: f32 = 1280.0
     tall: f32 = 800.0
     classic: bool = false
+    /// Where Fae is, if you say so.
+    fae: str = ""
+    /// The invented Fae has a question.
+    question: bool = false
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --open NAME\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -33,6 +37,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--demo" => out.demo = true
             "--dark" => out.dark = true
             "--words" => out.words = true
+            "--question" => out.question = true
+            "--fae" => { out.fae = next; i += 1 }
             "--classic" => out.classic = true
             "--help" => out.help = true
             "--picture" if next.is_empty() || next.starts_with("--") => out.help = true
@@ -58,6 +64,9 @@ priv fn size_of(text: str) -> Option<(f32, f32)> {
         .Some((std.num.clamp(w, 360, 4000).to_f32(), std.num.clamp(h, 480, 3000).to_f32()))
     } catch { _ => .None }
 }
+
+/// A clock that only goes forward.
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 priv fn unix_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
 
@@ -98,13 +107,85 @@ priv fn water(size: ui.Size, scale: f32, dark: bool) -> loch.Scene {
     loch.Scene { w: size.w, h: size.h, scale, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h) }
 }
 
-priv fn fae_bin() -> str needs { std.sys.Env, std.sys.Fs } { live_runtime.probe.locate_fae_bin(std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? "") }
+/// The Fae that was asked for, or the first one in the usual places.
+priv fn find_fae(wanted: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs } {
+    if !wanted.is_empty() { return fae_client.find.first([wanted.clone()]) }
+    let beside = try { std.path.parent(std.sys.Env.arg0_bytes().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "")? } catch { _ => "" }
+    fae_client.find.first(fae_client.find.places(beside, std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? ""))
+}
+
+/// Finds Fae without running her, and says whether she can be woken from here. Returns her path.
+priv fn meet_fae(mut s: mootstone.shore.State, opts: Options) -> str needs { std.sys.Env, std.sys.Fs } {
+    let homes = x0x_base.places.homes()
+    let found = find_fae(opts.fae)
+    s.talk.life = match found { .None => .Absent, .Other(_) => .Other, .Here(_) => .Asleep }
+    s.fae_folder = fae_client.find.folder(std.os.target(), homes.home, homes.xdg_data)
+    s.fae_new = !fae_client.find.has_folder(s.fae_folder)
+    if opts.dir != x0x_base.places.data_dir(std.os.target(), homes) { s.fae_off = "This window reads an x0x in another folder. Fae only uses the usual one, so she stays asleep here." }
+    // She has been awake here before, so she wakes with the app.
+    s.wake = s.talk.life is .Asleep && !s.fae_new && s.fae_off.is_empty()
+    found.path()
+}
+
+/// Starts Fae. She gets the few settings she needs, and no other part of this app's environment.
+priv fn wake_fae(mut s: mootstone.shore.State, path: str) -> fae_client.voice.Voice needs { std.sys.Env, std.sys.Process } {
+    let env: Vec<(str, str)> = []
+    for k in ["HOME", "XDG_DATA_HOME", "TMPDIR", "LANG"] { env.push((k.clone(), std.sys.Env.var(k) ?? "")) }
+    let (voice, why) = fae_client.voice.wake(path, ["--jsonl", "--confirm-notes", "--live"], env)
+    if why.is_empty() { s.talk.begin(); s.fae_new = false } else { s.talk.lose("Fae could not be started: ${x0x_base.text.clean_capped(why, 300)}") }
+    s.hear()
+    // Her page has something new to say, so it moves to its end.
+    s.turns += 1
+    voice
+}
+
+/// Takes in what Fae said since the last look. False when she has gone.
+priv fn listen(mut s: mootstone.shore.State, mut voice: fae_client.voice.Voice) -> bool {
+    let fae_client.voice.Heard { frames, gone } = voice.listen()
+    let here = !gone
+    for f in move frames {
+        if f is .Status { state } && state is .Stopped { here = false }
+        s.talk.receive(move f, s.now_ms)
+    }
+    s.talk.expire(s.now_ms)
+    s.hear()
+    here
+}
+
+/// What was on screen when it was last drawn.
+@derive(Copy)
+priv struct Seen {
+    /// The end of Fae's question was.
+    end: bool = false
+    log_h: f32 = 0.0
+    /// The log stood at its newest line.
+    newest: bool = true
+}
+
+/// Reads the last drawing. `follow` moves the log to its newest line first.
+priv fn drawn(mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>, rev: u64, follow: bool) -> Seen {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return Seen {} }
+    let leased = r.take_slot(ix)
+    let .Some(slot) = move leased else { return Seen {} }
+    let id = mootstone.shore_view.asked_id(rev)
+    let log = mootstone.shore_view.log_id()
+    let seen = Seen {}
+    if slot.session.scene.rect_of(log) is .Some(area) { seen.log_h = area.h }
+    if slot.session.scene.scroll_range_for(log.bits) is .Some(range) {
+        if follow { let _ = slot.session.scene.eph.scroll_by(log, 1_000_000.0, range.most, slot.session.scene.now_ns) }
+        seen.newest = slot.session.scene.scroll_of(log) >= range.most - 4.0
+    }
+    seen.end = slot.session.scene.rect_of(id) is .Some(area) && slot.session.scene.rect_of(id.child("shown")) is .Some(text) && mootstone.shore_view.end_visible(area, text)
+    r.restore_slot(ix, move slot)
+    if follow { r.invalidate(ui.app.MAIN) }
+    seen
+}
 
 /// A reading comes every five seconds or so. Older than this is said to be old.
 const SLOW_SECS: u64 = 20
 
 /// Ticks before a picture is taken: time for the paint, the fonts and the first layout.
-const POSE: u64 = 8
+const POSE: u64 = 12
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let opts = options()
@@ -113,7 +194,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
     provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg) } {
         if opts.classic { return classic() }
         let s = mootstone.shore.State { words: opts.words }
-        if opts.demo { pose(mut s, opts) } else { s.fae_here = !fae_bin().is_empty() }
+        s.now_ms = now_ms()
+        if opts.demo { pose(mut s, opts) }
+        let fae_path = if opts.demo { "" } else { meet_fae(mut s, opts) }
+        let voice = fae_client.voice.Voice.nobody()
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
         scope {
@@ -128,14 +212,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let heard = unix_now()
             let less = false
             let front = false
+            let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+            // The question that the frame of this turn shows.
+            let rev = s.talk.rev
+            let newest = true
+            // What the log was last moved for, and for how many more turns it goes on moving.
+            let told = (0u64, 0u64, false, 0.0f32)
+            let follow: u64 = 0
             while r.next(
                 mut s,
                 { s, mut sh =>
                     sh.window(ui.app.MAIN, "MootStone", opts.wide, opts.tall)
-                    sh.every("tick", std.time.millis(if s.brisk { 150 } else { 1000 }), .Tick)
+                    sh.every("tick", std.time.millis(if s.brisk { 120 } else { 1000 }), .Tick)
                 },
-                { _, s, mut v => mootstone.shore_view.draw(s, mut v) },
+                { _, s, mut v => mootstone.shore_view.draw(s, mut edit, mut v) },
                 { mut s, move msg, mut cmds =>
+                    s.now_ms = now_ms()
                     if msg is .Tick {
                         ticks += 1
                         resting = true
@@ -156,6 +248,38 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     less = less_motion()
                 }
                 front = win.focused
+                s.front = win.focused || !opts.picture.is_empty()
+                if s.wake {
+                    s.wake = false
+                    // Nobody yet, but a running program has to be ended before it is let go of.
+                    let _ = voice.end(false)
+                    voice = wake_fae(mut s, fae_path)
+                }
+                if voice.here() {
+                    let here = listen(mut s, mut voice)
+                    for line in std.mem.take(mut s.talk.outbox) { if here && !voice.tell(line) { here = false } }
+                    if !here || s.sleep {
+                        let complaint = voice.end(false)
+                        voice = fae_client.voice.Voice.nobody()
+                        s.talk.lose(if s.sleep { "You let Fae sleep." } else { mootstone.shore.parting(complaint) })
+                        s.hear()
+                    }
+                }
+                s.sleep = false
+                let pending = false
+                let _ = r.with_window(ui.app.MAIN, { mut w => pending = w.has_pending_submit() })
+                let seen = drawn(mut r, rev, follow > 0)
+                if follow > 0 { follow -= 1; r.wake_now() }
+                s.talk.look(rev, now_ms(), s.front && s.topic is .Fae && !pending, seen.end)
+                rev = s.talk.rev
+                // The log follows a talk, and anything else only while it stands at its newest line.
+                let now = (s.turns, s.lines, s.topic is .Fae, seen.log_h)
+                if now != told {
+                    if now.0 != told.0 || !told.2 || newest { follow = 3; r.wake_now() }
+                    told = now
+                }
+                newest = seen.newest
+                s.log_h = seen.log_h
                 s.still = less || !win.focused
                 let size = mootstone.shore_view.loch_size(win.w, win.h)
                 let want = water(size, win.scale, s.dark())
@@ -170,7 +294,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty())
+                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking()
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -178,6 +302,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
             std.tasks.Task.cancel(move reader)
         }
+        // The window has closed. An approval pressed just before may still wait here, and an approved message may
+        // still be on its way.
+        for line in std.mem.take(mut s.talk.outbox) { let _ = voice.tell(line) }
+        let _ = voice.end(s.talk.approving())
         0
     }
 }
@@ -188,6 +316,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.take(home.demo.make(), "20:41")
     s.note("20:58", "Wren stopped answering. It may still be running.")
     s.theme = if opts.dark { .Dark } else { .Light }
+    mootstone.shore.pretend(mut s, opts.question)
     if s.home is .Some(h) {
         let got = home.words.find(h, opts.open)
         if !got.is_empty() { s.topic = got[0].1.clone() }
@@ -198,7 +327,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
 priv fn classic() -> u8 needs { std.sys.Host, ui.WindowHost } {
     let s = mootstone.model.demo()
     mootstone.model.apply_discovery(mut s, local_discovery.scanner.scan_now())
-    mootstone.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), fae_bin())
+    mootstone.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), find_fae("").path())
     let r = ui.app.Runner.open<ui.app.Main, mootstone.model.Msg>()
     defer r.close()
     while r.next(

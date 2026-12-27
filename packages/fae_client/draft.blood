@@ -1,0 +1,68 @@
+/// What is in the box, and how much of it was certainly typed. Fae lets pasted text look things up, but
+/// never send or save anything.
+namespace fae_client.draft
+
+/// How a change to the text came about.
+@derive(Copy, Eq, Show)
+pub enum Edit {
+    /// Keys, an input method, or deleting. `inserted` counts the bytes that came in.
+    Typed { inserted: u64 }
+    Pasted
+    /// Undo or redo, which can bring back something pasted earlier.
+    History
+}
+
+pub struct Draft {
+    pub text: str = ""
+    /// How many bytes at the start of `text` were certainly typed.
+    priv typed: u64 = 0
+    /// Something was pasted into this box. Undo may bring it back.
+    priv pasted_before: bool = false
+}
+
+pub fn Draft.new() -> Draft { Draft {} }
+
+/// Empties it. A paste is remembered, because undo can bring back what was sent.
+pub fn Draft.clear(mut d: Draft) { d.text = ""; d.typed = 0 }
+
+/// How much of the start of `new` was typed, given that `typed` bytes of the start of `old` were. An edit
+/// after a pasted part leaves the typed start as it is.
+priv fn typed_start(old: str, new: str, typed: u64, how: Edit) -> u64 {
+    let same = std.bytes.common_prefix_len(std.bytes.of_str(old).view_of(), std.bytes.of_str(new).view_of())
+    let inserted = match how {
+        .Typed { inserted } => std.num.min(inserted, new.len())
+        .Pasted | .History => return std.num.min(typed, same)
+    }
+    // `old` up to `at`, what was typed, and the last `kept` bytes of `old`.
+    let at = std.num.min(same, new.len() - inserted)
+    let kept = new.len() - inserted - at
+    if at > typed || kept > old.len() { return std.num.min(typed, at) }
+    // What was replaced ended within the typed start, or reached into what follows it.
+    if old.len() - kept <= typed { typed + new.len() - old.len() } else { at + inserted }
+}
+
+/// Whether `inserted` bytes put into `old`, in place of any part of it, can make `new`.
+priv fn explained(old: str, new: str, inserted: u64) -> bool {
+    let put = std.num.min(inserted, new.len())
+    let same = std.bytes.common_prefix_len(std.bytes.of_str(old).view_of(), std.bytes.of_str(new).view_of())
+    let kept = new.len() - put - std.num.min(same, new.len() - put)
+    let (was, is_now) = (std.bytes.of_str(old), std.bytes.of_str(new))
+    kept <= old.len() && was.slice(old.len() - kept, old.len()) == is_now.slice(new.len() - kept, new.len())
+}
+
+/// Text that came in without being typed, from a menu or by dragging, counts as pasted.
+pub fn Draft.edit(mut d: Draft, move text: str, told: Edit) {
+    let how = if told is .Typed { inserted } && !explained(d.text, text, inserted) { Edit.Pasted } else { told }
+    if how is .Pasted { d.pasted_before = true }
+    d.typed = if d.pasted_before { typed_start(d.text, text, d.typed, how) } else { text.len() }
+    d.text = move text
+}
+
+/// Whether Fae must be told that the text was pasted. A command that was typed up to its first space stays
+/// one if its arguments are pasted, such as an agent's id.
+pub fn Draft.is_pasted(d: Draft) -> bool {
+    if d.typed >= d.text.len() { return false }
+    // Only the start: a space at the end is what completes the command's name.
+    let command = d.text[0..d.text.floor_char_boundary(d.typed)].trim_start()
+    !(command.starts_with("/") && !command.starts_with("/ ") && command.contains(" "))
+}
