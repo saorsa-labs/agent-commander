@@ -36,6 +36,8 @@ exit "$c"
 pub struct Place {
     pub runner: str = ""
     pub model: str = ""
+    /// The folder of a model that was fetched, or `""` for one that somebody put here.
+    pub fetched: str = ""
     /// Fae has been given a model server of her own.
     pub given: bool = false
 }
@@ -45,6 +47,9 @@ pub fn Place.here(p: Place) -> bool { !p.runner.is_empty() && !p.model.is_empty(
 @derive(std.Json)
 struct Config { butler_url: Option<str> }
 
+/// Where models are kept in the folder of this app.
+pub fn models(own: str) -> str { std.path.join(own, "models") }
+
 /// Finds both without running anything. `beside` is the folder of this app, `own` is where it keeps its files, and
 /// `fae` is Fae's own folder. When she has been given a model server there, it is hers and this stays out of the way.
 pub fn find(beside: str, own: str, fae: str) -> Place needs { std.sys.Fs } {
@@ -52,8 +57,11 @@ pub fn find(beside: str, own: str, fae: str) -> Place needs { std.sys.Fs } {
     let config = try { std.sys.Fs.read_text(std.path.join(fae, "config.json"))? } catch { _ => "" }
     if (try { std.json.decode<Config>(config)?.butler_url } catch { _ => .None }).is_some() { return Place { given: true } }
     let runner = std.path.join(beside, RUNNER)
-    let model = std.path.join(own, "models/$MODEL")
-    if (std.sys.Fs.exists(runner) ?? false) && (std.sys.Fs.exists(model) ?? false) { Place { runner, model } } else { Place {} }
+    if !(std.sys.Fs.exists(runner) ?? false) { return Place {} }
+    let (got, fetched) = mind.store.in_use(models(own))
+    if !got.is_empty() { return Place { runner, model: got, fetched } }
+    let model = std.path.join(models(own), MODEL)
+    if std.sys.Fs.exists(model) ?? false { Place { runner, model } } else { Place {} }
 }
 
 /// What the guard is started with. The model listens only on this machine, on a port that the system picks, and
@@ -92,7 +100,7 @@ pub fn Mind.none() -> Mind { Mind {} }
 /// Starts it with only this environment. One that failed twice in a row is left alone until `rest`.
 pub fn Mind.start(mut m: Mind, p: Place, env: [(str, str)], now_ms: u64) needs { std.sys.Process } {
     m.stop()
-    if !p.here() || m.failed > 1 { return }
+    if !p.here() || m.given_up() { return }
     let cmd = std.sys.command("/bin/sh")
     cmd.args = args(p)
     let vars: Vec<str> = []
@@ -163,6 +171,12 @@ pub fn Mind.stop(mut m: Mind) needs { std.sys.Process } {
     m.ear = Ear {}
     m.stands = .Off
 }
+
+/// Whether it failed so often in a row that it is left alone.
+pub fn Mind.given_up(m: Mind) -> bool { m.failed > 1 }
+
+/// Whether it has been running for long enough to be trusted.
+pub fn Mind.steady(m: Mind, now_ms: u64) -> bool { m.stands is .Ready(_) && now_ms > m.since_ms + STEADY_MS }
 
 /// Forgets earlier failures, because you asked for Fae.
 pub fn Mind.rest(mut m: Mind) { m.failed = 0 }

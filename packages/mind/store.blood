@@ -1,0 +1,121 @@
+/// The models that were fetched, and which of them is in use.
+///
+/// Each version has a folder of its own, and one small file names the one in use. That file is replaced in one step,
+/// so there is always a whole model or none, also after a power cut.
+namespace mind.store
+
+const BOOK: str = "models.json"
+
+/// How many good runs it takes before the version before it is thrown away.
+const TRUSTED: u64 = 2
+
+@derive(std.Json, Eq, Show)
+pub struct One {
+    /// Its folder: the model's name and version, with an `@` between them, which neither can have.
+    pub folder: str
+    pub file: str
+    pub size: u64
+    /// How often it has run well.
+    pub starts: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Book {
+    pub seen: Vec<mind.list.Seen> = []
+    pub using: Option<One> = .None
+    pub before: Option<One> = .None
+    /// Folders of versions that did not start here. They are not fetched again by themselves.
+    pub refused: Vec<str> = []
+}
+
+pub fn read(dir: str) -> Book needs { std.sys.Fs } {
+    try { std.json.decode<Book>(std.sys.Fs.read_text(std.path.join(dir, BOOK))?)? } catch { _ => Book {} }
+}
+
+/// False when it could not be written.
+pub fn write(dir: str, b: Book) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(std.path.join(dir, BOOK), std.bytes.of_str(std.json.encode(b)))?; true } catch { _ => false }
+}
+
+pub fn folder_of(m: mind.list.Model) -> str { "${m.id}@${m.version}" }
+
+pub fn path(dir: str, o: One) -> str { std.path.join(std.path.join(dir, o.folder), o.file) }
+
+/// Whether its file is here in its full length. Every byte was checked when it was put here.
+pub fn whole(dir: str, o: One) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path(dir, o))?.len == o.size } catch { _ => false }
+}
+
+/// The model in use and its folder's name, or `""` twice.
+pub fn in_use(dir: str) -> (str, str) needs { std.sys.Fs } {
+    if read(dir).using is .Some(o) && whole(dir, o) { (path(dir, o), o.folder.clone()) } else { ("", "") }
+}
+
+/// Remembers the number of the list that was believed last. The app and a fetch may both write, so each of them holds
+/// a lock from reading to writing.
+pub fn saw(dir: str, key: str, sequence: u64) -> bool needs { std.sys.Fs } {
+    let lock = try { std.sys.Fs.lock_path(std.path.join(dir, "models"))? } catch { _ => return false }
+    defer lock.release()
+    let b = read(dir)
+    b.seen = b.seen.filter({ x => x.key != key })
+    b.seen.push(mind.list.Seen { key: key.clone(), sequence })
+    write(dir, b)
+}
+
+/// Puts a checked file in its place and into use. The one that was in use is kept until this one has proved itself,
+/// unless it has never run well, or has not proved itself either and there is an older one.
+pub fn install(dir: str, from: str, m: mind.list.Model) -> bool needs { std.sys.Fs } {
+    let o = One { folder: folder_of(m), file: m.file.clone(), size: m.size }
+    try { std.sys.Fs.make_dir_all(std.path.join(dir, o.folder))?; std.sys.Fs.rename(from, path(dir, o))? } catch { _ => return false }
+    let lock = try { std.sys.Fs.lock_path(std.path.join(dir, "models"))? } catch { _ => return false }
+    defer lock.release()
+    let b = read(dir)
+    let gone: Option<One> = .None
+    if b.using is .Some(u) && u.folder != o.folder {
+        if u.starts >= TRUSTED || (u.starts > 0 && b.before.is_none()) { gone = b.before.clone(); b.before = .Some(u.clone()) } else { gone = .Some(u.clone()) }
+    }
+    // The one before has come back.
+    if b.before is .Some(x) && x.folder == o.folder { b.before = .None }
+    if gone is .Some(x) && x.folder == o.folder { gone = .None }
+    b.using = .Some(o)
+    b.refused = b.refused.filter({ x => x != folder_of(m) })
+    if !write(dir, b) { return false }
+    drop(dir, gone)
+    true
+}
+
+fn drop(dir: str, o: Option<One>) needs { std.sys.Fs } {
+    if o is .Some(x) { let _ = try std.sys.Fs.remove_tree(std.path.join(dir, x.folder)) }
+}
+
+/// It has run well for a while. The one before it goes once it has done so twice.
+pub fn well(dir: str, folder: str) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let lock = try { std.sys.Fs.lock_path(std.path.join(dir, "models"))? } catch { _ => return }
+    defer lock.release()
+    let b = read(dir)
+    let .Some(u) = b.using else { return }
+    if u.folder != folder || u.starts >= TRUSTED { return }
+    u.starts += 1
+    let done = u.starts >= TRUSTED
+    let old = b.before.clone()
+    b.using = .Some(move u)
+    if done { b.before = .None }
+    if write(dir, b) && done { drop(dir, old) }
+}
+
+/// It failed again and again. One that has not proved itself yet makes way for the one before it. True when it did.
+/// Without one before it, it stays, because a machine can fail for reasons of its own.
+pub fn bad(dir: str, folder: str) -> bool needs { std.sys.Fs } {
+    let lock = try { std.sys.Fs.lock_path(std.path.join(dir, "models"))? } catch { _ => return false }
+    defer lock.release()
+    let b = read(dir)
+    let .Some(u) = b.using else { return false }
+    if u.folder != folder || u.starts >= TRUSTED || b.before.is_none() { return false }
+    b.using = b.before.clone()
+    b.before = .None
+    b.refused.push(folder.clone())
+    if !write(dir, b) { return false }
+    drop(dir, .Some(u))
+    true
+}

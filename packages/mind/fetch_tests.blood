@@ -1,0 +1,347 @@
+/// The downloader against servers that break off, lie, go away and send people elsewhere. The web is a stand-in, so
+/// each of them does exactly the same every time.
+namespace mind.fetch
+
+const NOW: u64 = 1_800_000_000
+
+fn seed(n: u8) -> [u8; 32] { [n; 32] }
+
+fn key(n: u8) -> str { hex(std.crypto.ed25519_public(seed(n))) }
+
+fn sum(text: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
+
+/// A model of two pieces.
+fn model() -> mind.list.Model {
+    mind.list.Model { id: "fae-small", version: "2", file: "m.gguf", size: 16, sha256: sum("0123456789abcdef"), license: "Apache-2.0", min_memory_gb: 8, pieces: [mind.list.Piece { size: 10, sha256: sum("0123456789") }, mind.list.Piece { size: 6, sha256: sum("abcdef") }], mirrors: ["https://a.test/m/", "https://b.test/m/"] }
+}
+
+fn text(m: mind.list.Model, sequence: u64, expires: str) -> str {
+    "{\"format\":\"mootstone-models/1\",\"sequence\":$sequence,\"expires\":\"$expires\",\"models\":[${std.json.encode(m)}]}"
+}
+
+fn mark(list: str, n: u8) -> str {
+    let raw = std.crypto.ed25519_sign_bytes(seed(n), std.bytes.of_str(list).view_of())
+    let out = ""
+    std.enc.push_hex_in(mut out, raw, 64, .Lower)
+    out
+}
+
+fn source() -> mind.list.Source { mind.list.Source { lists: ["https://a.test/list.json"], keys: [mind.list.Key { name: "one", hex: key(1) }, mind.list.Key { name: "two", hex: key(2) }] } }
+
+fn verdict(list: str, by: u8, seen: [mind.list.Seen]) -> std.Result<mind.list.List, mind.list.Bad> {
+    try mind.list.read(std.bytes.of_str(list).view_of(), mark(list, by), source(), seen, NOW)
+}
+
+fn publish(m: mind.list.Model) needs { http.ClientStubCtrl } {
+    let l = text(m, 7, "2100-01-01T00:00:00Z")
+    http.ClientStubCtrl.on(.Get, .Url { url: "https://a.test/list.json" }, 200, l)
+    http.ClientStubCtrl.on(.Get, .Url { url: "https://a.test/list.json.sig" }, 200, mark(l, 1))
+}
+
+fn serve(url: str, reply: http.StubReply) needs { http.ClientStubCtrl } { http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: url.clone() }, reply.clone())) }
+
+fn ok(body: str) -> http.StubReply { .Ok { status: 200, body: std.bytes.of_str(body).view_of().to_vec() } }
+
+fn all(host: str) needs { http.ClientStubCtrl } {
+    serve("https://$host.test/m/0000", ok("0123456789"))
+    serve("https://$host.test/m/0001", ok("abcdef"))
+}
+
+fn headed(status: u16, name: str, value: str, body: str) -> http.StubReply {
+    let h = http.ClientHeaders.new()
+    let _ = try h.set(name, value)
+    .Ok { status, headers: h, body: std.bytes.of_str(body).view_of().to_vec() }
+}
+
+fn go(room: Room = Room {}, again: bool = false) -> std.Result<Done, Failed> needs { std.sys.Fs, http.Client } {
+    try bring(source(), "fae-small", "/models", || -> Room { room }, NOW, again, |_: u64| -> bool { true }, |_: Step| -> bool { true })
+}
+
+fn asked(host: str) -> u64 needs { http.ClientStubCtrl } { http.ClientStubCtrl.requests().filter({ r => r.url.starts_with("https://$host.test/m/") }).len() }
+
+fn there(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "" } }
+
+const PART: str = "/models/fae-small@2.part"
+
+fn begun(text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.make_dir_all("/models"); let _ = try std.sys.Fs.write(PART, std.bytes.of_str(text)) }
+
+test "a list is believed only with a known signature, in its time, and never one older than the last" {
+    let l = text(model(), 7, "2100-01-01T00:00:00Z")
+    assert verdict(l, 1, []) is .Ok(x) && x.key == "one" && x.sequence == 7 && x.models == [model()]
+    assert verdict(l, 2, []) is .Ok(x) && x.key == "two"
+    assert verdict(l, 3, []) is .Err(.Unsigned)
+    assert (try mind.list.read(std.bytes.of_str(l.replace("Apache", "Apachf")).view_of(), mark(l, 1), source(), [], NOW)) is .Err(.Unsigned)
+    for bad in ["", "00", "zz", key(1)] { assert (try mind.list.read(std.bytes.of_str(l).view_of(), bad, source(), [], NOW)) is .Err(.Unsigned) }
+    assert verdict(text(model(), 7, "2020-01-01T00:00:00Z"), 1, []) is .Err(.Expired)
+    // Each key counts for itself, so a spare one can begin again.
+    let seen = [mind.list.Seen { key: "one", sequence: 8 }]
+    assert verdict(l, 1, seen) is .Err(.Older) && verdict(l, 2, seen) is .Ok(_)
+}
+
+test "a signed list is refused whole when anything in it could lead out of its folder or to an open address" {
+    let bad: Vec<mind.list.Model> = []
+    for x in ["..", "../x", "a/b", ".hidden", "", "a b"] { let m = model(); m.version = x.clone(); bad.push(m); let n = model(); n.file = x.clone(); bad.push(n) }
+    let m = model(); m.size = 17; bad.push(m)
+    m = model(); m.mirrors = ["http://a.test/m/"]; bad.push(m)
+    m = model(); m.mirrors = ["http://127.0.0.1:80/"]; bad.push(m)
+    m = model(); m.mirrors = []; bad.push(m)
+    m = model(); m.sha256 = "../../etc"; bad.push(m)
+    for x in bad { assert verdict(text(x, 7, "2100-01-01T00:00:00Z"), 1, []) is .Err(.Broken) }
+    assert verdict(text(model(), 7, "2100-01-01T00:00:00Z").replace("models/1", "models/2"), 1, []) is .Err(.Broken)
+}
+
+test "it is fetched, checked, put in its place and used, and not fetched twice" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() == .Ok(.New("fae-small@2"))
+        assert mind.store.in_use("/models") == ("/models/fae-small@2/m.gguf", "fae-small@2") && there("/models/fae-small@2/m.gguf") == "0123456789abcdef"
+        assert there(PART).is_empty() && asked("a") == 2 && asked("b") == 0
+        assert go() == .Ok(.Same("fae-small@2")) && asked("a") == 2 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "it goes on where it was broken off, and only if the server says that it does" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        begun("0123")
+        serve("https://a.test/m/0000", headed(206, "Content-Range", "bytes 4-9/10", "456789"))
+        serve("https://a.test/m/0001", ok("abcdef"))
+        assert go() is .Ok(.New(_)) && there("/models/fae-small@2/m.gguf") == "0123456789abcdef"
+        let r = http.ClientStubCtrl.requests().filter({ x => x.url == "https://a.test/m/0000" })
+        assert r.len() == 1 && r[0].headers.get("range") == .Some("bytes=4-")
+    }
+    // One that sends everything again is right too.
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        begun("0123")
+        all("a")
+        assert go() is .Ok(.New(_)) && asked("a") == 2 && asked("b") == 0
+    }
+    for reply in [headed(206, "Content-Range", "bytes 0-5/10", "456789"), headed(206, "X", "y", "456789"), headed(416, "X", "y", "")] {
+        provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+            publish(model())
+            begun("0123")
+            serve("https://a.test/m/0000", reply)
+            serve("https://a.test/m/0001", ok("abcdef"))
+            all("b")
+            assert go() is .Ok(.New(_)) && there("/models/fae-small@2/m.gguf") == "0123456789abcdef"
+        }
+    }
+}
+
+test "what was spoilt on the disk is fetched again, and what is right is not" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        begun("0123456789abXdef and more")
+        assert go() is .Ok(.New(_)) && there("/models/fae-small@2/m.gguf") == "0123456789abcdef" && asked("a") == 1
+    }
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        // The spoilt beginning is not the server's fault, so it is asked again.
+        begun("0X23")
+        serve("https://a.test/m/0000", ok("0123456789"))
+        assert go() is .Ok(.New(_)) && asked("b") == 0
+    }
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        begun("0123")
+        serve("https://a.test/m/0000", ok("0123456780"))
+        all("b")
+        // It sent all of it both times, so it is to blame both times.
+        assert go() is .Ok(.New(_)) && asked("a") == 2
+    }
+}
+
+test "a mirror that sends wrong bytes is left after two of them, and one that is gone at once" {
+    for (reply, times) in [(ok("0123456780"), 2u64), (ok("0123456789 and more"), 5), (ok("01234"), 5), (headed(404, "X", "y", ""), 1), (headed(503, "X", "y", ""), 5), (headed(200, "Content-Encoding", "gzip", "0123456789"), 1), (http.StubReply.Err { kind: .Connect { detail: "" } }, 5)] {
+        provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+            publish(model())
+            serve("https://a.test/m/0000", reply)
+            serve("https://a.test/m/0001", ok("abcdef"))
+            all("b")
+            assert go() is .Ok(.New(_)) && there("/models/fae-small@2/m.gguf") == "0123456789abcdef"
+            // The one that worked is kept for the rest.
+            assert asked("a") == times && asked("b") == 2
+        }
+    }
+}
+
+test "when every mirror fails it gives up, waits longer between tries, and keeps what has come" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        serve("https://a.test/m/0000", ok("0123456789"))
+        serve("https://a.test/m/0001", http.StubReply.Err { kind: .Connect { detail: "" } })
+        serve("https://b.test/m/0001", http.StubReply.Err { kind: .Connect { detail: "" } })
+        let waits: Vec<u64> = []
+        let r = try bring(source(), "fae-small", "/models", || -> Room { Room {} }, NOW, false, { n: u64 => waits.push(n); true }, |_: Step| -> bool { true })
+        assert r is .Err(.Unreachable) && waits == [1, 2, 4, 8, 1, 2, 4, 8] && there(PART) == "0123456789" && mind.store.in_use("/models").0.is_empty()
+        http.ClientStubCtrl.clear_routes()
+        publish(model())
+        all("b")
+        assert go() is .Ok(.New(_))
+    }
+}
+
+test "nobody is sent on to an open address" {
+    for (to, right) in [("http://c.test/x", false), ("https://c.test/x", true)] {
+        provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+            let m = model()
+            m.mirrors = ["https://a.test/m/"]
+            publish(m)
+            all("a")
+            http.ClientStubCtrl.clear_routes()
+            publish(m)
+            serve("https://a.test/m/0000", headed(302, "Location", to, ""))
+            serve("https://a.test/m/0001", ok("abcdef"))
+            serve(to, ok("0123456789"))
+            assert (go() is .Ok(.New(_))) == right
+            assert http.ClientStubCtrl.requests().any({ r => r.url == to }) == right
+        }
+    }
+}
+
+test "there has to be room, and stopping keeps what has come" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go(Room { memory: .Some(4 * GB) }) == .Err(.Memory { need_gb: 8 })
+        assert go(Room { free: .Some(SPARE) }) is .Err(.Disk { .. }) && asked("a") == 0
+        // A machine sold with 8 GB says a little less.
+        assert go(Room { free: .Some(SPARE + 16), memory: .Some(8 * GB - 100_000_000) }) is .Ok(_)
+    }
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(4)) } {
+        publish(model())
+        all("a")
+        let r = try bring(source(), "fae-small", "/models", || -> Room { Room {} }, NOW, false, |_: u64| -> bool { true }, |x: Step| -> bool { !(x is .Fetching { got, .. } && got >= 8) })
+        assert r is .Err(.Stopped) && there(PART) == "01234567" && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "a list that cannot be had or believed says which, and the next address is asked" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        assert go() is .Err(.NoList)
+        let l = text(model(), 7, "2020-01-01T00:00:00Z")
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://a.test/list.json" }, 200, l)
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://a.test/list.json.sig" }, 200, mark(l, 1))
+        assert go() is .Err(.List(.Expired))
+        let n = text(model(), 7, "2100-01-01T00:00:00Z")
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://b.test/list.json" }, 200, n)
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://b.test/list.json.sig" }, 200, mark(n, 2))
+        all("a")
+        let src = source()
+        src.lists.push("https://b.test/list.json")
+        assert (try bring(src, "other", "/models", || -> Room { Room {} }, NOW, false, |_: u64| -> bool { true }, |_: Step| -> bool { true })) is .Err(.NoModel)
+        assert (try bring(src, "fae-small", "/models", || -> Room { Room {} }, NOW, false, |_: u64| -> bool { true }, |_: Step| -> bool { true })) is .Ok(.New(_))
+        assert mind.store.read("/models").seen == [mind.list.Seen { key: "two", sequence: 7 }]
+    }
+}
+
+test "a new version is kept only once it has started well, and the one before it comes back when it has not" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() is .Ok(.New(_))
+        // The only one here is kept, whatever it does.
+        assert !mind.store.bad("/models", "fae-small@2")
+        mind.store.well("/models", "fae-small@2")
+        mind.store.well("/models", "fae-small@2")
+        assert !mind.store.bad("/models", "fae-small@2")
+        let m = model()
+        m.version = "3"
+        http.ClientStubCtrl.clear_routes()
+        publish(m)
+        all("a")
+        assert go() == .Ok(.New("fae-small@3")) && mind.store.in_use("/models").1 == "fae-small@3" && there("/models/fae-small@2/m.gguf").len() == 16
+        assert mind.store.bad("/models", "fae-small@3") && mind.store.in_use("/models").1 == "fae-small@2" && there("/models/fae-small@3/m.gguf").is_empty()
+        // It is not fetched over and over, unless you ask for it.
+        assert go() is .Err(.Refused)
+        assert go(Room {}, true) == .Ok(.New("fae-small@3")) && mind.store.read("/models").refused.is_empty()
+        mind.store.well("/models", "fae-small@3")
+        assert there("/models/fae-small@2/m.gguf").len() == 16
+        mind.store.well("/models", "fae-small@3")
+        assert there("/models/fae-small@2/m.gguf").is_empty() && mind.store.in_use("/models").1 == "fae-small@3"
+    }
+}
+
+test "going back to the version before does not throw it away" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        for v in ["2", "3", "2"] {
+            let m = model()
+            m.version = v.clone()
+            http.ClientStubCtrl.clear_routes()
+            publish(m)
+            all("a")
+            // Refused for want of memory, nothing has moved.
+            assert go(Room { memory: .Some(GB) }) is .Err(.Memory { .. }) && (v == "2" && asked("a") == 0 || there("/models/fae-small@2/m.gguf").len() == 16)
+            assert go() is .Ok(.New(_))
+            if v == "2" { for _ in 0..3 { mind.store.well("/models", "fae-small@2") } }
+        }
+        assert asked("a") == 4
+        assert mind.store.in_use("/models") == ("/models/fae-small@2/m.gguf", "fae-small@2") && mind.store.read("/models").before.is_none()
+    }
+}
+
+test "one that never ran well is not kept to go back to" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() is .Ok(.New(_))
+        let m = model()
+        m.version = "3"
+        http.ClientStubCtrl.clear_routes()
+        publish(m)
+        all("a")
+        assert go() is .Ok(.New(_)) && there("/models/fae-small@2/m.gguf").is_empty() && mind.store.read("/models").before.is_none()
+        assert !mind.store.bad("/models", "fae-small@3")
+    }
+}
+
+test "asking again checks the one that is here, and mends it" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() is .Ok(.New(_)) && go(Room {}, true) is .Ok(.Same(_)) && asked("a") == 2
+        std.sys.Fs.write("/models/fae-small@2/m.gguf", std.bytes.of_str("0123456789abXdef"))?
+        assert go() is .Ok(.Same(_)) && go(Room {}, true) is .Ok(.New(_)) && asked("a") == 3
+        assert there("/models/fae-small@2/m.gguf") == "0123456789abcdef"
+    }
+}
+
+test "one that was put in its place just before a crash is not fetched again" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        std.sys.Fs.make_dir_all("/models/fae-small@2")?
+        std.sys.Fs.write("/models/fae-small@2/m.gguf", std.bytes.of_str("0123456789abcdef"))?
+        assert go() is .Ok(.New(_)) && asked("a") == 0 && !mind.store.in_use("/models").0.is_empty()
+    }
+}
+
+test "a list that contradicts itself is not blamed on the servers" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        let m = model()
+        m.sha256 = sum("something else")
+        publish(m)
+        all("a")
+        assert go() is .Err(.List(.Broken)) && there(PART).is_empty()
+    }
+}
+
+test "a file that has lost its end is not used" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() is .Ok(.New(_))
+        std.sys.Fs.write("/models/fae-small@2/m.gguf", std.bytes.of_str("0123"))?
+        assert mind.store.in_use("/models").0.is_empty() && go() is .Ok(.New(_)) && !mind.store.in_use("/models").0.is_empty()
+    }
+}
+
+test "the pieces have the same names everywhere, and what went wrong is said in words" {
+    assert name(0) == "0000" && name(23) == "0023" && name(12345) == "12345"
+    assert Failed.Disk { need: 2_561_318_368, free: 400_000_000 }.say() == "The model needs 2.6 GB of free space, and there are 0.4."
+    assert mind.room.free_in("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5   1948404040 1901168276  19671480    99%    /Data\n") == .Some(19_671_480 * 1024)
+    assert mind.room.meminfo("MemTotal:       16318432 kB\nMemFree: 1 kB\n") == .Some(16_318_432 * 1024) && mind.room.free_in("").is_none()
+}

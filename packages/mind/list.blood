@@ -1,0 +1,115 @@
+/// The signed list that says which models there are, and what every byte of them has to be.
+///
+/// No server is trusted. The list is taken only with a signature by a key that this app was built with, and that is
+/// checked before anything in it is read.
+namespace mind.list
+
+/// Stands in the list, so that nothing else that was ever signed with the same key can pass for one.
+pub const FORMAT: str = "mootstone-models/1"
+pub const MOST_BYTES: u64 = 262_144
+const MOST_PIECES: u64 = 2_048
+const MOST_PIECE: u64 = 268_435_456
+const MOST_MIRRORS: u64 = 8
+
+/// A public key that this app was built with, in hex.
+pub struct Key { pub name: str, pub hex: str }
+
+/// Where lists are found, and whose are believed.
+pub struct Source {
+    pub lists: Vec<str>
+    pub keys: Vec<Key>
+    /// Also take plain addresses on this very machine. Only for trials.
+    pub trial: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Piece { pub size: u64, pub sha256: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Model {
+    pub id: str
+    pub version: str
+    pub file: str
+    pub size: u64
+    pub sha256: str
+    pub license: str
+    pub min_memory_gb: u64
+    pub pieces: Vec<Piece>
+    pub mirrors: Vec<str>
+}
+
+@derive(std.Json)
+struct Raw { format: str, sequence: u64, expires: str, models: Vec<Model> }
+
+pub struct List { pub key: str, pub sequence: u64, pub models: Vec<Model> }
+
+/// The newest list that was seen from one key.
+@derive(std.Json, Eq, Show)
+pub struct Seen { pub key: str, pub sequence: u64 }
+
+@derive(Eq, Show)
+pub enum Bad {
+    /// Not signed by a key that this app knows.
+    Unsigned
+    /// Its last day has passed, or the clock here is wrong.
+    Expired
+    /// Older than one that was seen before.
+    Older
+    /// Signed, but not a list that this app understands.
+    Broken
+}
+
+/// Whether an address may be asked. On a trial also this machine itself.
+pub fn safe(url: str, trial: bool) -> bool { url.starts_with("https://") || (trial && url.starts_with("http://127.0.0.1:")) }
+
+/// Checks the signature, then the list. `now` is in seconds since 1970.
+pub fn read(bytes: [u8], signature: str, src: Source, seen: [Seen], now: u64) -> List fails { Bad } {
+    let mark: Vec<u8> = []
+    let n = try { mark.push_hex_decoded(signature.trim())? } catch { _ => 0 }
+    if n != 64 || bytes.len() > MOST_BYTES { fail Bad.Unsigned }
+    let by = ""
+    for k in src.keys { if by.is_empty() && signed(k.hex, bytes, mark) { by = k.name.clone() } }
+    if by.is_empty() { fail Bad.Unsigned }
+    let raw = try { std.json.decode<Raw>(std.text.from_utf8(bytes.to_vec())?)? } catch { _ => fail Bad.Broken }
+    if raw.format != FORMAT { fail Bad.Broken }
+    let end = try { std.time.parse_rfc3339(raw.expires)?.ns / 1_000_000_000 } catch { _ => fail Bad.Broken }
+    if end <= now.to_i64() { fail Bad.Expired }
+    for s in seen { if s.key == by && raw.sequence < s.sequence { fail Bad.Older } }
+    for m in raw.models { if !sound(m, src.trial) { fail Bad.Broken } }
+    List { key: by, sequence: raw.sequence, models: raw.models.clone() }
+}
+
+fn signed(hex: str, bytes: [u8], mark: [u8]) -> bool {
+    let raw: Vec<u8> = []
+    if (try { raw.push_hex_decoded(hex)? } catch { _ => 0 }) != 32 { return false }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = raw[i] }
+    std.crypto.ed25519_verify_bytes(key, bytes, mark) is .Valid
+}
+
+/// A name that is safe as the name of a file.
+fn plain(name: str) -> bool {
+    if name.is_empty() || name.len() > 80 || name.starts_with(".") || name.contains("..") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+fn is_hash(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 { let b = text.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+fn sound(m: Model, trial: bool) -> bool {
+    if !plain(m.id) || !plain(m.version) || !plain(m.file) || !is_hash(m.sha256) { return false }
+    if m.pieces.is_empty() || m.pieces.len() > MOST_PIECES || m.mirrors.is_empty() || m.mirrors.len() > MOST_MIRRORS { return false }
+    let all: u64 = 0
+    for p in m.pieces {
+        if p.size == 0 || p.size > MOST_PIECE || !is_hash(p.sha256) { return false }
+        all += p.size
+    }
+    all == m.size && !m.mirrors.any({ x => !safe(x, trial) || !x.ends_with("/") })
+}

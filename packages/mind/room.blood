@@ -1,0 +1,37 @@
+/// What this machine has room for.
+namespace mind.room
+
+/// The free space where `dir` is, and the memory of this machine.
+pub fn look(dir: str) -> mind.fetch.Room needs { std.sys.Process, std.sys.Fs } {
+    let memory = if std.os.target() == .MacOs { number(ran("/usr/sbin/sysctl", ["-n", "hw.memsize"])) } else { meminfo(try { std.sys.Fs.read_text("/proc/meminfo")? } catch { _ => "" }) }
+    mind.fetch.Room { free: free_in(ran("/bin/df", ["-Pk", dir.clone()])), memory }
+}
+
+fn ran(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", env: .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"]), stdout: .Capture, stderr: .Capture, timeout_ns: 5_000_000_000 }
+    try { std.sys.Process.run_status(cmd)?.stdout.clone() } catch { _ => "" }
+}
+
+fn number(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text.trim())?) } catch { _ => .None } }
+
+/// The fourth column of the second line that `df -Pk` prints, in bytes.
+fn free_in(text: str) -> Option<u64> {
+    let lines = text.lines()
+    let row: u64 = 0
+    for l in lines {
+        row += 1
+        if row != 2 { continue }
+        let col: u64 = 0
+        for w in l.split(" ") {
+            if w.is_empty() { continue }
+            col += 1
+            if col == 4 { return number(w).map({ move n => n * 1024 }) }
+        }
+    }
+    .None
+}
+
+fn meminfo(text: str) -> Option<u64> {
+    for l in text.lines() { if l.starts_with("MemTotal:") && l.ends_with(" kB") { return number(l["MemTotal:".len()..l.len() - 3]).map({ move n => n * 1024 }) } }
+    .None
+}
