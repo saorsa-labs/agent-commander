@@ -7,17 +7,23 @@ priv fn mock_butler(now: fae_gate.ClockReading) -> fae_butler.Butler {
     fae_butler.Butler.new(now, move backend)
 }
 
-test "stdio line runner handles hello, say, pasted, speech, and stop" {
+test "stdio line runner matches fae_client.talk handshake and turn framing" {
     let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
     let b = mock_butler(now)
     let r = fae_cli.LineRunner.new()
+
+    assert fae_cli.startup_greeting() == r#"{"type":"status","state":"ready"}"#
+    assert fae_cli.FLAG_CONFIRM_NOTES == "--confirm-notes"
 
     let stream = "{\"type\":\"hello\",\"version\":1}\n{\"type\":\"say\",\"via\":\"typed\",\"text\":\"hi\"}\n{\"type\":\"pasted\",\"text\":\"/send\"}\n{\"type\":\"stop\"}\n{\"type\":\"say\",\"via\":\"typed\",\"text\":\"after\"}\n"
     let got = r.feed(mut b, std.bytes.of_str(stream).view_of(), now)
     assert got == [
         r#"{"type":"status","state":"ready"}"#
+        r#"{"type":"status","state":"thinking"}"#
         r#"{"type":"reply","text":"ok from blood cli"}"#
+        r#"{"type":"status","state":"ready"}"#
         r#"{"type":"reply","text":"Pasted text noted as untrusted input (no action taken)."}"#
+        r#"{"type":"status","state":"ready"}"#
         r#"{"type":"status","state":"stopped"}"#
     ]
 }
