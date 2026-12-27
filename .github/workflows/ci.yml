@@ -1,0 +1,42 @@
+name: CI (3-OS Blood 0.0.23)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: ${{ matrix.os }} (Blood 0.0.23)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.23 (macOS/Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install 0.0.23
+          "$HOME/.blood/bin/blood" toolchain use 0.0.23
+
+      - name: Install Blood 0.0.23 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Write-Host "Install Blood 0.0.23 Windows toolchain when release artifact URL is pinned"
+          blood --version
+
+      - name: Check and test workspace
+        run: |
+          blood check
+          blood test

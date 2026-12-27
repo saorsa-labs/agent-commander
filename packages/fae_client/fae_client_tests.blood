@@ -184,9 +184,24 @@ test "a mark that lies across two chunks is still seen" {
 
 test "the places to look are absolute, in order and without repeats" {
     let got = fae_client.find.places("/apps/MootStone", "/usr/bin:relative::/usr/bin:/usr/local/bin", "/home/fern")
-    assert got[0] == "/apps/MootStone/fae" && got[1] == "/usr/bin/fae" && got[2] == "/usr/local/bin/fae"
+    assert got[0] == "/usr/bin/fae" && got[1] == "/usr/local/bin/fae"
     assert got.contains("/home/fern/Applications/Fae.app/Contents/MacOS/fae")
+    assert got.contains("/apps/MootStone/fae")
     assert got.filter({ p => p == "/usr/bin/fae" }).len() == 1 && got.all({ p => p.starts_with("/") })
+}
+
+test "windows places use semicolon PATH, drive letters, fae.exe, FAE_BIN first, and LOCALAPPDATA" {
+    let got = fae_client.find.places_for(
+        .Windows,
+        "C:\\Custom\\fae.exe",
+        "C:\\Program Files\\MootStone",
+        "C:\\Tools;relative;C:\\Tools",
+        "C:\\Users\\fern",
+    )
+    assert got[0] == "C:\\Custom\\fae.exe"
+    assert got[1].ends_with("fae.exe")
+    assert fae_client.find.is_abs("C:\\Tools") && fae_client.find.is_abs("D:/bin") && !fae_client.find.is_abs("relative")
+    assert fae_client.find.folder_with_local(.Windows, "C:\\Users\\fern", "", "C:\\Users\\fern\\AppData\\Local") == "C:\\Users\\fern\\AppData\\Local\\saorsa-fae"
 }
 
 test "text that came in without a key counts as pasted" {

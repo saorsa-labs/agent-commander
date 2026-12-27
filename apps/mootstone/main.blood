@@ -175,11 +175,13 @@ priv fn water(size: ui.Size, scale: f32, dark: bool) -> loch.Scene {
     loch.Scene { w: size.w, h: size.h, scale, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h) }
 }
 
-/// The Fae that was asked for, or the first one in the usual places.
+/// The Fae that was asked for, or the first one in the usual places (FAE_BIN -> PATH/Apps -> beside).
 priv fn find_fae(wanted: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs } {
     if !wanted.is_empty() { return fae_client.find.first([wanted.clone()]) }
     let beside = try { std.path.parent(std.sys.Env.arg0_bytes().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "")? } catch { _ => "" }
-    fae_client.find.first(fae_client.find.places(beside, std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? ""))
+    let fae_bin = std.sys.Env.var("FAE_BIN") ?? ""
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    fae_client.find.first(fae_client.find.places_for(std.os.target(), fae_bin, beside, std.sys.Env.var("PATH") ?? "", home))
 }
 
 /// Finds Fae without running her, and says whether she can be woken from here. Returns her path.
@@ -187,7 +189,8 @@ priv fn meet_fae(mut s: mootstone.shore.State, opts: Options) -> str needs { std
     let homes = x0x_base.places.homes()
     let found = find_fae(opts.fae)
     s.talk.life = match found { .None => .Absent, .Other(_) => .Other, .Here(_) => .Asleep }
-    s.fae_folder = fae_client.find.folder(std.os.target(), homes.home, homes.xdg_data)
+    let local_appdata = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    s.fae_folder = fae_client.find.folder_with_local(std.os.target(), homes.home, homes.xdg_data, local_appdata)
     s.fae_new = !fae_client.find.has_folder(s.fae_folder)
     if opts.dir != x0x_base.places.data_dir(std.os.target(), homes) { s.fae_off = "This window reads an x0x in another folder. Fae only uses the usual one, so she stays asleep here." }
     // She has been awake here before, so she wakes with the app.
