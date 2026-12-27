@@ -70,10 +70,12 @@ test "what is sent is escaped JSON in the shape fae-io-v1 reads" {
     assert fae_client.wire.encode_decide("q", .Decline, "ab") == r#"{"type":"decide","ask_id":"q","via":"typed","choice":"decline","shown_sha256":"ab"}"#
 }
 
-test "every state fae sends is known, and the reserved speech states are not" {
+test "every state fae sends is known, including speech states" {
     assert fae_client.wire.decode_frame(r#"{"type":"status","state":"thinking"}"#) == fae_client.wire.Frame.Status { state: .Thinking }
+    assert fae_client.wire.decode_frame(r#"{"type":"status","state":"listening"}"#) == fae_client.wire.Frame.Status { state: .Listening }
+    assert fae_client.wire.decode_frame(r#"{"type":"status","state":"speaking"}"#) == fae_client.wire.Frame.Status { state: .Speaking }
     assert fae_client.wire.decode_frame(r#"{"type":"status","state":"stopped"}"#) == fae_client.wire.Frame.Status { state: .Stopped }
-    assert fae_client.wire.decode_frame(r#"{"type":"status","state":"listening"}"#) is .Bad
+    assert fae_client.wire.decode_frame(r#"{"type":"status","state":"unknown"}"#) is .Bad
 }
 
 test "an ask outside fae-io-v1's limits is never shown" {
