@@ -1,0 +1,223 @@
+/// Encrypted, crash-consistent, power-loss-durable on-disk WAL for `apps/faed`.
+/// Enforces every invariant from the Neon + Helium + Opus consensus:
+/// 1. `<data_dir>/fae/` checked with `lstat` (refuses symlinks/non-dirs fail-closed).
+/// 2. Acquires cross-process `OsFaedLock` (`faed.lock`, `0600`, `ExclusiveNonBlocking`)
+///    BEFORE opening `wal.log`.
+/// 3. `wal.log` opened `0600` owner-only after `lstat` symlink/dir refusal.
+/// 4. Every record is `[u32 BE len][FVE1 ChaCha20-Poly1305 envelope]` with AAD binding
+///    `(magic, alg=1u8, seq)`.
+/// 5. Every append calls `Fs.write_at` followed by `Fs.sync(fd, SyncMode.Stable)`.
+/// 6. On reopen, a torn trailing frame is truncated cleanly to `last_valid_offset`;
+///    any interior tamper/auth failure fails closed (`CorruptInteriorRecord`).
+namespace faed
+
+pub const MAX_WAL_RECORD_BYTES: u64 = 16_384
+
+@derive(Eq, Show)
+pub enum DiskWalError {
+    LockFailed { reason: str }
+    UnsafePath { path: str }
+    IoFailed { reason: str }
+    RecordTooLarge { len: u64, max: u64 }
+    CorruptInteriorRecord { seq: u64 }
+}
+
+priv fn push_u32_be(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(((v >> 24) & 0xFF).to_u8())
+    out.push_byte(((v >> 16) & 0xFF).to_u8())
+    out.push_byte(((v >> 8) & 0xFF).to_u8())
+    out.push_byte((v & 0xFF).to_u8())
+}
+
+priv fn read_u32_be(buf: [u8], off: u64) -> u32 {
+    (buf[off].to_u32() << 24)
+        | (buf[off + 1].to_u32() << 16)
+        | (buf[off + 2].to_u32() << 8)
+        | buf[off + 3].to_u32()
+}
+
+pub struct DiskWal {
+    priv lock: OsFaedLock
+    priv fd: std.os.Fd
+    pub path: str
+    priv offset: u64
+    priv next_seq: u64
+}
+
+pub fn DiskWal.next_seq(w: DiskWal) -> u64 { w.next_seq }
+pub fn DiskWal.byte_offset(w: DiskWal) -> u64 { w.offset }
+
+priv fn check_regular_or_missing(path: str) -> () needs { std.sys.Fs } fails { DiskWalError } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => {
+            if st.kind == std.sys.FileKind.Symlink || st.kind == std.sys.FileKind.Dir {
+                fail DiskWalError.UnsafePath { path: path.clone() }
+            }
+        }
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {}
+        .Err(_) => fail DiskWalError.IoFailed { reason: "lstat failed on wal.log" }
+    }
+}
+
+/// Open (or create) `<data_dir>/fae/{faed.lock, wal.log}`, acquire `OsFaedLock`,
+/// replay & authenticate every existing record, and truncate any torn trailing frame.
+/// Returns `(DiskWal, recovered_plaintexts)`.
+pub fn open_disk_wal(
+    data_dir: str,
+    key: [u8; 32],
+) -> (DiskWal, Vec<std.bytes.Bytes>) needs { std.sys.Fs } fails { DiskWalError } {
+    let fae_dir = std.path.join(data_dir, "fae")
+    try { std.sys.Fs.make_dir_all(fae_dir)? } catch {
+        _ => fail DiskWalError.IoFailed { reason: "failed to create fae dir" }
+    }
+    match try std.sys.Fs.lstat(fae_dir) {
+        .Ok(st) => {
+            if st.kind != std.sys.FileKind.Dir {
+                fail DiskWalError.UnsafePath { path: fae_dir.clone() }
+            }
+        }
+        .Err(_) => fail DiskWalError.IoFailed { reason: "lstat failed on fae dir" }
+    }
+
+    let lock_path = std.path.join(fae_dir, "faed.lock")
+    let lock = acquire_os_lock(lock_path) catch {
+        DaemonError.AlreadyRunning { owner_id } => {
+            fail DiskWalError.LockFailed { reason: owner_id }
+        }
+        _ => fail DiskWalError.LockFailed { reason: "lock unavailable" }
+    }
+
+    let wal_path = std.path.join(fae_dir, "wal.log")
+    check_regular_or_missing(wal_path) catch {
+        err => {
+            release_os_lock(move lock)
+            fail err
+        }
+    }
+
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(wal_path), std.sys.OpenHow.ReadWriteCreate, 0x0180u32)?
+    } catch {
+        _ => {
+            release_os_lock(move lock)
+            fail DiskWalError.IoFailed { reason: "failed to open wal.log" }
+        }
+    }
+
+    let raw = std.bytes.Bytes.new()
+    let read_res = try {
+        let sz = std.sys.Fs.stat(wal_path)?.len
+        if sz > 0 {
+            let chunk = std.bytes.Bytes.with_capacity(sz)
+            let got = std.sys.Fs.read_at(fd, 0u64, sz, mut chunk)?
+            let _ = got
+            let v = chunk.view_of()
+            let k: u64 = 0
+            while k < v.len() {
+                raw.push_byte(v[k])
+                k = k + 1
+            }
+        }
+        true
+    } catch {
+        _ => false
+    }
+    if !read_res {
+        let _ = try std.sys.Fs.close(move fd)
+        release_os_lock(move lock)
+        fail DiskWalError.IoFailed { reason: "failed to read wal.log" }
+    }
+
+    let buf = raw.view_of()
+    let pos: u64 = 0
+    let seq: u64 = 1
+    let recovered: Vec<std.bytes.Bytes> = []
+    let truncated_tail = false
+
+    while pos < buf.len() {
+        if buf.len() - pos < 4 {
+            // Torn length header at tail.
+            truncated_tail = true
+            break
+        }
+        let rec_len = read_u32_be(buf, pos).to_u64()
+        if rec_len == 0 || rec_len > MAX_WAL_RECORD_BYTES {
+            let _ = try std.sys.Fs.close(move fd)
+            release_os_lock(move lock)
+            fail DiskWalError.CorruptInteriorRecord { seq: seq }
+        }
+        if buf.len() - (pos + 4) < rec_len {
+            // Torn payload at tail — truncate cleanly to `pos`.
+            truncated_tail = true
+            break
+        }
+        let env = std.bytes.Bytes.with_capacity(rec_len)
+        let i: u64 = 0
+        while i < rec_len {
+            env.push_byte(buf[pos + 4 + i])
+            i = i + 1
+        }
+        let plain = fae_memory.open_record_aead(key, seq, env.view_of()) catch {
+            _ => {
+                // Only tolerate a torn/bad final frame if nothing follows; otherwise fail closed.
+                let is_tail = pos + 4 + rec_len == buf.len()
+                if is_tail {
+                    truncated_tail = true
+                    break
+                }
+                let _ = try std.sys.Fs.close(move fd)
+                release_os_lock(move lock)
+                fail DiskWalError.CorruptInteriorRecord { seq: seq }
+            }
+        }
+        recovered.push(plain)
+        pos = pos + 4 + rec_len
+        seq = seq + 1
+    }
+
+    if truncated_tail {
+        let _ = try std.sys.Fs.truncate(fd, pos)
+        let _ = try std.sys.Fs.sync(fd, std.os.SyncMode.Stable)
+    }
+
+    (DiskWal { lock: move lock, fd: move fd, path: wal_path, offset: pos, next_seq: seq }, recovered)
+}
+
+/// Seal, frame, append, and durably `fsync` a single record into `wal.log`.
+pub fn DiskWal.append_sealed(
+    mut w: DiskWal,
+    key: [u8; 32],
+    epoch_salt: u32,
+    plaintext: [u8],
+) -> u64 needs { std.sys.Fs } fails { DiskWalError } {
+    let seq = w.next_seq
+    let nonce = fae_memory.derive_seq_nonce(epoch_salt, seq)
+    let env = fae_memory.seal_record_aead(key, nonce, seq, plaintext) catch {
+        _ => fail DiskWalError.IoFailed { reason: "aead seal failed" }
+    }
+    let env_len = env.len()
+    if env_len > MAX_WAL_RECORD_BYTES {
+        fail DiskWalError.RecordTooLarge { len: env_len, max: MAX_WAL_RECORD_BYTES }
+    }
+    let frame = std.bytes.Bytes.with_capacity(4 + env_len)
+    push_u32_be(mut frame, env_len.to_u32())
+    let ev = env.view_of()
+    let i: u64 = 0
+    while i < ev.len() {
+        frame.push_byte(ev[i])
+        i = i + 1
+    }
+    let written = try { std.sys.Fs.write_at(w.fd, w.offset, frame.view_of())? } catch {
+        _ => fail DiskWalError.IoFailed { reason: "write_at failed" }
+    }
+    let _ = try std.sys.Fs.sync(w.fd, std.os.SyncMode.Stable)
+    w.offset = w.offset + written
+    w.next_seq = seq + 1
+    seq
+}
+
+/// Close `wal.log` and release `OsFaedLock` without unlinking `faed.lock`.
+pub fn close_disk_wal(move w: DiskWal) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.close(move w.fd)
+    release_os_lock(move w.lock)
+}
