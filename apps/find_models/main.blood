@@ -1,0 +1,58 @@
+/// Lists the models you can use: on this machine, on your others, and lent to you.
+namespace find_models
+
+const HELP: str = "find_models [--lend PROGRAM] [--x0x FOLDER]\n\n  --lend PROGRAM  x0x-lend, for the models on this machine and those lent to you\n  --x0x FOLDER    where x0x keeps its files, if not in the usual place\n\nAnother machine of yours answers once `x0x-lend home on` was said there. Only names are asked for.\n"
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let lend = ""
+    let dir = x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes())
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        let next = std.sys.Env.arg(i + 1) ?? ""
+        if next.is_empty() { say(HELP); return 2 }
+        match a { "--lend" => lend = next, "--x0x" => dir = next, _ => { say(HELP); return 2 } }
+        i += 2
+    }
+    let env: Vec<(str, str)> = []
+    for k in ["HOME", "XDG_DATA_HOME", "TMPDIR"] { if std.sys.Env.var(k) is .Some(v) { env.push((k.clone(), v)) } }
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        let cfg = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+        provide { http.Client.Reactor(cfg) } {
+            let wrong = ""
+            try {
+                let d = home.wire.find(dir)?
+                let h = home.model.make(home.wire.read(d, .None)?, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64())
+                let b = home.lend.read(home.lend.Tool { path: lend, dir: dir.clone(), x0x: "", env })
+                let others = match try home.minds.elsewhere(d, h.machines) { .Ok(x) => x, .Err(t) => { wrong = t.say(); [] } }
+                say(about(h, b, others))
+            } catch { t => { say("${t.say()}\n"); return 1 } }
+            if !wrong.is_empty() { say("$wrong\n"); return 1 }
+            0
+        }
+    }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+/// Every machine with what it has, and then what is lent to you.
+pub fn about(h: home.model.Home, b: home.lend.Book, others: [home.minds.Told]) -> str {
+    let minds = home.minds.all(b, others)
+    let out = ""
+    for m in h.machines {
+        let said: Option<home.minds.Word> = .None
+        for x in others { if x.machine == m.id { said = .Some(x.word.clone()) } }
+        if !m.this && said.is_none() { continue }
+        out.push(if m.this { "This machine\n" } else { "${m.name}\n" })
+        let n: u64 = 0
+        for x in minds {
+            let there = match x.place { .Here(_) => m.this, .Mine(id) => id == m.id, .Lent(_) => false }
+            if there { out.push("  ${x.name}\n"); n += 1 }
+        }
+        if n == 0 {
+            out.push(match said { .Some(w) => match w { .Has(_) => "  no models\n", .Quiet => "  no answer\n", .Odd => "  an answer that is no list of models\n" }, .None => if b.here { "  no models\n" } else { "  not asked: name x0x-lend with --lend\n" } })
+        }
+    }
+    let first = true
+    for x in minds { if x.place is .Lent(name) { if first { out.push("Lent to you\n"); first = false }; out.push("  ${x.name}, as $name\n") } }
+    out
+}

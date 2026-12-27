@@ -1,0 +1,132 @@
+/// The models you can use: on this machine, on your others, and lent to you. On another machine of yours they are
+/// found when `x0x-lend home on` was said there. This asks for names only. No model is loaded and none is asked anything.
+namespace home.minds
+
+@derive(Eq, Show)
+pub enum Place {
+    /// On this machine, at this address.
+    Here(str)
+    /// On another machine of yours, by its id.
+    Mine(str)
+    /// Lent to you, and this is what you call it.
+    Lent(str)
+}
+
+@derive(Eq, Show)
+pub struct Mind {
+    /// What its server calls it. It is not for the screen.
+    pub id: str
+    pub name: str
+    pub place: Place
+}
+
+/// What came of asking one of your machines.
+@derive(Eq, Show)
+pub enum Word {
+    Has(Vec<str>)
+    /// No answer. It may be off, not let this machine in, or have its models to itself: x0x does not say which.
+    Quiet
+    /// It answers, and that is no list of models.
+    Odd
+}
+
+@derive(Eq, Show)
+pub struct Told { pub machine: str, pub word: Word }
+
+@derive(Eq, Show)
+pub enum Trouble {
+    /// x0x opens no ways from this machine to others yet.
+    NoWays
+    /// x0x did not do it. Why, in plain words.
+    X0x(str)
+}
+
+pub fn Trouble.say(t: Trouble) -> str {
+    match t {
+        .NoWays => "x0x does not connect this machine with others yet."
+        .X0x(why) => why.clone()
+    }
+}
+
+/// Where `x0x-lend` has the door for the owner's other machines.
+const DOOR: u64 = 28_000
+const MOST_MACHINES: u64 = 32
+const MOST_MODELS: u64 = 200
+const LONGEST_NAME: u64 = 300
+const MOST_BYTES: u64 = 1 << 20
+
+@derive(std.Json)
+struct Way { local_addr: str, peer_agent: str, target_host: str, target_port: u64, ephemeral: bool }
+@derive(std.Json)
+struct Opened { local_addr: str = "" }
+@derive(std.Json)
+struct Models { data: Vec<Model> }
+@derive(std.Json)
+struct Model { id: str }
+
+/// A machine that is asleep must not keep the others waiting.
+priv fn short(ms: u64) -> http.ClientTimeout { http.ClientTimeout { connect_ms: 2_000, headers_ms: ms, total_ms: ms, idle_ms: ms } }
+
+/// Asks your other machines for their models, several at a time. One without an agent that x0x knows is not asked.
+pub fn elsewhere(d: home.wire.Door, machines: [home.model.Machine]) -> Vec<Told> needs { http.Client, std.tasks.Tasks } fails { Trouble } {
+    let asked: Vec<(str, str)> = []
+    for m in machines { if !m.this && home.act.is_id(m.own) && asked.len() < MOST_MACHINES { asked.push((m.id.clone(), m.own.clone())) } }
+    if asked.is_empty() { return [] }
+    if (try home.wire.meet(d)) is .Err(t) { fail Trouble.X0x(t.say()) }
+    let got = std.tasks.par_map_dynamic(asked, 1, { x => (x.0.clone(), one(d, x.1)) })
+    let out: Vec<Told> = []
+    for (machine, word) in got { match word { .Ok(w) => out.push(Told { machine: machine.clone(), word: w.clone() }), .Err(t) => fail t.clone() } }
+    out
+}
+
+/// Opens a way there, asks, and closes it again whatever came of it.
+priv fn one(d: home.wire.Door, agent: str) -> std.Result<Word, Trouble> needs { http.Client } {
+    let wish = Way { local_addr: "127.0.0.1:0", peer_agent: agent.clone(), target_host: "127.0.0.1", target_port: DOOR, ephemeral: true }
+    let back = match tell(d, http.ClientRequest.post("${d.base}/forwards").with_json(wish)) { .Ok(x) => x, .Err(t) => return .Err(.X0x(t.say())) }
+    match back.status {
+        200 | 201 => {}
+        401 | 403 => return .Err(.X0x(home.wire.Trouble.Refused.say()))
+        409 => return .Err(.NoWays)
+        // It says so of one machine that it has not heard of. The others may be there.
+        _ => return .Ok(.Quiet)
+    }
+    let at = try { back.json<Opened>()?.local_addr } catch { _ => "" }
+    if !x0x_base.daemon.is_loopback_base("http://$at") { return .Err(.X0x("x0x opened a way and did not say where.")) }
+    let word = names("http://$at")
+    let _ = tell(d, http.ClientRequest.delete("${d.base}/forwards/$at"))
+    .Ok(word)
+}
+
+priv fn tell(d: home.wire.Door, move r: http.ClientRequest) -> std.Result<http.ClientResponse, home.wire.Trouble> needs { http.Client } {
+    let signed = try { (move r).with_bearer(d.key)?.with_timeout(short(10_000)) } catch { _ => return .Err(.Refused) }
+    try { .Ok(http.Client.execute(signed)?) } catch { _ => .Err(.Silent) }
+}
+
+priv fn names(base: str) -> Word needs { http.Client } {
+    let back = try { http.Client.execute(http.ClientRequest.get("$base/v1/models").with_timeout(short(6_000)).with_max_response_bytes(MOST_BYTES))? } catch { http.ClientError.Request { .. } => return .Quiet, _ => return .Odd }
+    if back.status != 200 { return .Odd }
+    let got = try { back.json<Models>()? } catch { _ => return .Odd }
+    let out: Vec<str> = []
+    for m in got.data { if chats(m.id) && out.len() < MOST_MODELS && !out.contains(m.id) { out.push(m.id.clone()) } }
+    .Has(out)
+}
+
+/// Whether a model may be one that talks and runs on its machine. Servers do not say it, so this goes by the name, as
+/// `x0x-lend` does.
+pub fn chats(id: str) -> bool {
+    let n = id.lower()
+    if home.lend.nice(id).is_empty() || id.len() > LONGEST_NAME || n.ends_with("-cloud") || n.ends_with(":cloud") { return false }
+    for part in ["embed", "rerank", "whisper", "bge-"] { if n.contains(part) { return false } }
+    true
+}
+
+/// All of them, those on this machine first. What several servers of one machine have is there once.
+pub fn all(b: home.lend.Book, others: [Told]) -> Vec<Mind> {
+    let out: Vec<Mind> = []
+    for s in b.servers { for id in s.models { if chats(id) && !out.any({ x => x.id == id }) { out.push(mind(id, .Here(s.url.clone()))) } } }
+    for t in others { if t.word is .Has(ids) { for id in ids { out.push(mind(id, .Mine(t.machine.clone()))) } } }
+    for l in b.borrowed { if l.problem.is_none() { out.push(mind(l.model, .Lent(l.name.clone()))) } }
+    out
+}
+
+priv fn mind(id: str, move place: Place) -> Mind { Mind { id: id.clone(), name: home.lend.nice(id), place } }
