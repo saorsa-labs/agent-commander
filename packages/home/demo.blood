@@ -49,6 +49,21 @@ pub fn with_fae() -> home.model.Home {
     home.model.make(r, NOW)
 }
 
+priv fn model(id: str, owner: str, to: str, agent: str) -> home.wire.Grant {
+    let cap = try { std.json.Value.parse(r#"{"connect":{"ports":[28000]}}"#)? } catch { _ => std.json.Value.Null }
+    home.wire.Grant { caps: [move cap], ..grant(id, owner, to, agent, "", 30) }
+}
+
+/// The invented home, where a model of yours is lent to Rowan, one of Rowan's to you, and you have an agent that
+/// thinks with it.
+pub fn lending(lent: bool, mine: bool) -> home.model.Home {
+    let r = raw()
+    if lent { r.lent.push(model("g7", "u-fern", "u-rowan", "a-desktop")) }
+    r.borrowed.push(model("g8", "u-rowan", "u-fern", "a-heron"))
+    if mine { r.harnesses.push(home.wire.Harness { label: "lantern", adapter: "lent-lantern", sub_agent_id: "a-lantern" }) }
+    home.model.make(r, NOW)
+}
+
 priv fn line(id: u64, mine: bool, to: str, text: str, ago: u64, state: str) -> home.act.Line { home.act.Line { id, mine, to: to.clone(), text: text.clone(), at_ms: (NOW - ago) * 1000, state: state.clone() } }
 
 /// What was said in the invented home. Rowan's last message has not been read.

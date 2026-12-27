@@ -4,7 +4,7 @@ namespace upkeep.steps
 fn made(step: Step, has_key: bool) -> str { try { lines(step, "/Users/fern/my bin/x0x", "/Users/fern", .MacOs, has_key)? } catch { e => "failed: ${e.why}" } }
 
 test "a step takes itself away first, and restarts x0x only when what came before it worked" {
-    for step in [Step.First, .Another, .Commands] {
+    for step in [Step.First, .Another, .Commands, .Ways] {
         let all = made(step, false).lines()
         assert all[0] == "#!/bin/bash"
         assert all[2] == "rm -f -- \"$$0\""
@@ -30,6 +30,13 @@ test "commands are switched on in a new file, and never in one that is there" {
     let text = made(.Commands, true)
     assert text.contains("FILE='/usr/local/etc/x0x/exec-acl.toml'") && text.contains("[ -e \"$$FILE\" ] || [ -L \"$$FILE\" ]") && text.contains("set -C")
     assert text.contains("LOG='/Users/fern/Library/Logs/x0x/exec.log'")
+}
+
+test "ways between machines are switched on in a new file, with your own machines named in it" {
+    let text = made(.Ways, true)
+    assert text.contains("FILE='/usr/local/etc/x0x/connect-acl.toml'") && text.contains("[ -e \"$$FILE\" ] || [ -L \"$$FILE\" ]") && text.contains("set -C")
+    assert text.contains("[connect]\nenabled = true\n") && text.contains("principal = \"owner\"\ntargets = [\"127.0.0.1:28000-28999\"]'")
+    assert !text.contains("LOG=") && !text.contains("user-id")
 }
 
 test "a path that could end its quotes makes no script" {

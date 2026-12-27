@@ -1,0 +1,42 @@
+/// Tests of what lent and borrowed models are called, and of reading what the program says.
+namespace home.lend
+
+test "a day is named as people name it" {
+    assert day(1_800_000_000, 0) == "15 January"
+    assert day(951_782_400, 0) == "29 February"
+    assert day(951_868_800, 0) == "1 March"
+    assert day(1_798_761_600, 0) == "1 January"
+    assert day(1_798_761_600, -3600) == "31 December"
+}
+
+test "a model is called by its own name" {
+    assert nice("deepseek-v4.1-flash") == "deepseek-v4.1-flash"
+    assert nice("/srv/models/maker/Kestrel-35B-00001-of-00002.gguf") == "Kestrel-35B"
+    assert nice("maker/kestrel-7b") == "kestrel-7b"
+    assert nice("a/") == "a"
+}
+
+test "an agent gets a name that x0x takes and that is free" {
+    assert agent_name("DeepSeek-V4.1-Flash", []) == "deepseek"
+    assert agent_name("deepseek-v4", ["DeepSeek", "deepseek-2"]) == "deepseek-3"
+    assert agent_name("???", []) == "friend"
+}
+
+test "a reason is a sentence" {
+    assert sentence("the lender does not answer. Their machine may be off") == "The lender does not answer. Their machine may be off."
+    assert sentence("x0x refuses this lender") == "x0x refuses this lender."
+    assert sentence("") == ""
+}
+
+test "nothing is taken for an option of the program" {
+    assert plain("kestrel") && !plain("--data") && !plain("")
+}
+
+test "an offer is called what the program calls it" { assert offer_of("grant-1") == "75048517" }
+
+test "only an address on this machine is asked for models" {
+    assert address(" http://localhost:8081/ ") == .Ok("http://127.0.0.1:8081/v1")
+    assert address("http://127.0.0.1:18089/v1") == .Ok("http://127.0.0.1:18089/v1")
+    assert address("http://[::1]:1/api/v3") == .Ok("http://[::1]:1/api/v3")
+    for bad in ["", "http://127.0.0.1:", "http://127.0.0.1:80@192.0.2.1/v1", "http://192.0.2.1:80/v1", "https://127.0.0.1:80", "http://127.0.0.1:80/v1?x", "http://127.0.0.1:123456/v1", "http://127.0.0.1:/v1"] { assert address(bad).is_err() }
+}

@@ -1,5 +1,5 @@
 /// The few steps that x0x takes only in a terminal: making or repeating the words behind an owner, and switching
-/// commands on. This app never sees those words, nor a password. It writes a short script of fixed text, shows it,
+/// on commands, or ways between machines. This app never sees those words, nor a password. It writes a short script of fixed text, shows it,
 /// and opens it in a terminal when you say so. The script takes itself away when it starts.
 namespace upkeep.steps
 
@@ -11,7 +11,12 @@ pub enum Step {
     Another
     /// Lets x0x run commands here at all.
     Commands
+    /// Lets x0x open ways between this machine and others, which a lent model needs.
+    Ways
 }
+
+/// Which steps stand in one place on a page.
+pub fn Step.place(s: Step) -> u64 { match s { .First | .Another => 0, .Commands => 1, .Ways => 2 } }
 
 /// A script that is ready: where it goes, and every line of it.
 @derive(Eq, Show)
@@ -30,6 +35,12 @@ const LEAF: str = "x0x-step.command"
 
 /// Where x0x looks for the setting that lets it run commands. No other place is ever written to.
 pub fn setting(os: std.os.Os) -> str { match os { .MacOs => "/usr/local/etc/x0x/exec-acl.toml", .Linux => "/etc/x0x/exec-acl.toml", _ => "" } }
+
+/// The same for the setting about ways between machines.
+pub fn ways(os: std.os.Os) -> str { match os { .MacOs => "/usr/local/etc/x0x/connect-acl.toml", .Linux => "/etc/x0x/connect-acl.toml", _ => "" } }
+
+/// What goes into it. With ways on, x0x 0.69 keeps your own machines in step only when they are named too.
+pub const WAYS: [str; 7] = ["[connect]", "enabled = true", "", "[[connect.allow]]", "description = \"my own machines\"", "principal = \"owner\"", "targets = [\"127.0.0.1:28000-28999\"]"]
 
 /// Where x0x is told to write down what it ran. Its own choice is a folder that only the system can write to.
 fn log(os: std.os.Os) -> str { if os == .MacOs { "Library/Logs/x0x/exec.log" } else { ".local/state/x0x/exec.log" } }
@@ -61,6 +72,7 @@ pub fn lines(step: Step, x0x: str, home: str, os: std.os.Os, has_key: bool) -> s
     if !plain(x0x) || !plain(home) { fail Failed { why: "The path to x0x, or to your home folder, has a character in it that MootStone does not put into a script." } }
     let out: Vec<str> = ["#!/bin/bash"]
     out.push(match step {
+        .Ways => "# Written by MootStone. It lets x0x open ways between this machine and others, then restarts x0x."
         .Commands => "# Written by MootStone. It lets x0x run the commands that you allow on this machine, then restarts x0x."
         _ if has_key => "# Written by MootStone. x0x has your owner key already. It only restarts x0x, so that x0x reads it."
         .First => "# Written by MootStone. x0x makes 24 words that stand for you, then restarts."
@@ -69,17 +81,20 @@ pub fn lines(step: Step, x0x: str, home: str, os: std.os.Os, has_key: bool) -> s
     out.push("rm -f -- \"$$0\"")
     out.push("X0X='$x0x'")
     match step {
-        .Commands => {
-            let file = setting(os)
+        .Commands | .Ways => {
+            let file = if step is .Ways { ways(os) } else { setting(os) }
             if file.is_empty() { fail Failed { why: "MootStone does not know where x0x keeps this setting on this system." } }
             out.push("FILE='$file'")
-            out.push("LOG='${std.path.join(home, log(os))}'")
+            if step is .Commands { out.push("LOG='${std.path.join(home, log(os))}'") }
             out.push("if [ -e \"$$FILE\" ] || [ -L \"$$FILE\" ]; then")
             out.push("  echo \"There is a settings file already, so nothing was changed: $$FILE\"; exit 1")
             out.push("fi")
             out.push("echo 'This computer asks for your password now. MootStone does not see it.'")
             // With -C the shell itself refuses a file that has come to be there meanwhile.
-            out.push("/usr/bin/sudo /bin/sh -c 'umask 022; set -C; mkdir -p \"$${1%/*}\" && printf \"%s\\n\" \"[exec]\" \"enabled = true\" \"audit_log_path = \\\"$$2\\\"\" > \"$$1\"' sh \"$$FILE\" \"$$LOG\" || { echo 'Commands were not switched on. You can close this window.'; exit 1; }")
+            if step is .Ways {
+                out.push("TEXT='${lined(WAYS)}'")
+                out.push("/usr/bin/sudo /bin/sh -c 'umask 022; set -C; mkdir -p \"$${1%/*}\" && printf \"%s\\n\" \"$$2\" > \"$$1\"' sh \"$$FILE\" \"$$TEXT\" || { echo 'It was not switched on. You can close this window.'; exit 1; }")
+            } else { out.push("/usr/bin/sudo /bin/sh -c 'umask 022; set -C; mkdir -p \"$${1%/*}\" && printf \"%s\\n\" \"[exec]\" \"enabled = true\" \"audit_log_path = \\\"$$2\\\"\" > \"$$1\"' sh \"$$FILE\" \"$$LOG\" || { echo 'Commands were not switched on. You can close this window.'; exit 1; }") }
         }
         _ if has_key => {}
         _ => {
@@ -102,16 +117,24 @@ pub fn lines(step: Step, x0x: str, home: str, os: std.os.Os, has_key: bool) -> s
     text
 }
 
+/// Several lines as one text.
+pub fn lined(all: [str]) -> str {
+    let out = ""
+    for i in 0..all.len() { if i > 0 { out.push("\n") }; out.push(all[i]) }
+    out
+}
+
 /// Makes the script for a step ready to be shown. Nothing is written yet. `own` is this app's folder.
 pub fn ready(step: Step, own: str, h: x0x_base.places.Homes, path: str) -> Script needs { std.sys.Fs } fails { Failed } {
     let os = std.os.target()
     if own.is_empty() || h.home.is_empty() { fail Failed { why: "MootStone cannot tell where your home folder is." } }
     if !plain(own) { fail Failed { why: "The path to this app's folder has a character in it that MootStone does not put into a script." } }
     let x0x = match upkeep.x0x.look(os, h.clone(), path) { .Stopped(p) => p.clone(), _ => fail Failed { why: "MootStone cannot find the program x0x on this machine." } }
-    if step is .Commands && (std.sys.Fs.exists(setting(os)) ?? true) { fail Failed { why: "There is a settings file already, and MootStone does not change it." } }
+    let file = match step { .Commands => setting(os), .Ways => ways(os), _ => "" }
+    if !file.is_empty() && (std.sys.Fs.exists(file) ?? true) { fail Failed { why: "There is a settings file already, and MootStone does not change it." } }
     // Whether it is there, and nothing of what is in it. When that cannot be told, x0x itself refuses a second one.
     let has_key = std.sys.Fs.exists(std.path.join(h.home, ".x0x/user.key")) ?? false
-    Script { step, has_key: has_key && !(step is .Commands), path: std.path.join(own, LEAF), text: lines(step, x0x, h.home, os, has_key)? }
+    Script { step, has_key: has_key && step.place() == 0, path: std.path.join(own, LEAF), text: lines(step, x0x, h.home, os, has_key)? }
 }
 
 /// Writes the script, and opens it in a terminal.

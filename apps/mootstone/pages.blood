@@ -42,7 +42,7 @@ pub fn waiting(s: mootstone.shore.State, p: home.model.Person) -> Option<home.ac
 
 /// Which of a person's x0x agents a message goes to: the one they wrote from last, or the first one known. What
 /// they lent you is written to only when they have nothing else.
-fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Person) -> str {
+pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Person) -> str {
     let who = alone(h, p)
     let own = who.clone()
     own.agents.retain({ a => !h.shares.any({ x => x.theirs && x.person == p.id && x.agents.contains(a) }) })
@@ -87,7 +87,7 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
         .Agent(id) => if home.letters.door(h, id) is .Some(d) { .Agent(d) } else { .Nobody("x0x has not told us where this agent can be reached.") }
         .Machine(id) => {
             let .Some(m) = h.machines.find({ m => m.id == id }) else { return .Nobody("") }
-            if m.this { if s.gate is .Some(g) && !g.on { .Nobody("Commands are switched off on this machine.") } else { .Here } } else if m.own.is_empty() { .Nobody("x0x has not told us where this machine can be reached.") } else { .Machine(m.name.clone(), m.own.clone()) }
+            if m.this { if s.gate is .Some(g) && !g.on { if s.lends.book is .Some(b) && b.here { .Address } else { .Nobody("Commands are switched off on this machine.") } } else { .Here } } else if m.own.is_empty() { .Nobody("x0x has not told us where this machine can be reached.") } else { .Machine(m.name.clone(), m.own.clone()) }
         }
     }
 }
@@ -102,6 +102,7 @@ pub fn box(s: mootstone.shore.State) -> (str, str) {
         .Agent(d) => ("Ask ${d.name}, or give it a task", "Ask")
         .Machine(name, _) => ("Run one command on $name", "Run")
         .Here => ("A command to allow here", "Allow")
+        .Address => ("The address of a model here", "Look")
         .Several(k) => if k is .Agents { ("Ask the ticked agents", "Ask") } else { ("Run on the ticked machines", "Run") }
         .Nobody(why) => (why, "")
     }
@@ -176,6 +177,8 @@ pub fn go(mut s: mootstone.shore.State) {
             .Ok(argv) => { command(mut s, a, name, text, argv, 0); s.clear() }
             .Err(why) => s.notice = why
         }
+        .Address => mootstone.lends.add(mut s, text)
+        .Here if mootstone.lends.is_address(text) && s.lends.book is .Some(b) && b.here => mootstone.lends.add(mut s, text)
         .Here => match home.act.split(text) {
             .Ok(argv) => { let n = slip(mut s, .Rule, "Allow $text", text); put(mut s, n, .Allow(n, argv)); s.clear() }
             .Err(why) => s.notice = why
@@ -198,6 +201,7 @@ pub fn ripe(s: mootstone.shore.State, since: u64) -> bool { s.front && s.now_ms 
 pub fn again(mut s: mootstone.shore.State) {
     let now = s.now_ms
     if s.linking.is_some() { s.linking = .Some(now) }
+    s.lends.since = now
     if std.mem.take(mut s.many) is .Some(m) { m.since = now; s.many = .Some(move m) }
     if std.mem.take(mut s.offering) is .Some(o) { o.since = now; s.offering = .Some(move o) }
 }
@@ -212,6 +216,7 @@ pub fn agree(mut s: mootstone.shore.State, yes: bool) {
         if yes { mootstone.links.ask(mut s, true) }
         return
     }
+    if s.lends.card.is_some() { mootstone.lends.agree(mut s, yes); return }
     if s.many.clone() is .Some(m) {
         if yes && !ripe(s, m.since) { return }
         s.many = .None
@@ -252,6 +257,7 @@ pub fn offered(mut s: mootstone.shore.State) {
 }
 
 pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
+    if s.lends.card.is_some() { mootstone.lends.choose(mut s, move c); return }
     let now = s.now_ms
     let .Some(o) = std.mem.take(mut s.offering) else { return }
     match move c {
@@ -259,6 +265,7 @@ pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
         .What(id) => if !o.fixed_what { o.terms.thing = id }
         .Can(m) => match m { .Message => o.terms.message = !o.terms.message, .Call => o.terms.call = !o.terms.call }
         .Days(n) => o.terms.days = n
+        .Model(_, _) | .Daily(_) => {}
     }
     o.since = now
     s.offering = .Some(move o)
@@ -279,13 +286,15 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         .TakeBack(id) => {
             // Narrowing is done at once. A second press while it runs does nothing.
             if s.slips.any({ x => x.sort is .TakeBack && x.key == id && (x.open() || x.stage is .Done) }) { return }
+            // A model is taken back by the program that lends it, which closes its door too.
+            if mootstone.lends.loan_of(s, id) is .Some(l) { mootstone.lends.press(mut s, .End(l.id)); return }
             let .Some(h) = s.home else { return }
             let .Some(x) = s.held.find({ x => x.id == id }) else { return }
             let n = slip(mut s, .TakeBack, home.deed.loses(h, x), id)
             put(mut s, n, .TakeBack(n, id))
         }
         .Offer(person, thing) => {
-            s.linking = .None
+            s.close_cards()
             s.offering = .Some(mootstone.shore.Offering { terms: home.deed.Terms { person: person.clone(), thing: thing.clone(), message: true }, fixed_who: !person.is_empty(), fixed_what: !thing.is_empty(), since: s.now_ms })
             offered(mut s)
         }
@@ -315,7 +324,8 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         .Allow(line) => { if asking(s, .Rule, line) { return }; if home.act.split(line) is .Ok(argv) { let n = slip(mut s, .Rule, "Allow $line", line); put(mut s, n, .Allow(n, argv)) } }
         .Disallow(id) => { if asking(s, .Rule, id) { return }; let n = slip(mut s, .Rule, "No longer allow it", id); put(mut s, n, .Disallow(n, id)) }
         .ReadGate => s.jobs.push(.Gate)
-        .Link => { s.offering = .None; s.many = .None; s.linking = .Some(s.now_ms) }
+        .Model(w) => mootstone.lends.press(mut s, move w)
+        .Link => { s.close_cards(); s.linking = .Some(s.now_ms) }
         // Narrowing is done at once.
         .Unlink => { s.kept.not_now = true; s.keep = true; mootstone.links.ask(mut s, false) }
         .Plan(step) => {
@@ -366,6 +376,8 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
             s.keep = true
         }
         .NoFace(why) => { s.choosing = ""; s.notice = why }
+        .Lent(b) => mootstone.lends.hear(mut s, move b)
+        .Told(n, got) => mootstone.lends.told(mut s, n, move got)
         .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, h.where, s.net, s.now_ms)); s.net_why = "" } }
         .NoNet(why) => s.net_why = why
     }
@@ -399,6 +411,7 @@ fn came(mut s: mootstone.shore.State, n: u64, o: home.wire.Outcome) {
         }
         .Rule => s.jobs.push(.Gate)
         .Link => { let line = mootstone.links.became(key == "link", o); s.slips[i].said = line.clone(); s.note(at, line) }
+        .Model => { let line = mootstone.lends.became(what, o); s.slips[i].said = line.clone(); if o is .Done { .. } && !line.is_empty() { s.note(at, line) }; mootstone.lends.again(mut s) }
         .Caller => if o is .Done { .. } { s.callers.retain({ c => c.id != key }) }
         .Command => s.slips[i].said = match o { .Refused(why) => why.clone(), _ => "" }
         .Letter => {}
@@ -492,7 +505,7 @@ pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
     let .Some(h) = s.home else { return out }
     let key = match s.topic {
         .You => { out.push(("Share something", .Offer("", ""))); "you" }
-        .Person(id) => { out.push(("Share something", .Offer(id.clone(), ""))); id.clone() }
+        .Person(id) => { out.push(("Share something", .Offer(id.clone(), ""))); if s.lends.book is .Some(b) { if b.here { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) } }; id.clone() }
         .Agent(id) => { out.push(("Share", .Offer("", id.clone()))); id.clone() }
         .Machine(id) => {
             if h.machines.find({ m => m.id == id }) is .Some(m) { if !m.own.is_empty() { out.push(("Share", .Offer("", m.own.clone()))) } }
@@ -524,10 +537,18 @@ fn held(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.sho
         if x.theirs { continue }
         if !any { out.push(.Head(head.clone())); any = true }
         let done = ""
-        for p in s.slips { if p.sort is .TakeBack && p.key == x.id { done = if p.open() { "Taking it back." } else { p.said.clone() }; if p.stage is .Refused(why) { done = why.clone() } } }
+        // After a refusal the button stays, so that it can be tried again.
+        let refused = ""
+        for p in s.slips { if p.sort is .TakeBack && p.key == x.id { if p.stage is .Refused(why) { refused = why.clone() } else { done = if p.open() { "Taking it back." } else { p.said.clone() } } } }
+        let line = home.words.share_line(h, x)
+        if x.caps.contains("model") {
+            if mootstone.lends.loan_of(s, x.id) is .Some(l) { line = mootstone.lends.line(s, h, l) }
+            match mootstone.lends.ending(s, x.id) { .Some(.Ok(said)) => done = said.clone(), .Some(.Err(why)) => refused = why.clone(), .None => {} }
+        }
         // It ended by itself, or somebody else ended it.
         if done.is_empty() && !h.shares.any({ y => y.id == x.id }) { done = "This has ended." }
-        out.push(.Held(home.words.share_line(h, x), .Share(x.id.clone()), x.id.clone(), done.clone()))
+        if done.is_empty() && !refused.is_empty() { line = "$line\n\nIt was not taken back. $refused" }
+        out.push(.Held(line, .Share(x.id.clone()), x.id.clone(), done.clone()))
         if s.slips.any({ p => p.sort is .TakeBack && p.key == x.id && p.stage is .Done }) {
             out.push(.Press([("Tell ${home.words.person_name(h, x.person)}", .Write(x.person.clone(), "I have stopped sharing ${x.name} with you."))]))
         }
@@ -638,7 +659,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             for m in h.machines { for a in m.agents {
                 if a.id != id { continue }
                 out.push(.Row("On ${m.name}", .Machine(m.id.clone())))
-                if !a.tool.is_empty() { out.push(.Say("It runs ${a.tool}.")) }
+                if !mootstone.lends.thinks(s, h, a, mut out) && !a.tool.is_empty() { out.push(.Say("It runs ${a.tool}.")) }
                 if !m.standing.here() { out.push(.Say("${m.name} is not answering, so what you ask waits until it is back.")) }
             } }
             held(s, h, mut out, "Shared")
@@ -666,6 +687,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             out.push(.Row("${p.name}'s Fae", .FaeOf(id.clone())))
             mootstone.shore.shares(h, mut out, "Shared with you", { x => x.theirs && x.person == id })
             held(s, h, mut out, "Shared by you")
+            mootstone.lends.slips(s, mut out)
             let lines = home.letters.with(alone(h, p), s.talks)
             if lines.is_empty() { out.push(.Say("Write to ${p.name} below. $NOT_YET")) }
             said(s, lines, p.name, mut out)
@@ -695,6 +717,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             let .Some(x) = h.shares.find({ x => x.id == id }) else { return }
             if x.theirs {
                 out.push(.Say(home.words.share_line(h, x)))
+                if x.caps.contains("model") { mootstone.lends.offer(s, h, x, mut out) }
                 out.push(.Say("It allows that and nothing else, and ends by itself. Only ${home.words.person_name(h, x.person)} can end it before."))
             } else { held(s, h, mut out, "What it allows") }
             out.push(.Row(home.words.person_name(h, x.person), .Person(x.person.clone())))
@@ -703,7 +726,8 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
                 if x.caps.contains("dm") && x.door().is_empty() { out.push(.Say("It runs behind a machine of theirs. For now x0x lets agents write to it, and not people, so ask one of yours to do it.")) }
                 if !x.door().is_empty() { for t in s.talks { if t.agent == x.agents[0] { said(s, t.lines, x.name, mut out) } }; unsent(s, x.agents[0], mut out) }
             }
-            out.push(.Small("Share id: $id"))
+            // x0x's id of a share is also the key to a model behind it, so that one is not shown.
+            out.push(.Small(if x.caps.contains("model") { "Offer id: ${home.lend.offer_of(id)}" } else { "Share id: $id" }))
         }
         .Space(id) => {
             let .Some(x) = h.spaces.find({ x => x.id == id }) else { return }
@@ -725,7 +749,7 @@ fn machine(s: mootstone.shore.State, h: home.model.Home, m: home.model.Machine, 
         for a in m.agents { out.push(.One { name: a.name.clone(), line: who_may(h, a.id), topic: .Agent(a.id.clone()), tick: "", on: false, wants: false }) }
     } else if !m.this { out.push(.Say("x0x has not said which agents are on it.")) }
     held(s, h, mut out, "Shared")
-    if m.this { mootstone.links.fill(s, h, mut out); gate(s, mut out) } else if !m.own.is_empty() {
+    if m.this { mootstone.lends.fill(s, h, mut out); mootstone.links.fill(s, h, mut out); gate(s, mut out) } else if !m.own.is_empty() {
         mootstone.links.first(h, mut out)
         out.push(.Head("Commands"))
         let worked: Vec<str> = []

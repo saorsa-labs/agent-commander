@@ -1,0 +1,487 @@
+/// Models that you lend to people, and models that they lend you. The model works on the lender's computer, and
+/// everything asked of it goes there, so both cards say so before anything is done.
+namespace mootstone.lends
+
+/// Something on a page that you press.
+@derive(Eq, Show)
+pub enum Wish {
+    /// Opens the lending card, for this person or this model when one is given.
+    Lend { to: str, server: str, model: str }
+    /// Ends the loan with this id, at once.
+    End(str)
+    Pause(bool)
+    Battery(bool)
+    /// Asks the lender what this offer is. The answer opens a card.
+    See(str)
+    Leave(str)
+    /// Removes an agent whose model has gone.
+    Remove(str)
+    /// Makes an agent for a model that you have already.
+    Make { loan: str, model: str }
+    /// No longer asks this address for models.
+    Forget(str)
+    /// Reads all of it again.
+    Look
+}
+
+/// The card on which you lend.
+pub struct Lending {
+    pub person: str
+    pub server: str
+    pub model: str
+    pub days: u64 = 30
+    pub requests: u64 = 200
+    /// Given by the page it was opened on.
+    pub fixed_who: bool = false
+    pub fixed_what: bool = false
+}
+
+/// The card on which you borrow. `share` is x0x's id of it, and `name` is what the agent will be called.
+pub struct Taking { pub share: str, pub terms: home.lend.Terms, pub name: str }
+
+pub enum Card { Lend(Lending), Take(Taking) }
+
+/// Everything this app knows of them.
+pub struct Shelf {
+    pub book: Option<home.lend.Book> = .None
+    /// It is being read, and when that was asked.
+    pub asked: bool = false
+    pub at_ms: u64 = 0
+    pub card: Option<Card> = .None
+    /// When the card came, or last changed, and what it stood for then.
+    pub since: u64 = 0
+    pub stood: str = ""
+}
+
+/// A choice of requests for one day.
+pub const DAILY: [u64; 3] = [50, 200, 1000]
+/// While a page about them is open they are read this often.
+const EVERY_MS: u64 = 15_000
+/// More would hide the rest of the page. All of them are on the card.
+const SHOWN: u64 = 6
+/// Begins the notice that stands until the servers have been asked.
+const ASKING: str = "Asking http"
+
+fn say(text: str) -> mootstone.shore.Block { .Say(text.clone()) }
+
+fn book(s: mootstone.shore.State) -> Option<home.lend.Book> { if s.lends.book is .Some(b) { if b.here { return .Some(b.clone()) } }; .None }
+
+/// Whether it is time to read them again. That is done once when the app starts too, because what you lent last may
+/// have to be started, and the app may have closed before it heard of it.
+pub fn due(s: mootstone.shore.State) -> bool {
+    if s.lends.asked || s.demo || s.home.is_none() { return false }
+    if s.lends.book.is_none() { return true }
+    let open = match s.topic { .Person(_) | .Share(_) | .Agent(_) | .You => true, .Machine(_) => mootstone.pages.at_home(s), _ => false }
+    open && s.now_ms >= s.lends.at_ms + EVERY_MS
+}
+
+pub fn read(mut s: mootstone.shore.State) {
+    if s.lends.asked { return }
+    s.lends.asked = true
+    s.lends.at_ms = s.now_ms
+    s.jobs.push(.Lent(s.kept.lends, s.kept.servers.clone()))
+}
+
+pub fn hear(mut s: mootstone.shore.State, move b: home.lend.Book) {
+    s.lends.asked = false
+    s.lends.at_ms = s.now_ms
+    if s.notice.starts_with(ASKING) { s.notice = "" }
+    if b.runs && s.kept.lends == b.loans.is_empty() { s.kept.lends = !b.loans.is_empty(); s.keep = true }
+    s.lends.book = .Some(move b)
+    mootstone.links.settle(mut s)
+}
+
+// ---- Names
+
+fn whose(h: home.model.Home, agent: str) -> Option<home.model.Person> {
+    for p in h.people { if p.agents.contains(agent) { return .Some(p.clone()) } }
+    .None
+}
+
+fn name_of(h: home.model.Home, agent: str) -> str { if whose(h, agent) is .Some(p) { p.name.clone() } else { "the agent ${home.model.short(agent)}" } }
+
+fn day(s: mootstone.shore.State, secs: u64) -> str { home.lend.day(secs, s.utc_secs) }
+
+fn daily(l: home.lend.Limits) -> str { match l.requests { .Some(n) => ", up to $n requests a day", .None => "" } }
+
+/// The loan behind a share of yours.
+pub fn loan_of(s: mootstone.shore.State, share: str) -> Option<home.lend.Loan> {
+    let .Some(b) = book(s) else { return .None }
+    let id = home.lend.offer_of(share)
+    for l in b.loans { if l.offer == .Some(id.clone()) { return .Some(l.clone()) } }
+    .None
+}
+
+/// What came of ending the loan behind a share of yours.
+pub fn ending(s: mootstone.shore.State, share: str) -> Option<std.Result<str, str>> {
+    let id = home.lend.offer_of(share)
+    for p in s.slips { if p.sort is .Model && p.key == id { return .Some(if p.stage is .Refused(why) { .Err(why.clone()) } else { .Ok(p.said.clone()) }) } }
+    .None
+}
+
+/// A loan of yours in one line, with what was used of it today.
+pub fn line(s: mootstone.shore.State, h: home.model.Home, l: home.lend.Loan) -> str {
+    let out = "${name_of(h, l.agent)} may use your model ${home.lend.nice(l.model)} until ${day(s, l.ends)}. "
+    out.push(match l.limits.requests { .Some(n) => "${l.today.requests} of $n requests used today.", .None => "${home.words.count(l.today.requests, "request")} today." })
+    if l.problem is .Some(why) { out.push(" Not now: ${home.lend.sentence(why)}") }
+    out
+}
+
+// ---- What the pages say
+
+/// What came of what you did here, while it is not to be seen on the page itself.
+pub fn slips(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    for p in s.slips {
+        if !(p.sort is .Model) || p.about != s.topic { continue }
+        // What came of ending a loan stands beside its button.
+        if s.held.any({ x => !x.theirs && home.lend.offer_of(x.id) == p.key }) { continue }
+        match p.stage {
+            .Done => {}
+            .Refused(why) => out.push(say(why))
+            _ => out.push(say(p.said))
+        }
+    }
+}
+
+/// The step that lets x0x open ways between machines. True when nothing else can be done before.
+fn closed(s: mootstone.shore.State, b: home.lend.Book, mut out: Vec<mootstone.shore.Block>) -> bool {
+    let .Some(w) = b.ways else { out.push(say("x0x does not say whether it opens ways to other machines, so a model cannot be lent or used now.")); return true }
+    if w.on { return false }
+    if mootstone.links.step(s, 2, mut out) { return true }
+    out.push(say("A model is reached over a way that x0x opens between two machines, and that is switched off on this one. Switching it on lets in nobody but your own machines. The setting belongs to the whole computer, so it asks for the computer's password."))
+    let failed = s.errand is .Failed(k, _) && k is .Ways
+    if !failed && (w.file.is_empty() || w.file == upkeep.steps.ways(std.os.target())) { out.push(.Press([("Switch it on", .Plan(.Ways)), ("Look again", .Model(.Look))])); return true }
+    out.push(say("To do it by hand, put these lines into this file, then restart x0x."))
+    out.push(.Code(upkeep.steps.lined(upkeep.steps.WAYS)))
+    if !w.file.is_empty() { out.push(.Small(w.file.clone())) }
+    out.push(.Press([("Look again", .Model(.Look))]))
+    true
+}
+
+/// The part of this machine's page about models.
+pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(b) = s.lends.book else { out.push(.Head("Models")); out.push(say("Looking for models on this machine.")); return }
+    if !b.here { return }
+    out.push(.Head("Models"))
+    slips(s, mut out)
+    if h.link is .NoOwner { out.push(say("To lend a model to somebody, x0x has to know first whose machine this is. That step stands below, under Your other machines.")) } else if !closed(s, b, mut out) { offered(b, mut out) }
+    lent(s, h, b, mut out)
+    // One whose share has gone has no page of its own any more.
+    for x in b.borrowed { if !h.shares.any({ y => y.theirs && home.lend.offer_of(y.id) == x.offer }) { borrowed(s, h, b, x, mut out) } }
+}
+
+/// The models here, each a button that opens the card.
+fn offered(b: home.lend.Book, mut out: Vec<mootstone.shore.Block>) {
+    let all: Vec<(str, mootstone.shore.Deed)> = []
+    let more: u64 = 0
+    for x in b.servers { for m in x.models {
+        if all.len() < SHOWN { all.push((home.lend.nice(m), .Model(.Lend { to: "", server: x.url.clone(), model: m.clone() }))) } else { more += 1 }
+    } }
+    for url in b.silent {
+        out.push(say("No model answers at $url."))
+        out.push(.Press([("No longer look there", .Model(.Forget(url.clone())))]))
+    }
+    if all.is_empty() {
+        out.push(say("MootStone finds no model that runs on this machine. Start one, for example with Ollama, LM Studio or llama.cpp, then look again. If yours has an address of its own, type it below, such as http://127.0.0.1:8080/v1"))
+        out.push(.Press([("Look again", .Model(.Look))]))
+        return
+    }
+    out.push(say("These run on this machine. Press one to lend it to somebody. They can then make an agent of their own that thinks with it."))
+    out.push(.Press(all))
+    if more > 0 { out.push(.Small("$more more can be chosen on the card.")) }
+    out.push(.Small("Another one? Type its address below, such as http://127.0.0.1:8080/v1"))
+}
+
+fn lent(s: mootstone.shore.State, h: home.model.Home, b: home.lend.Book, mut out: Vec<mootstone.shore.Block>) {
+    if !b.runs && s.kept.lends {
+        out.push(say("You lend a model, but the program that answers does not run, so nobody can use it now."))
+        out.push(.Press([("Start it", .Model(.Look))]))
+        return
+    }
+    if b.loans.is_empty() { return }
+    // The others stand under Shared, each with its button.
+    for l in b.loans {
+        if h.shares.any({ x => !x.theirs && l.offer == .Some(home.lend.offer_of(x.id)) }) { continue }
+        out.push(say(line(s, h, l)))
+        out.push(.Press([("Stop lending it", .Model(.End(l.id.clone())))]))
+    }
+    out.push(say(if b.paused { "You paused all that you lend. Whoever asks is told so." } else { "What you lend is answered while this computer is on, also when MootStone is closed." }))
+    out.push(.Press([if b.paused { ("Go on lending", .Model(.Pause(false))) } else { ("Pause it", .Model(.Pause(true))) }, if b.battery { ("Not on battery", .Model(.Battery(false))) } else { ("Also on battery", .Model(.Battery(true))) }]))
+    out.push(.Small(if b.battery { "It goes on while this computer runs on its battery." } else { "It rests while this computer runs on its battery." }))
+}
+
+/// The part of a page about a model that somebody lends you.
+pub fn offer(s: mootstone.shore.State, h: home.model.Home, x: home.model.Share, mut out: Vec<mootstone.shore.Block>) {
+    let who = home.words.person_name(h, x.person)
+    let .Some(b) = s.lends.book else { out.push(say("One moment.")); return }
+    if !b.here { out.push(say("This copy of MootStone came without the program that uses it.")); return }
+    slips(s, mut out)
+    let id = home.lend.offer_of(x.id)
+    for y in b.borrowed { if y.offer == id { borrowed(s, h, b, y, mut out); return } }
+    if h.link is .NoOwner {
+        out.push(say("To use it you need an agent of your own, and x0x makes none until it knows whose machine this is."))
+        out.push(.Row("Tell x0x on this machine's page", .Machine(h.machines[0].id.clone())))
+        return
+    }
+    if closed(s, b, mut out) { return }
+    if !b.offers.any({ o => o.id == id }) { out.push(say("MootStone finds no model behind this yet. It may not be ready, or it may be something else that $who shares.")); out.push(.Press([("Look again", .Model(.Look))])); return }
+    if s.slips.any({ p => p.sort is .Model && p.about == s.topic && p.open() }) { return }
+    out.push(say("$who's computer can tell you which model it is. You decide after that."))
+    out.push(.Press([("Ask what it is", .Model(.See(id)))]))
+}
+
+/// A model that you use: whose it is, the agents that think with it, and the way back.
+fn borrowed(s: mootstone.shore.State, h: home.model.Home, b: home.lend.Book, x: home.lend.Borrowed, mut out: Vec<mootstone.shore.Block>) {
+    let who = name_of(h, x.lender)
+    let model = home.lend.nice(x.model)
+    if x.problem is .Some(why) { out.push(say("You borrowed $model from $who. It cannot be used now: ${home.lend.sentence(why)}")) } else { out.push(say("You use $model until ${day(s, x.ends)}. It runs on $who's computer, so $who can read everything you send, and shape the answers.")) }
+    let names: Vec<str> = []
+    for a in b.agents {
+        if a.1 != x.name { continue }
+        names.push(a.0.clone())
+        if own_agent(h, a.0) is .Some(id) { if s.topic != .Agent(id.clone()) { out.push(.Row("${a.0} thinks with it", .Agent(id.clone()))) } } else { out.push(say("Your agent ${a.0} is being set up.")) }
+    }
+    if s.slips.any({ p => p.sort is .Model && p.about == s.topic && p.open() }) { return }
+    let all: Vec<(str, mootstone.shore.Deed)> = []
+    if names.is_empty() && x.problem.is_none() { all.push(("Make an agent with it", .Model(.Make { loan: x.name.clone(), model: x.model.clone() }))) }
+    all.push(("Give it back", .Model(.Leave(x.name.clone()))))
+    out.push(.Press(all))
+    if !names.is_empty() { out.push(.Small("Giving it back takes away ${home.model.join(names)} too.")) }
+}
+
+fn own_agent(h: home.model.Home, name: str) -> Option<str> {
+    for a in h.machines[0].agents { if a.name == name && a.tool.starts_with("lent-") { return .Some(a.id.clone()) } }
+    .None
+}
+
+/// Said on the page of an agent that answers with a borrowed model. False when it is not one.
+pub fn thinks(s: mootstone.shore.State, h: home.model.Home, a: home.model.Agent, mut out: Vec<mootstone.shore.Block>) -> bool {
+    if !a.tool.starts_with("lent-") { return false }
+    out.push(say("It talks, and can do nothing else on this machine. Only you and your own agents can write to it."))
+    slips(s, mut out)
+    let .Some(b) = book(s) else { return true }
+    let any = false
+    for (name, loan) in b.agents { if name == a.name { for x in b.borrowed { if x.name == loan { borrowed(s, h, b, x, mut out); any = true } } } }
+    if !any && b.agents.any({ x => x.0 == a.name }) {
+        out.push(say("The model that it used has been given back, so it cannot answer any more."))
+        out.push(.Press([("Remove this agent", .Model(.Remove(a.name.clone())))]))
+    }
+    true
+}
+
+// ---- What is done
+
+/// Notes that something is being done, unless it is already.
+fn begin(mut s: mootstone.shore.State, key: str, doing: str, what: str) -> Option<u64> {
+    if s.slips.any({ x => x.sort is .Model && x.key == key && x.open() }) { return .None }
+    s.slips.retain({ x => !(x.sort is .Model) || x.open() })
+    let n = mootstone.pages.slip(mut s, .Model, what, key)
+    s.slips[s.slips.len() - 1].said = doing.clone()
+    .Some(n)
+}
+
+fn ask(mut s: mootstone.shore.State, key: str, doing: str, what: str, move a: home.lend.Ask) {
+    if begin(mut s, key, doing, what) is .Some(n) { mootstone.pages.put(mut s, n, .Model(n, move a)) }
+}
+
+/// The first model there is, for a card that was opened without one.
+fn first(b: home.lend.Book) -> (str, str) {
+    for x in b.servers { for m in x.models { return (x.url.clone(), m.clone()) } }
+    ("", "")
+}
+
+pub fn press(mut s: mootstone.shore.State, move w: Wish) {
+    let .Some(h) = s.home else { return }
+    match move w {
+        .Look => again(mut s)
+        .Forget(url) => {
+            s.kept.servers.retain({ x => x != url })
+            s.keep = true
+            if std.mem.take(mut s.lends.book) is .Some(b) { b.silent.retain({ x => x != url }); s.lends.book = .Some(move b) }
+            again(mut s)
+        }
+        .Lend { to, server, model } => {
+            let .Some(b) = book(s) else { return }
+            let ready = b.ways is .Some(x) && x.on && !(h.link is .NoOwner) && !first(b).1.is_empty()
+            if !ready {
+                // What is missing stands on this machine's own page.
+                let here = h.machines[0].id.clone()
+                s.go_to(.Machine(here))
+                s.notice = "Something has to be ready first. See Models on this page."
+                return
+            }
+            let (url, name) = if model.is_empty() { first(b) } else { (server.clone(), model.clone()) }
+            put_up(mut s, .Lend(Lending { fixed_who: !to.is_empty(), fixed_what: !model.is_empty(), person: to, server: url, model: name }))
+        }
+        .End(id) => {
+            let .Some(b) = book(s) else { return }
+            let .Some(l) = b.loans.find({ l => l.id == id }) else { return }
+            ask(mut s, l.offer ?? id, "Taking it back.", "${name_of(h, l.agent)} can no longer use ${home.lend.nice(l.model)}.", .End(id.clone()))
+        }
+        .Pause(yes) => ask(mut s, "pause", "One moment.", if yes { "You paused the models that you lend." } else { "You lend your models again." }, .Pause(yes))
+        .Battery(yes) => ask(mut s, "battery", "One moment.", if yes { "What you lend goes on while this computer runs on its battery." } else { "What you lend rests while this computer runs on its battery." }, .Battery(yes))
+        .See(id) => if begin(mut s, id, "Asking. This can take a minute.", "") is .Some(n) { mootstone.pages.put(mut s, n, .See(n, id)) }
+        .Leave(name) => ask(mut s, name, "Giving it back.", "You gave the model $name back.", .Leave(name.clone()))
+        .Remove(name) => ask(mut s, name, "Removing it.", "You removed the agent $name.", .Remove(name.clone()))
+        .Make { loan, model } => { let name = free(s, h, model); ask(mut s, loan, "Making the agent.", "You made the agent $name.", .Make { name, loan: loan.clone() }) }
+    }
+}
+
+/// Whether what is typed on this machine's page is meant as an address of a model server.
+pub fn is_address(text: str) -> bool { let t = text.trim(); t.starts_with("http://") || t.starts_with("https://") }
+
+/// Takes in an address that you typed.
+pub fn add(mut s: mootstone.shore.State, text: str) {
+    match home.lend.address(text) {
+        .Err(why) => s.notice = why.clone()
+        .Ok(url) => {
+            if !s.kept.servers.contains(url) { s.kept.servers.push(url.clone()); s.keep = true }
+            s.draft.clear()
+            s.notice = "$ASKING${url[4..]} for its models."
+            again(mut s)
+        }
+    }
+}
+
+/// Reads them again, also when an answer is still on its way.
+pub fn again(mut s: mootstone.shore.State) { s.lends.asked = false; read(mut s) }
+
+/// A name for a new agent that none of yours has here.
+fn free(s: mootstone.shore.State, h: home.model.Home, model: str) -> str {
+    let taken: Vec<str> = []
+    for a in h.machines[0].agents { taken.push(a.name.clone()) }
+    if s.lends.book is .Some(b) { for a in b.agents { taken.push(a.0.clone()) }; for x in b.borrowed { taken.push(x.name.clone()) } }
+    home.lend.agent_name(model, taken)
+}
+
+/// What the lender says an offer is. It opens the card, if you still look at that page.
+pub fn told(mut s: mootstone.shore.State, n: u64, move got: std.Result<home.lend.Terms, str>) {
+    let .Some(i) = s.slips.find_index({ x => x.n == n }) else { return }
+    let page = s.slips[i].about.clone()
+    let terms = match move got {
+        .Err(why) => { s.slips[i].stage = .Refused(why.clone()); s.slips[i].said = why; return }
+        .Ok(t) => t
+    }
+    s.slips[i].stage = .Done
+    let .Share(id) = page else { return }
+    let .Some(h) = s.home else { return }
+    if s.topic != .Share(id.clone()) || terms.offer.id != home.lend.offer_of(id) { return }
+    let name = free(s, h, terms.model)
+    put_up(mut s, .Take(Taking { share: id.clone(), terms: move terms, name }))
+}
+
+/// Whether what the card says can be done, and what it says; or what is still to choose.
+pub fn says(s: mootstone.shore.State) -> std.Result<str, str> {
+    let .Some(h) = s.home else { return .Err("") }
+    match s.lends.card {
+        .None => .Err("")
+        .Some(.Lend(c)) => {
+            let .Some(p) = h.people.find({ p => p.id == c.person }) else { return .Err("Choose who it is for.") }
+            if c.model.is_empty() { return .Err("Choose a model.") }
+            let to = mootstone.pages.address(s, h, p)
+            if to.is_empty() { return .Err("x0x has not told us where ${p.name} can be reached.") }
+            if s.lends.book is .Some(b) { if b.loans.any({ l => p.agents.contains(l.agent) && home.lend.nice(l.model) == home.lend.nice(c.model) }) { return .Err("${p.name} may use it already.") } }
+            .Ok("Lend ${home.lend.nice(c.model)} to ${p.name} until ${day(s, s.unix_ms / 1000 + c.days * 86_400)}? ${p.name} can use it for anything, up to ${c.requests} requests a day. It uses this computer's power and may slow your own work. You could read what ${p.name} sends, and ${p.name} is told so. Stop whenever you like.\n\nIt goes to their agent ${home.model.short(to)}.")
+        }
+        .Some(.Take(c)) => {
+            let .Some(x) = h.shares.find({ x => x.id == c.share }) else { return .Err("This has ended.") }
+            let who = home.words.person_name(h, x.person)
+            .Ok("$who lends you ${home.lend.nice(c.terms.model)} until ${day(s, c.terms.offer.ends)}${daily(c.terms.limits)}. It runs on $who's computer, so $who can read everything you send, and shape the answers. Never send passwords. $who's messages will reach you.\n\nYou get an agent of your own, called ${c.name}, that thinks with it. It talks, and has no tools.")
+        }
+    }
+}
+
+/// What the open card would do now, to the last letter.
+fn stands(s: mootstone.shore.State) -> str {
+    let text = match says(s) { .Ok(x) => x.clone(), .Err(why) => why.clone() }
+    if s.lends.card is .Some(.Lend(c)) && s.home is .Some(h) { if h.people.find({ p => p.id == c.person }) is .Some(p) { text.push(mootstone.pages.address(s, h, p)) } }
+    text
+}
+
+/// When the open card has come to mean something else, such as another agent of the same person, it counts as new.
+pub fn settle(mut s: mootstone.shore.State) {
+    if s.lends.card.is_none() { return }
+    let now = stands(s)
+    if now != s.lends.stood { s.lends.stood = now; s.lends.since = s.now_ms }
+}
+
+/// Opens a card, in place of any other.
+fn put_up(mut s: mootstone.shore.State, move c: Card) {
+    s.close_cards()
+    s.lends.card = .Some(move c)
+    s.lends.since = s.now_ms
+    s.lends.stood = stands(s)
+}
+
+/// Whether the card can be agreed to now.
+pub fn ready(s: mootstone.shore.State) -> bool {
+    mootstone.pages.ripe(s, s.lends.since) && s.trouble.is_empty() && says(s).is_ok() && !s.slips.any({ x => x.sort is .Model && x.open() })
+}
+
+pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
+    let .Some(card) = std.mem.take(mut s.lends.card) else { return }
+    s.lends.card = .Some(match move card {
+        .Take(t) => .Take(t)
+        .Lend(l) => {
+            match move c {
+                .Who(id) => if !l.fixed_who { l.person = id }
+                .Model(server, model) => if !l.fixed_what { l.server = server; l.model = model }
+                .Days(n) => l.days = n
+                .Daily(n) => l.requests = n
+                _ => {}
+            }
+            .Lend(l)
+        }
+    })
+    settle(mut s)
+}
+
+pub fn agree(mut s: mootstone.shore.State, yes: bool) {
+    settle(mut s)
+    if yes && !ready(s) { return }
+    let .Some(card) = std.mem.take(mut s.lends.card) else { return }
+    if !yes { return }
+    let .Some(h) = s.home else { return }
+    match move card {
+        .Lend(c) => {
+            let .Some(p) = h.people.find({ p => p.id == c.person }) else { return }
+            let to = mootstone.pages.address(s, h, p)
+            ask(mut s, "lend", "Lending it. This can take a moment.", "You lend ${home.lend.nice(c.model)} to ${p.name}.", .Lend { server: c.server, model: c.model, to, days: c.days, requests: c.requests })
+        }
+        .Take(c) => ask(mut s, c.terms.offer.id, "Setting it up. This can take a minute.", "You borrowed ${home.lend.nice(c.terms.model)}. Your agent ${c.name} thinks with it.", .Take { offer: c.terms.offer.id.clone(), model: c.terms.model.clone(), name: c.name.clone() })
+    }
+}
+
+/// What became of it, in words.
+pub fn became(what: str, o: home.wire.Outcome) -> str {
+    match o { .Done { .. } => what.clone(), .Refused(why) => why.clone(), .Unknown => "Nobody answered, so it may have been done. This page says how it is now." }
+}
+
+// ---- The invented home
+
+/// How the invented home shows each state: `ways`, `here`, `lent`, `card`, `offer`, `take`, `mine`.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    let now = home.demo.NOW
+    let b = home.lend.Book { here: true, runs: true, ways: .Some(home.lend.Ways { on: how != "ways", file: upkeep.steps.ways(std.os.target()) }) }
+    b.servers = [home.lend.Server { url: "http://127.0.0.1:1234/v1", models: ["osprey-coder-30b", "heron-small-8b"] }]
+    if how == "lent" { b.loans = [home.lend.Loan { id: "loan", offer: .Some(home.lend.offer_of("g7")), model: "osprey-coder-30b", agent: "a-rowan", ends: now + 30 * 86_400, limits: home.lend.Limits { requests: .Some(200) }, today: home.lend.Day { requests: 12 }, open: true, problem: .None }] }
+    let id = home.lend.offer_of("g8")
+    let ends = now + 30 * 86_400
+    if how == "offer" || how == "take" { b.offers = [home.lend.Offer { id: id.clone(), lender: "a-rowan", ends }] }
+    if how == "mine" { b.borrowed = [home.lend.Borrowed { name: "lantern", offer: id.clone(), model: "lantern-70b", lender: "a-rowan", ends, problem: .None }]; b.agents = [("lantern", "lantern")] }
+    s.home = .Some(home.demo.lending(how == "lent", how == "mine"))
+    s.lends.book = .Some(move b)
+    let .Some(h) = s.home else { return }
+    let here = h.machines[0].id.clone()
+    match how {
+        "offer" | "take" | "mine" => s.go_to(.Share("g8"))
+        "card" => s.go_to(.Person("u-rowan"))
+        _ => s.go_to(.Machine(here))
+    }
+    if how == "card" { press(mut s, .Lend { to: "u-rowan", server: "", model: "" }) }
+    if how == "take" {
+        let n = mootstone.pages.slip(mut s, .Model, "", id)
+        told(mut s, n, .Ok(home.lend.Terms { offer: home.lend.Offer { id, lender: "a-rowan", ends }, model: "lantern-70b", limits: home.lend.Limits { requests: .Some(200) } }))
+    }
+    if s.lends.card.is_some() { s.now_ms += 1000 }
+}

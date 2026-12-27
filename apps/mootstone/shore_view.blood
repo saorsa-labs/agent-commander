@@ -623,6 +623,19 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 yes = "Link this machine"
                 v.text("h", "Tell everyone that this machine is yours?", ask)
                 v.text_box("t", mootstone.links.WARNING, .Fill, .Hug, k.body)
+            } else if s.lends.card is .Some(c) {
+                ready = mootstone.lends.ready(s)
+                yes = match c { .Lend(_) => "Lend it", .Take(_) => "Use it" }
+                v.text("h", match c { .Lend(_) => "Lend a model", .Take(_) => "Use this model" }, ask)
+                if c is .Lend(l) && s.home is .Some(h) {
+                    v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
+                        if !l.fixed_what && s.lends.book is .Some(b) { choices(mut v, k, "What", { mut out => for x in b.servers { for m in x.models { out.push((home.lend.nice(m), x.url == l.server && m == l.model, mootstone.shore.Choice.Model(x.url.clone(), m.clone()))) } } }) }
+                        if !l.fixed_who { choices(mut v, k, "To", { mut out => for x in h.people { out.push((x.name.clone(), x.id == l.person, mootstone.shore.Choice.Who(x.id.clone()))) } }) }
+                        choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == l.days, mootstone.shore.Choice.Days(d))) } })
+                        choices(mut v, k, "Requests", { mut out => for n in mootstone.lends.DAILY { out.push(("$n a day", n == l.requests, mootstone.shore.Choice.Daily(n))) } })
+                    } }
+                }
+                v.text_box("t", match mootstone.lends.says(s) { .Ok(x) => x.clone(), .Err(why) => why.clone() }, .Fill, .Hug, k.body)
             } else if s.many is .Some(m) {
                 ready = mootstone.pages.ripe(s, m.since)
                 yes = if m.run { "Run on ${m.to.len()}" } else { "Ask ${m.to.len()}" }
@@ -740,7 +753,7 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
             v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic is .Fae { s.log_h } else { 0.0 }, justify: if s.topic is .Fae { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(s, k, std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 640.0) - side * 2.0, mut v, mootstone.shore.page(s)) }
         }
         if s.topic is .Fae && s.talk.card() is .Some(c) { question(s, k, c, mut v, side) }
-        if s.linking.is_some() || s.many.is_some() || s.offering.is_some() { card(s, k, mut v, side) }
+        if s.card_open() { card(s, k, mut v, side) }
         let to = s.to()
         let fae_box = to is .Fae || to is .About(_)
         let (hint, does) = mootstone.pages.box(s)
@@ -763,7 +776,7 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
                     if to is .Nobody(why) {
                         v.col("none", ui.Box { h: .Fixed(42.0), justify: .Center }) { mut v => v.text_box("t", why, .Fill, .Hug, soft) }
                     } else {
-                        let command = to is .Machine(_, _) || to is .Here || (to is .Several(kind) && kind is .Machines)
+                        let command = to is .Machine(_, _) || to is .Here || to is .Address || (to is .Several(kind) && kind is .Machines)
                         let field = v.style(ui.Style { color: .Some(ink(if s.draft.text.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: if command { ui.Font.sized(15.0, ui.FACE_MONO) } else { ui.Font.sized(19.0, SERIF) } })
                         v.field(if fae_box { "find" } else { "write" }, hint, s.draft.text, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move text => .Typed(move text, edit) }
                         v.on_input { move e =>

@@ -72,11 +72,12 @@ Press the name *MootStone*, or its mark, to see how both stand.
 
 | Press | And you can |
 | --- | --- |
-| a person | write to them, share something with them, take it back |
+| a person | write to them, share something with them, lend them a model, take it back |
 | an agent of yours | ask it something, share it, take it back |
 | several agents or machines | ask or run the same on all of them, after one more yes that names them |
 | another machine of yours | run one command that is on its own list |
-| this machine | link it to your others, and choose which commands they may run here |
+| this machine | link it to your others, choose which commands they may run here, and lend a model that runs on it |
+| a model that somebody lends you | see what it is, and have an agent of your own that thinks with it |
 | anything | give it a picture of your own, which stays on this machine |
 
 - **Sharing** waits for your yes on a card that says exactly what is allowed, to whom and for how long. **Taking back** is one press, and says who still has to hear of it.
@@ -95,6 +96,28 @@ Your machines can run commands for each other once each of them is linked. Open 
 3. **Commands.** x0x runs none until you switch that on, once for each machine, with that computer's password. After that, only the commands you allowed there can be run.
 
 A step in a terminal is a short script. You see every line of it before it is opened, and it takes itself away when it starts. *Unlink* ends commands between that machine and your others at once. It does not shut out a machine that you lost: `x0x owner lose-device` does.
+
+### Lending a model to a friend
+
+![Lending a model to somebody](docs/pictures/lend.png)
+
+A model that runs on your computer, in Ollama, LM Studio, llama.cpp or any other server that speaks as OpenAI's does, can think for a friend's agent too. There is no server in between, no account and no key to pass on.
+
+1. **You** open the machine that the model runs on, press the model, and choose who may use it, for how long, and how many requests a day. One that MootStone does not find by itself is found once you type its address on that page.
+2. **Your friend** sees it on the loch, asks your computer what it is, and says yes to a card that names the risks. They get an agent of their own that thinks with your model.
+3. **Either of you** can end it with one press. *Take it back* cuts them off at once.
+
+![Using a model that somebody lends you](docs/pictures/borrow.png)
+
+What both should know, and the cards say:
+
+- **The lender's computer can read what is sent**, and shape the answers. What looks like a password or a key is not sent, but only known kinds are noticed.
+- Your friend reaches that one model and nothing else on your computer.
+- The agent talks and has no tools. Only its owner, and their own agents, can write to it. When the lender's computer is off, the agent says so. It never uses another model.
+- x0x connects two machines only when it knows the other side, so a borrower gets the lender's messages while they have the model. That is less than trust, and ends when the model is given back.
+- What you lend is answered while your computer is on and you are signed in, also when MootStone is closed. It rests on battery unless you allow it, and you can pause it.
+
+Both sides need an owner, and x0x's setting for ways between machines, which MootStone switches on in a terminal after showing you every line. The work is done by [`x0x-lend`](https://github.com/saorsa-labs/x0x-symphony/tree/main/crates/x0x-lend), a program of its own beside the app. To package a copy that has it: `LEND=$(scripts/lend.sh) scripts/package.sh`, or start MootStone with `--lend FILE`.
 
 ### Talking with Fae
 

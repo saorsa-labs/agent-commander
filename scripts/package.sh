@@ -13,6 +13,13 @@ if [[ -n "$FAE" ]] && ! LC_ALL=C grep -aqF -- "--confirm-notes" "$FAE"; then
     exit 1
 fi
 
+# Set LEND to a built `x0x-lend` to put it beside MootStone. Without it nothing is said of models.
+LEND="${LEND:-}"
+if [[ -n "$LEND" && ! -x "$LEND" ]]; then
+    echo "error: $LEND is not a program" >&2
+    exit 1
+fi
+
 OS="$(uname -s)"
 if [[ "$OS" != "Darwin" ]]; then
     mkdir -p "$ROOT/dist"
@@ -22,6 +29,10 @@ if [[ "$OS" != "Darwin" ]]; then
     if [[ -n "$FAE" ]]; then
         install -m 755 "$FAE" "$ROOT/build/fae"
         WITH+=(fae)
+    fi
+    if [[ -n "$LEND" ]]; then
+        install -m 755 "$LEND" "$ROOT/build/x0x-lend"
+        WITH+=(x0x-lend)
     fi
     tar -czf "$PKG" -C "$ROOT/build" "${WITH[@]}"
     echo "packaged: $PKG"
@@ -37,6 +48,10 @@ chmod +x "$APP_DIR/Contents/MacOS/$APP_BIN"
 if [[ -n "$FAE" ]]; then
     install -m 755 "$FAE" "$APP_DIR/Contents/MacOS/fae"
     codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/fae"
+fi
+if [[ -n "$LEND" ]]; then
+    install -m 755 "$LEND" "$APP_DIR/Contents/MacOS/x0x-lend"
+    codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/x0x-lend"
 fi
 # Made from bundle/icon.svg, which is the mark of mootstone.com on a plate.
 cp "$ROOT/apps/mootstone/bundle/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"

@@ -14,7 +14,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
     match h.link {
         .Unsaid => {}
         .NoOwner => {
-            if !step(s, false, mut out) {
+            if !step(s, 0, mut out) {
                 out.push(say("x0x does not know yet whose machine this is. It tells your machines by 24 words that only you have. They are made, or asked for, in a terminal, so MootStone never sees them."))
                 out.push(.Press([("This is my first machine", .Plan(.First)), ("I have the words already", .Plan(.Another))]))
             }
@@ -79,7 +79,7 @@ pub fn hint(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
 
 /// Commands are switched off here: how to switch them on.
 pub fn switch(s: mootstone.shore.State, g: home.act.Gate, mut out: Vec<mootstone.shore.Block>) {
-    if step(s, true, mut out) { return }
+    if step(s, 1, mut out) { return }
     out.push(say("x0x runs no commands on this machine until you switch that on. The setting belongs to the whole computer, so it asks for the computer's password. After that, only what you allow here can be run."))
     // The place is x0x's own word. A script is only written for the one that is known.
     let failed = s.errand is .Failed(k, _) && k is .Commands
@@ -92,8 +92,9 @@ pub fn switch(s: mootstone.shore.State, g: home.act.Gate, mut out: Vec<mootstone
 
 /// A step for the terminal that was asked for: every line of it, and the button that opens it. True when that is
 /// all there is to say now.
-fn step(s: mootstone.shore.State, commands: bool, mut out: Vec<mootstone.shore.Block>) -> bool {
-    if s.errand.step() is .Some(k) { if (k is .Commands) != commands { return false } }
+/// `place` is where on the page this is asked: see `upkeep.steps.Step.place`.
+pub fn step(s: mootstone.shore.State, place: u64, mut out: Vec<mootstone.shore.Block>) -> bool {
+    if s.errand.step() is .Some(k) { if k.place() != place { return false } }
     let mac = std.os.target() == .MacOs
     match s.errand {
         .None => false
@@ -110,7 +111,7 @@ fn step(s: mootstone.shore.State, commands: bool, mut out: Vec<mootstone.shore.B
             out.push(say(if x.has_key { "x0x has your owner key already. $opens that only restarts x0x, so that x0x reads it." } else { match x.step {
                 .First => "$opens, where x0x shows you 24 words. Have paper ready, and stop sharing your screen first. Whoever has the words can act as you, and without them you cannot add another machine. Do this on one machine only: on every other, choose “I have the words already”."
                 .Another => "$opens, where x0x asks for the 24 words that you wrote down on your first machine."
-                .Commands => "$opens, which asks for this computer's password."
+                .Commands | .Ways => "$opens, which asks for this computer's password."
             } }))
             out.push(say("x0x restarts at the end, so your agents are away for some seconds. This is all that is run:"))
             out.push(.Code(x.text.clone()))
@@ -123,7 +124,7 @@ fn step(s: mootstone.shore.State, commands: bool, mut out: Vec<mootstone.shore.B
 /// A step that was opened is put away once x0x shows what it was for.
 pub fn settle(mut s: mootstone.shore.State) {
     let .Opened(x) = s.errand else { return }
-    let done = match x.step { .Commands => if s.gate is .Some(g) { g.on } else { false }, _ => if s.home is .Some(h) { !(h.link is .NoOwner) } else { false } }
+    let done = match x.step { .Commands => if s.gate is .Some(g) { g.on } else { false }, .Ways => if s.lends.book is .Some(b) { b.ways is .Some(w) && w.on } else { false }, _ => if s.home is .Some(h) { !(h.link is .NoOwner) } else { false } }
     if done { s.errand = .None }
 }
 

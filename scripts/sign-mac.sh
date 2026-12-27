@@ -22,10 +22,12 @@ notarize() {
   return 1
 }
 
-# Fae, when she was packaged too, is signed before what holds her.
-if [[ -f "$BUNDLE/Contents/MacOS/fae" ]]; then
-  codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE/Contents/MacOS/fae"
-fi
+# Programs that were packaged beside the app are signed before what holds them.
+for BESIDE in fae x0x-lend; do
+  if [[ -f "$BUNDLE/Contents/MacOS/$BESIDE" ]]; then
+    codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE/Contents/MacOS/$BESIDE"
+  fi
+done
 codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$BUNDLE"
 ZIP="$(mktemp -d)/app.zip"
