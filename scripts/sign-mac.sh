@@ -28,7 +28,8 @@ for BESIDE in fae x0x-lend llama-server; do
     codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE/Contents/MacOS/$BESIDE"
   fi
 done
-codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE"
+# Only the app itself may use the microphone, not the programs beside it.
+codesign --force --options runtime --timestamp --entitlements apps/mootstone/bundle/entitlements.plist --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$BUNDLE"
 ZIP="$(mktemp -d)/app.zip"
 ditto -c -k --keepParent "$BUNDLE" "$ZIP"
