@@ -34,6 +34,10 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
 /// Whether `t` has to do with the open page. Everything else stands back while one is open.
 priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.topic is .Each(k) { return k.holds(t) }
+    if s.topic is .Together || t is .Together {
+        let other = if s.topic is .Together { t } else { s.topic }
+        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Fae | .App | .Can | .Models | .You | .Together => true, _ => false }
+    }
     if s.topic is .FaeOf(id) { return t == s.topic || (t is .Person(p) && p == id) }
     if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || (s.topic is .Person(p) && p == id) }
     if s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || t == s.topic { return true }
@@ -165,6 +169,106 @@ priv fn isle(mut c: ui.canvas.Ctx, dark: bool, shape: u64) {
     }
 }
 
+/// A standing stone on the point `x`, `y`, `h` high, with one side in the light.
+priv fn menhir(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, lean: f32, lit: ui.Color, shade: ui.Color) {
+    let w = h * 0.36
+    let top = pt(x + lean, y - h)
+    quad(mut c, pt(x - w * 0.5, y), pt(x - w * 0.34 + lean, y - h * 0.86), top, pt(x + w * 0.08, y), lit)
+    quad(mut c, pt(x + w * 0.08, y), top, pt(x + w * 0.4 + lean, y - h * 0.8), pt(x + w * 0.5, y), shade)
+}
+
+priv fn breath(still: bool, n: u64) -> ui.canvas.Drift { if still { .Still } else { .Breathe { period_ns: 3_600_000_000 + n * 240_000_000, low: 0.45 } } }
+
+const GOLD: (u32, u32) = (0xF3BE78, 0xF6C98A)
+
+/// The island of the Fae, `MOOT_ISLE_W` by `MOOT_ISLE_H`: a ring of standing stones with a light in it. Three layers,
+/// because one canvas holds 256 shapes: the land and the far stones, the light, and the near stones.
+priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
+    let size = ui.Size { w: home.place.MOOT_ISLE_W, h: home.place.MOOT_ISLE_H }
+    let gold = if dark { GOLD.1 } else { GOLD.0 }
+    let (lit, shade) = (ink(if dark { 0x8D9B97 } else { 0xEFE6D6 }), ink(if dark { 0x46534F } else { 0x9F9079 }))
+    v.stack("land", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        v.canvas_static("far", size) { mut c =>
+            let k = paint(dark)
+            half(mut c, 115.0, 66.0, 107.0, 8.0, false, ink(k.rock))
+            half(mut c, 115.0, 66.0, 107.0, 25.0, true, ink(k.moss))
+            half(mut c, 150.0, 66.0, 58.0, 14.0, true, ink(k.moss2))
+            for (x, y, h, lean) in [(82.0f32, 49.0f32, 25.0f32, 2.0f32), (104.0, 46.0, 31.0, -1.0), (127.0, 46.0, 27.0, 1.5), (148.0, 49.0, 23.0, -2.5)] { menhir(mut c, x, y, h, lean, lit, shade) }
+        }
+        v.canvas_static("glow", size) { mut c =>
+            for i in 0..7 {
+                let f = i.to_f32() / 6.0
+                let k = ui.Color.from_rgb(gold, (if dark { 0.05 } else { 0.09 }) + 0.09 * f)
+                half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, 24.0 - 15.0 * f, true, k)
+                half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, 9.0 - 5.0 * f, false, k)
+            }
+        }
+        v.canvas("near", size) { mut c, _ =>
+            c.arc(pt(115.0, 50.0), 2.2, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 4.4, ink: ui.Color.from_rgb(0xFFF3D9, 0.95), drift: breath(still, 0) })
+            for (x, y, h, lean) in [(58.0f32, 56.0f32, 31.0f32, 2.5f32), (88.0, 63.0, 36.0, -2.0), (145.0, 63.0, 34.0, 2.5), (172.0, 56.0, 29.0, -2.5)] { menhir(mut c, x, y, h, lean, lit, shade) }
+            // It lies on the water below, as the sun does.
+            for (i, x, long) in [(0u64, 115.0f32, 34.0f32), (1, 109.0, 22.0), (2, 120.0, 25.0), (3, 113.0, 13.0)] {
+                let y = 76.0 + 2.4 * i.to_f32()
+                c.line(pt(x - long, y), pt(x + long, y), ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(gold, 0.8 - 0.12 * i.to_f32()), caps: ui.CAP_ROUND, drift: breath(still, i + 3) })
+            }
+        }
+    }
+}
+
+/// What a Fae leaves where she lives while she is with the others: a small light, 30 by 30.
+priv fn lantern(mut v: ui.View<mootstone.shore.Msg>, still: bool, seen: f32) {
+    let dim = v.style(ui.Style { opacity: std.f32.clamp(seen, 0.0, 1.0) })
+    v.col("lantern", ui.Box { w: .Hug, style: dim }) { mut v =>
+        v.canvas("c", ui.Size { w: 30.0, h: 30.0 }) { mut c, _ =>
+            for i in 0..5 {
+                let r = 9.0 - 1.9 * i.to_f32()
+                c.arc(pt(15.0, 15.0), r / 2.0, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: r, ink: ui.Color.from_rgb(0xF0B25E, 0.09 + 0.12 * i.to_f32()), drift: breath(still, 0) })
+            }
+        }
+    }
+}
+
+/// A Fae on her way, or at one of its ends: `f` is 0 where she lives and 1 with the others. `a` and `b` are where
+/// her middle is at both, and `home` that she is on her way back. She trails light while she flies.
+struct Way { a: (f32, f32), b: (f32, f32), f: f32, home: bool, from: f32, to: f32 }
+
+priv fn wing(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, key: str, ix: u64, size: ui.Size, w: Way, topic: home.words.Topic, spoken: str) {
+    let f = std.f32.clamp(w.f, 0.0, 1.0)
+    let (x, y) = home.place.flight(w.a, w.b, f)
+    let big = w.from + (w.to - w.from) * f
+    let speed = f * (1.0 - f) * 4.0
+    if speed > 0.03 {
+        v.canvas("trail-$key-$ix", size) { mut c, _ =>
+            let last = pt(x, y)
+            for i in 1..15 {
+                let back = if w.home { f + i.to_f32() * 0.028 } else { f - i.to_f32() * 0.028 }
+                if back < 0.0 || back > 1.0 { break }
+                let (px, py) = home.place.flight(w.a, w.b, back)
+                let next = pt(px, py + big * 0.2)
+                let left = 1.0 - i.to_f32() / 15.0
+                c.line(last, next, ui.canvas.StrokeStyle { width: 1.0 + 6.0 * left, ink: ui.Color.from_rgb(GOLD.0, 0.95 * left * speed), caps: ui.CAP_ROUND })
+                last = next
+            }
+        }
+    }
+    thing(s, h, mut v, key, ix, x, y - big / 2.0, big, topic, spoken) { mut v => fae(s, mut v, "p", big, true) }
+}
+
+/// How far a Fae is on her way to the others. It rests where it is when first asked, so nobody flies only because
+/// the app was opened, and each takes a little longer than the one before her.
+priv fn way(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, who: str, ix: u64, there: bool) -> f32 {
+    let to = if there { 1.0 } else { 0.0 }
+    let slow = ui.motion.Spring { duration: 1.5 + 0.22 * ix.to_f32(), bounce: 0.0 }
+    let now = v.spring("way-$who", to, ui.motion.Token { enter: slow, exit: slow })
+    if s.still { to } else { now }
+}
+
+priv fn glide(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, to: f32) -> f32 {
+    let slow = ui.motion.Spring { duration: 1.5, bounce: 0.0 }
+    let now = v.spring(key, to, ui.motion.Token { enter: slow, exit: slow })
+    if s.still { to } else { now }
+}
+
 /// The boat, 78 by 34: you.
 priv fn boat(mut c: ui.canvas.Ctx) {
     c.line(ui.canvas.Pt.new(26.0, 19.0), ui.canvas.Pt.new(64.0, 3.0), ui.canvas.StrokeStyle { width: 3.0, ink: ink(0x8A6F52) })
@@ -181,8 +285,9 @@ priv fn fae(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: 
     }
 }
 
-/// Your own Fae, over your boat. She opens her page, or turns the box to her while something else is open.
-priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, name: ui.StyleId) {
+/// Your own Fae, over your boat. She opens her page, or turns the box to her while something else is open. `gone` is
+/// how far she is on her way to an island; then her light stays here, and still opens her page.
+priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, name: ui.StyleId, gone: f32) {
     let asks = s.talk.asking()
     let big = home.place.fae_size(size.h)
     let y = home.place.fae_y(size.h)
@@ -197,8 +302,10 @@ priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
     v.col("fae", ui.Box { w: .Hug, pad: at(home.place.boat_x(size.w) - 48.0, y) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(96.0), align: .Center }) { mut v =>
             v.on_click(.Open(.Fae))
-            v.describe(if s.topic is .Fae { ui.SELECTED } else { 0u8 }, if asks { "Your Fae has a question for you." } else if s.talk.awake() { "Your Fae. Opens her page." } else { "Your Fae, asleep. Opens her page." })
-            fae(s, mut v, "p", big, s.talk.awake() || asks)
+            v.describe(if s.topic is .Fae { ui.SELECTED } else { 0u8 }, if asks { "Your Fae has a question for you." } else if gone > 0.5 { "Your Fae is out on the loch. Opens her page." } else if s.talk.awake() { "Your Fae. Opens her page." } else { "Your Fae, asleep. Opens her page." })
+            if gone > 0.004 {
+                v.col("p", ui.Box { w: .Fixed(big), h: .Fixed(big), align: .Center, justify: .End }) { mut v => lantern(mut v, s.still, gone * 2.0) }
+            } else { fae(s, mut v, "p", big, s.talk.awake() || asks) }
             v.text("n", if asks { "Fae asks" } else { "Fae" }, name)
         }
     }
@@ -322,8 +429,28 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let small = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
     let told = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let .Some(h) = s.home else { mine(s, mut v, size, bold); return }
+    let .Some(h) = s.home else { mine(s, mut v, size, bold, 0.0); return }
     let where = home.place.place(h, size.w, size.h)
+    // Those whose house is drawn come first, when there are more than can hover there.
+    let met: Vec<str> = []
+    if where.moot.is_some() {
+        for x in where.people { if h.gathered().contains(h.people[x.at].id) { met.push(h.people[x.at].id.clone()) } }
+        for id in h.gathered() { if met.len() < home.place.MAX_PEOPLE && !met.contains(id) { met.push(id.clone()) } }
+    }
+    // Yours hovers in the middle of them. The rest are in the order of their houses.
+    let all = met.len() + 1
+    let place = s.out()
+    // On her way back she comes from where she last was.
+    let goal = place ?? (if s.trip is .Some(t) { t.space.clone() } else { "" })
+    let spot: Option<(f32, f32)> = if goal.is_empty() || h.spaces.any({ x => x.id == goal && !x.faes.is_empty() }) { if where.moot.is_some() { .Some(there(where, size, all, all / 2)) } else { .None } } else {
+        // Just above the island of the space.
+        if where.spaces.find({ x => h.spaces[x.at].id == goal }) is .Some(x) { .Some((x.x, x.y - 8.0)) } else { .None }
+    }
+    let own = way(s, mut v, "mine", 0, place.is_some() && spot.is_some())
+    let end = spot ?? there(where, size, all, all / 2)
+    // From one island to another she goes straight.
+    let end = (glide(s, mut v, "mine-x", end.0), glide(s, mut v, "mine-y", end.1))
+    let ways: Vec<(u64, Way)> = []
     // A line of light over the water, from your boat, while something you sent is on its way.
     let bound: Vec<ui.canvas.Pt> = []
     for x in where.people { if mootstone.pages.sending(s, h, .Person(h.people[x.at].id.clone())) { bound.push(pt(x.x, x.y + 88.0)) } }
@@ -357,7 +484,27 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         let open = s.topic == .Person(who.id.clone()) || s.topic == .FaeOf(who.id.clone())
         if known || open {
             let them = home.words.Topic.FaeOf(who.id.clone())
-            thing(s, h, mut v, "their-fae", i, spot.x + home.place.THEIR_FAE_X, spot.y - 27.0, home.place.THEIR_FAE, them, if known { "${who.name}'s Fae. Opens a talk with her." } else { "${who.name}'s Fae, if there is one. x0x cannot tell." }) { mut v => fae(s, mut v, "p", home.place.THEIR_FAE, known) }
+            let turn = met.find_index({ x => x == who.id })
+            let f = way(s, mut v, who.id, i + 1, turn.is_some())
+            // One who leaves, or makes room for another, does not jump.
+            let b = there(where, size, all, seat(turn ?? all / 2, all))
+            let b = (glide(s, mut v, "x-${who.id}", b.0), glide(s, mut v, "y-${who.id}", b.1))
+            let spoken = if known { "${who.name}'s Fae. Opens a talk with her." } else { "${who.name}'s Fae, if there is one. x0x cannot tell." }
+            if f > 0.004 {
+                ways.push((i, Way { a: (spot.x + home.place.THEIR_FAE_X, spot.y - 27.0 + home.place.THEIR_FAE / 2.0), b, f, home: turn.is_none(), from: home.place.THEIR_FAE, to: home.place.THERE }))
+            }
+            thing(s, h, mut v, "their-fae", i, spot.x + home.place.THEIR_FAE_X, spot.y - 27.0, home.place.THEIR_FAE, them, spoken) { mut v =>
+                if f > 0.004 {
+                    v.col("p", ui.Box { w: .Fixed(home.place.THEIR_FAE), h: .Fixed(home.place.THEIR_FAE), align: .Center, justify: .Center }) { mut v => lantern(mut v, s.still, f * 2.0) }
+                } else { fae(s, mut v, "p", home.place.THEIR_FAE, known) }
+            }
+        }
+    }
+    if where.moot is .Some((x, y)) {
+        thing(s, h, mut v, "moot", 0, x, y + home.place.HOVER, home.place.MOOT_ISLE_W, .Together, "The Fae: ${home.words.whose_fae(h, h.gathered())}, for ${home.words.cause(h)}.") { mut v =>
+            moot(mut v, dark, s.still)
+            v.text("n", "The Fae", name)
+            v.text("w", x0x_base.text.clean_capped(home.words.cause(h), 24), small)
         }
     }
     for i in 0..where.spaces.len() {
@@ -392,7 +539,33 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
             v.text("n", "You", bold)
         }
     }
-    mine(s, mut v, size, bold)
+    mine(s, mut v, size, bold, own)
+    // Above everything, because they fly over it.
+    for x in ways {
+        let id = h.people[where.people[x.0].at].id
+        wing(s, h, mut v, "wing", x.0, size, x.1, .FaeOf(id.clone()), "${home.words.person_name(h, id)}'s Fae, with the others. Opens a talk with her.")
+    }
+    // One whose house there is no room for is there all the same.
+    for i in 0..met.len() {
+        if where.people.any({ x => h.people[x.at].id == met[i] }) { continue }
+        let b = there(where, size, all, seat(i, all))
+        wing(s, h, mut v, "guest", i, size, Way { a: b, b, f: 1.0, home: false, from: home.place.THERE, to: home.place.THERE }, .FaeOf(met[i].clone()), "${home.words.person_name(h, met[i])}'s Fae, with the others. Opens a talk with her.")
+    }
+    if own > 0.004 {
+        let big = home.place.fae_size(size.h)
+        wing(s, h, mut v, "own-wing", 0, size, Way { a: (home.place.boat_x(size.w), home.place.fae_y(size.h) + big / 2.0), b: end, f: own, home: place.is_none(), from: big, to: home.place.THERE + 10.0 }, .Fae, if goal.is_empty() { "Your Fae, with the others. Opens her page." } else { "Your Fae, in ${mootstone.shore.space_name(s, goal)}. Opens her page." })
+    }
+}
+
+/// Which of `all` places the friend number `i` takes. The middle one is kept for yours.
+priv fn seat(i: u64, all: u64) -> u64 { if i < all / 2 { i } else { std.num.min(i + 1, all - 1) } }
+
+/// Where the Fae number `i` of `n` hovers on this loch.
+priv fn there(where: home.place.Places, size: ui.Size, n: u64, i: u64) -> (f32, f32) {
+    // The last of them may still be flying home from an island that has gone.
+    let (x, y) = where.moot ?? (size.w / 2.0, where.horizon + 120.0)
+    let (dx, dy) = home.place.perch(n, i)
+    (x + dx, y + dy)
 }
 
 /// A machine with its agents stacked on it.

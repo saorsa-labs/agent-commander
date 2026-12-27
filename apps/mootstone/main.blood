@@ -35,6 +35,8 @@ struct Options {
     /// The page about this app is open.
     about: bool = false
     can: bool = false
+    /// The invented Fae come together.
+    gather: bool = false
     /// How this machine stands with your others: `none`, `quiet`, `card`, or `step`.
     link: str = ""
     /// The invented home shows models that are lent: see `mootstone.lends.pose`.
@@ -44,7 +46,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -59,6 +61,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--share" => out.share = true
             "--about" => out.about = true
             "--can" => out.can = true
+            "--gather" => { out.gather = true; out.demo = true }
             "--link" => { out.link = next; i += 1 }
             "--models" => { out.models = next; i += 1 }
             "--lend" => { out.lend = next; i += 1 }
@@ -425,6 +428,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     if !opts.demo { s.unix_ms = unix_now() * 1000; s.clock = time_of_day() }
                     if msg is .Tick {
                         ticks += 1
+                        // The invented Fae come together while you look.
+                        if opts.gather && opts.picture.is_empty() && ticks == 12 { s.take(home.demo.gathered(), "20:59") }
                         resting = true
                         while feed.try_recv() is .Ok(got) {
                             match move got {
@@ -593,10 +598,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
 /// Fills the window with the invented home.
 priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
-    s.take(home.demo.with_fae(), "20:41")
+    s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.demo.with_fae() }, "20:41")
     s.note("20:58", "Wren stopped answering. It may still be running.")
     s.theme = if opts.dark { .Dark } else { .Light }
     mootstone.shore.pretend(mut s, opts.question)
+    s.talked = 0
     if s.home is .Some(h) {
         let got = home.words.find(h, opts.open)
         if !got.is_empty() { s.go_to(got[0].1.clone()) }

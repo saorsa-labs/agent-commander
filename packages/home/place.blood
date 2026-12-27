@@ -19,7 +19,7 @@ pub const ISLE_H: f32 = 100.0
 pub struct Spot { pub at: u64, pub x: f32, pub y: f32 }
 
 /// The near shore's right end, kept for you and your Fae.
-pub const MOOT_W: f32 = 160.0
+pub const YOURS_W: f32 = 160.0
 
 pub struct Places {
     pub horizon: f32 = 0.0
@@ -28,6 +28,8 @@ pub struct Places {
     pub machines: Vec<Spot> = []
     pub spaces: Vec<Spot> = []
     pub shares: Vec<Spot> = []
+    /// The island where the Fae come together: its middle, and the top of the highest of them.
+    pub moot: Option<(f32, f32)> = .None
     /// How many stones may stand on a machine here.
     pub rows: u64 = MAX_ROWS
     /// How many are not drawn, and are only in words.
@@ -51,6 +53,30 @@ pub fn fae_y(h: f32) -> f32 { h - 104.0 - fae_size(h) }
 /// How big somebody else's Fae is, and how far her middle is from the middle of their house.
 pub const THEIR_FAE: f32 = 50.0
 pub const THEIR_FAE_X: f32 = 46.0
+
+/// The island of the Fae: how wide its land is, how high the Fae hover above the top of it, and how much it takes
+/// up with them and its name.
+pub const MOOT_ISLE_W: f32 = 230.0
+pub const MOOT_ISLE_H: f32 = 84.0
+pub const HOVER: f32 = 34.0
+pub const MOOT_H: f32 = 164.0
+/// How big a Fae is there.
+pub const THERE: f32 = 44.0
+
+/// Where the Fae number `i` of `n` hovers: her middle, from the middle of the island and from the top of the highest.
+pub fn perch(n: u64, i: u64) -> (f32, f32) {
+    let across = if n < 2 { 0.0 } else { (i.to_f32() / (n - 1).to_f32() - 0.5) * 2.0 }
+    let wide = std.f32.min((n - 1).to_f32() * 27.0, 92.0)
+    (across * wide, THERE / 2.0 + across * across * 22.0)
+}
+
+/// The way through the air from `a` to `b`, `f` of it done. It rises before it falls.
+pub fn flight(a: (f32, f32), b: (f32, f32), f: f32) -> (f32, f32) {
+    let top = std.f32.min(a.1, b.1) - 46.0
+    let mid = ((a.0 * 0.6 + b.0 * 0.4), top)
+    let g = 1.0 - f
+    (g * g * a.0 + 2.0 * g * f * mid.0 + f * f * b.0, g * g * a.1 + 2.0 * g * f * mid.1 + f * f * b.1)
+}
 
 priv fn has_share(h: home.model.Home, id: str) -> bool { h.shares.any({ s => s.person == id }) }
 
@@ -88,7 +114,7 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
     let people = chosen_people(home, std.num.min(MAX_PEOPLE, slots(w)))
     for i in 0..people.len() { p.people.push(Spot { at: people[i], x: even(w, people.len(), i, 12.0), y: p.horizon - 37.0 }) }
 
-    let sand = w - MOOT_W
+    let sand = w - YOURS_W
     let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, slots(sand)))
     for i in 0..machines { p.machines.push(Spot { at: i, x: even(sand, machines, i, 12.0), y: h - 26.0 }) }
     // A low loch has room for fewer stones on a machine.
@@ -103,12 +129,26 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
     }
     // Your Fae, where she reaches out over the water.
     taken.push(Taken { x: boat_x(w), y: fae_y(h) - 8.0, w: 120.0, h: h - fae_y(h) })
-    let isles = if deep < ISLE_H { 0 } else { std.num.min(home.spaces.len(), std.num.min(MAX_SPACES, (w / 200.0).to_u64())) }
     let across: [f32; 3] = [0.33, 0.66, 0.5]
     let down: [f32; 3] = [0.0, 0.26, 0.72]
-    for i in 0..isles {
-        let x = w * across[i]
-        let y = top + (deep - ISLE_H) * down[i]
+    let isles = if deep < ISLE_H { 0 } else { std.num.min(MAX_SPACES, (w / 200.0).to_u64()) }
+    let met: u64 = 0
+    if deep >= MOOT_H && !home.gathered().is_empty() {
+        let y = top + (deep - MOOT_H) * 0.2
+        p.moot = .Some((w / 2.0, y))
+        taken.push(Taken { x: w / 2.0, y, w: MOOT_ISLE_W, h: MOOT_H })
+        // The others stand to its sides, when there is water there.
+        across = [0.15, 0.85, 0.5]
+        down = [0.0, 0.1, 0.0]
+        isles = if w >= 600.0 { 2 } else { 0 }
+    }
+    for i in 0..home.spaces.len() {
+        // The spaces they came together for are on their island.
+        if p.moot.is_some() && !home.spaces[i].faes.is_empty() { met += 1; continue }
+        let n = p.spaces.len()
+        if n >= isles { continue }
+        let x = w * across[n]
+        let y = top + (deep - ISLE_H) * down[n]
         p.spaces.push(Spot { at: i, x, y })
         taken.push(Taken { x, y, w: ISLE_W, h: ISLE_H })
     }
@@ -137,6 +177,6 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         taken.push(Taken { x: s.x, y: s.y, w: STONE_W, h: STONE_H })
     }
     let all = home.people.len() + home.machines.len() + home.spaces.len() + home.shares.len()
-    p.more = all - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len() - faes
+    p.more = all - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len() - faes - met
     p
 }
