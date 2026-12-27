@@ -1,0 +1,205 @@
+/// Blood 0.0.23 F4 proactive UI view-models & PR #10/#11 membrane adapter (`packages/fae_proactive_bridge`):
+/// - Pure-Blood zero-cap design (`caps: []`).
+/// - Zero edits to MootStone's `links.blood`, `lends.blood`, `packages/home/*`, `packages/upkeep/*`,
+///   or Claude/Fable's PR #14 (`feat/fae-mind`) / PR #18 (`feat/fetch-model`).
+/// - Enforces the locked `T0`–`T3` replication & redaction boundary across PR #10 / PR #11:
+///   - `T0Secret`: never leaves device.
+///   - `T1Local`: attested PR #10 owner workstations ONLY.
+///   - `T2Private` / `T3Shareable`: screened via `fae_membrane.scan_secrets` before
+///     leaving to PR #11 friend-lent models, with session/device-keyed opaque handles.
+/// - Produces pure render-ready descriptors for ambient Loch cues, Morning Brief cards,
+///   Memory Timeline summaries, and the Skills & Routines drawer.
+namespace fae_proactive_bridge
+
+@derive(Copy, Eq, Show)
+pub enum LochCue {
+    Idle
+    /// Slow tide / dawn ripple for overnight `P3` dream consolidation.
+    DreamTide { epoch_id: u64 }
+    /// Ripple for due/active `P2` routines.
+    RoutineRipple { pending_count: u64 }
+    /// Twin dot for PR #10 attested owner workstation sync.
+    DeviceSyncTwinDot { peer_count: u64 }
+    /// Dotted halo for PR #11 friend-lent model inference (redacted handles only).
+    FriendModelHalo { redacted_handles: u64 }
+}
+
+@derive(Eq, Show)
+pub enum BridgeError {
+    ReplicationDenied { target: fae_memory.ReplicationTarget }
+    SecretDetected
+}
+
+@derive(Eq, Show)
+pub struct OutboundPayload {
+    tier: fae_memory.TierClass
+    target: fae_memory.ReplicationTarget
+    body: str
+    redacted_handle: Option<str>
+}
+
+/// Deterministic session/device-keyed opaque handle for `T2`/`T3` friend-model
+/// offloading so low-entropy strings cannot be dictionary-guessed across the PR #11 boundary.
+pub fn opaque_handle_for(scope_key: str, raw: str) -> str {
+    let h = fae_memory.sha256_domain("fae.bridge.handle.v1", "${scope_key.len()}:${scope_key}|${raw}")
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 16 && i < h.len() {
+        out.push_byte(h.byte(i))
+        i = i + 1
+    }
+    let short = out.to_str() catch { std.Malformed { .. } => "invalid" }
+    "h_${short}"
+}
+
+/// Enforce the locked Round-6 membrane boundary before any payload leaves for
+/// PR #10 (`.AttestedOwnerWorkstation`) or PR #11 (`.FriendModel`).
+pub fn prepare_outbound(
+    tier: fae_memory.TierClass,
+    target: fae_memory.ReplicationTarget,
+    scope_key: str,
+    text: str,
+) -> OutboundPayload fails { BridgeError } {
+    fae_memory.check_replication(tier, target) catch {
+        _ => fail BridgeError.ReplicationDenied { target: target }
+    }
+    let findings = fae_membrane.scan_secrets(text)
+    if findings.contains_sensitive_content() {
+        fail BridgeError.SecretDetected
+    }
+    match target {
+        .AttestedOwnerWorkstation => {
+            OutboundPayload {
+                tier: tier
+                target: target
+                body: text.clone()
+                redacted_handle: .None
+            }
+        }
+        .FriendModel => {
+            let handle = opaque_handle_for(scope_key, text)
+            OutboundPayload {
+                tier: tier
+                target: target
+                body: "[redacted:${handle}]"
+                redacted_handle: .Some(handle)
+            }
+        }
+    }
+}
+
+/// Compute the highest-salience ambient Loch cue (single non-modal glyph).
+pub fn active_loch_cue(
+    dream_epoch: Option<u64>,
+    pending_routines: u64,
+    linked_peers: u64,
+    friend_handles: u64,
+) -> LochCue {
+    if friend_handles > 0 {
+        return .FriendModelHalo { redacted_handles: friend_handles }
+    }
+    match dream_epoch {
+        .Some(ep) => return .DreamTide { epoch_id: ep }
+        .None => ()
+    }
+    if pending_routines > 0 {
+        return .RoutineRipple { pending_count: pending_routines }
+    }
+    if linked_peers > 0 {
+        return .DeviceSyncTwinDot { peer_count: linked_peers }
+    }
+    .Idle
+}
+
+@derive(Eq, Show)
+pub struct BriefCardRow {
+    id: str
+    badge: str
+    title: str
+    confidence_pct: u16
+    source_seq: u64
+    taint_label: str
+    dismissed: bool
+}
+
+priv fn brief_badge(k: fae_dream.BriefKind) -> str {
+    match k {
+        .ActionNeeded => "ACTION"
+        .ChangedBelief => "BELIEF"
+        .SkillCandidate => "SKILL"
+        .RoutineDigest => "DIGEST"
+    }
+}
+
+/// Pure view-model rows for MootStone's Morning Brief card (`<=5` items).
+pub fn brief_card_rows(brief: fae_dream.MorningBrief) -> Vec<BriefCardRow> {
+    let rows: Vec<BriefCardRow> = []
+    for it in brief.items {
+        let safe_title = if it.taint == .Untrusted {
+            fae_membrane.escape_for_display(it.title)
+        } else {
+            it.title.clone()
+        }
+        rows.push(BriefCardRow {
+            id: it.id.clone()
+            badge: brief_badge(it.kind)
+            title: safe_title
+            confidence_pct: it.confidence_bp / 100
+            source_seq: it.source_seq
+            taint_label: if it.taint == .Clean { "clean" } else { "untrusted" }
+            dismissed: it.dismissed
+        })
+    }
+    rows
+}
+
+@derive(Eq, Show)
+pub struct TimelineSummary {
+    wal_records: u64
+    epochs: u64
+    facts: u64
+    edges: u64
+    skills: u64
+    interrupts_used: u32
+    stage0_drop_pct: u64
+}
+
+pub fn build_timeline_summary(
+    store: fae_memory.MemoryStore,
+    sched: fae_scheduler.Scheduler,
+) -> TimelineSummary {
+    TimelineSummary {
+        wal_records: store.wal_len()
+        epochs: store.epoch_count()
+        facts: store.fact_count()
+        edges: store.edge_count()
+        skills: store.skill_count()
+        interrupts_used: sched.interrupts_sent()
+        stage0_drop_pct: sched.stats().drop_pct()
+    }
+}
+
+@derive(Eq, Show)
+pub struct SkillDrawerRow {
+    id: str
+    version: u32
+    status_badge: str
+    ema_pct: u32
+    repair_needed: bool
+}
+
+pub fn skill_drawer_row(rec: fae_skills.SkillRecord) -> SkillDrawerRow {
+    let badge = match rec.status {
+        .Draft => "DRAFT"
+        .Shadow => "SHADOW"
+        .Active => "ACTIVE"
+        .Quarantined => "QUARANTINED"
+    }
+    SkillDrawerRow {
+        id: rec.bundle.id.clone()
+        version: rec.bundle.version
+        status_badge: badge
+        ema_pct: rec.ema_pass_bp / 100
+        repair_needed: rec.repair_branch_requested
+    }
+}
