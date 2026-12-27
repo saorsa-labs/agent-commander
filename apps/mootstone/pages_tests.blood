@@ -257,6 +257,17 @@ test "a message stays for the agent it was begun for, and a page that goes away 
     assert s.topic is .Fae && s.draft.text.is_empty() && !s.notice.is_empty()
 }
 
+test "a picture is not taken away while a new one for the same thing is chosen" {
+    let s = posed()
+    s.kept.pictures.insert("m-1", "p.png")
+    s.choosing = "m-1"
+    press_(mut s, .Do(.NoPicture("m-1")))
+    assert s.jobs.is_empty() && s.kept.pictures.contains("m-1")
+    s.choosing = ""
+    press_(mut s, .Do(.NoPicture("m-1")))
+    assert s.jobs.len() == 1 && s.jobs[0].hand() == mootstone.desk.Job.Face("m-1", []).hand()
+}
+
 test "a receipt that waits for its answer is never dropped" {
     let s = posed()
     press_(mut s, .Open(.Machine("m-laptop")))
