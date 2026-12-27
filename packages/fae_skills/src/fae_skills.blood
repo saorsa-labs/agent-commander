@@ -1,0 +1,353 @@
+/// Blood 0.0.23 F3 self-writing skills & P2P exchange (`packages/fae_skills`):
+/// - Pure-Blood zero-cap design (`caps: []`).
+/// - Lifecycle: `Draft` -> `Shadow` -> `Active` -> `Quarantined`.
+/// - `promote_active` requires `approver_taint == .Clean` AND explicit owner approval.
+/// - `record_run` is strictly gated to `.Active` skills.
+/// - Tracks EMA pass rate (bp 0..=10_000), latency, cost, and consecutive failures.
+/// - 3 consecutive failures trigger atomic full-bundle rollback to `previous_bundle`
+///   (restoring `version`, `title`, `caps`, and `artifact_sha256`) or `Quarantined`,
+///   and request a bounded repair branch (never live hot-patching).
+/// - P2P import (`x0x`) verifies sender `AgentId`, rejects collisions with existing IDs,
+///   requires signature, runs strict UTF-8 + invisible/control spoof screening, computes
+///   a WYSIWYS `CapDiff`, and ALWAYS lands imported bundles as `Draft`.
+namespace fae_skills
+
+pub const QUARANTINE_FAIL_THRESHOLD: u32 = 3
+pub const INITIAL_EMA_BP: u32 = 10_000
+pub const MAX_SKILLS: u64 = 128
+
+@derive(Copy, Eq, Show)
+pub enum SkillStatus {
+    Draft
+    Shadow
+    Active
+    Quarantined
+}
+
+@derive(Eq, Show)
+pub enum SkillError {
+    InvalidSenderId
+    MissingSignature
+    IdAlreadyExists { id: str }
+    InvalidArtifactHash
+    InvalidField { field: str }
+    SpoofCharDetected { field: str }
+    RegistryFull { max: u64 }
+    NotFound { id: str }
+    InvalidTransition { from: SkillStatus, to: SkillStatus }
+    TestsNotPassed
+    OwnerApprovalRequired
+    UntrustedPromotionDenied
+}
+
+@derive(Eq, Show)
+pub struct SkillBundle {
+    id: str
+    version: u32
+    title: str
+    caps: Vec<str>
+    artifact_sha256: str
+}
+
+@derive(Eq, Show)
+pub struct CapDiff {
+    added: Vec<str>
+    removed: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct SkillRecord {
+    bundle: SkillBundle
+    status: SkillStatus
+    previous_bundle: Option<SkillBundle>
+    ema_pass_bp: u32
+    runs: u64
+    consecutive_failures: u32
+    last_latency_ms: u64
+    last_cost_tokens: u64
+    repair_branch_requested: bool
+    imported_from: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct ImportResult {
+    id: str
+    diff: CapDiff
+    status: SkillStatus
+}
+
+priv fn contains_str(list: Vec<str>, target: str) -> bool {
+    for item in list {
+        if item == target { return true }
+    }
+    false
+}
+
+/// Compute a deterministic capability diff between `old_caps` and `new_caps`.
+pub fn compute_cap_diff(old_caps: Vec<str>, new_caps: Vec<str>) -> CapDiff {
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for c in new_caps {
+        if !contains_str(old_caps, c) && !contains_str(added, c) {
+            added.push(c.clone())
+        }
+    }
+    for c in old_caps {
+        if !contains_str(new_caps, c) && !contains_str(removed, c) {
+            removed.push(c.clone())
+        }
+    }
+    CapDiff { added: added, removed: removed }
+}
+
+priv fn is_cont(b: u8) -> bool { (b & 0xC0) == 0x80 }
+
+/// Strictly decode UTF-8 scalar values (rejecting bad continuation bytes, overlong
+/// encodings, UTF-16 surrogates, and >U+10FFFF) and reject ASCII controls or invisible
+/// format/bidi spoofing characters via `fae_membrane.is_invisible_format_char`.
+pub fn has_spoof_char(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b0 = s.byte(i)
+        let cp: u32 = 0
+        if b0 < 0x80 {
+            cp = b0.to_u32()
+            i = i + 1
+        } else if (b0 & 0xE0) == 0xC0 && i + 1 < s.len() {
+            let b1 = s.byte(i + 1)
+            if !is_cont(b1) { return true }
+            cp = ((b0 & 0x1F).to_u32() << 6) | (b1 & 0x3F).to_u32()
+            if cp < 0x80 { return true }
+            i = i + 2
+        } else if (b0 & 0xF0) == 0xE0 && i + 2 < s.len() {
+            let b1 = s.byte(i + 1)
+            let b2 = s.byte(i + 2)
+            if !is_cont(b1) || !is_cont(b2) { return true }
+            cp = ((b0 & 0x0F).to_u32() << 12) | ((b1 & 0x3F).to_u32() << 6) | (b2 & 0x3F).to_u32()
+            if cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF) { return true }
+            i = i + 3
+        } else if (b0 & 0xF8) == 0xF0 && i + 3 < s.len() {
+            let b1 = s.byte(i + 1)
+            let b2 = s.byte(i + 2)
+            let b3 = s.byte(i + 3)
+            if !is_cont(b1) || !is_cont(b2) || !is_cont(b3) { return true }
+            cp = ((b0 & 0x07).to_u32() << 18)
+                | ((b1 & 0x3F).to_u32() << 12)
+                | ((b2 & 0x3F).to_u32() << 6)
+                | (b3 & 0x3F).to_u32()
+            if cp < 0x10000 || cp > 0x10FFFF { return true }
+            i = i + 4
+        } else {
+            return true
+        }
+        if cp < 0x20 || cp == 0x7F || fae_membrane.is_invisible_format_char(cp) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn validate_bundle(b: SkillBundle) -> () fails { SkillError } {
+    if b.id.trim().is_empty() || b.id.len() > 64 {
+        fail SkillError.InvalidField { field: "id" }
+    }
+    if b.title.trim().is_empty() || b.title.len() > 128 {
+        fail SkillError.InvalidField { field: "title" }
+    }
+    if !fae_io_v1.is_valid_sha256_hex(b.artifact_sha256) {
+        fail SkillError.InvalidArtifactHash
+    }
+    if has_spoof_char(b.id) { fail SkillError.SpoofCharDetected { field: "id" } }
+    if has_spoof_char(b.title) { fail SkillError.SpoofCharDetected { field: "title" } }
+    for c in b.caps {
+        if c.trim().is_empty() || c.len() > 64 {
+            fail SkillError.InvalidField { field: "caps" }
+        }
+        if has_spoof_char(c) { fail SkillError.SpoofCharDetected { field: "caps" } }
+    }
+}
+
+pub struct SkillRegistry {
+    priv records: Vec<SkillRecord> = []
+}
+
+pub fn SkillRegistry.new() -> SkillRegistry { SkillRegistry {} }
+pub fn SkillRegistry.len(r: SkillRegistry) -> u64 { r.records.len() }
+
+priv fn find_idx(r: SkillRegistry, id: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < r.records.len() {
+        if r.records[i].bundle.id == id { return .Some(i) }
+        i = i + 1
+    }
+    .None
+}
+
+pub fn SkillRegistry.get(r: SkillRegistry, id: str) -> Option<SkillRecord> {
+    match find_idx(r, id) {
+        .Some(idx) => .Some(r.records[idx].clone())
+        .None => .None
+    }
+}
+
+/// Stage a locally authored bundle strictly as `Draft`.
+/// When updating an existing `Active` skill, snapshots the entire previous
+/// `SkillBundle` (including `version`, `title`, and `caps`) for atomic rollback.
+pub fn SkillRegistry.stage_draft(mut r: SkillRegistry, bundle: SkillBundle) -> CapDiff fails { SkillError } {
+    validate_bundle(bundle)?
+    match find_idx(r, bundle.id) {
+        .Some(idx) => {
+            let prev = r.records[idx].clone()
+            let diff = compute_cap_diff(prev.bundle.caps, bundle.caps)
+            let prev_bundle: Option<SkillBundle> = if prev.status == .Active {
+                .Some(prev.bundle.clone())
+            } else {
+                prev.previous_bundle
+            }
+            r.records[idx] = SkillRecord {
+                bundle: bundle.clone()
+                status: .Draft
+                previous_bundle: prev_bundle
+                ema_pass_bp: INITIAL_EMA_BP
+                runs: 0
+                consecutive_failures: 0
+                last_latency_ms: 0
+                last_cost_tokens: 0
+                repair_branch_requested: false
+                imported_from: .None
+            }
+            diff
+        }
+        .None => {
+            if r.records.len() >= MAX_SKILLS {
+                fail SkillError.RegistryFull { max: MAX_SKILLS }
+            }
+            let diff = compute_cap_diff([], bundle.caps)
+            r.records.push(SkillRecord {
+                bundle: bundle.clone()
+                status: .Draft
+                previous_bundle: .None
+                ema_pass_bp: INITIAL_EMA_BP
+                runs: 0
+                consecutive_failures: 0
+                last_latency_ms: 0
+                last_cost_tokens: 0
+                repair_branch_requested: false
+                imported_from: .None
+            })
+            diff
+        }
+    }
+}
+
+/// Import a P2P skill bundle received over `x0x`.
+/// Refuses collisions with any existing `id` so a peer can never overwrite or
+/// demote an existing `Active`/`Shadow` skill.
+pub fn SkillRegistry.import_p2p(
+    mut r: SkillRegistry,
+    sender_hex: str,
+    bundle: SkillBundle,
+    signature_present: bool,
+) -> ImportResult fails { SkillError } {
+    let agent = fae_membrane.AgentId.parse(sender_hex) catch {
+        _ => fail SkillError.InvalidSenderId
+    }
+    if !signature_present { fail SkillError.MissingSignature }
+    if find_idx(r, bundle.id) is .Some(_) {
+        fail SkillError.IdAlreadyExists { id: bundle.id.clone() }
+    }
+    let diff = r.stage_draft(bundle)?
+    match find_idx(r, bundle.id) {
+        .Some(idx) => {
+            r.records[idx].imported_from = .Some(agent.as_str())
+        }
+        .None => ()
+    }
+    ImportResult { id: bundle.id.clone(), diff: diff, status: .Draft }
+}
+
+/// Move a `Draft` skill to `Shadow` only after sandbox tests pass.
+pub fn SkillRegistry.enter_shadow(
+    mut r: SkillRegistry,
+    id: str,
+    sandbox_tests_passed: bool,
+) -> () fails { SkillError } {
+    if !sandbox_tests_passed { fail SkillError.TestsNotPassed }
+    let idx = match find_idx(r, id) {
+        .Some(i) => i
+        .None => fail SkillError.NotFound { id: id.clone() }
+    }
+    if r.records[idx].status != .Draft {
+        fail SkillError.InvalidTransition { from: r.records[idx].status, to: .Shadow }
+    }
+    r.records[idx].status = .Shadow
+}
+
+/// Promote a `Shadow` skill to `Active`.
+/// Requires explicit owner approval AND `approver_taint == .Clean`.
+pub fn SkillRegistry.promote_active(
+    mut r: SkillRegistry,
+    id: str,
+    owner_approved: bool,
+    approver_taint: fae_membrane.Taint,
+) -> () fails { SkillError } {
+    if approver_taint != .Clean {
+        fail SkillError.UntrustedPromotionDenied
+    }
+    if !owner_approved { fail SkillError.OwnerApprovalRequired }
+    let idx = match find_idx(r, id) {
+        .Some(i) => i
+        .None => fail SkillError.NotFound { id: id.clone() }
+    }
+    if r.records[idx].status != .Shadow {
+        fail SkillError.InvalidTransition { from: r.records[idx].status, to: .Active }
+    }
+    r.records[idx].status = .Active
+}
+
+/// Record a runtime execution outcome on an `.Active` skill, updating EMA pass
+/// rate (alpha=0.25) and enforcing automatic full-bundle rollback or quarantine
+/// + repair branch at 3 consecutive failures.
+pub fn SkillRegistry.record_run(
+    mut r: SkillRegistry,
+    id: str,
+    passed: bool,
+    latency_ms: u64,
+    cost_tokens: u64,
+) -> SkillStatus fails { SkillError } {
+    let idx = match find_idx(r, id) {
+        .Some(i) => i
+        .None => fail SkillError.NotFound { id: id.clone() }
+    }
+    if r.records[idx].status != .Active {
+        fail SkillError.InvalidTransition { from: r.records[idx].status, to: .Active }
+    }
+    let sample: u32 = if passed { 10_000 } else { 0 }
+    let prev_ema = r.records[idx].ema_pass_bp
+    r.records[idx].ema_pass_bp = (prev_ema * 3 + sample) / 4
+    r.records[idx].runs = r.records[idx].runs + 1
+    r.records[idx].last_latency_ms = latency_ms
+    r.records[idx].last_cost_tokens = cost_tokens
+    if passed {
+        r.records[idx].consecutive_failures = 0
+    } else {
+        let fails = r.records[idx].consecutive_failures + 1
+        r.records[idx].consecutive_failures = fails
+        if fails >= QUARANTINE_FAIL_THRESHOLD {
+            r.records[idx].repair_branch_requested = true
+            match r.records[idx].previous_bundle {
+                .Some(prev_bundle) => {
+                    // Atomic full-bundle rollback (restores version, title, caps, and digest).
+                    r.records[idx].bundle = prev_bundle.clone()
+                    r.records[idx].previous_bundle = .None
+                    r.records[idx].consecutive_failures = 0
+                    r.records[idx].status = .Active
+                }
+                .None => {
+                    r.records[idx].status = .Quarantined
+                }
+            }
+        }
+    }
+    r.records[idx].status
+}
