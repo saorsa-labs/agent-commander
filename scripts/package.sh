@@ -98,6 +98,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>${MIN_MACOS}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>${APP_NAME} uses the microphone only while you are in a call.</string>
 </dict>
 </plist>
 PLIST
