@@ -1,0 +1,98 @@
+/// Looks for new versions of this app, while its window is open.
+namespace upkeep.watch
+
+/// How new versions stand.
+@derive(Eq, Show)
+pub enum Standing {
+    /// Nobody has looked since the window opened.
+    Quiet
+    Looking
+    Fetching { version: str, got: u64, size: u64 }
+    Ready(str)
+    Newest
+    /// This copy does not replace itself, and why.
+    Fixed(str)
+    Trouble(str)
+    /// This version was tried and did not work, and why.
+    GaveUp(str, str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ask {
+    /// Look now, because you asked.
+    Look
+    /// Try a version again that failed before.
+    Again
+    /// Look by itself from now on, or not.
+    ByItself(bool)
+}
+
+const DAY: u64 = 86_400
+
+/// How long after the start it waits, so that opening the app stays quick.
+const CALM: u64 = 20
+
+/// How often it looks at the clock, because a sleeping machine does not count.
+const NAP: u64 = 900
+
+/// Runs until it is cancelled. `tell` is given how things stand whenever that changes.
+pub fn run(h: upkeep.renewal.Home, by_itself: bool, asks: std.sync.Channel<Ask>, tell: std.sync.Channel<Standing>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+    let demand = match try upkeep.seal.demand(h.unit.live_path) { .Ok(d) => d, .Err(e) => { let _ = tell.send(.Fixed(e.why.clone())); return } }
+    let on = by_itself
+    let first = upkeep.renewal.memo(h.dir)
+    if first.ready is .Some(r) { let _ = tell.send(.Ready(r.version.clone())) } else if upkeep.renewal.failed(h) is .Some((name, why)) { let _ = tell.send(.GaveUp(name.clone(), why.clone())) }
+    let wait = CALM
+    loop {
+        if std.tasks.scope_cancelled() { return }
+        let asked: Option<Ask> = match asks.recv_timeout(wait * 1_000_000_000) { .Ok(a) => .Some(move a), .Err(.Timeout) => .None, .Err(_) => return }
+        if wait == CALM { upkeep.renewal.tidy(h) }
+        wait = NAP
+        let now = unix()
+        let m = upkeep.renewal.memo(h.dir)
+        let look = match asked {
+            .Some(.ByItself(yes)) => {
+                on = yes
+                if !on { upkeep.renewal.drop(h); let _ = tell.send(.Quiet) }
+                on
+            }
+            .Some(.Again) => { upkeep.renewal.forgive(h); true }
+            .Some(.Look) => true
+            .None => on && (now >= m.looked + DAY || now < m.looked)
+        }
+        if look {
+            let got = once(h, demand, asked.is_some(), if on { " It will be tried again tomorrow." } else { "" }, tell)
+            // One that lies ready is worth more than the news that a newer one could not be had.
+            if got is .Trouble(_) && upkeep.renewal.memo(h.dir).ready is .Some(r) { got = .Ready(r.version.clone()) }
+            let _ = tell.send(move got)
+        }
+    }
+}
+
+fn unix() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+/// Looks once, and fetches what it finds. `later` is what a failure ends with.
+fn once(h: upkeep.renewal.Home, demand: str, asked: bool, later: str, tell: std.sync.Channel<Standing>) -> Standing needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+    let _ = tell.send(.Looking)
+    let m = upkeep.renewal.memo(h.dir)
+    // Written down first: a machine without a network does not ask again and again.
+    m.looked = unix()
+    upkeep.renewal.keep(h.dir, m)
+    // Safe addresses only. The settings with which the rest of the app speaks to x0x here do not reach this.
+    provide { http.Client.Live } {
+        let list = try { x0x_base.fetch.bytes(upkeep.offer.LIST, upkeep.offer.LIST_MAX, |_: u64| -> bool { !std.tasks.scope_cancelled() })? } catch { _ => return .Trouble("GitHub, where new versions are, did not answer.") }
+        let found = try { upkeep.offer.pick(std.text.from_utf8_lossy(list.view_of()), h.now, upkeep.offer.target(std.os.target(), x0x_base.bootstrap.current_arch()))? } catch { _ => return .Trouble("GitHub, where new versions are, gave an answer that cannot be read.") }
+        let .Some(o) = found else { return if m.ready is .Some(r) { .Ready(r.version.clone()) } else { .Newest } }
+        let name = o.version.say()
+        if m.ready is .Some(r) && r.version == name { return .Ready(name) }
+        if m.gave_up == name && !asked { return .GaveUp(name, m.why.clone()) }
+        let no = upkeep.renewal.barred(h, o.version)
+        if !no.is_empty() { return .GaveUp(name, no) }
+        let told: u64 = 0
+        let _ = tell.send(.Fetching { version: name.clone(), got: 0, size: o.size })
+        let file = try { x0x_base.fetch.bytes(o.url, o.size, { got: u64 => { if got >= told + 500_000 { told = got; let _ = tell.try_send(.Fetching { version: name.clone(), got, size: o.size }) }; !std.tasks.scope_cancelled() } })? } catch { _ => return .Trouble("MootStone $name could not be fetched.$later") }
+        match try upkeep.renewal.take(h, o, demand, file.view_of(), x0x_base.bootstrap.generate_stage_nonce(h.dir)) {
+            .Ok(_) => .Ready(name)
+            .Err(e) => if e.luck { .Trouble("${e.why}$later") } else { .GaveUp(name, e.why.clone()) }
+        }
+    }
+}

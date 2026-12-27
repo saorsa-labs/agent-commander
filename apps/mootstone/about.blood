@@ -1,0 +1,97 @@
+/// The page about this app: its version, the x0x it runs on, and what can be done about either.
+namespace mootstone.about
+
+/// The version of this app. `bundle/app.env` reads it here, so it stands in one place only.
+pub const VERSION: str = "0.1.0-pre.4"
+
+/// Whether there is nothing to say about the x0x of this machine.
+pub fn x0x_well(s: mootstone.shore.State) -> bool { s.x0x is .Fine || s.x0x is .Unknown }
+
+fn say(text: str) -> mootstone.shore.Block { .Say(text.clone()) }
+
+const WHAT: str = "x0x connects your machines, agents and people, and MootStone shows what it knows."
+
+/// How x0x stands, and what to do about it.
+fn x0x(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    let does: Vec<(str, mootstone.shore.Deed)> = []
+    match s.x0x {
+        .Unknown | .Fine => {}
+        .Never => {
+            out.push(say("$WHAT It is not on this machine. Fetching it makes an identity for this machine and joins it to the x0x network."))
+            does.push(("Fetch x0x", .X0x(.Fetch)))
+        }
+        .Traces => {
+            out.push(say("$WHAT It was on this machine before and its program is gone, but its files are still here. Fetched again, it goes on with them."))
+            does.push(("Fetch x0x", .X0x(.Fetch)))
+        }
+        .Half(path) => {
+            out.push(say("Only half of x0x is on this machine, so it was left alone. Put its two programs, x0x and x0xd, beside each other, or take this one away and look again."))
+            out.push(.Small(path.clone()))
+            does.push(("Look again", .X0x(.Look)))
+        }
+        .Stopped(_) => {
+            out.push(say("x0x is on this machine and does not run."))
+            does.push(("Start x0x", .X0x(.Start)))
+        }
+        .Fetching(got) => {
+            out.push(say("$WHAT It is not on this machine yet, so MootStone is fetching it from its makers. x0x makes an identity for this machine, unless there is one already, and joins it to the x0x network."))
+            out.push(say("${got / 1_000_000} of about ${upkeep.x0x.SIZE / 1_000_000} MB are here."))
+            does.push(("Stop", .X0x(.Stop)))
+        }
+        .Starting => out.push(say("Starting x0x."))
+        .Failed(why) => {
+            out.push(say(why))
+            does.push(("Try again", .X0x(.Start)))
+        }
+    }
+    if !does.is_empty() { out.push(.Press(move does)) }
+}
+
+/// A version that lies ready.
+fn ready(s: mootstone.shore.State, v: str, mut out: Vec<mootstone.shore.Block>) {
+    out.push(say(if s.renew { "MootStone $v opens as soon as nothing is on its way any more." } else { "MootStone $v is ready. It opens the next time you start the app." }))
+    if !s.renew { out.push(.Press([("Restart now", .Renew)])) }
+}
+
+/// Why nothing can be said of the x0x of this machine yet.
+pub fn waiting(s: mootstone.shore.State) -> str { if s.trouble.is_empty() { "Reading x0x." } else { s.trouble.clone() } }
+
+/// What this app has to say about itself, at the end of Fae's page.
+pub fn news(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    x0x(s, mut out)
+    if s.fresh is .Ready(v) { ready(s, v, mut out) }
+}
+
+/// How many lines that is, so that the page can follow them.
+pub fn said(s: mootstone.shore.State) -> u64 {
+    let out: Vec<mootstone.shore.Block> = []
+    news(s, mut out)
+    out.len()
+}
+
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    out.push(.Head("New versions"))
+    match s.fresh {
+        .Quiet => out.push(say(if s.kept.by_hand { "They are only looked for when you ask." } else { "MootStone looks for them once a day." }))
+        .Looking => out.push(say("Looking for a new version."))
+        .Fetching { version, got, size } => out.push(say("Fetching MootStone $version: ${got * 100 / std.num.max(size, 1)}%."))
+        .Newest => out.push(say("This is the newest version."))
+        .Trouble(why) | .Fixed(why) => out.push(say(why))
+        .Ready(v) => ready(s, v, mut out)
+        .GaveUp(v, why) => {
+            out.push(say("MootStone $v was not put in place. $why"))
+            out.push(.Press([("Try it again", .Version(.Again))]))
+        }
+    }
+    if !(s.fresh is .Fixed(_)) {
+        out.push(say("A new version has to carry the same signature as this one, and to have been checked by Apple. It is put in place the next time you open the app. If it does not start, this one comes back."))
+        let does: Vec<(str, mootstone.shore.Deed)> = []
+        if !(s.fresh is .Looking || s.fresh is .Fetching { .. }) { does.push(("Look now", .Version(.Look))) }
+        does.push(if s.kept.by_hand { ("Look once a day", .Version(.ByItself(true))) } else { ("Only when I ask", .Version(.ByItself(false))) })
+        out.push(.Press(move does))
+    }
+    out.push(.Head("x0x"))
+    if !x0x_well(s) { x0x(s, mut out); return }
+    let runs = s.home.is_some() && s.trouble.is_empty()
+    out.push(say(if runs { "$WHAT It runs on this machine, and keeps itself up to date." } else { waiting(s) }))
+}

@@ -125,19 +125,18 @@ pub fn current_arch() -> Option<Arch> {
     }
 }
 
-/// Pinned pre-alpha release description matching real `saorsa-labs/x0x` v0.67.2 asset names.
-/// Checksums remain `UnsetPreAlpha` until release artifacts are pinned.
+/// Pinned release description matching official signed `saorsa-labs/x0x` v0.69.0 assets.
 pub fn pinned_release() -> ReleaseSpec {
     ReleaseSpec {
-        version: "0.67.2"
+        version: "0.69.0"
         repository: "saorsa-labs/x0x"
         verify_manifest_step: VERIFY_RELEASE_MANIFEST_STEP
         assets: [
-            AssetSpec { os: .MacOs, arch: .Arm64, filename: "x0x-macos-arm64.tar.gz", sha256: .UnsetPreAlpha }
-            AssetSpec { os: .MacOs, arch: .X64, filename: "x0x-macos-x64.tar.gz", sha256: .UnsetPreAlpha }
-            AssetSpec { os: .Linux, arch: .X64, filename: "x0x-linux-x64-gnu.tar.gz", sha256: .UnsetPreAlpha }
-            AssetSpec { os: .Linux, arch: .Arm64, filename: "x0x-linux-arm64-gnu.tar.gz", sha256: .UnsetPreAlpha }
-            AssetSpec { os: .Windows, arch: .X64, filename: "x0x-windows-x64.zip", sha256: .UnsetPreAlpha }
+            AssetSpec { os: .MacOs, arch: .Arm64, filename: "x0x-macos-arm64.tar.gz", sha256: .Pinned("c9cd1f09031a155eacd4028c0ca9eb2ce26bed4917be3440a8c4856d556eb0cf") }
+            AssetSpec { os: .MacOs, arch: .X64, filename: "x0x-macos-x64.tar.gz", sha256: .Pinned("8f18eaee79291cbe576b27e50d2892264005e7598905d45dc7d455fceaad3305") }
+            AssetSpec { os: .Linux, arch: .X64, filename: "x0x-linux-x64-gnu.tar.gz", sha256: .Pinned("ca5b73deaab5b9b15bbb2e3db7672a23547d4210db87568ab3ee0def63837d9e") }
+            AssetSpec { os: .Linux, arch: .Arm64, filename: "x0x-linux-arm64-gnu.tar.gz", sha256: .Pinned("33268f8bc177153cd9d43bf9082fdd792b9a3d46d180f1d5acc2314260c68731") }
+            AssetSpec { os: .Windows, arch: .X64, filename: "x0x-windows-x64.zip", sha256: .Pinned("56d62f084ebf0a1ba632453c8fffa51def2f8b2bf7defd2fae0a4f14f3dfed9d") }
         ]
     }
 }
@@ -361,30 +360,27 @@ pub fn generate_stage_nonce(seed_hint: str) -> str needs { std.sys.Fs, std.sys.R
     "$pid_abs-$seq"
 }
 
+/// `.None` when there is no such file; only your stop ends the install.
+fn download_if_there(url: str, policy: DownloadPolicy, go_on: (u64) -> bool) -> Option<Vec<u8>> needs { http.Client } fails { BootstrapError } {
+    try { .Some(download_bytes(url, policy, MAX_MANIFEST_DOWNLOAD_BYTES, go_on)?) } catch {
+        BootstrapError.Cancelled => fail BootstrapError.Cancelled
+        _ => .None
+    }
+}
+
 priv fn download_bytes(
     url: str,
     policy: DownloadPolicy,
     max_bytes: u64,
+    go_on: (u64) -> bool,
 ) -> Vec<u8> needs { http.Client } fails { BootstrapError } {
     validate_download_url(url, policy)?
-    let req = http.ClientRequest.get(url)
-        .with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 600_000, idle_ms: 30_000 })
-        .with_max_response_bytes(max_bytes)
-    let rcfg = http.RedirectConfig {
-        max_redirects: 5u32
-        strip_sensitive_cross_origin: true
-        allow_https_downgrade: false
+    try { x0x_base.fetch.bytes(url, max_bytes, go_on)? } catch {
+        x0x_base.fetch.Failed.Stopped => fail BootstrapError.Cancelled
+        x0x_base.fetch.Failed.Unreachable => fail BootstrapError.DownloadFailed("failed to download $url")
+        x0x_base.fetch.Failed.Status(code) => fail BootstrapError.DownloadFailed("unexpected HTTP status $code for $url")
+        x0x_base.fetch.Failed.TooLarge => fail BootstrapError.DownloadFailed("downloaded payload exceeds limit")
     }
-    let resp = try { http.execute_with_redirects(req, rcfg)? } catch {
-        _ => fail BootstrapError.DownloadFailed("failed to download $url")
-    }
-    if resp.status != 200u16 {
-        fail BootstrapError.DownloadFailed("unexpected HTTP status ${resp.status} for $url")
-    }
-    if resp.body.len() > max_bytes {
-        fail BootstrapError.DownloadFailed("downloaded payload exceeds limit")
-    }
-    move resp.body
 }
 
 priv fn ends_with_path_name(entry_path: str, filename: str) -> bool {
@@ -452,8 +448,8 @@ priv fn run_install_pipeline(
     policy: DownloadPolicy,
     env_vars: Vec<(str, str)>,
     nonce: str,
-    is_cancelled: () -> bool,
-) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { BootstrapError } {
+    go_on: (u64) -> bool,
+) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { BootstrapError } {
     let asset = match asset_for(spec.clone(), os, arch) {
         .Some(a) => a
         .None => fail BootstrapError.UnsupportedPlatform
@@ -466,7 +462,7 @@ priv fn run_install_pipeline(
     if expected_hex.len() != 64 || !std.enc.is_lower_hex(expected_hex) {
         fail BootstrapError.HashMismatch
     }
-    if is_cancelled() {
+    if !go_on(0) {
         fail BootstrapError.Cancelled
     }
 
@@ -491,21 +487,15 @@ priv fn run_install_pipeline(
     let sig_url = "$base_url/v${spec.version}/release-manifest.json.sig"
 
     // Perform remote downloads under the dedicated fetch_cfg (HTTPS-only in production).
-    let (archive_bytes, manifest_bytes_opt, sig_bytes_opt) = provide { http.ClientFetch(fetch_cfg) } {
-        let ab = download_bytes(archive_url, policy, MAX_ARCHIVE_DOWNLOAD_BYTES)?
-        if is_cancelled() { fail BootstrapError.Cancelled }
-        let mb: Option<Vec<u8>> = match try download_bytes(manifest_url, policy, MAX_MANIFEST_DOWNLOAD_BYTES) {
-            .Ok(b) => .Some(move b)
-            .Err(_) => .None
-        }
-        let sb: Option<Vec<u8>> = match try download_bytes(sig_url, policy, MAX_MANIFEST_DOWNLOAD_BYTES) {
-            .Ok(b) => .Some(move b)
-            .Err(_) => .None
-        }
+    let (archive_bytes, manifest_bytes_opt, sig_bytes_opt) = provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: fetch_cfg.allow_http, allow_private_ips: fetch_cfg.allow_private_ips }) } {
+        let ab = download_bytes(archive_url, policy, MAX_ARCHIVE_DOWNLOAD_BYTES, go_on)?
+        if !go_on(0) { fail BootstrapError.Cancelled }
+        let mb = download_if_there(manifest_url, policy, go_on)?
+        let sb = download_if_there(sig_url, policy, go_on)?
         (move ab, move mb, move sb)
     }
 
-    if is_cancelled() {
+    if !go_on(0) {
         fail BootstrapError.Cancelled
     }
 
@@ -541,7 +531,7 @@ priv fn run_install_pipeline(
         }
     }
 
-    if is_cancelled() {
+    if !go_on(0) {
         cleanup_dir_quiet(stage_dir)
         fail BootstrapError.Cancelled
     }
@@ -611,7 +601,7 @@ priv fn run_install_pipeline(
         }
     }
 
-    if is_cancelled() {
+    if !go_on(0) {
         cleanup_dir_quiet(stage_dir)
         fail BootstrapError.Cancelled
     }
@@ -660,6 +650,7 @@ priv fn run_install_pipeline(
 }
 
 /// Production entry point for cancellable `x0x` auto-install.
+/// `go_on` hears how many bytes of the archive have come (0 between steps) and answers whether to go on.
 /// Hardcodes `pinned_release()`, `PRODUCTION_RELEASE_BASE_URL`, and HTTPS-only
 /// `production_fetch_config()`, using a fresh per-process staging nonce.
 /// Takes NO URL, pin, or HTTP config overrides.
@@ -670,8 +661,8 @@ pub fn auto_install_cancellable(
     homes: x0x_base.places.Homes,
     data_dir: str,
     env_vars: Vec<(str, str)>,
-    is_cancelled: () -> bool,
-) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { BootstrapError } {
+    go_on: (u64) -> bool,
+) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { BootstrapError } {
     let bin_dir = x0x_base.places.user_bin_dir(os, homes.clone())
     let nonce = generate_stage_nonce(bin_dir)
     run_install_pipeline(
@@ -685,7 +676,7 @@ pub fn auto_install_cancellable(
         DownloadPolicy.ProductionHttps,
         env_vars,
         nonce,
-        is_cancelled,
+        go_on,
     )?
 }
 
@@ -699,6 +690,6 @@ pub fn auto_install(
     homes: x0x_base.places.Homes,
     data_dir: str,
     env_vars: Vec<(str, str)>,
-) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { BootstrapError } {
-    auto_install_cancellable(os, arch, homes, data_dir, env_vars, || -> bool { false })?
+) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { BootstrapError } {
+    auto_install_cancellable(os, arch, homes, data_dir, env_vars, |_: u64| -> bool { true })?
 }

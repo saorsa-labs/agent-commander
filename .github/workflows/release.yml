@@ -28,7 +28,7 @@ jobs:
       - name: Check the tag
         run: |
           source apps/mootstone/bundle/app.env
-          [[ "$GITHUB_REF_NAME" == "v$VERSION" || "$GITHUB_REF_NAME" == "v$VERSION-"* ]] || { echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION"; exit 1; }
+          [[ "$GITHUB_REF_NAME" == "v$VERSION" ]] || { echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION"; exit 1; }
       - name: Install Blood
         run: |
           FILE="$RUNNER_TEMP/blood.tar.gz"
@@ -101,5 +101,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          shasum -a 256 -- *.dmg > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" ./*.dmg SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "MootStone ${GITHUB_REF_NAME#v}" --notes "Pre-alpha."
+          shasum -a 256 -- *.dmg MootStone-*.tar.gz > SHA256SUMS.txt
+          KIND=(); if [[ "$GITHUB_REF_NAME" == *-pre.* ]]; then KIND=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" ./*.dmg ./MootStone-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft "${KIND[@]}" --verify-tag --title "MootStone ${GITHUB_REF_NAME#v}" --notes "Pre-alpha."

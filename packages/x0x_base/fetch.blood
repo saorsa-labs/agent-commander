@@ -1,0 +1,51 @@
+/// Fetches a file over the web in pieces, so that it can be stopped at once and its progress can be shown.
+/// It has to be given a client that hands over what has come so far, such as `http.Client.Reactor`: with
+/// `http.ClientFetch` the first piece comes only when all of it has.
+namespace x0x_base.fetch
+
+@derive(Eq, Show)
+pub enum Failed {
+    /// `step` said no.
+    Stopped
+    /// Nobody answered, or the connection broke.
+    Unreachable
+    Status(u16)
+    TooLarge
+}
+
+const HOPS: u64 = 5
+
+/// `step` hears how many bytes have come, and answers whether to go on.
+pub fn bytes(url: str, most: u64, step: (u64) -> bool) -> Vec<u8> needs { http.Client } fails { Failed } {
+    let limits = http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 1_800_000, idle_ms: 30_000 }
+    let req = http.ClientRequest.get(url).with_timeout(limits).with_max_response_bytes(most)
+    // GitHub turns away whoever does not say what they are.
+    req = try { req.with_header("User-Agent", "x0x-app")? } catch { _ => fail Failed.Unreachable }
+    for _ in 0..HOPS + 1 {
+        if !step(0) { fail Failed.Stopped }
+        let (status, headers, body) = (try { http.Client.open(req)? } catch { _ => fail Failed.Unreachable }).into_parts()
+        if http.is_redirect(status) {
+            body.close_quiet()
+            let at = try { http.parse_url(req.url)? } catch { _ => fail Failed.Unreachable }
+            let next = try { http.redirect_next_request(status, at.scheme, at.host, at.port, headers.get("location") ?? "", req.clone())? } catch { _ => fail Failed.Unreachable }
+            let .Some(on) = move next else { fail Failed.Unreachable }
+            // Never from a safe address to an open one.
+            if req.url.starts_with("https://") && !on.url.starts_with("https://") { fail Failed.Unreachable }
+            req = move on
+            continue
+        }
+        if status != 200 { body.close_quiet(); fail Failed.Status(status) }
+        let got: Vec<u8> = []
+        loop {
+            let piece = try { http.Client.read_body(mut body, 65_536)? } catch { _ => { body.close_quiet(); fail Failed.Unreachable } }
+            let done = piece.done
+            if got.len() + piece.data.len() > most { body.close_quiet(); fail Failed.TooLarge }
+            got.append_move(move piece.data)
+            if done { break }
+            if !step(got.len()) { body.close_quiet(); fail Failed.Stopped }
+        }
+        body.close_quiet()
+        return got
+    }
+    fail Failed.Unreachable
+}

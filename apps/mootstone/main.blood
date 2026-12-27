@@ -4,7 +4,8 @@ namespace mootstone
 /// What the reading task hands to the window.
 priv enum Reading {
     Home(home.model.Home)
-    Trouble(str)
+    /// Why x0x could not be read.
+    Trouble(home.wire.Trouble)
     /// What x0x keeps of your talks, and who is waiting to be let in.
     Said(Vec<home.letters.Talk>, Vec<home.act.Caller>)
 }
@@ -29,10 +30,12 @@ struct Options {
     kind: home.words.Kind = .All
     /// The sharing card is open.
     share: bool = false
+    /// The page about this app is open.
+    about: bool = false
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share,\n                    --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --about,\n                    --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -45,6 +48,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--words" => out.words = true
             "--question" => out.question = true
             "--share" => out.share = true
+            "--about" => out.about = true
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -102,7 +106,7 @@ priv fn read_once(dir: str, mut last: Option<home.wire.Raw>) -> Reading needs { 
         let now = Reading.Home(home.model.make(raw, unix_now()))
         last = .Some(move raw)
         now
-    } catch { t => Reading.Trouble(t.say()) }
+    } catch { t => Reading.Trouble(t.clone()) }
 }
 
 priv fn less_motion() -> bool needs { std.sys.Process } {
@@ -175,6 +179,13 @@ priv fn water(size: ui.Size, scale: f32, dark: bool) -> loch.Scene {
     loch.Scene { w: size.w, h: size.h, scale, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h) }
 }
 
+/// Where this app is installed, or why it cannot take a new version there.
+priv fn settle(own: str) -> std.Result<upkeep.renewal.Home, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(now) = upkeep.version.parse(mootstone.about.VERSION) else { return .Err("This copy does not know its own version.") }
+    let me = try { std.sys.Process.self_path()? } catch { _ => return .Err("MootStone cannot tell where it is installed.") }
+    try { .Ok(upkeep.renewal.at(if own.is_empty() { "" } else { std.path.join(own, "update") }, me, now, std.os.target())?) } catch { e => .Err(e.why.clone()) }
+}
+
 /// The Fae that was asked for, or the first one in the usual places.
 priv fn find_fae(wanted: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs } {
     if !wanted.is_empty() { return fae_client.find.first([wanted.clone()]) }
@@ -232,7 +243,7 @@ priv struct Seen {
 
 /// What the page shows that can make its log move.
 @derive(Eq)
-struct Told { turns: u64 = 0, lines: u64 = 0, sent: u64 = 0, heard: u64 = 0, topic: home.words.Topic = .Fae, log_h: f32 = 0.0 }
+struct Told { turns: u64 = 0, lines: u64 = 0, sent: u64 = 0, heard: u64 = 0, topic: home.words.Topic = .Fae, log_h: f32 = 0.0, aside: u64 = 0 }
 
 /// Where a log is moved to.
 @derive(Copy, Eq)
@@ -276,6 +287,21 @@ pub fn main() -> u8 needs { std.sys.Host } {
         s.now_ms = now_ms()
         let own = if opts.demo { "" } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
         s.kept = mootstone.desk.load(own)
+        let args: Vec<str> = []
+        while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
+        let place: Option<upkeep.renewal.Home> = .None
+        if !opts.demo {
+            // A version that lies ready is put in place now, before there is a window.
+            match settle(own) {
+                .Err(why) => s.fresh = .Fixed(why)
+                .Ok(h) => {
+                    let first = upkeep.renewal.mend(h, args, unix_now())
+                    if first == .Open("") { first = upkeep.renewal.begin(h, args, unix_now()) }
+                    match first { .Leave => return 0, .Open(why) => if !why.is_empty() { s.note(time_of_day(), why) } }
+                    place = .Some(move h)
+                }
+            }
+        }
         mootstone.faces.tidy(own)
         // Messages from before this app was first opened never count as new.
         if s.kept.since == 0 { s.kept.since = unix_now() * 1000; s.keep = true }
@@ -294,7 +320,29 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move desk1)
         let desk2 = std.sync.Channel.new<mootstone.desk.Job>(4)
         defer std.sync.Channel.release(move desk2)
+        let tend = std.sync.Channel.new<upkeep.x0x.Ask>(8)
+        defer std.sync.Channel.release(move tend)
+        let stands = std.sync.Channel.new<upkeep.x0x.Standing>(16)
+        defer std.sync.Channel.release(move stands)
+        let looks = std.sync.Channel.new<upkeep.watch.Ask>(8)
+        defer std.sync.Channel.release(move looks)
+        let fresh = std.sync.Channel.new<upkeep.watch.Standing>(16)
+        defer std.sync.Channel.release(move fresh)
+        // Only the usual x0x is looked after. One in a folder you named is yours to run.
+        let homes = x0x_base.places.homes()
+        let usual = !opts.demo && opts.dir == x0x_base.places.data_dir(std.os.target(), homes.clone())
+        let own_env: Vec<(str, str)> = []
+        for k in upkeep.x0x.NEEDS { if std.sys.Env.var(k) is .Some(x) { own_env.push((k.clone(), x)) } }
+        let path = std.sys.Env.var("PATH") ?? ""
+        let by_itself = !s.kept.by_hand
+        // You asked for no more looking, and the worker has not said yet that it heard.
+        let unheard = false
         scope {
+            let tender = fork { if usual { upkeep.x0x.tend(opts.dir, homes, path, own_env, tend, stands) } }
+            let looker = fork { if place is .Some(h) { upkeep.watch.run(h, by_itself, looks, fresh) } }
+            // How many readings in a row found no x0x.
+            let gone: u64 = 0
+            let well = false
             let hand0 = fork { hand(opts.dir, own, desk0, news) }
             let hand1 = fork { hand(opts.dir, own, desk1, news) }
             let hand2 = fork { hand(opts.dir, own, desk2, news) }
@@ -333,12 +381,20 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         resting = true
                         while feed.try_recv() is .Ok(got) {
                             match move got {
-                                .Home(h) => { heard = unix_now(); s.take(move h, time_of_day()) }
-                                .Trouble(why) => s.fail(why, time_of_day())
+                                .Home(h) => { heard = unix_now(); gone = 0; s.x0x = .Fine; s.take(move h, time_of_day()) }
+                                .Trouble(why) => {
+                                    s.fail(why.say(), time_of_day())
+                                    gone = if why is .Absent || why is .Silent { gone + 1 } else { 0 }
+                                    // One answer that does not come may only be late.
+                                    if usual && (why is .Absent || gone > 1) && mootstone.about.x0x_well(s) && s.tend.is_empty() { s.tend.push(.Look) }
+                                }
                                 .Said(talks, callers) => mootstone.pages.listen(mut s, move talks, move callers)
                             }
                         }
                         while news.try_recv() is .Ok(got) { mootstone.pages.hear(mut s, move got) }
+                        // One that has just been started is given a moment.
+                        while stands.try_recv() is .Ok(got) { if got is .Fine { gone = 0 }; s.x0x = move got }
+                        while fresh.try_recv() is .Ok(got) { if got is .Quiet { unheard = false }; s.fresh = move got }
                         // What stands below the edge of the window has not been seen.
                         if newest && follow == 0 { mootstone.pages.look(mut s) }
                         // The map is read again and again only while it is looked at.
@@ -385,10 +441,24 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
+                for a in std.mem.take(mut s.tend) { if usual { let _ = tend.try_send(a) } }
+                for a in std.mem.take(mut s.look) {
+                    if place is .Some(h) {
+                        // At once, because the worker may be busy and you may close the app before it hears.
+                        if a is .ByItself(yes) { unheard = !yes; if !yes { upkeep.renewal.drop(h) } }
+                        let _ = looks.try_send(a)
+                    }
+                }
                 if s.keep { s.keep = false; mootstone.desk.save(own, s.kept) }
                 if s.repaint { s.repaint = false; hang(mut s, own, mut r) }
                 let pending = false
                 let _ = r.with_window(ui.app.MAIN, { mut w => pending = w.has_pending_submit() })
+                // It has drawn itself and heard its clock, so this version works.
+                if !well && ticks > 0 && !pending {
+                    well = true
+                    if place is .Some(h) && upkeep.renewal.well(h, unix_now()) { s.note(time_of_day(), "MootStone is now version ${mootstone.about.VERSION}.") }
+                }
+                if s.renew && s.jobs.is_empty() && !s.slips.any({ x => x.stage is .Going }) && !s.talk.busy() && !s.talk.approving() { break }
                 let seen = drawn(mut r, rev, if follow > 0 { way } else { .Stay })
                 if follow > 0 { follow -= 1; r.wake_now() }
                 s.talk.look(rev, now_ms(), s.front && s.topic is .Fae && !pending, seen.end)
@@ -398,7 +468,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let talk = s.topic is .Fae || s.topic is .Person(_) || s.topic is .FaeOf(_) || s.topic is .Agent(_) || s.topic is .Share(_)
                 let heard_lines: u64 = 0
                 for t in s.talks { heard_lines += t.lines.len() }
-                let now = Told { turns: s.turns, lines: s.lines, sent: s.slips.filter({ x => x.sort is .Letter || x.sort is .Command }).len(), heard: heard_lines, topic: s.topic.clone(), log_h: seen.log_h }
+                let now = Told { turns: s.turns, lines: s.lines, sent: s.slips.filter({ x => x.sort is .Letter || x.sort is .Command }).len(), heard: heard_lines, topic: s.topic.clone(), log_h: seen.log_h, aside: mootstone.about.said(s) }
                 if now != told {
                     if now.topic != told.topic { follow = 3; way = if talk { .Newest } else { .Top }; r.wake_now() } else if now.turns != told.turns || now.sent > told.sent || (talk && newest) { follow = 3; way = .Newest; r.wake_now() }
                     told = move now
@@ -434,6 +504,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let _ = try std.tasks.sleep(std.time.millis(50))
             }
             std.tasks.Task.cancel(move reader)
+            std.tasks.Task.cancel(move tender)
+            std.tasks.Task.cancel(move looker)
             std.tasks.Task.cancel(move hand0)
             std.tasks.Task.cancel(move hand1)
             std.tasks.Task.cancel(move hand2)
@@ -442,6 +514,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // still be on its way.
         for line in std.mem.take(mut s.talk.outbox) { let _ = voice.tell(line) }
         let _ = voice.end(s.talk.approving())
+        if unheard && place is .Some(h) { upkeep.renewal.drop(h) }
+        if s.renew && place is .Some(h) { upkeep.renewal.renew(h, args, unix_now()) }
         0
     }
 }
@@ -457,6 +531,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
         let got = home.words.find(h, opts.open)
         if !got.is_empty() { s.go_to(got[0].1.clone()) }
     }
+    if opts.about { s.x0x = .Fine; s.fresh = .Newest; s.go_to(.App) }
     s.unix_ms = home.demo.NOW * 1000
     s.kept.since = home.demo.READ * 1000
     mootstone.pages.listen(mut s, home.demo.talks(), [])

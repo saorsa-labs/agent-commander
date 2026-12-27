@@ -13,8 +13,11 @@ const WIDE: f32 = 980.0
 /// A loch lower than this has no room for its own name.
 const SHORT: f32 = 560.0
 
-/// A loch narrower than this has no room for its own name beside the controls.
+/// A loch narrower than this has no room for the app's mark beside the controls.
 const NAMED: f32 = 510.0
+
+/// A loch narrower than this has no room for the app's name beside its mark.
+const ROOMY: f32 = 620.0
 
 /// Where the app's name starts. On a Mac the window's own buttons come first.
 const MARK_X: f32 = if std.os.target() == .MacOs { 86.0 } else { 24.0 }
@@ -32,8 +35,8 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
 priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.topic is .Each(k) { return k.holds(t) }
     if s.topic is .FaeOf(id) { return t == s.topic || (t is .Person(p) && p == id) }
-    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .You || (s.topic is .Person(p) && p == id) }
-    if s.topic is .Fae || s.topic is .You || t == s.topic { return true }
+    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .You || (s.topic is .Person(p) && p == id) }
+    if s.topic is .Fae || s.topic is .App || s.topic is .You || t == s.topic { return true }
     for x in h.shares {
         let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
         let host = h.machines.find({ m => mootstone.shore.about_machine(m, x) })
@@ -799,14 +802,18 @@ priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
         v.row("top", ui.Box { w: .Fixed(size.w), gap: 4.0, align: .Center, pad: ui.Insets { left: MARK_X, top: 10.0, right: 14.0 } }) { mut v =>
             if (!s.words || !(s.sight is .Loch)) && size.w >= NAMED && (!short || size.w >= 620.0) {
                 // The mark in its own colours, on the plate it has on mootstone.com.
-                v.stack("plate", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(ink(p.crest_plate)), border_w: 1.0, border: .Some(ink(p.crest_plate_border)), radius: 7.0 }) }) { mut v =>
-                    v.canvas_static("m", ui.Size { w: 28.0, h: 28.0 }) { mut c => mootstone.mark.draw(mut c, 14.0, 4.0, 20.0, mootstone.mark.BRAND) }
+                v.row("about", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.on_click(.Open(.App))
+                    v.describe(if s.topic is .App { ui.SELECTED } else { 0u8 }, "MootStone. Opens the page about this app.")
+                    v.stack("plate", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(ink(p.crest_plate)), border_w: 1.0, border: .Some(ink(p.crest_plate_border)), radius: 7.0 }) }) { mut v =>
+                        v.canvas_static("m", ui.Size { w: 28.0, h: 28.0 }) { mut c => mootstone.mark.draw(mut c, 14.0, 4.0, 20.0, mootstone.mark.BRAND) }
+                    }
+                    if size.w >= ROOMY { v.col("mark", ui.Box { w: .Fixed(102.0) }) { mut v => v.text("t", "MootStone", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF), pad: ui.Insets { left: 6.0 } })) } }
                 }
-                v.text("mark", "MootStone", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF), pad: ui.Insets { left: 6.0 } }))
             }
             v.space()
             // On the left, so that the views keep their places when it goes.
-            if s.sight is .Loch && size.w >= 400.0 { pill(s, mut v, "words", if s.words { "As drawn" } else if more > 0 && size.w >= NAMED { "$more more, in words" } else { "In words" }, .ToggleWords) }
+            if s.sight is .Loch && size.w >= 400.0 { pill(s, mut v, "words", if s.words { "As drawn" } else if more > 0 && size.w >= ROOMY { "$more more, in words" } else { "In words" }, .ToggleWords) }
             for i in 0..SIGHTS.len() { sight(s, mut v, i, SIGHTS[i].0, SIGHTS[i].1) }
             light(s, mut v)
         }

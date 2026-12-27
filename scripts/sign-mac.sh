@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Signs, notarizes and staples dist/MootStone.app, then makes a signed disk image.
+# Signs, notarizes and staples dist/MootStone.app, then makes a signed disk image and
+# the archive that installed copies update themselves from.
 # Needs MACOS_SIGNING_IDENTITY and the MACOS_NOTARIZATION_* values in the environment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -7,6 +8,7 @@ source apps/mootstone/bundle/app.env
 : "${MACOS_SIGNING_IDENTITY:?}" "${MACOS_NOTARIZATION_APPLE_ID:?}" "${MACOS_NOTARIZATION_PASSWORD:?}" "${MACOS_NOTARIZATION_TEAM_ID:?}"
 BUNDLE="dist/$APP_NAME.app"
 DMG="dist/$APP_NAME-$VERSION-macos-arm64.dmg"
+TGZ="dist/$APP_NAME-$VERSION-macos-arm64.tar.gz"
 
 # An "Invalid" result can still exit 0, so check the status itself.
 notarize() {
@@ -31,6 +33,16 @@ ditto -c -k --keepParent "$BUNDLE" "$ZIP"
 notarize "$ZIP"
 xcrun stapler staple "$BUNDLE"
 
+# Packed after stapling, so that an update can be checked without the network. Then the app's own check is made
+# on what comes out of the archive.
+COPYFILE_DISABLE=1 tar --format=ustar -C dist -czf "$TGZ" "$APP_NAME.app"
+OUT="$(mktemp -d)"
+tar -C "$OUT" -xzf "$TGZ"
+WANTED="$(codesign -d -r- "$BUNDLE" 2>/dev/null | sed -n 's/^designated => //p')"
+[[ "$WANTED" == "identifier \"$BUNDLE_ID\" and anchor apple generic and "*"certificate leaf[subject.OU] = "* ]] || { echo "error: installed copies would not follow this signature"; exit 1; }
+codesign --verify --deep --strict -R="$WANTED and notarized" "$OUT/$APP_NAME.app"
+[[ "$(plutil -extract MootStoneVersion raw "$OUT/$APP_NAME.app/Contents/Info.plist")" == "$VERSION" ]]
+
 STAGE="$(mktemp -d)"
 ditto "$BUNDLE" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
@@ -41,4 +53,4 @@ notarize "$DMG"
 xcrun stapler staple "$DMG"
 spctl --assess --type execute --verbose=2 "$BUNDLE"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
-echo "signed $DMG"
+echo "signed $DMG and $TGZ"

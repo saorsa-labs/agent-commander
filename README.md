@@ -60,6 +60,14 @@ blood build apps/mootstone -o build/mootstone
 
 *Yours* shows every machine and agent of yours, also those that nobody else can reach. *Network* shows who this machine is connected with, and how far away they are.
 
+### x0x, and new versions
+
+- **x0x** is what MootStone runs on. On a machine that never had it, MootStone fetches the version it knows from the makers' releases, checks it against a checksum it was built with and against their signature, and starts it. It says so while it does, and you can stop it. An x0x that is there and does not run is only started when you press the button. x0x keeps itself up to date.
+- **New versions of MootStone** are looked for on GitHub once a day, unless you turn that off. One is only taken when it carries the signature that the running app asks for, has been checked by Apple, and says itself that it is newer. It is put in place the next time you open the app, or at once when you press *Restart now*. If it does not draw its window within a minute, the old one comes back.
+- A copy that you built yourself has no such signature, so it never replaces itself.
+
+Press the name *MootStone*, or its mark, to see how both stand.
+
 ### What you can do
 
 | Press | And you can |

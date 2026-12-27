@@ -1,0 +1,41 @@
+namespace upkeep.x0x
+
+fn put(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?)?
+}
+
+// On real files, because the pretend ones know nothing of what may be run.
+test "x0x is looked for in the usual places, and only as a whole" {
+    provide { std.sys.SystemFs, std.sys.Random.Live } {
+        let top = "/tmp/mootstone-test-${x0x_base.bootstrap.generate_stage_nonce("x0x")}"
+        std.sys.Fs.create_dir_mode(top, 0o700)?
+        defer { let _ = try std.sys.Fs.remove_tree(top) }
+        let h = x0x_base.places.Homes { home: "$top/rowan" }
+        assert look_in(["$top/bin"], .MacOs, h.clone()) == .Never
+        std.sys.Fs.make_dir_all("$top/rowan/.x0x")?
+        assert look_in(["$top/bin"], .MacOs, h.clone()) == .Traces
+        put("$top/bin/x0x", 0o755)?
+        assert look_in(["$top/bin"], .MacOs, h.clone()) == .Half("$top/bin/x0x")
+        // A file that cannot be run is no program.
+        put("$top/bin/x0xd", 0o644)?
+        assert look_in(["$top/bin"], .MacOs, h.clone()) == .Half("$top/bin/x0x")
+        put("$top/tools/x0x", 0o755)?
+        put("$top/tools/x0xd", 0o755)?
+        assert look_in(["$top/bin", "$top/tools"], .MacOs, h.clone()) == .Stopped("$top/tools/x0x")
+        put("$top/rowan/.local/bin/x0x", 0o755)?
+        put("$top/rowan/.local/bin/x0xd", 0o755)?
+        assert look_in(["$top/rowan/.local/bin", "$top/tools"], .MacOs, h.clone()) == .Stopped("$top/rowan/.local/bin/x0x")
+    }
+}
+
+test "without a home folder nothing is fetched" {
+    provide { std.sys.MemFs } { assert look(.MacOs, x0x_base.places.Homes {}, "") is .Failed(_) }
+}
+
+test "x0x is told of the usual places, and of no secret" {
+    let got = setting(.MacOs, x0x_base.places.Homes { home: "/home/rowan" }, "/usr/bin:relative:/usr/bin", [("HOME", "/home/rowan")])
+    assert got.len() == 2 && got[1].0 == "PATH"
+    assert got[1].1 == "/home/rowan/.local/bin:/usr/bin:/opt/homebrew/bin:/usr/local/bin:/home/rowan/.cargo/bin"
+    for k in NEEDS { assert !k.contains("TOKEN") && !k.contains("KEY") }
+}
