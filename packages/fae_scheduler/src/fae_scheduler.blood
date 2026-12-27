@@ -1,0 +1,418 @@
+/// Blood 0.0.23 F1 proactive event loop & scheduler (`packages/fae_scheduler`):
+/// - Pure-Blood zero-cap design (`caps: []`).
+/// - Coalescing queue across `cron`, `heartbeat`, FS/OS hooks, `x0x`, and user events.
+/// - Stage-0 zero-token deterministic pre-filter (targets >=95% noise drop before any LLM wake).
+/// - 4 priority lanes: `P0Interactive`, `P1Live`, `P2Routine`, `P3Dream`.
+/// - Quiet suppression (`Silent` / `Digest` / `Interrupt`, capped at 3 interrupts/day by default).
+/// - Hard token, thermal, idle, and mains/battery budgets.
+namespace fae_scheduler
+
+pub const DEFAULT_DAILY_INTERRUPT_CAP: u32 = 3
+pub const DEFAULT_DAILY_TOKEN_CAP: u64 = 100_000
+pub const DEFAULT_COOLDOWN_MS: u64 = 60_000
+pub const MAX_QUEUE_LEN: u64 = 512
+pub const MAX_SEEN_KEYS: u64 = 256
+pub const MAX_MUTED_RULES: u64 = 64
+pub const MAX_U64: u64 = 18_446_744_073_709_551_615
+
+@derive(Copy, Eq, Show)
+pub enum Lane {
+    /// Interactive user input (typed/speech), security alerts, hard deadlines.
+    P0Interactive
+    /// Live `x0x` messages and `fae_gate` badges.
+    P1Live
+    /// Digests and scheduled routines.
+    P2Routine
+    /// Overnight dream consolidation, skill synthesis, and repair branches.
+    P3Dream
+}
+
+pub fn lane_rank(l: Lane) -> u8 {
+    match l {
+        .P0Interactive => 0
+        .P1Live => 1
+        .P2Routine => 2
+        .P3Dream => 3
+    }
+}
+
+pub fn higher_lane(a: Lane, b: Lane) -> Lane {
+    if lane_rank(a) <= lane_rank(b) { a } else { b }
+}
+
+@derive(Copy, Eq, Show)
+pub enum EventSource {
+    UserTyped
+    UserSpeech
+    SecurityAlert
+    X0xMessage
+    GateBadge
+    CronRoutine
+    Heartbeat
+    FsHook
+    DreamJob
+}
+
+@derive(Copy, Eq, Show)
+pub enum Disposition {
+    Silent
+    Digest
+    Interrupt
+}
+
+@derive(Copy, Eq, Show)
+pub struct PowerState {
+    mains: bool
+    battery_pct: u8
+    thermal_throttled: bool
+    idle: bool
+}
+
+pub fn can_dispatch_p3(p: PowerState) -> bool {
+    p.mains && p.idle && !p.thermal_throttled
+}
+
+@derive(Eq, Show)
+pub enum SchedulerError {
+    QueueFull { max: u64 }
+    BudgetExceeded { requested: u64, remaining: u64 }
+}
+
+@derive(Eq, Show)
+pub struct Event {
+    coalesce_key: str
+    lane: Lane
+    source: EventSource
+    payload: str
+    changed: bool
+    urgent: bool
+    ts_ms: u64
+    coalesce_count: u64
+}
+
+pub fn Event.new(
+    coalesce_key: str,
+    lane: Lane,
+    source: EventSource,
+    payload: str,
+    changed: bool,
+    urgent: bool,
+    ts_ms: u64,
+) -> Event {
+    Event {
+        coalesce_key: coalesce_key.clone()
+        lane: lane
+        source: source
+        payload: payload.clone()
+        changed: changed
+        urgent: urgent
+        ts_ms: ts_ms
+        coalesce_count: 1
+    }
+}
+
+@derive(Eq, Show)
+pub struct Stage0Stats {
+    seen: u64
+    dropped_zero_token: u64
+    accepted: u64
+    coalesced: u64
+}
+
+/// Percentage (0..=100) of seen events dropped by Stage-0 before any LLM wake.
+pub fn Stage0Stats.drop_pct(st: Stage0Stats) -> u64 {
+    if st.seen == 0 { return 0 }
+    (st.dropped_zero_token * 100) / st.seen
+}
+
+/// Single-writer proactive event scheduler.
+pub struct Scheduler {
+    priv queue: Vec<Event> = []
+    priv muted: Vec<str> = []
+    priv seen_keys: Vec<str> = []
+    priv seen_ts: Vec<u64> = []
+    priv stats: Stage0Stats = Stage0Stats { seen: 0, dropped_zero_token: 0, accepted: 0, coalesced: 0 }
+    priv day_index: u64 = 0
+    priv daily_interrupt_cap: u32 = DEFAULT_DAILY_INTERRUPT_CAP
+    priv daily_interrupts_sent: u32 = 0
+    priv security_alerts_sent: u32 = 0
+    priv daily_token_cap: u64 = DEFAULT_DAILY_TOKEN_CAP
+    priv daily_tokens_used: u64 = 0
+    priv cooldown_ms: u64 = DEFAULT_COOLDOWN_MS
+}
+
+pub fn Scheduler.new() -> Scheduler { Scheduler {} }
+
+pub fn Scheduler.with_caps(interrupt_cap: u32, token_cap: u64, cooldown_ms: u64) -> Scheduler {
+    Scheduler {
+        daily_interrupt_cap: interrupt_cap
+        daily_token_cap: token_cap
+        cooldown_ms: cooldown_ms
+    }
+}
+
+pub fn Scheduler.stats(s: Scheduler) -> Stage0Stats { s.stats.clone() }
+pub fn Scheduler.queue_len(s: Scheduler) -> u64 { s.queue.len() }
+pub fn Scheduler.interrupts_sent(s: Scheduler) -> u32 { s.daily_interrupts_sent }
+pub fn Scheduler.security_alerts_sent(s: Scheduler) -> u32 { s.security_alerts_sent }
+pub fn Scheduler.tokens_used(s: Scheduler) -> u64 { s.daily_tokens_used }
+
+/// Mute a noisy `coalesce_key` prefix (fed by Morning Brief dismissals).
+/// Ignores empty prefixes (which would drop all background events) and caps table size.
+pub fn Scheduler.mute_key(mut s: Scheduler, key: str) {
+    if key.trim().is_empty() { return }
+    for k in s.muted {
+        if k == key { return }
+    }
+    if s.muted.len() >= MAX_MUTED_RULES { return }
+    s.muted.push(key.clone())
+}
+
+/// Advance the accounting day monotonically. Smaller or equal `new_day` values
+/// are ignored so callers cannot roll back daily interrupt/token caps.
+pub fn Scheduler.reset_day(mut s: Scheduler, new_day: u64) {
+    if new_day > s.day_index {
+        s.day_index = new_day
+        s.daily_interrupts_sent = 0
+        s.security_alerts_sent = 0
+        s.daily_tokens_used = 0
+    }
+}
+
+priv fn is_muted(s: Scheduler, key: str) -> bool {
+    for m in s.muted {
+        if key.starts_with(m) { return true }
+    }
+    false
+}
+
+priv fn in_cooldown(s: Scheduler, key: str, ts_ms: u64) -> bool {
+    let i: u64 = 0
+    while i < s.seen_keys.len() {
+        if s.seen_keys[i] == key {
+            if ts_ms < s.seen_ts[i] {
+                // Out-of-order / stale timestamp is still treated as suppressed.
+                return true
+            }
+            return ts_ms - s.seen_ts[i] < s.cooldown_ms
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn record_seen(mut s: Scheduler, key: str, ts_ms: u64) {
+    let i: u64 = 0
+    while i < s.seen_keys.len() {
+        if s.seen_keys[i] == key {
+            if ts_ms > s.seen_ts[i] {
+                s.seen_ts[i] = ts_ms
+            }
+            return
+        }
+        i = i + 1
+    }
+    if s.seen_keys.len() >= MAX_SEEN_KEYS {
+        // Evict the entry with the oldest timestamp so memory stays bounded.
+        let oldest_idx: u64 = 0
+        let oldest_ts = s.seen_ts[0]
+        let j: u64 = 1
+        while j < s.seen_ts.len() {
+            if s.seen_ts[j] < oldest_ts {
+                oldest_ts = s.seen_ts[j]
+                oldest_idx = j
+            }
+            j = j + 1
+        }
+        let nk: Vec<str> = []
+        let nt: Vec<u64> = []
+        let k: u64 = 0
+        while k < s.seen_keys.len() {
+            if k != oldest_idx {
+                nk.push(s.seen_keys[k].clone())
+                nt.push(s.seen_ts[k])
+            }
+            k = k + 1
+        }
+        s.seen_keys = nk
+        s.seen_ts = nt
+    }
+    s.seen_keys.push(key.clone())
+    s.seen_ts.push(ts_ms)
+}
+
+/// Evict the lowest-priority queued event so deferred background work (e.g. P3Dream)
+/// can never starve an `always_keep` user or security event.
+priv fn evict_lowest_priority(mut s: Scheduler) -> bool {
+    if s.queue.is_empty() { return false }
+    let victim: u64 = 0
+    let worst_rank = lane_rank(s.queue[0].lane)
+    let i: u64 = 1
+    while i < s.queue.len() {
+        let r = lane_rank(s.queue[i].lane)
+        if r >= worst_rank {
+            worst_rank = r
+            victim = i
+        }
+        i = i + 1
+    }
+    if worst_rank == 0 { return false }
+    let next_q: Vec<Event> = []
+    let j: u64 = 0
+    while j < s.queue.len() {
+        if j != victim {
+            next_q.push(s.queue[j].clone())
+        }
+        j = j + 1
+    }
+    s.queue = next_q
+    true
+}
+
+/// Stage-0 zero-token deterministic pre-filter.
+/// Returns `true` if the event is accepted into the queue, `false` if dropped at 0 tokens.
+pub fn Scheduler.submit(mut s: Scheduler, ev: Event) -> bool fails { SchedulerError } {
+    s.stats.seen = s.stats.seen + 1
+
+    // Interactive user events and security alerts always bypass Stage-0 noise suppression.
+    let always_keep = ev.source == .UserTyped || ev.source == .UserSpeech || ev.source == .SecurityAlert
+    if !always_keep {
+        // 1. Empty / whitespace-only payloads.
+        if ev.payload.trim().is_empty() {
+            s.stats.dropped_zero_token = s.stats.dropped_zero_token + 1
+            return false
+        }
+        // 2. Unchanged heartbeat or FS hook tick.
+        if (ev.source == .Heartbeat || ev.source == .FsHook) && !ev.changed {
+            s.stats.dropped_zero_token = s.stats.dropped_zero_token + 1
+            return false
+        }
+        // 3. Owner-muted key prefix (from Brief dismissals).
+        if is_muted(s, ev.coalesce_key) {
+            s.stats.dropped_zero_token = s.stats.dropped_zero_token + 1
+            return false
+        }
+    }
+
+    // Coalesce if an event with the same key is already queued (runs before cooldown
+    // so a priority upgrade like P2 pending -> P1 failed is never silently dropped).
+    let i: u64 = 0
+    while i < s.queue.len() {
+        if s.queue[i].coalesce_key == ev.coalesce_key {
+            let prev = s.queue[i].clone()
+            let merged_source = if ev.source == .SecurityAlert || lane_rank(ev.lane) < lane_rank(prev.lane) {
+                ev.source
+            } else {
+                prev.source
+            }
+            s.queue[i] = Event {
+                coalesce_key: prev.coalesce_key
+                lane: higher_lane(prev.lane, ev.lane)
+                source: merged_source
+                payload: ev.payload.clone()
+                changed: prev.changed || ev.changed
+                urgent: prev.urgent || ev.urgent
+                ts_ms: if ev.ts_ms > prev.ts_ms { ev.ts_ms } else { prev.ts_ms }
+                coalesce_count: prev.coalesce_count + 1
+            }
+            record_seen(mut s, ev.coalesce_key, ev.ts_ms)
+            s.stats.coalesced = s.stats.coalesced + 1
+            return true
+        }
+        i = i + 1
+    }
+
+    // 4. Duplicate background event still inside its cooldown window (not currently queued).
+    if !always_keep && ev.lane != .P0Interactive && in_cooldown(s, ev.coalesce_key, ev.ts_ms) {
+        s.stats.dropped_zero_token = s.stats.dropped_zero_token + 1
+        return false
+    }
+
+    if s.queue.len() >= MAX_QUEUE_LEN {
+        if !always_keep || !evict_lowest_priority(mut s) {
+            fail SchedulerError.QueueFull { max: MAX_QUEUE_LEN }
+        }
+    }
+    record_seen(mut s, ev.coalesce_key, ev.ts_ms)
+    s.queue.push(ev.clone())
+    s.stats.accepted = s.stats.accepted + 1
+    true
+}
+
+/// Dequeue the highest-priority eligible event (`P0` -> `P1` -> `P2` -> `P3`).
+/// `P3Dream` events are skipped unless `can_dispatch_p3(power)` is true.
+pub fn Scheduler.pop_next(mut s: Scheduler, power: PowerState) -> Option<Event> {
+    let best_idx: Option<u64> = .None
+    let best_rank: u8 = 255
+    let i: u64 = 0
+    while i < s.queue.len() {
+        let ev = s.queue[i]
+        let eligible = ev.lane != .P3Dream || can_dispatch_p3(power)
+        if eligible {
+            let r = lane_rank(ev.lane)
+            if r < best_rank {
+                best_rank = r
+                best_idx = .Some(i)
+            }
+        }
+        i = i + 1
+    }
+    match best_idx {
+        .None => .None
+        .Some(idx) => {
+            let chosen = s.queue[idx].clone()
+            let next_q: Vec<Event> = []
+            let j: u64 = 0
+            while j < s.queue.len() {
+                if j != idx {
+                    next_q.push(s.queue[j].clone())
+                }
+                j = j + 1
+            }
+            s.queue = next_q
+            .Some(chosen)
+        }
+    }
+}
+
+/// Decide quiet notification disposition (`Silent` / `Digest` / `Interrupt`),
+/// strictly enforcing `daily_interrupt_cap` for non-security events.
+pub fn Scheduler.decide_disposition(mut s: Scheduler, ev: Event) -> Disposition {
+    if ev.source == .SecurityAlert {
+        if s.security_alerts_sent < 0xFFFF_FFFF {
+            s.security_alerts_sent = s.security_alerts_sent + 1
+        }
+        return .Interrupt
+    }
+    if ev.lane == .P3Dream {
+        return .Silent
+    }
+    if ev.urgent || ev.lane == .P0Interactive {
+        if s.daily_interrupts_sent < s.daily_interrupt_cap {
+            s.daily_interrupts_sent = s.daily_interrupts_sent + 1
+            return .Interrupt
+        }
+        return .Digest
+    }
+    if ev.lane == .P1Live || ev.lane == .P2Routine {
+        return .Digest
+    }
+    .Silent
+}
+
+/// Account token spend against the hard daily budget with saturating addition.
+pub fn Scheduler.consume_tokens(mut s: Scheduler, amount: u64, is_security: bool) -> () fails { SchedulerError } {
+    let remaining = if s.daily_tokens_used >= s.daily_token_cap {
+        0
+    } else {
+        s.daily_token_cap - s.daily_tokens_used
+    }
+    if !is_security && amount > remaining {
+        fail SchedulerError.BudgetExceeded { requested: amount, remaining: remaining }
+    }
+    if amount > MAX_U64 - s.daily_tokens_used {
+        s.daily_tokens_used = MAX_U64
+    } else {
+        s.daily_tokens_used = s.daily_tokens_used + amount
+    }
+}
