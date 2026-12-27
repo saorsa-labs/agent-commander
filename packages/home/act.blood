@@ -255,12 +255,29 @@ pub fn ran(d: home.wire.Door, id: str) -> Ran needs { http.Client } fails { home
     }
 }
 
+// ---- Whose this machine is
+
+@derive(std.Json)
+struct Announce { include_user_identity: bool, human_consent: bool }
+@derive(std.Json)
+struct Silence { withdraw_consent: bool }
+
+/// Tells the whole x0x network that this machine is yours, until `unlink`. Only a person may ask for this.
+pub fn link(d: home.wire.Door) -> home.wire.Outcome needs { http.Client } {
+    done(home.wire.act<Okay>(d, http.ClientRequest.post("${d.base}/announce").with_json(Announce { include_user_identity: true, human_consent: true })))
+}
+
+/// Says it no longer. What was said cannot be taken back.
+pub fn unlink(d: home.wire.Door) -> home.wire.Outcome needs { http.Client } {
+    done(home.wire.act<Okay>(d, http.ClientRequest.post("${d.base}/announce").with_json(Silence { withdraw_consent: true })))
+}
+
 /// x0x's reasons for not running a command, in plain words.
 pub fn denied(why: str) -> str {
     match why {
         "exec_disabled" => "Running commands is switched off there."
         "argv_not_allowed" | "agent_machine_not_in_acl" => "This command is not on that machine's list of allowed commands."
-        "trust_rejected" => "That machine does not let you run commands."
+        "trust_rejected" => "That machine does not take commands from this one. If it is yours, open MootStone on it and link it there."
         "shell_metachar_in_argv" => "It has a character in it that x0x never passes on, such as ; or |."
         "concurrency_limit_reached" => "Too many commands are running there."
         "timeout_too_large" => "That machine does not allow commands to take so long."
@@ -271,6 +288,8 @@ pub fn denied(why: str) -> str {
 
 priv fn failed(kind: str, why: str) -> str {
     if kind.contains("timeout") || why.lower().contains("timed out") { return "No answer came. It may have run all the same." }
+    // Just after a restart x0x has not yet heard how the other machine can be written to.
+    if why.contains("key material unavailable") { return "x0x has not heard enough of that machine yet. That is usual in the first minute after a start. Try again." }
     let text = x0x_base.text.clean_capped(why, 200)
     if text.is_empty() { "It did not work, and x0x did not say why." } else { "It did not work: $text" }
 }

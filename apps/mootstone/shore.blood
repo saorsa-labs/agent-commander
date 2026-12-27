@@ -68,6 +68,14 @@ pub enum Deed {
     Allow(str)
     Disallow(str)
     ReadGate
+    /// Opens the card that asks whether the network may know whose this machine is.
+    Link
+    /// Says it no longer, at once.
+    Unlink
+    /// Shows what a step in a terminal would do, takes it, or puts it away.
+    Plan(upkeep.steps.Step)
+    TakeStep
+    NoStep
     /// Chooses a picture for this thing, or goes back to the drawing.
     Picture(str)
     NoPicture(str)
@@ -230,6 +238,10 @@ pub struct State {
     pub let_go: Vec<u64> = []
     pub gate: Option<home.act.Gate> = .None
     pub gate_why: str = ""
+    /// The card about linking this machine is open, since then.
+    pub linking: Option<u64> = .None
+    /// A step for the terminal that you asked for.
+    pub errand: upkeep.steps.Errand = .None
     pub net: Option<home.net.Net> = .None
     pub net_why: str = ""
     /// Unix time in milliseconds, the time of day, and how far the clock here is from UTC.
@@ -279,6 +291,8 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     s.slow = false
     s.read_at = at.clone()
     s.home = .Some(move now)
+    mootstone.links.settle(mut s)
+    if s.errand is .Opened(x) && x.step is .Commands { s.jobs.push(.Gate) }
     if s.topic != .Fae && title(s).is_none() {
         s.go_to(.Fae)
         // You did not turn the page, so Enter must not send what you once typed to Fae.
@@ -309,6 +323,8 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.found = .None
     s.offering = .None
     s.many = .None
+    s.linking = .None
+    s.errand = .None
     s.seek = ""
     s.held = []
     s.notice = ""
@@ -451,7 +467,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
         .Back => {
-            if s.offering.is_some() { s.offering = .None } else if s.many.is_some() { s.many = .None } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+            if s.linking.is_some() { s.linking = .None } else if s.offering.is_some() { s.offering = .None } else if s.many.is_some() { s.many = .None } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
                 let up: home.words.Topic = if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
@@ -614,7 +630,7 @@ pub fn title(s: State) -> Option<(str, str)> {
 /// The page, top to bottom.
 pub fn page(s: State) -> Vec<Block> {
     let out: Vec<Block> = []
-    if s.topic is .Fae { fae(s, mut out); mootstone.about.news(s, mut out); return out }
+    if s.topic is .Fae { fae(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }
     if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
     out

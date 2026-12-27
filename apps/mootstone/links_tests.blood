@@ -1,0 +1,196 @@
+/// Tests of linking your own machines. Nothing here reaches x0x.
+namespace mootstone.links
+
+fn posed(how: str) -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    pose(mut s, how)
+    s.jobs = []
+    s
+}
+
+fn can(s: mootstone.shore.State, d: mootstone.shore.Deed) -> bool {
+    for b in mootstone.shore.page(s) { if b is .Press(all) { if all.any({ x => x.1 == d }) { return true } } }
+    false
+}
+
+fn says(s: mootstone.shore.State, part: str) -> bool {
+    for b in mootstone.shore.page(s) { if b is .Say(t) { if t.contains(part) { return true } } }
+    false
+}
+
+fn hinted(s: mootstone.shore.State) -> bool {
+    let out: Vec<mootstone.shore.Block> = []
+    hint(s, mut out)
+    !out.is_empty()
+}
+
+test "each state of this machine has its own next step, and only that" {
+    let none = posed("none")
+    assert can(none, .Plan(.First)) && can(none, .Plan(.Another)) && !can(none, .Link) && !can(none, .Unlink)
+    let quiet = posed("quiet")
+    assert can(quiet, .Link) && !can(quiet, .Unlink) && !can(quiet, .Plan(.First))
+    let told = posed("told")
+    assert can(told, .Unlink) && !can(told, .Link)
+    let old = posed("quiet")
+    if std.mem.take(mut old.home) is .Some(h) { h.link = .Unsaid; old.home = .Some(move h) }
+    assert !can(old, .Link) && !can(old, .Unlink)
+}
+
+test "the network is told only after a yes to a card that has stood still in front of you" {
+    let s = posed("quiet")
+    mootstone.pages.press(mut s, .Link)
+    assert s.jobs.is_empty() && s.linking.is_some()
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty() && s.linking.is_some()
+    s.now_ms += mootstone.shore.DWELL_MS
+    s.front = false
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty()
+    s.front = true
+    s.demo = false
+    mootstone.pages.agree(mut s, true)
+    assert s.linking.is_none() && s.jobs.len() == 1 && s.jobs[0] is .Link(_, true)
+    // Once more while x0x has not answered does nothing.
+    mootstone.pages.press(mut s, .Unlink)
+    assert s.jobs.len() == 1
+}
+
+test "not now is kept, asks nothing, and ends the hint" {
+    let s = posed("quiet")
+    assert hinted(s)
+    mootstone.pages.press(mut s, .Link)
+    mootstone.pages.agree(mut s, false)
+    assert s.jobs.is_empty() && s.kept.not_now && s.keep && !hinted(s) && can(s, .Link)
+}
+
+test "another page, or going back, puts the card away" {
+    let s = posed("card")
+    s.go_to(.Fae)
+    assert s.linking.is_none()
+    let t = posed("card")
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut t, .Back, mut cmds)
+    assert t.linking.is_none() && t.topic is .Machine(_)
+}
+
+test "unlinking is done at once, and an answer that does not come is not called done" {
+    let s = posed("told")
+    s.demo = false
+    mootstone.pages.press(mut s, .Unlink)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Link(_, false)
+    mootstone.pages.hear(mut s, .Came(s.slips[0].n, .Unknown))
+    assert says(s, "Treat this machine as still linked")
+}
+
+test "a step is opened once, exactly as it was shown" {
+    let s = posed("step")
+    s.demo = false
+    let shown = if s.errand is .Shown(x) { x.text.clone() } else { "" }
+    mootstone.pages.press(mut s, .TakeStep)
+    // A script that comes late does not take its place.
+    mootstone.pages.hear(mut s, .Plan(upkeep.steps.Script { step: .Another, path: "/y", text: "other" }))
+    assert !can(s, .TakeStep) && s.jobs.len() == 1 && s.jobs[0] is .Open(x) && x.text == shown
+    mootstone.pages.press(mut s, .TakeStep)
+    assert s.jobs.len() == 1
+    mootstone.pages.hear(mut s, .NoPlan("Terminal could not be opened."))
+    assert says(s, "Terminal could not be opened.") && can(s, .Plan(.First))
+}
+
+test "one step is made ready at a time, and one that nobody waits for is not shown" {
+    let s = posed("none")
+    s.demo = false
+    mootstone.pages.press(mut s, .Plan(.First))
+    mootstone.pages.press(mut s, .Plan(.Another))
+    assert s.jobs.len() == 1 && says(s, "One moment")
+    let late = upkeep.steps.Script { step: .First, path: "/x", text: "late" }
+    s.go_to(.Fae)
+    mootstone.pages.hear(mut s, .Plan(late.clone()))
+    assert s.errand is .None
+}
+
+test "a key that is there already is told as a restart, and not as new words" {
+    let s = posed("step")
+    if s.errand is .Shown(x) { let y = x.clone(); y.has_key = true; s.errand = .Shown(y) }
+    assert says(s, "only restarts x0x") && !says(s, "24 words. Have paper")
+}
+
+test "sharing never leaves the public card in front" {
+    let s = posed("card")
+    mootstone.pages.press(mut s, .Offer("", "a-desktop"))
+    assert s.linking.is_none() && s.offering.is_some()
+}
+
+test "an x0x that is too old is offered nothing" {
+    let r = home.demo.raw()
+    r.me.user_id = .None
+    r.me.user_identity_consented = .None
+    assert home.model.make(r, home.demo.NOW).link is .Unsaid
+    r.me.user_identity_consented = .Some(false)
+    assert home.model.make(r, home.demo.NOW).link is .NoOwner
+}
+
+test "coming back to the window is not a yes to the card that waits there" {
+    let s = posed("card")
+    s.demo = false
+    s.now_ms += 60_000
+    mootstone.pages.again(mut s)
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty() && s.linking.is_some()
+    s.now_ms += mootstone.shore.DWELL_MS
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.len() == 1
+}
+
+test "a step that was opened is asked after until it is done, and then goes away" {
+    let s = posed("switch")
+    s.demo = false
+    s.errand = .Shown(upkeep.steps.Script { step: .Commands, path: "/x", text: "#" })
+    mootstone.pages.press(mut s, .TakeStep)
+    s.take(home.demo.make(), "20:42")
+    assert s.errand is .Opened(_) && s.jobs.any({ j => j is .Gate })
+    mootstone.pages.hear(mut s, .Gate(home.act.Gate { on: true, file: "", list: [] }))
+    assert s.errand is .None
+    let t = posed("step")
+    mootstone.pages.press(mut t, .TakeStep)
+    t.take(home.demo.make(), "20:42")
+    assert t.errand is .None
+}
+
+test "only what became of the last try is said" {
+    let s = posed("told")
+    s.demo = false
+    mootstone.pages.press(mut s, .Unlink)
+    mootstone.pages.hear(mut s, .Came(s.slips[0].n, .Unknown))
+    mootstone.pages.press(mut s, .Unlink)
+    mootstone.pages.hear(mut s, .Came(s.slips[0].n, .Done { waiting: 0 }))
+    assert !says(s, "Treat this machine as still linked")
+}
+
+test "commands are switched on by a script only in the place that is known" {
+    let s = posed("switch")
+    assert can(s, .Plan(.Commands))
+    s.gate = .Some(home.act.Gate { on: false, file: "/tmp/other.toml", list: [] })
+    assert !can(s, .Plan(.Commands)) && says(s, "by hand")
+}
+
+test "another machine's page says when this one is not linked" {
+    let s = posed("quiet")
+    s.go_to(.Machine("m-laptop"))
+    assert says(s, "may get no answer")
+    let t = posed("told")
+    t.go_to(.Machine("m-laptop"))
+    assert !says(t, "may get no answer")
+}
+
+test "every state draws, wide and narrow, in both lights" {
+    for how in ["none", "quiet", "card", "step", "told", "switch"] { for theme in [x0x_base.palette.ThemePref.Light, .Dark] { for size in [(1180.0f32, 760.0f32), (480.0, 860.0)] {
+        let s = posed(how)
+        s.theme = theme
+        let sc = ui.Scene.open<mootstone.shore.Msg>(1024, size.0, size.1)
+        let sh = ui.FakeShell {}
+        let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut edit, mut view) })
+        assert sc.slab.v.node_count() > 20
+    } } }
+}
