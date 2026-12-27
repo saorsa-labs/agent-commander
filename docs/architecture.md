@@ -1,6 +1,6 @@
-# `agent-commander` Architecture & Deep Research
+# MootStone: Architecture & Deep Research
 
-> Renamed from `x0x-bot` → **`agent-commander`** (2026-12-25).
+> First called `x0x-bot`, then `agent-commander` (2026-12-25), and **MootStone** since 2026-12-27.
 > Written in **Blood `0.0.23`**; fully **`x0x`-compliant**; template-inspired by **`CopilotKit/OpenBot`** (MIT).
 
 ---
@@ -24,7 +24,7 @@ OpenBot (16.8k★, MIT) is a production-grade open-source AI coworker workspace 
    - **Goals**: outcomes driven by routines or wake events.
    - **Proactivity**: passive checks that *only tell you* (alerts), never act autonomously without escalation.
 5. **Agent-Configurable Control Plane**:
-   - Just like OpenBot's `update_my_settings`, `manage_approval_rules`, and template-creation cards, `agent-commander` exposes typed tools so a commander agent can configure your workspace, register harnesses, wire local models, and draft policy updates.
+   - Just like OpenBot's `update_my_settings`, `manage_approval_rules`, and template-creation cards, `mootstone` exposes typed tools so a lead agent can configure your workspace, register harnesses, wire local models, and draft policy updates.
 6. **Three-band Attention UX**:
    - Surface what is *Running*, *Needs You / Warning*, *Scheduled*, *Idle/Off* without polling external backends.
 
@@ -46,7 +46,7 @@ Modern multi-agent control planes converge on **three complementary wire protoco
 
 1. **MCP (Model Context Protocol)** — *Agent → Tool*:
    - Already implemented by `x0x mcp --as <label>` (stdio JSON-RPC 2.0, supports `2024-11-05`, `2025-11-25`, `2026-07-28`, scoped rider token, never reads owner `api-token`).
-   - `agent-commander` exposes **control-plane tools** over MCP (discovery, enrolment, routing, policy editing, status) so any CLI agent (Claude, Gemini, Grok, Codex, Antigravity, etc.) can inspect and configure it.
+   - `mootstone` exposes **control-plane tools** over MCP (discovery, enrolment, routing, policy editing, status) so any CLI agent (Claude, Gemini, Grok, Codex, Antigravity, etc.) can inspect and configure it.
 2. **A2A (Agent-to-Agent)** — *Peer → Peer discovery & delegation*:
    - Already served by `x0xd` at `/.well-known/agent-card.json` (token-gated `OwnerAuth::SessionOrDurable`).
    - Declares `x0x/1.0`, `x0x-direct/1.0`, `crdt-tasklist/1.0`, `foaf/1.0`, `mls/1.0`.
@@ -64,7 +64,7 @@ Modern multi-agent control planes converge on **three complementary wire protoco
 
 ## 3. Local Discovery, Harness Registration & `x0x` Lifecycle
 
-`agent-commander` treats the local machine as a first-class managed inventory:
+`mootstone` treats the local machine as a first-class managed inventory:
 
 ### Built-in harness discovery (aligned with `x0x/docs/harness-adapters.md`)
 Scans `PATH` and known install locations, checks CLI `--version`, and classifies **adapter verification** and **cross-owner (`foreign-wake`) safety** automatically:
@@ -97,7 +97,7 @@ Every mutating action previews a **dry-run plan** first and requires explicit ow
 
 ## 4. Multi-Machine & Provider-Agnostic Local Inference
 
-`agent-commander` makes **no hardcoded assumptions** about your hardware, inference server, or model family. Every user has a different setup — laptop + Ollama, dual-GPU Linux box + vLLM, Mac Studio + `omlx` (e.g. DeepSeek / Qwen), or a trusted-friends mesh via `x0x-compute` — and all of them plug into the same role-based abstraction.
+`mootstone` makes **no hardcoded assumptions** about your hardware, inference server, or model family. Every user has a different setup — laptop + Ollama, dual-GPU Linux box + vLLM, workstation + `omlx` (e.g. DeepSeek / Qwen), or a trusted-friends mesh via `x0x-compute` — and all of them plug into the same role-based abstraction.
 
 Reuses `x0x-compute`'s **3-layer identity model**:
 - `machine_id` — concrete hardware serving inference or running harnesses (any Mac, Linux, or Windows box).
@@ -106,7 +106,7 @@ Reuses `x0x-compute`'s **3-layer identity model**:
 
 ### Generic role-based model routing
 Instead of hardcoding models or forcing one model to do everything, users bind **any** registered endpoint + model ID to logical roles (and can swap them live or via an agent):
-- **`planner` / `reasoner` / `critic`** — decomposes tasks, builds the execution DAG, audits tool results, decides `PASS` vs `RETRY`. *(Example preset: DeepSeek-R1 on a Mac Studio, or a cloud reasoning model.)*
+- **`planner` / `reasoner` / `critic`** — decomposes tasks, builds the execution DAG, audits tool results, decides `PASS` vs `RETRY`. *(Example preset: DeepSeek-R1 on a workstation, or a cloud reasoning model.)*
 - **`executor` / `coder` / `tool_caller`** — fast deterministic JSON/MCP tool calling, code edits, structured extraction. *(Example preset: Qwen3-Coder on Ollama/vLLM/`omlx`, or a CLI harness.)*
 - **`butler`** *(optional)* — small, fast intent router for natural-language commands. *(Example preset: `MiniCPM5-2B-Q4_K_M` via `llama-server`, the model validated by `fae-butler`.)*
 - **`voice` / `omni`** *(optional)* — reserved for future speech/multimodal backends matching `fae-io-v1` extension points.
@@ -119,7 +119,7 @@ Instead of hardcoding models or forcing one model to do everything, users bind *
 
 ---
 
-## 5. How `agent-commander` Relates to `Fae`
+## 5. How `mootstone` Relates to `Fae`
 
 ### What `Fae` already is (`saorsa-labs/Fae`)
 - **Pure-Rust security kernel** (`#![forbid(unsafe_code)]`, zero Python, zero native C build scripts):
@@ -131,13 +131,13 @@ Instead of hardcoding models or forcing one model to do everything, users bind *
   - `fae-io-v1`: UI-free NDJSON wire protocol with `shown_sha256` and reserved speech extension points (`Via::Speech`, `State::Listening`, `State::Speaking`).
 - **`ui/fae-ui`**: A minimal macOS-only menu-bar front end (Glyph / Bar / Stage) written in Blood `0.0.22` + Objective-C shim that simply drives `fae --jsonl --confirm-notes --live`.
 
-### Verdict: Yes — `agent-commander` should be the interface `Fae` uses
+### Verdict: Yes — `mootstone` should be the interface `Fae` uses
 **Do NOT rewrite Fae's security kernel in Blood.** Blood `0.0.23` is pre-alpha and its crypto/TLS packages are unaudited, whereas Fae's Rust kernel is audited, `#![forbid(unsafe_code)]`, and holds hardened cryptographic/taint invariants.
 
 Instead, adopt a clean **two-tier architecture**:
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│            agent-commander  (Blood 0.0.23, native UI)          │
+│            mootstone  (Blood 0.0.23, native UI)          │
 │  ┌──────────────┐ ┌──────────────┐ ┌────────────┐ ┌─────────┐  │
 │  │ Glyph / Bar  │ │ Agent Roster │ │  Approvals │ │ Routines│  │
 │  │ & Chat Panel │ │ & Discovery  │ │  & Stage   │ │ & Mesh  │  │
@@ -157,14 +157,14 @@ Instead, adopt a clean **two-tier architecture**:
      └─────────┘      └─────────┘
 ```
 - **Fae** stays the small, rock-solid **Personal Assistant & Security Gate Engine** (secret redaction, taint tracking, encrypted memory, signed action capsules, speech-ready `fae-io-v1`).
-- **`agent-commander`** becomes the **single cross-platform Blood command interface** — replacing the need for a separate macOS-only `fae-ui` over time while adding full multi-agent, multi-machine, local-model, and harness-registration capabilities.
+- **`mootstone`** becomes the **single cross-platform Blood command interface** — replacing the need for a separate macOS-only `fae-ui` over time while adding full multi-agent, multi-machine, local-model, and harness-registration capabilities.
 - **Stage approval semantics inherited directly from `fae-ui`**: `shown_sha256` digest check before rendering, **400 ms keyboard lock**, **scroll-to-end required**, held key never counts, `Decline` always available, `Esc`/`Not now` keeps Glyph pending.
 
 ---
 
 ## 6. Agent-Configurable Control Plane
 
-Every setting in `agent-commander` is structured, versioned, and inspectable/editable by an authorized agent via MCP tools:
+Every setting in `mootstone` is structured, versioned, and inspectable/editable by an authorized agent via MCP tools:
 - `inventory.discover` — scan local harnesses, versions, custom TOML profiles, local LLM endpoints, and `x0x` status.
 - `harness.plan_enrol` / `harness.enrol` / `harness.remove` / `harness.set_foreign_wake` — manage `x0xd` harness registrations (with dry-run preview).
 - `models.list` / `models.register` / `models.assign_role` — bind DeepSeek/Qwen/remote `x0x-compute` endpoints to Planner/Executor/Critic/Butler roles.
@@ -203,7 +203,7 @@ Key differences from `0.0.22` (used by `x0x-applications`):
 - **Hardening**: relative `rpath` refused, Git `replace` refs disabled on `pkg fetch`, uncaught `main` errors print only the error type name, `AlwaysShared` exception for `objc.SendableRetained` removed.
 - **Bug fixes**: fixes triangular pair loop miscompiles from `v0.0.21`/`v0.0.22`, ARM64 SIMD checked-int overflow, borrow-free returns from nested callback wrappers, and adds `pkg/ui` in-place tail appends.
 
-Because `x0x-applications` currently pins `0.0.22`, keep `0.0.22` installed alongside `0.0.23` and pin `0.0.23` explicitly in `agent-commander`.
+Because `x0x-applications` currently pins `0.0.22`, keep `0.0.22` installed alongside `0.0.23` and pin `0.0.23` explicitly in `mootstone`.
 
 ## 9. Brand & Colour Scheme — Loch & Sandstone (Standing Rule)
 

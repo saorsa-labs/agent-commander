@@ -11,5 +11,5 @@ fi
 
 mkdir -p "$ROOT/build"
 cd "$ROOT"
-"$BLOOD" build apps/agent_commander -o build/agent-commander
-ls -lh "$ROOT/build/agent-commander"
+"$BLOOD" build apps/mootstone -o build/mootstone
+ls -lh "$ROOT/build/mootstone"

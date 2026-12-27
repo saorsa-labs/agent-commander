@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-source "$ROOT/apps/agent_commander/bundle/app.env"
+source "$ROOT/apps/mootstone/bundle/app.env"
 
 "$ROOT/scripts/build.sh"
 
@@ -22,6 +22,8 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$ROOT/build/$APP_BIN" "$APP_DIR/Contents/MacOS/$APP_BIN"
 chmod +x "$APP_DIR/Contents/MacOS/$APP_BIN"
+# Made from bundle/icon.svg, which is the mark of mootstone.com on a plate.
+cp "$ROOT/apps/mootstone/bundle/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -36,6 +38,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>${APP_NAME}</string>
     <key>CFBundleDisplayName</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>icon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

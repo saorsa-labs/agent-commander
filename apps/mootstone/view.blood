@@ -1,6 +1,6 @@
-/// Loch & Sandstone (Saorsa Labs / MootStone) native GPU view for Agent Commander.
+/// Loch & Sandstone (Saorsa Labs / MootStone) native GPU view for MootStone.
 /// Light mode is the lead look; Dark mode is paired alongside it via `State.dark_mode`.
-namespace agent_commander.view
+namespace mootstone.view
 
 @derive(Copy)
 pub struct Palette {
@@ -75,7 +75,7 @@ priv fn palette(dark: bool) -> Palette {
 
 priv fn ink(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
 
-priv fn pill(key: str, label: str, fg: u32, bg: u32, mut v: ui.View<agent_commander.model.Msg>) {
+priv fn pill(key: str, label: str, fg: u32, bg: u32, mut v: ui.View<mootstone.model.Msg>) {
     let box_st = v.style(ui.Style {
         pad: ui.Insets.xy(8.0, 3.0),
         radius: 999.0,
@@ -94,16 +94,16 @@ priv fn pill(key: str, label: str, fg: u32, bg: u32, mut v: ui.View<agent_comman
 }
 
 priv fn nav_button(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    target: agent_commander.model.NavView,
+    target: mootstone.model.NavView,
     key: str,
     shortcut: str,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let active = s.view == target
-    let pending = agent_commander.model.pending_approvals_count(s)
-    let installed = agent_commander.model.installed_harnesses_count(s)
+    let pending = mootstone.model.pending_approvals_count(s)
+    let installed = mootstone.model.installed_harnesses_count(s)
 
     let face = v.style(ui.Style {
         pad: ui.Insets.xy(12.0, 9.0),
@@ -165,7 +165,7 @@ priv fn nav_button(
                 v.text("cnt", "${s.spaces.len()}", kbd_st)
             }
             .Policy => {
-                v.text("cnt", "${agent_commander.model.active_rules_count(s)}", kbd_st)
+                v.text("cnt", "${mootstone.model.active_rules_count(s)}", kbd_st)
             }
             .Command => {
                 v.text("kbd", shortcut, kbd_st)
@@ -175,9 +175,9 @@ priv fn nav_button(
 }
 
 priv fn left_rail(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let rail_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -242,7 +242,7 @@ priv fn left_rail(
         v.row("brand", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.rect("mark", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: mark_st })
             v.col("titles", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-                v.text("name", "Agent Commander", brand_st)
+                v.text("name", "MootStone", brand_st)
                 v.text("ver", "x0x · Blood 0.0.23", cap_st)
             }
         }
@@ -275,11 +275,11 @@ priv fn left_rail(
 }
 
 priv fn mode_segment(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    m: commander_core.policy.ApprovalMode,
+    m: moot_core.policy.ApprovalMode,
     key: str,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let active = s.approval_mode == m
     let accent = match m {
@@ -299,13 +299,13 @@ priv fn mode_segment(
         color: .Some(ink(if active { accent } else { p.muted }, 1.0)),
         font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
     })
-    v.button_styled(key, agent_commander.model.mode_label(m), st, .RequestApprovalMode(m))
+    v.button_styled(key, mootstone.model.mode_label(m), st, .RequestApprovalMode(m))
 }
 
 priv fn top_bar(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let title_st = v.style(ui.Style {
         color: .Some(ink(p.ink, 1.0)),
@@ -336,7 +336,7 @@ priv fn top_bar(
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
     })
     let needs_on = s.filter_needs_you
-    let needs_cnt = agent_commander.model.pending_approvals_count(s)
+    let needs_cnt = mootstone.model.pending_approvals_count(s)
     let needs_fg = if needs_cnt > 0 { p.heather } else { p.accent }
     let needs_st = v.style(ui.Style {
         pad: ui.Insets.xy(11.0, 6.0),
@@ -373,7 +373,7 @@ priv fn kpi_card(
     value: str,
     accent: u32,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -398,13 +398,13 @@ priv fn kpi_card(
 }
 
 priv fn command_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
-    let installed = agent_commander.model.installed_harnesses_count(s)
-    let pending = agent_commander.model.pending_approvals_count(s)
-    let rules_on = agent_commander.model.active_rules_count(s)
+    let installed = mootstone.model.installed_harnesses_count(s)
+    let pending = mootstone.model.pending_approvals_count(s)
+    let rules_on = mootstone.model.active_rules_count(s)
 
     let card_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -469,12 +469,12 @@ priv fn command_view(
                     .Scheduled => p.accent
                     .Idle => p.muted
                 }
-                let writer = agent_commander.model.writer_label(item.verified_writer, item.agent)
-                let is_unknown = writer == agent_commander.model.UNKNOWN_WRITER
+                let writer = mootstone.model.writer_label(item.verified_writer, item.agent)
+                let is_unknown = writer == mootstone.model.UNKNOWN_WRITER
                 v.col_at("act", i, ui.Box { gap: 6.0, style: card_st }) { mut v =>
                     v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                         pill("band", item.band.label(), band_fg, p.heather_bg, mut v)
-                        v.text("title", agent_commander.model.safe_label(item.title, 80), title_st)
+                        v.text("title", mootstone.model.safe_label(item.title, 80), title_st)
                         v.space()
                         pill(
                             "writer",
@@ -484,7 +484,7 @@ priv fn command_view(
                             mut v,
                         )
                     }
-                    v.text_box("detail", agent_commander.model.safe_label(item.detail, 180), .Fill, .Hug, body_st)
+                    v.text_box("detail", mootstone.model.safe_label(item.detail, 180), .Fill, .Hug, body_st)
                     v.text("id", "id: ${item.id}", muted_st)
                 }
             }
@@ -503,9 +503,9 @@ priv fn command_view(
 }
 
 priv fn harnesses_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let header_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -563,9 +563,9 @@ priv fn harnesses_view(
     v.col("harnesses_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
         v.row("disc_header", ui.Box { align: .Center, gap: 12.0, style: header_st }) { mut v =>
             v.col("paths", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                v.text("xp", "x0x: ${agent_commander.model.safe_label(x0x_disp, 90)}", sub_st)
-                v.text("xdp", "x0xd: ${agent_commander.model.safe_label(x0xd_disp, 90)}   ·   custom profiles: ${s.custom_profiles_count}", sub_st)
-                v.text("ds", "daemon: ${agent_commander.model.safe_label(s.x0x_summary, 100)}", sub_st)
+                v.text("xp", "x0x: ${mootstone.model.safe_label(x0x_disp, 90)}", sub_st)
+                v.text("xdp", "x0xd: ${mootstone.model.safe_label(x0xd_disp, 90)}   ·   custom profiles: ${s.custom_profiles_count}", sub_st)
+                v.text("ds", "daemon: ${mootstone.model.safe_label(s.x0x_summary, 100)}", sub_st)
             }
             v.button_styled("rescan_btn", "Rescan", btn_st, .Rescan)
         }
@@ -593,12 +593,12 @@ priv fn harnesses_view(
                         v.row("nm_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                             v.text("name", h.adapter_name.clone(), title_st)
                             v.text("ver", ver, sub_st)
-                            pill("verif", agent_commander.model.verification_label(h.verification), p.accent, p.heather_bg, mut v)
-                            pill("fw", agent_commander.model.foreign_wake_label(h.foreign_wake), fw_fg, p.heather_bg, mut v)
+                            pill("verif", mootstone.model.verification_label(h.verification), p.accent, p.heather_bg, mut v)
+                            pill("fw", mootstone.model.foreign_wake_label(h.foreign_wake), fw_fg, p.heather_bg, mut v)
                         }
                         v.text(
                             "path",
-                            if h.installed { agent_commander.model.safe_label(h.found_path, 90) } else { "binary '${h.bin}' not found" },
+                            if h.installed { mootstone.model.safe_label(h.found_path, 90) } else { "binary '${h.bin}' not found" },
                             sub_st,
                         )
                     }
@@ -616,9 +616,9 @@ priv fn harnesses_view(
 }
 
 priv fn models_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let sec_st = v.style(ui.Style {
         color: .Some(ink(p.ink, 1.0)),
@@ -650,14 +650,14 @@ priv fn models_view(
         for i in 0..s.endpoints.len() {
             let ep = s.endpoints[i]
             let is_ci = ep.reservation is .CiBuild
-            let leaves = commander_core.models.leaves_local_machine(ep.kind)
+            let leaves = moot_core.models.leaves_local_machine(ep.kind)
             v.col_at("ep", i, ui.Box { gap: 6.0, style: card_st }) { mut v =>
                 v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    v.text("mid", agent_commander.model.safe_label(ep.machine_id, 60), title_st)
-                    pill("kind", agent_commander.model.backend_kind_label(ep.kind), p.accent, p.heather_bg, mut v)
+                    v.text("mid", mootstone.model.safe_label(ep.machine_id, 60), title_st)
+                    pill("kind", mootstone.model.backend_kind_label(ep.kind), p.accent, p.heather_bg, mut v)
                     pill(
                         "res",
-                        agent_commander.model.reservation_label(ep.reservation),
+                        mootstone.model.reservation_label(ep.reservation),
                         if is_ci { p.heather } else { p.accent },
                         p.heather_bg,
                         mut v,
@@ -681,7 +681,7 @@ priv fn models_view(
         for i in 0..s.bindings.len() {
             let b = s.bindings[i]
             v.row_at("bind", i, ui.Box { align: .Center, gap: 12.0, style: card_st }) { mut v =>
-                pill("role", agent_commander.model.role_label(b.role), p.accent, p.statement_bg, mut v)
+                pill("role", mootstone.model.role_label(b.role), p.accent, p.statement_bg, mut v)
                 v.text("model", b.model_id.clone(), title_st)
                 v.space()
                 v.text("ep", "endpoint: ${b.endpoint_id}", sub_st)
@@ -701,9 +701,9 @@ priv fn trust_color(t: identity_spaces.identity.TrustLevel, p: Palette) -> u32 {
 }
 
 priv fn identity_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let trusted_cnt = identity_spaces.identity.count_trusted(s.identities)
     let humans = identity_spaces.identity.count_by_kind(s.identities, .Human)
@@ -771,7 +771,7 @@ priv fn identity_view(
                     v.rect("online_dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot_st })
                     v.col("info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                         v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("label", agent_commander.model.safe_label(rec.label, 60), title_st)
+                            v.text("label", mootstone.model.safe_label(rec.label, 60), title_st)
                             pill("kind", identity_spaces.identity.kind_label(rec.kind), p.accent, p.heather_bg, mut v)
                             pill("trust", identity_spaces.identity.trust_label(rec.trust), t_fg, p.statement_bg, mut v)
                             if exec_ok {
@@ -795,9 +795,9 @@ priv fn identity_view(
 }
 
 priv fn spaces_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let sec_st = v.style(ui.Style {
         color: .Some(ink(p.ink, 1.0)),
@@ -874,7 +874,7 @@ priv fn spaces_view(
             v.row_at("space", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
                 v.col("sinfo", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                     v.row("stop", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        v.text("sname", agent_commander.model.safe_label(sp.name, 60), title_st)
+                        v.text("sname", mootstone.model.safe_label(sp.name, 60), title_st)
                         pill(
                             "access",
                             identity_spaces.spaces.access_label(sp.access),
@@ -903,7 +903,7 @@ priv fn spaces_view(
             let is_unknown = writer == "Unknown writer"
             v.row_at("doc", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
                 v.col("dinfo", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                    v.text("dtitle", agent_commander.model.safe_label(doc.title, 70), title_st)
+                    v.text("dtitle", mootstone.model.safe_label(doc.title, 70), title_st)
                     v.text("dmeta", "space: ${doc.space_id}  ·  ${doc.byte_size} B", sub_st)
                 }
                 pill(
@@ -959,7 +959,7 @@ priv fn spaces_view(
                                     .Cancel => .Some(.DragTaskCancel)
                                 }
                             })
-                            v.text_box("ttitle", agent_commander.model.safe_label(task.title, 70), .Fill, .Hug, title_st)
+                            v.text_box("ttitle", mootstone.model.safe_label(task.title, 70), .Fill, .Hug, title_st)
                             v.text("tassign", task.assignee.clone(), sub_st)
                             if dragging_this {
                                 let tgt_lbl = match s.drag_target_col {
@@ -986,9 +986,9 @@ priv fn spaces_view(
 }
 
 priv fn approvals_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let card_st = v.style(ui.Style {
         pad: ui.Insets.all(16.0),
@@ -1054,19 +1054,19 @@ priv fn approvals_view(
         for i in 0..s.approvals.len() {
             let card = s.approvals[i]
             let digest_ok = card.shown_sha256 == card.actual_sha256 && card.gate.digest_matches
-            let eff_gate = commander_core.fae_bridge.StageGateState {
+            let eff_gate = moot_core.fae_bridge.StageGateState {
                 digest_matches: digest_ok,
                 keyboard_focused_ms: card.gate.keyboard_focused_ms,
                 scrolled_to_end: card.gate.scrolled_to_end,
                 key_held_down: card.gate.key_held_down,
             }
-            let can_approve = !card.resolved && commander_core.fae_bridge.can_approve_stage(eff_gate)
-            let clamped_ms = if card.gate.keyboard_focused_ms >= agent_commander.model.STAGE_LOCK_MS {
-                agent_commander.model.STAGE_LOCK_MS
+            let can_approve = !card.resolved && moot_core.fae_bridge.can_approve_stage(eff_gate)
+            let clamped_ms = if card.gate.keyboard_focused_ms >= mootstone.model.STAGE_LOCK_MS {
+                mootstone.model.STAGE_LOCK_MS
             } else {
                 card.gate.keyboard_focused_ms
             }
-            let target_w: f32 = clamped_ms.to_f32() / agent_commander.model.STAGE_LOCK_MS.to_f32() * 260.0
+            let target_w: f32 = clamped_ms.to_f32() / mootstone.model.STAGE_LOCK_MS.to_f32() * 260.0
             let smooth_w = v.spring("lock_w_${card.id}", target_w, ui.motion.SETTLE)
             let fill_st = v.style(ui.Style {
                 radius: 999.0,
@@ -1087,7 +1087,7 @@ priv fn approvals_view(
 
             v.col_at("card", i, ui.Box { gap: 10.0, style: card_st }) { mut v =>
                 v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    v.text("title", agent_commander.model.safe_label(card.title, 90), title_st)
+                    v.text("title", mootstone.model.safe_label(card.title, 90), title_st)
                     pill(
                         "digest",
                         if digest_ok { "SHA-256 Verified" } else { "SHA-256 MISMATCH" },
@@ -1109,7 +1109,7 @@ priv fn approvals_view(
                         )
                     }
                 }
-                v.text_box("sum", agent_commander.model.safe_label(card.summary, 200), .Fill, .Hug, body_st)
+                v.text_box("sum", mootstone.model.safe_label(card.summary, 200), .Fill, .Hug, body_st)
                 if card.relaxes_safety {
                     v.col("diff", ui.Box { gap: 4.0, style: diff_st }) { mut v =>
                         v.text("before", "− ${card.diff_before}", before_st)
@@ -1146,9 +1146,9 @@ priv fn approvals_view(
 }
 
 priv fn policy_view(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let banner_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -1215,7 +1215,7 @@ priv fn policy_view(
                 v.row_at("rule", i, ui.Box { align: .Center, gap: 10.0, style: card_st }) { mut v =>
                     pill("kind", if r.forbid { "FORBID" } else { "ASK OWNER" }, kind_fg, p.heather_bg, mut v)
                     v.text("id", r.id.clone(), title_st)
-                    pill("action", agent_commander.model.action_label(r.action), p.accent, p.statement_bg, mut v)
+                    pill("action", mootstone.model.action_label(r.action), p.accent, p.statement_bg, mut v)
                     v.space()
                     v.button_styled(
                         "toggle",
@@ -1230,9 +1230,9 @@ priv fn policy_view(
 }
 
 priv fn palette_overlay(
-    s: agent_commander.model.State,
+    s: mootstone.model.State,
     p: Palette,
-    mut v: ui.View<agent_commander.model.Msg>,
+    mut v: ui.View<mootstone.model.Msg>,
 ) {
     let scrim_st = v.style(ui.Style {
         overlay: true,
@@ -1289,8 +1289,8 @@ priv fn palette_overlay(
     }
 }
 
-/// Renders the full Agent Commander window in Loch & Sandstone (Light lead, Dark paired).
-pub fn draw(s: agent_commander.model.State, mut v: ui.View<agent_commander.model.Msg>) {
+/// Renders the full MootStone window in Loch & Sandstone (Light lead, Dark paired).
+pub fn draw(s: mootstone.model.State, mut v: ui.View<mootstone.model.Msg>) {
     v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods { cmd: true }, .SwitchView(.Command))
     v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods { cmd: true }, .SwitchView(.Harnesses))
     v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true }, .SwitchView(.Models))
@@ -1328,7 +1328,7 @@ pub fn draw(s: agent_commander.model.State, mut v: ui.View<agent_commander.model
                 top_bar(s, p, mut v)
                 if !s.toast.is_empty() {
                     v.row("toast", ui.Box { align: .Center, gap: 10.0, style: toast_st }) { mut v =>
-                        v.text("msg", agent_commander.model.safe_label(s.toast, 140), toast_txt)
+                        v.text("msg", mootstone.model.safe_label(s.toast, 140), toast_txt)
                         v.space()
                         v.button_styled("dismiss", "Dismiss", toast_txt, .ClearToast)
                     }
@@ -1352,28 +1352,28 @@ pub fn draw(s: agent_commander.model.State, mut v: ui.View<agent_commander.model
 
 /// Handles UI messages, including live local discovery rescans and 100ms ticks.
 pub fn on(
-    mut s: agent_commander.model.State,
-    move msg: agent_commander.model.Msg,
-    mut cmds: ui.Cmds<agent_commander.model.Msg>,
+    mut s: mootstone.model.State,
+    move msg: mootstone.model.Msg,
+    mut cmds: ui.Cmds<mootstone.model.Msg>,
 ) needs { std.sys.Env, std.sys.Fs } {
     match move msg {
         .Quit => cmds.quit()
         .Rescan => {
             let report = local_discovery.scanner.scan_now()
-            agent_commander.model.apply_discovery(mut s, report)
+            mootstone.model.apply_discovery(mut s, report)
             let snap = live_runtime.probe.inspect_daemon_now()
             let path_env = std.sys.Env.var("PATH") ?? ""
             let home = std.sys.Env.var("HOME") ?? ""
             let fae_path = live_runtime.probe.locate_fae_bin(path_env, home)
-            agent_commander.model.apply_daemon_snapshot(mut s, snap, fae_path)
+            mootstone.model.apply_daemon_snapshot(mut s, snap, fae_path)
             s.toast = "Rescanned local harnesses and daemon status."
             s.palette_open = false
         }
         .Tick => {
-            agent_commander.model.reduce(mut s, .AdvanceGateTick(100))
+            mootstone.model.reduce(mut s, .AdvanceGateTick(100))
         }
         other => {
-            agent_commander.model.reduce(mut s, move other)
+            mootstone.model.reduce(mut s, move other)
         }
     }
 }

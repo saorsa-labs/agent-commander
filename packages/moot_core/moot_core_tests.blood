@@ -1,0 +1,201 @@
+namespace moot_core.tests
+
+test "leaves_local_machine classifies backend kinds" {
+    assert !moot_core.models.leaves_local_machine(.OpenAiCompatLoopback)
+    assert !moot_core.models.leaves_local_machine(.X0xComputeMesh)
+    assert moot_core.models.leaves_local_machine(.RemoteOptIn)
+}
+
+test "allows_heavy_inference blocks CiBuild reservations" {
+    assert moot_core.models.allows_heavy_inference(.Inference)
+    assert moot_core.models.allows_heavy_inference(.General)
+    assert !moot_core.models.allows_heavy_inference(.CiBuild)
+}
+
+test "can_bind_role enforces enabled, reservation, and remote opt-in" {
+    let loopback = moot_core.models.Endpoint {
+        id: "local-1",
+        kind: .OpenAiCompatLoopback,
+        base_url: "http://127.0.0.1:8080/v1",
+        machine_id: "node-a",
+        reservation: .Inference,
+        enabled: true,
+    }
+    let mesh = moot_core.models.Endpoint {
+        id: "mesh-1",
+        kind: .X0xComputeMesh,
+        base_url: "x0x://peer-b",
+        machine_id: "node-b",
+        reservation: .General,
+        enabled: true,
+    }
+    let ci_node = moot_core.models.Endpoint {
+        id: "ci-1",
+        kind: .X0xComputeMesh,
+        base_url: "x0x://peer-ci",
+        machine_id: "node-ci",
+        reservation: .CiBuild,
+        enabled: true,
+    }
+    let remote = moot_core.models.Endpoint {
+        id: "remote-1",
+        kind: .RemoteOptIn,
+        base_url: "https://example.invalid/v1",
+        machine_id: "external",
+        reservation: .Inference,
+        enabled: true,
+    }
+    let disabled = moot_core.models.Endpoint {
+        id: "off-1",
+        kind: .OpenAiCompatLoopback,
+        base_url: "http://127.0.0.1:9090/v1",
+        machine_id: "node-a",
+        reservation: .Inference,
+        enabled: false,
+    }
+    let binding = moot_core.models.ModelBinding {
+        role: .Planner,
+        endpoint_id: loopback.id.clone(),
+        model_id: "custom-model",
+    }
+
+    assert binding.role == .Planner
+    assert moot_core.models.can_bind_role(loopback, false)
+    assert moot_core.models.can_bind_role(mesh, false)
+    assert !moot_core.models.can_bind_role(ci_node, true)
+    assert !moot_core.models.can_bind_role(remote, false)
+    assert moot_core.models.can_bind_role(remote, true)
+    assert !moot_core.models.can_bind_role(disabled, true)
+}
+
+test "always_asks_owner identifies high-impact actions" {
+    assert moot_core.policy.always_asks_owner(.Delete)
+    assert moot_core.policy.always_asks_owner(.Share)
+    assert moot_core.policy.always_asks_owner(.Payment)
+    assert moot_core.policy.always_asks_owner(.Credentials)
+    assert moot_core.policy.always_asks_owner(.SecuritySetting)
+    assert moot_core.policy.always_asks_owner(.PolicyChange)
+
+    assert !moot_core.policy.always_asks_owner(.ReadOnly)
+    assert !moot_core.policy.always_asks_owner(.RoutineEdit)
+    assert !moot_core.policy.always_asks_owner(.SendMessage)
+    assert !moot_core.policy.always_asks_owner(.ExecCommand)
+}
+
+test "is_safety_downgrade detects strictly weaker modes" {
+    assert moot_core.policy.is_safety_downgrade(.Manual, .Auto)
+    assert moot_core.policy.is_safety_downgrade(.Manual, .Skip)
+    assert moot_core.policy.is_safety_downgrade(.Auto, .Skip)
+
+    assert !moot_core.policy.is_safety_downgrade(.Manual, .Manual)
+    assert !moot_core.policy.is_safety_downgrade(.Auto, .Auto)
+    assert !moot_core.policy.is_safety_downgrade(.Skip, .Skip)
+    assert !moot_core.policy.is_safety_downgrade(.Auto, .Manual)
+    assert !moot_core.policy.is_safety_downgrade(.Skip, .Auto)
+    assert !moot_core.policy.is_safety_downgrade(.Skip, .Manual)
+}
+
+test "should_revert_auto_to_manual triggers at 3 consecutive or 20 total holds" {
+    assert !moot_core.policy.should_revert_auto_to_manual(
+        moot_core.policy.AutoTracker { consecutive_holds: 2, total_holds: 19 },
+    )
+    assert moot_core.policy.should_revert_auto_to_manual(
+        moot_core.policy.AutoTracker { consecutive_holds: 3, total_holds: 3 },
+    )
+    assert moot_core.policy.should_revert_auto_to_manual(
+        moot_core.policy.AutoTracker { consecutive_holds: 0, total_holds: 20 },
+    )
+    assert moot_core.policy.should_revert_auto_to_manual(
+        moot_core.policy.AutoTracker { consecutive_holds: 5, total_holds: 25 },
+    )
+}
+
+test "evaluate_action enforces forbid-before-permit even in Skip mode" {
+    let rules = Vec.new()
+    rules.push(moot_core.policy.PolicyRule {
+        id: "deny-exec",
+        forbid: true,
+        action: .ExecCommand,
+        enabled: true,
+    })
+    rules.push(moot_core.policy.PolicyRule {
+        id: "disabled-deny-edit",
+        forbid: true,
+        action: .RoutineEdit,
+        enabled: false,
+    })
+    rules.push(moot_core.policy.PolicyRule {
+        id: "deny-read",
+        forbid: true,
+        action: .ReadOnly,
+        enabled: true,
+    })
+
+    // Enabled forbid rule beats Skip, Auto, and ReadOnly.
+    assert moot_core.policy.evaluate_action(.Skip, .ExecCommand, rules, false) == .Deny
+    assert moot_core.policy.evaluate_action(.Auto, .ExecCommand, rules, false) == .Deny
+    assert moot_core.policy.evaluate_action(.Manual, .ExecCommand, rules, false) == .Deny
+    assert moot_core.policy.evaluate_action(.Skip, .ReadOnly, rules, false) == .Deny
+
+    // Disabled forbid rule does not block.
+    assert moot_core.policy.evaluate_action(.Auto, .RoutineEdit, rules, false) == .Allow
+}
+
+test "evaluate_action respects always_asks_owner, ReadOnly, routines, and modes" {
+    let empty: Vec<moot_core.policy.PolicyRule> = Vec.new()
+
+    // Always-ask actions cannot be bypassed even in Skip mode.
+    assert moot_core.policy.evaluate_action(.Skip, .Delete, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Skip, .Share, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Skip, .Payment, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Skip, .Credentials, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Skip, .SecuritySetting, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Skip, .PolicyChange, empty, false) == .AskOwner
+
+    // ReadOnly allowed without matching forbid rule.
+    assert moot_core.policy.evaluate_action(.Manual, .ReadOnly, empty, true) == .Allow
+
+    // Routine risky actions ask owner even in Auto/Skip.
+    assert moot_core.policy.evaluate_action(.Auto, .SendMessage, empty, true) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Skip, .ExecCommand, empty, true) == .AskOwner
+
+    // Non-routine actions follow ApprovalMode.
+    assert moot_core.policy.evaluate_action(.Manual, .SendMessage, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Auto, .SendMessage, empty, false) == .Allow
+    assert moot_core.policy.evaluate_action(.Skip, .ExecCommand, empty, false) == .Allow
+    assert moot_core.policy.evaluate_action(.Manual, .RoutineEdit, empty, false) == .AskOwner
+    assert moot_core.policy.evaluate_action(.Auto, .RoutineEdit, empty, true) == .Allow
+}
+
+test "allow_agent_config_change blocks routine relaxation and unconfirmed relaxation" {
+    assert !moot_core.policy.allow_agent_config_change(true, true, false)
+    assert !moot_core.policy.allow_agent_config_change(true, true, true)
+    assert !moot_core.policy.allow_agent_config_change(false, true, false)
+
+    assert moot_core.policy.allow_agent_config_change(false, true, true)
+    assert moot_core.policy.allow_agent_config_change(true, false, false)
+    assert moot_core.policy.allow_agent_config_change(false, false, false)
+}
+
+test "can_approve_stage enforces digest, 400ms focus, scroll, and released key" {
+    let valid = moot_core.fae_bridge.StageGateState {
+        digest_matches: true,
+        keyboard_focused_ms: 400,
+        scrolled_to_end: true,
+        key_held_down: false,
+    }
+    assert moot_core.fae_bridge.can_approve_stage(valid)
+
+    assert !moot_core.fae_bridge.can_approve_stage(
+        moot_core.fae_bridge.StageGateState { digest_matches: false, ..valid },
+    )
+    assert !moot_core.fae_bridge.can_approve_stage(
+        moot_core.fae_bridge.StageGateState { keyboard_focused_ms: 399, ..valid },
+    )
+    assert !moot_core.fae_bridge.can_approve_stage(
+        moot_core.fae_bridge.StageGateState { scrolled_to_end: false, ..valid },
+    )
+    assert !moot_core.fae_bridge.can_approve_stage(
+        moot_core.fae_bridge.StageGateState { key_held_down: true, ..valid },
+    )
+}

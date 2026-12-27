@@ -1,7 +1,7 @@
-# `agent-commander` Roadmap
+# MootStone Roadmap
 
 ## M0 — Foundation & Repo Scaffold (Complete)
-- GitHub repo `saorsa-labs/agent-commander` + local clone at `~/projects/agent-commander`.
+- GitHub repo and local clone.
 - Pin Blood `0.0.23` toolchain (alongside existing `0.0.22`).
 - Document OpenBot template mapping, SOTA 2026 protocol stack, `Fae` integration, and `x0x` compliance contract.
 
@@ -23,7 +23,7 @@
 
 ## M4 — Provider-Agnostic Local Inference & `x0x-compute`
 - Discover loopback OpenAI-compatible servers (`Ollama`, `LM Studio`, `llama-server`, `vLLM`, `MLX`, `omlx`, `SGLang`, etc.) and trusted-friends `x0x-compute` peers.
-- Generic role assignment UI: bind any registered model/endpoint to `planner`/`reasoner`/`critic`, `executor`/`coder`, `butler`, or `voice`/`omni` roles (e.g. DeepSeek/Qwen on Mac Studio is just one preset, never hardcoded).
+- Generic role assignment UI: bind any registered model/endpoint to `planner`/`reasoner`/`critic`, `executor`/`coder`, `butler`, or `voice`/`omni` roles (e.g. DeepSeek/Qwen on a workstation is just one preset, never hardcoded).
 - Respect machine role reservations (e.g. `inference` vs `ci-build` vs `general`).
 - Deterministic `Plan → Execute → Critique → Gate` state machine with hard step caps.
 

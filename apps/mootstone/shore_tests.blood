@@ -1,5 +1,5 @@
 /// Tests of the home screen: what taps and typing do, what each page says, and that all of it draws.
-namespace agent_commander.shore
+namespace mootstone.shore
 
 fn posed() -> State {
     let s = State { theme: .Light }
@@ -130,7 +130,7 @@ test "every page draws, in both lights, wide and narrow, and as lists" {
                 for t in topics {
                     s.topic = t.clone()
                     assert title(s).is_some() && !page(s).is_empty()
-                    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.shore_view.draw(s, mut view) })
+                    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut view) })
                     assert sc.slab.v.node_count() > 20
                 }
             }
@@ -142,8 +142,8 @@ test "a click on each thing on the loch opens that thing" {
     let s = posed()
     let sc = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
     let sh = ui.FakeShell {}
-    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.shore_view.draw(s, mut view) })
-    let size = agent_commander.shore_view.loch_size(1280.0, 800.0)
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut view) })
+    let size = mootstone.shore_view.loch_size(1280.0, 800.0)
     let h = home.demo.make()
     let where = home.place.place(h, size.w, size.h)
     let marks: Vec<(f32, f32, home.words.Topic)> = []
@@ -151,11 +151,12 @@ test "a click on each thing on the loch opens that thing" {
     for p in where.spaces { marks.push((p.x, p.y + 40.0, home.words.Topic.Space(h.spaces[p.at].id.clone()))) }
     for p in where.shares { marks.push((p.x, p.y + 24.0, home.words.Topic.Share(h.shares[p.at].id.clone()))) }
     for p in where.machines { marks.push((p.x, p.y - 24.0, home.words.Topic.Machine(h.machines[p.at].id.clone()))) }
-    marks.push((where.you, 740.0, .You))
+    marks.push((home.place.boat_x(size.w), 740.0, .You))
+    marks.push((home.place.moot_x(size.w), 700.0, .Fae))
     for m in marks {
-        s.topic = .Fae
+        s.topic = if m.2 is .Fae { .You } else { .Fae }
         for input in [ui.Input.Move { x: m.0, y: m.1 }, ui.Input.Down { x: m.0, y: m.1 }, ui.Input.Up { x: m.0, y: m.1 }] {
-            sc.input_with(mut s, input, { s, mut view => agent_commander.shore_view.draw(s, mut view) }, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+            sc.input_with(mut s, input, { s, mut view => mootstone.shore_view.draw(s, mut view) }, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         assert s.topic == m.2
     }
