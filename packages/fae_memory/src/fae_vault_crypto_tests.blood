@@ -1,0 +1,72 @@
+namespace fae_memory.tests
+
+priv fn test_key() -> [u8; 32] {
+    let k: [u8; 32] = [0x42; 32]
+    k
+}
+
+test "FVE1 ChaCha20-Poly1305 seal/open roundtrips and rejects tamper, downgrade, and seq swap" {
+    let key = test_key()
+    let nonce = fae_memory.derive_seq_nonce(7, 1)
+    let msg = "private fae memory — café 🔒"
+    let sealed = fae_memory.seal_record_aead(key, nonce, 1, std.bytes.of_str(msg).view_of()) catch {
+        _ => { assert false; return }
+    }
+    let plain = fae_memory.open_record_aead(key, 1, sealed.view_of()) catch {
+        _ => { assert false; return }
+    }
+    let got = plain.to_str() catch { std.Malformed { .. } => "" }
+    assert got == msg
+
+    // Replay under wrong seq must fail SeqMismatch.
+    let bad_seq = try {
+        let _ = fae_memory.open_record_aead(key, 2, sealed.view_of())?
+        false
+    } catch {
+        fae_memory.VaultCryptoError.SeqMismatch { .. } => true
+        _ => false
+    }
+    assert bad_seq
+
+    // Tampered ciphertext/tag byte must fail AuthFailed.
+    let tampered = std.bytes.Bytes.with_capacity(sealed.len())
+    let v = sealed.view_of()
+    let i: u64 = 0
+    while i < v.len() {
+        let b = v[i]
+        if i == v.len() - 1 {
+            tampered.push_byte(b ^ 0x01)
+        } else {
+            tampered.push_byte(b)
+        }
+        i = i + 1
+    }
+    let bad_tag = try {
+        let _ = fae_memory.open_record_aead(key, 1, tampered.view_of())?
+        false
+    } catch {
+        fae_memory.VaultCryptoError.AuthFailed => true
+        _ => false
+    }
+    assert bad_tag
+
+    // Algorithm downgrade (alg=0) must fail UnsupportedAlgorithm.
+    let down = std.bytes.Bytes.with_capacity(sealed.len())
+    let j: u64 = 0
+    while j < v.len() {
+        if j == 4 {
+            down.push_byte(0u8)
+        } else {
+            down.push_byte(v[j])
+        }
+        j = j + 1
+    }
+    let bad_alg = try {
+        let _ = fae_memory.open_record_aead(key, 1, down.view_of())?
+        false
+    } catch {
+        fae_memory.VaultCryptoError.UnsupportedAlgorithm { .. } => true
+        _ => false
+    }
+    assert bad_alg
+}

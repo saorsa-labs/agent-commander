@@ -1,0 +1,54 @@
+/// Cross-process OS `flock` single-writer lock for `apps/faed` reusing the exact
+/// fail-closed pattern from `packages/x0x_base/upgrade.blood`:
+/// - `make_dir_all` parent directory
+/// - `lstat` refuses symlinks and directories fail-closed
+/// - `open_mode_os(..., 0x0180u32)` (`0600` owner-only)
+/// - `std.sys.Fs.lock(fd, ExclusiveNonBlocking)` (never unlinks lockfile to avoid races)
+/// Keeps `packages/fae_memory` 100% pure (`caps: []`).
+namespace faed
+
+pub struct OsFaedLock {
+    priv fd: std.os.Fd
+    pub path: str
+}
+
+/// Acquire a real exclusive non-blocking OS `flock` at `lock_path`.
+pub fn acquire_os_lock(lock_path: str) -> OsFaedLock needs { std.sys.Fs } fails { DaemonError } {
+    if lock_path.trim().is_empty() {
+        fail DaemonError.AlreadyRunning { owner_id: "invalid-lock-path" }
+    }
+    let parent = std.path.parent(lock_path) ?? ""
+    if !parent.is_empty() {
+        try { std.sys.Fs.make_dir_all(parent)? } catch {
+            _ => fail DaemonError.AlreadyRunning { owner_id: "lock-dir-error" }
+        }
+    }
+    match try std.sys.Fs.lstat(lock_path) {
+        .Ok(st) => {
+            if st.kind == std.sys.FileKind.Symlink || st.kind == std.sys.FileKind.Dir {
+                fail DaemonError.AlreadyRunning { owner_id: "unsafe-lock-path" }
+            }
+        }
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {}
+        .Err(_) => fail DaemonError.AlreadyRunning { owner_id: "lock-lstat-error" }
+    }
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock_path), std.sys.OpenHow.ReadWriteCreate, 0x0180u32)?
+    } catch {
+        _ => fail DaemonError.AlreadyRunning { owner_id: "lock-open-error" }
+    }
+    match try std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking) {
+        .Ok(()) => {}
+        .Err(_) => {
+            let _ = try std.sys.Fs.close(move fd)
+            fail DaemonError.AlreadyRunning { owner_id: "another-faed-process" }
+        }
+    }
+    OsFaedLock { fd: move fd, path: lock_path.clone() }
+}
+
+/// Release and close `OsFaedLock` without unlinking the lockfile.
+pub fn release_os_lock(move lock: OsFaedLock) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.lock(lock.fd, std.os.FlockMode.Unlock)
+    let _ = try std.sys.Fs.close(move lock.fd)
+}

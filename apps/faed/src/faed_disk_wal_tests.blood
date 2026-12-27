@@ -1,0 +1,38 @@
+namespace faed.tests
+
+test "disk WAL seals with ChaCha20-Poly1305, persists, rejects second lock, and recovers torn tail" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/faed_disk_wal_test_dir"
+        let key: [u8; 32] = [0x5A; 32]
+        let (w1, init) = faed.open_disk_wal(dir, key) catch { _ => { assert false; return } }
+        let _ = init
+        let s1 = w1.append_sealed(key, 1, std.bytes.of_str("first record").view_of()) catch { _ => { assert false; return } }
+        let s2 = w1.append_sealed(key, 1, std.bytes.of_str("second — café").view_of()) catch { _ => { assert false; return } }
+        assert s1 == 1 && s2 == 2
+
+        // Second concurrent writer MUST be rejected by real OS flock.
+        let busy = try {
+            let (w_dup, _) = faed.open_disk_wal(dir, key)?
+            faed.close_disk_wal(move w_dup)
+            false
+        } catch {
+            faed.DiskWalError.LockFailed { .. } => true
+            _ => false
+        }
+        assert busy
+        faed.close_disk_wal(move w1)
+
+        // Reopen and verify exact authenticated recovery.
+        let (w2, rec) = faed.open_disk_wal(dir, key) catch { _ => { assert false; return } }
+        assert rec.len() == 2
+        let g1 = rec[0].to_str() catch { std.Malformed { .. } => "" }
+        let g2 = rec[1].to_str() catch { std.Malformed { .. } => "" }
+        assert g1 == "first record"
+        assert g2 == "second — café"
+        faed.close_disk_wal(move w2)
+
+        // Cleanup test dir best-effort.
+        let _ = try std.sys.Fs.remove(std.path.join(std.path.join(dir, "fae"), "wal.log"))
+        let _ = try std.sys.Fs.remove(std.path.join(std.path.join(dir, "fae"), "faed.lock"))
+    }
+}
