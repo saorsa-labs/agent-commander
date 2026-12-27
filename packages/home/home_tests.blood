@@ -1,0 +1,174 @@
+namespace home.words
+
+
+test "only people you marked, or share with, stand on the far bank" {
+    let h = home.demo.make()
+    assert h.people.len() == 3
+    assert h.people[0].name == "Isla" && h.people[1].name == "Rowan" && h.people[2].name == "Tam"
+    assert h.people.all({ p => p.yours })
+    assert h.strangers == 1
+}
+
+test "a blocked contact is never shown, even with the same words" {
+    let raw = home.demo.raw()
+    raw.contacts[1].trust_level = "blocked"
+    let h = home.model.make(raw, home.demo.NOW)
+    assert !h.people.any({ p => p.name == "Isla" })
+}
+
+test "several agents of one owner are one person" {
+    let raw = home.demo.raw()
+    raw.contacts.push(home.wire.Contact { agent_id: "a-heron", trust_level: "known", label: .None })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.people.len() == 3
+    let .Some(i) = h.people.find_index({ p => p.name == "Rowan" }) else { assert false; return }
+    assert h.people[i].agents.len() == 2
+}
+
+test "a name nobody gave is said to be their own" {
+    let raw = home.demo.raw()
+    raw.contacts[0].label = .None
+    let h = home.model.make(raw, home.demo.NOW)
+    let .Some(p) = h.people.find({ p => p.id == "u-rowan" }) else { assert false; return }
+    assert !p.yours && p.name == "rowan-main"
+    assert person_line(p).contains("what they call themselves")
+}
+
+test "your own agents are never people" {
+    let raw = home.demo.raw()
+    raw.contacts.push(home.wire.Contact { agent_id: "a-claude", trust_level: "trusted", label: .Some("Claude") })
+    raw.contacts.push(home.wire.Contact { agent_id: "a-grok", trust_level: "trusted", label: .Some("Grok") })
+    assert home.model.make(raw, home.demo.NOW).people.len() == 3
+}
+
+test "this machine is first, and silence is not called stopped" {
+    let h = home.demo.make()
+    assert h.machines.len() == 3 && h.machines[0].this && h.machines[0].name == "Desktop"
+    assert h.machines[0].agents.len() == 2
+    assert h.machines[1].name == "Laptop" && h.machines[1].standing.here()
+    assert h.machines[2].name == "Wren" && machine_state(h.machines[2]) == "Not answering. Last heard 2 hours ago. It may still be running."
+}
+
+test "a machine without a name shows part of its id" {
+    let raw = home.demo.raw()
+    raw.pins = []
+    raw.machines[1].machine_id = "0123456789abcdef"
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.machines.any({ m => m.name == "Machine 01234567" && m.unnamed })
+}
+
+test "network names cannot carry control or direction marks" {
+    let raw = home.demo.raw()
+    raw.groups[0].name = "Har\u{202e}bour\n"
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.spaces[0].name == "Harbour"
+}
+
+test "a share says what, who and how long, and an unknown right is not hidden" {
+    let h = home.demo.make()
+    assert h.shares.len() == 4
+    assert share_line(h, h.shares[0]) == "Rowan may message Kestrel. 21 days left."
+    assert share_line(h, h.shares[2]) == "Rowan lets you run commands on Heron. 25 days left."
+    let caps = std.json.decode<Vec<std.json.Value>>(r#"["dm",{"connect":{"ports":[22]}},"fly"]"#)?
+    assert home.model.may(caps) == "message, a service and something else"
+}
+
+test "an ended share is not drawn" {
+    let raw = home.demo.raw()
+    raw.lent[0].status = "revoked"
+    raw.lent[1].status = "expired"
+    // x0x may not have swept it yet, so the time decides too.
+    raw.borrowed[0].expiry = home.demo.NOW
+    assert home.model.make(raw, home.demo.NOW).shares.len() == 1
+}
+
+test "somebody you blocked is never drawn, and a share they still hold is told" {
+    let raw = home.demo.raw()
+    raw.contacts[0].trust_level = "blocked"
+    raw.petnames.push(home.wire.Petname { user_id: "u-rowan", label: "Rowan", source: "manual" })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert !h.people.any({ p => p.id == "u-rowan" }) && !h.shares.any({ s => s.person == "u-rowan" })
+    assert h.barred == 1 && h.strangers == 1
+}
+
+test "only an agent of yours says that your machine answers" {
+    let raw = home.demo.raw()
+    raw.seen.push(home.wire.Seen { agent_id: "a-stranger", machine_id: "m-wren", last_seen: home.demo.NOW, self_name: .None, user_id: .None })
+    raw.seen.push(home.wire.Seen { agent_id: "a-claude", machine_id: "m-laptop", last_seen: home.demo.NOW, self_name: .None, user_id: .None })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert !h.machines[2].standing.here()
+    assert h.machines[1].own == "a-laptop" && h.machines[1].agents.len() == 1
+}
+
+test "news is one sentence for each change" {
+    let old = home.demo.make()
+    assert news(old, old).is_empty()
+    let raw = home.demo.raw()
+    raw.machines[1].last_session_ms = .Some(0)
+    raw.seen.retain({ x => x.machine_id != "m-laptop" })
+    let _ = raw.lent.remove(0)?
+    let new = home.model.make(raw, home.demo.NOW)
+    let said = news(old, new)
+    assert said.len() == 2
+    assert said[0] == "Laptop stopped answering. It may still be running."
+    assert said[1] == "Rowan's share of Kestrel ended."
+}
+
+test "finding prefers a name that starts with the words" {
+    let h = home.demo.make()
+    let got = find(h, " ro")
+    assert got.len() == 3 && got[0].0 == "Rowan" && got[1].0 == "Grok" && got[2].0 == "Heron"
+    assert find(h, "").is_empty() && find(h, "zebra").is_empty()
+}
+
+test "x0x's own agent on a machine is the machine, not something on it" {
+    let h = home.demo.make()
+    assert h.machines[1].agents.len() == 1 && h.machines[1].agents[0].name == "Claude"
+    assert h.machines[2].agents.is_empty()
+    let raw = home.demo.raw()
+    raw.lent[0].agents = ["a-laptop"]
+    assert home.model.make(raw, home.demo.NOW).shares[0].name == "Laptop"
+}
+
+test "a name that came with their own card is not one you gave" {
+    let raw = home.demo.raw()
+    raw.contacts[0].label = .None
+    raw.petnames.push(home.wire.Petname { user_id: "u-rowan", label: "row", source: "card" })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.people.any({ p => p.id == "u-rowan" && p.name == "row" && !p.yours })
+}
+
+test "a friend heard hours ago is still that friend, with what they share" {
+    let raw = home.demo.raw()
+    for i in 0..raw.seen.len() { raw.seen[i].last_seen = home.demo.NOW - 90_000 }
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.people.len() == 3 && h.shares.len() == 4 && h.strangers == 1
+}
+
+test "x0x's own name for a machine comes before what its agent is called" {
+    let raw = home.demo.raw()
+    raw.pins.push(home.wire.Pin { name: "machine:loft.me", id: "m-laptop" })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.machines.any({ m => m.id == "m-laptop" && m.name == "loft" && !m.unnamed })
+}
+
+test "a name from a stranger's own card does not make them known" {
+    let raw = home.demo.raw()
+    raw.petnames.push(home.wire.Petname { user_id: "u-stranger", label: "prizes", source: "card" })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.strangers == 1 && !h.people.any({ p => p.id == "u-stranger" })
+}
+
+test "a share of a blocked agent is not drawn, even before its owner is heard" {
+    let raw = home.demo.raw()
+    raw.contacts.push(home.wire.Contact { agent_id: "a-heron", trust_level: "blocked", label: .None })
+    raw.seen.retain({ s => s.agent_id != "a-heron" })
+    assert !home.model.make(raw, home.demo.NOW).shares.any({ s => s.name == "Heron" || s.agents.contains("a-heron") })
+}
+
+test "a machine not heard yet is still named by its own agent" {
+    let raw = home.demo.raw()
+    raw.seen.retain({ s => s.machine_id != "m-wren" })
+    let h = home.model.make(raw, home.demo.NOW)
+    assert h.machines[2].name == "Wren" && h.machines[2].own == "a-wren" && h.machines[2].agents.is_empty()
+}

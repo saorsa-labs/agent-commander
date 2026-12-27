@@ -1,0 +1,340 @@
+/// What stands on the shore, on the far bank and on the water. Pure: a reading in, a picture out.
+namespace home.model
+
+/// Heard from within this long counts as here. An agent speaks up every ten minutes, so one that
+/// is a little late has not gone.
+pub const HERE_SECS: u64 = 900
+
+@derive(Eq, Show)
+pub enum Standing {
+    Here
+    /// Not heard from for this many seconds.
+    Quiet(u64)
+    /// Never heard from since x0x started.
+    Unheard
+}
+
+pub fn Standing.here(s: Standing) -> bool { s is .Here }
+
+/// An agent of yours, on one of your machines.
+@derive(Eq)
+pub struct Agent { pub id: str, pub name: str, pub tool: str = "" }
+
+/// One of your machines.
+@derive(Eq)
+pub struct Machine {
+    pub id: str
+    pub name: str
+    /// The daemon has not told us its name, so `name` is made from its id.
+    pub unnamed: bool = false
+    pub this: bool = false
+    pub standing: Standing
+    /// x0x's own agent there. It stands for the machine, so it is not one of `agents`.
+    pub own: str = ""
+    pub agents: Vec<Agent> = []
+}
+
+/// Someone else. `id` is their user id, or one agent's id when no user is known.
+@derive(Eq)
+pub struct Person {
+    pub id: str
+    pub name: str
+    /// You gave this name. When false it is only what they call themselves, or a short id.
+    pub yours: bool = false
+    pub standing: Standing
+    pub agents: Vec<str> = []
+}
+
+/// A share that is in force.
+@derive(Eq)
+pub struct Share {
+    pub id: str
+    pub person: str
+    /// They lent it to you.
+    pub theirs: bool
+    pub name: str
+    /// Short, for a stone: `message and call`.
+    pub may: str
+    /// For a sentence, before the name: `message and call`, `run commands on`.
+    pub verb: str
+    /// Whole days left, rounded up.
+    pub days: u64
+    /// The agents it covers.
+    pub agents: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Space { pub id: str, pub name: str, pub members: u64 }
+
+pub struct Home {
+    pub me: str = ""
+    pub me_id: str = ""
+    pub machines: Vec<Machine> = []
+    pub people: Vec<Person> = []
+    pub shares: Vec<Share> = []
+    pub spaces: Vec<Space> = []
+    /// Shares from people you have not marked as known. They are counted and not shown as people.
+    pub strangers: u64 = 0
+    /// Shares of yours that are still in force for somebody you blocked.
+    pub barred: u64 = 0
+    pub missing: Vec<str> = []
+}
+
+const NAME_MAX: u64 = 40
+
+/// Network text made safe to draw; `.None` when nothing is left of it.
+priv fn tidy(s: Option<str>) -> Option<str> {
+    let .Some(raw) = s else { return .None }
+    let out = x0x_base.text.clean_capped(raw, NAME_MAX)
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The first eight characters of an id.
+pub fn short(id: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in x0x_base.text.clean_capped(id, 200).chars() {
+        if n == 8 { break }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// The first of two names that is there.
+priv fn first(move a: Option<str>, move b: Option<str>) -> Option<str> { if a.is_some() { a } else { b } }
+
+/// Adds `item` unless it is there already.
+priv fn add(mut list: Vec<str>, item: str) { if !list.contains(item) { list.push(item.clone()) } }
+
+priv fn standing(last: u64, now: u64) -> Standing {
+    if last == 0 { return .Unheard }
+    let age = if now > last { now - last } else { 0 }
+    if age <= HERE_SECS { .Here } else { .Quiet(age) }
+}
+
+priv fn owner_of(raw: home.wire.Raw, agent: str) -> Option<str> {
+    for s in raw.seen { if s.agent_id == agent { return s.user_id.clone() } }
+    .None
+}
+
+/// Turns a reading into the home. `now` is Unix time in seconds.
+pub fn make(raw: home.wire.Raw, now: u64) -> Home {
+    let h = Home { me: tidy(raw.me.human_name) ?? tidy(raw.me.display_name) ?? "You", me_id: raw.me.agent_id.clone(), missing: raw.missing.clone() }
+    h.machines = machines(raw, now)
+    people(mut h, raw, now)
+    for g in raw.groups {
+        let name = tidy(.Some(g.name)) ?? "Space ${short(g.group_id)}"
+        h.spaces.push(Space { id: g.group_id.clone(), name, members: g.member_count })
+    }
+    h.spaces.sort_by({ a, b => if a.members != b.members { b.members.cmp(a.members) } else if a.name != b.name { a.name.cmp(b.name) } else { a.id.cmp(b.id) } })
+    h
+}
+
+priv fn pinned(raw: home.wire.Raw, kind: str, id: str) -> Option<str> {
+    for p in raw.pins {
+        if p.id == id && p.name.starts_with(kind) {
+            let rest = p.name.strip_prefix(kind) ?? ""
+            for part in rest.split(".") { return tidy(.Some(part.clone())) }
+        }
+    }
+    .None
+}
+
+priv fn machines(raw: home.wire.Raw, now: u64) -> Vec<Machine> {
+    let this = Machine { id: raw.me.machine_id.clone(), name: tidy(raw.me.machine_name) ?? "This machine", unnamed: tidy(raw.me.machine_name).is_none(), this: true, standing: .Here, own: raw.me.agent_id.clone() }
+    for a in raw.harnesses {
+        if tidy(.Some(a.label)) is .Some(name) { this.agents.push(Agent { id: a.sub_agent_id.clone(), name, tool: tidy(.Some(a.adapter)) ?? "" }) }
+    }
+    let rest: Vec<Machine> = []
+    for m in raw.machines {
+        if m.machine_id == this.id || m.is_this_machine { continue }
+        let last: u64 = if (m.last_session_ok ?? false) { (m.last_session_ms ?? 0) / 1000 } else { 0 }
+        let own = ""
+        let calls: Option<str> = .None
+        for a in raw.roster {
+            if a.machine_id == .Some(m.machine_id.clone()) && a.journal_label.is_none() && !a.revoked { own = a.agent_id.clone(); calls = first(tidy(a.label), tidy(a.self_name)) }
+        }
+        for s in raw.seen {
+            // Only an agent of yours speaks for a machine of yours.
+            let .Some(a) = raw.roster.find({ r => r.agent_id == s.agent_id && !r.revoked }) else { continue }
+            if s.machine_id != m.machine_id { continue }
+            if s.last_seen > last { last = s.last_seen }
+            if a.journal_label.is_none() { own = s.agent_id.clone(); calls = first(tidy(a.label), first(tidy(a.self_name), tidy(s.self_name))) }
+        }
+        let known = first(pinned(raw, "machine:", m.machine_id), move calls)
+        rest.push(Machine { own, id: m.machine_id.clone(), unnamed: known.is_none(), name: known ?? "Machine ${short(m.machine_id)}", standing: standing(last, now) })
+    }
+    rest.sort_by({ a, b => if a.name != b.name { a.name.cmp(b.name) } else { a.id.cmp(b.id) } })
+    let all: Vec<Machine> = [move this]
+    all.append_move(move rest)
+    for a in raw.roster {
+        let .Some(host) = a.machine_id else { continue }
+        let .Some(name) = first(tidy(a.label), tidy(a.journal_label)) else { continue }
+        if a.revoked || a.agent_id == raw.me.agent_id { continue }
+        let .Some(i) = all.find_index({ m => m.id == host }) else { continue }
+        // x0x's own agent there is the machine itself; when it is away only the name tells.
+        if all[i].own == a.agent_id || all[i].name == name || all[i].agents.any({ x => x.id == a.agent_id }) { continue }
+        all[i].agents.push(Agent { id: a.agent_id.clone(), name })
+    }
+    all
+}
+
+priv fn find_or_add(mut h: Home, id: str) -> u64 {
+    for i in 0..h.people.len() { if h.people[i].id == id { return i } }
+    h.people.push(Person { id: id.clone(), name: "", standing: .Unheard })
+    h.people.len() - 1
+}
+
+priv fn is_known(trust: str) -> bool { let t = trust.lower(); t == "trusted" || t == "known" }
+
+priv fn is_blocked(raw: home.wire.Raw, agent: str) -> bool { raw.contacts.any({ c => c.agent_id == agent && c.trust_level.lower() == "blocked" }) }
+
+/// Somebody with a blocked agent, and none that you know.
+priv fn is_barred(raw: home.wire.Raw, who: str) -> bool {
+    let barred = false
+    for c in raw.contacts {
+        if c.agent_id != who && owner_of(raw, c.agent_id) != .Some(who.clone()) { continue }
+        if is_known(c.trust_level) { return false }
+        if c.trust_level.lower() == "blocked" { barred = true }
+    }
+    barred
+}
+
+priv fn in_force(g: home.wire.Grant, now: u64) -> bool { g.status == "active" && g.expiry > now }
+
+priv fn is_mine(raw: home.wire.Raw, agent: str, user: str) -> bool {
+    let me = raw.me.user_id ?? ""
+    agent == raw.me.agent_id || (!me.is_empty() && user == me) || raw.roster.any({ r => r.agent_id == agent }) || raw.harnesses.any({ x => x.sub_agent_id == agent })
+}
+
+priv fn people(mut h: Home, raw: home.wire.Raw, now: u64) {
+    let mine = raw.me.user_id ?? ""
+    for c in raw.contacts {
+        let user = owner_of(raw, c.agent_id) ?? ""
+        if !is_known(c.trust_level) || is_mine(raw, c.agent_id, user) { continue }
+        let i = find_or_add(mut h, if user.is_empty() { c.agent_id.clone() } else { user.clone() })
+        add(mut h.people[i].agents, c.agent_id)
+        if !h.people[i].yours && tidy(c.label) is .Some(name) { h.people[i].name = name; h.people[i].yours = true }
+    }
+    for g in raw.lent {
+        if !in_force(g, now) { continue }
+        let who = if g.grantee.user is .Some(u) { u.clone() } else {
+            let a = g.grantee.agent ?? ""
+            owner_of(raw, a) ?? a
+        }
+        if who.is_empty() || is_mine(raw, g.grantee.agent ?? "", who) { continue }
+        if is_barred(raw, who) || is_blocked(raw, g.grantee.agent ?? "") { h.barred += 1; continue }
+        let i = find_or_add(mut h, who)
+        if g.grantee.agent is .Some(a) { add(mut h.people[i].agents, a) }
+        h.shares.push(share(g, who, false, lent_name(h, raw, g), now))
+    }
+    for g in raw.borrowed {
+        if !in_force(g, now) || g.owner == mine || is_barred(raw, g.owner) || g.agents.any({ a => is_blocked(raw, a) }) { continue }
+        // Anyone can send a signed share. Only one from somebody you know puts them on the bank.
+        let known = h.people.any({ p => p.id == g.owner }) || raw.petnames.any({ p => p.user_id == g.owner && p.source == "manual" })
+        if !known { h.strangers += 1; continue }
+        let _ = find_or_add(mut h, g.owner)
+        h.shares.push(share(g, g.owner, true, borrowed_name(raw, g), now))
+    }
+    for i in 0..h.people.len() {
+        let id = h.people[i].id.clone()
+        for p in raw.petnames { if p.user_id == id && tidy(.Some(p.label)) is .Some(name) { if p.source == "manual" || !h.people[i].yours { h.people[i].name = name; h.people[i].yours = p.source == "manual" } } }
+        let last: u64 = 0
+        let calls: Option<str> = .None
+        for s in raw.seen {
+            if (s.user_id ?? "") != id && !h.people[i].agents.contains(s.agent_id) { continue }
+            if is_blocked(raw, s.agent_id) { continue }
+            add(mut h.people[i].agents, s.agent_id)
+            if s.last_seen > last { last = s.last_seen }
+            if calls.is_none() { calls = tidy(s.self_name) }
+        }
+        h.people[i].standing = standing(last, now)
+        if h.people[i].name.is_empty() { h.people[i].name = calls ?? short(id) }
+    }
+    h.people.sort_by({ a, b => if a.name.lower() != b.name.lower() { a.name.lower().cmp(b.name.lower()) } else { a.id.cmp(b.id) } })
+}
+
+priv fn share(g: home.wire.Grant, person: str, theirs: bool, move name: str, now: u64) -> Share {
+    Share { id: g.grant_id.clone(), person: person.clone(), theirs, name, may: may(g.caps), verb: verb(g.caps), days: days(g.expiry, now), agents: g.agents.clone() }
+}
+
+priv fn days(expiry: u64, now: u64) -> u64 { if expiry <= now { 0 } else { (expiry - now + 86_399) / 86_400 } }
+
+/// What a share allows, in a few words. Something this app does not know is said to be there.
+pub fn may(caps: [std.json.Value]) -> str { say(caps, false) }
+
+/// The same for a sentence, to stand before the name of what is shared.
+pub fn verb(caps: [std.json.Value]) -> str { say(caps, true) }
+
+priv fn say(caps: [std.json.Value], long: bool) -> str {
+    let words: Vec<str> = []
+    for c in caps {
+        let word = match c {
+            .Str { value } => plain(value, long)
+            .Object { keys, .. } => plain(if keys.len() == 1 { keys[0].clone() } else { "" }, long)
+            _ => plain("", long)
+        }
+        add(mut words, word)
+    }
+    join(words)
+}
+
+priv fn plain(cap: str, long: bool) -> str {
+    let (short, full) = match cap {
+        "dm" => ("message", "message")
+        "call" => ("call", "call")
+        "exec" => ("commands", "run commands on")
+        "connect" => ("a service", "reach a service on")
+        "data" => ("some data", "use some data of")
+        "group_invite" => ("spaces", "ask into spaces")
+        _ => ("something else", "do something this version has no word for with")
+    }
+    if long { full } else { short }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+pub fn join(words: [str]) -> str {
+    let out = ""
+    for i in 0..words.len() {
+        if i > 0 { out.push(if i + 1 == words.len() { " and " } else { ", " }) }
+        out.push(words[i])
+    }
+    out
+}
+
+priv fn lent_name(h: Home, raw: home.wire.Raw, g: home.wire.Grant) -> str {
+    let names: Vec<str> = []
+    for a in g.agents {
+        let name = agent_name(h, raw, a)
+        add(mut names, name)
+    }
+    counted(names)
+}
+
+priv fn agent_name(h: Home, raw: home.wire.Raw, id: str) -> str {
+    for m in h.machines {
+        if id == m.own { return m.name.clone() }
+        for a in m.agents { if a.id == id { return a.name.clone() } }
+    }
+    for r in raw.roster { if r.agent_id == id { return tidy(r.label) ?? tidy(r.journal_label) ?? short(id) } }
+    short(id)
+}
+
+priv fn borrowed_name(raw: home.wire.Raw, g: home.wire.Grant) -> str {
+    let names: Vec<str> = []
+    for a in g.agents {
+        let name = pinned(raw, "agent:", a)
+        for s in raw.seen {
+            if s.agent_id != a || name.is_some() { continue }
+            name = first(pinned(raw, "machine:", s.machine_id), tidy(s.self_name))
+        }
+        let word = name ?? short(a)
+        add(mut names, word)
+    }
+    counted(names)
+}
+
+priv fn counted(names: [str]) -> str {
+    if names.is_empty() { "Something" } else if names.len() == 1 { names[0].clone() } else { "${names[0]} and ${names.len() - 1} more" }
+}

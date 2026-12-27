@@ -1,0 +1,162 @@
+/// Tests of the home screen: what taps and typing do, what each page says, and that all of it draws.
+namespace agent_commander.shore
+
+fn posed() -> State {
+    let s = State { theme: .Light }
+    s.take(home.demo.make(), "20:41")
+    s
+}
+
+fn says(list: [Block], part: str) -> bool {
+    for b in list {
+        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Fact(_, t) => t, .Row(t, _) => t }
+        if text.contains(part) { return true }
+    }
+    false
+}
+
+fn press(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+test "the first reading is written down once, and only changes after it" {
+    let s = posed()
+    assert s.record.len() == 1 && s.record[0].text.starts_with("x0x read: 3 machines")
+    s.take(home.demo.make(), "20:42")
+    assert s.record.len() == 1 && s.read_at == "20:42"
+}
+
+test "when x0x goes quiet the home stays and is said to be old" {
+    let s = posed()
+    s.fail("x0x is not answering.", "20:50")
+    s.fail("x0x is not answering.", "20:51")
+    assert s.home.is_some() && s.trouble == "x0x is not answering." && s.read_at == "20:41"
+    assert s.record.len() == 2
+    s.take(home.demo.make(), "20:55")
+    assert s.trouble.is_empty() && s.record[2].text == "x0x is answering again."
+}
+
+test "a part that fails for a moment is warned of, and is not news" {
+    let s = posed()
+    let partial = home.demo.raw()
+    partial.missing = ["what you share"]
+    partial.lent = []
+    s.take(home.model.make(partial, home.demo.NOW), "20:42")
+    assert s.record.len() == 1 && s.warning().contains("what you share")
+    // One that is missing twice running is how things are now, and later changes count again.
+    s.take(home.model.make(partial, home.demo.NOW), "20:43")
+    partial.borrowed[0].status = "revoked"
+    s.take(home.model.make(partial, home.demo.NOW), "20:44")
+    assert s.record.len() == 2 && s.record[1].text == "Heron is no longer shared with you."
+}
+
+test "a short blip loses no change that happened during it" {
+    let s = posed()
+    let partial = home.demo.raw()
+    partial.missing = ["names"]
+    s.take(home.model.make(partial, home.demo.NOW), "20:42")
+    let raw = home.demo.raw()
+    raw.lent[0].status = "revoked"
+    s.take(home.model.make(raw, home.demo.NOW), "20:43")
+    assert s.record.len() == 2 && s.record[1].text == "Rowan's share of Kestrel ended."
+}
+
+test "an invented home and a slow one both say so" {
+    let s = posed()
+    s.slow = true
+    assert s.warning() == "Not up to date: last read at 20:41. x0x is slow to answer."
+    s.demo = true
+    assert s.warning().contains("invented")
+}
+
+test "with no x0x the page says why, and shows no invented things" {
+    let s = State {}
+    s.fail("x0x is not running on this machine.", "09:00")
+    assert says(page(s), "not running") && s.home.is_none() && s.record.is_empty()
+    assert ledger(s).is_empty()
+}
+
+test "a page whose subject has gone goes back to Fae" {
+    let s = posed()
+    press(mut s, .Open(.Share("g1")))
+    assert title(s) == .Some(("Kestrel", "yours, shared with Rowan"))
+    let raw = home.demo.raw()
+    raw.lent[0].status = "revoked"
+    s.take(home.model.make(raw, home.demo.NOW), "20:45")
+    assert s.topic == .Fae && says(page(s), "Rowan's share of Kestrel ended.")
+}
+
+test "typing a name opens it, offers several, or says there is none" {
+    let s = posed()
+    press(mut s, .Typed("rowan"))
+    press(mut s, .Go)
+    assert s.topic == .Person("u-rowan") && s.typed.is_empty()
+    press(mut s, .Typed("ro"))
+    press(mut s, .Go)
+    assert s.topic == .Fae && says(page(s), "3 things here with \"ro\"")
+    press(mut s, .Back)
+    assert s.found.is_none()
+    press(mut s, .Typed("zebra"))
+    press(mut s, .Go)
+    assert says(page(s), "Nothing here is called \"zebra\".")
+}
+
+test "Fae is never said to have spoken" {
+    let s = posed()
+    assert title(s) == .Some(("Fae", "not on this machine")) && says(page(s), "not by a model")
+    s.fae_here = true
+    assert title(s) == .Some(("Fae", "on this machine, not connected yet")) && says(page(s), "cannot talk with her yet")
+}
+
+test "the lists hold everything the loch leaves out" {
+    let more = home.demo.make()
+    for i in 0..40 { more.people.push(home.model.Person { id: "p$i", name: "Extra $i", yours: true, standing: .Unheard }) }
+    let s = State {}
+    s.take(move more, "20:41")
+    assert says(ledger(s), "Extra 0,") && says(ledger(s), "Extra 39,") && says(ledger(s), "Field notes: only you.")
+}
+
+test "every page draws, in both lights, wide and narrow, and as lists" {
+    let topics: Vec<home.words.Topic> = [.Fae, .You, .Machine("m-desktop"), .Machine("m-wren"), .Agent("a-kestrel"), .Person("u-isla"), .Share("g1"), .Share("g3"), .Space("s-harbour")]
+    for size in [(1280.0f32, 800.0f32), (1000.0, 600.0), (420.0, 820.0), (400.0, 140.0)] {
+        for dark in [false, true] {
+            for words in [false, true] {
+                let s = posed()
+                s.theme = if dark { .Dark } else { .Light }
+                s.words = words
+                let sc = ui.Scene.open<Msg>(1024, size.0, size.1)
+                let sh = ui.FakeShell {}
+                for t in topics {
+                    s.topic = t.clone()
+                    assert title(s).is_some() && !page(s).is_empty()
+                    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.shore_view.draw(s, mut view) })
+                    assert sc.slab.v.node_count() > 20
+                }
+            }
+        }
+    }
+}
+
+test "a click on each thing on the loch opens that thing" {
+    let s = posed()
+    let sc = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => agent_commander.shore_view.draw(s, mut view) })
+    let size = agent_commander.shore_view.loch_size(1280.0, 800.0)
+    let h = home.demo.make()
+    let where = home.place.place(h, size.w, size.h)
+    let marks: Vec<(f32, f32, home.words.Topic)> = []
+    for p in where.people { marks.push((p.x, p.y + 20.0, home.words.Topic.Person(h.people[p.at].id.clone()))) }
+    for p in where.spaces { marks.push((p.x, p.y + 40.0, home.words.Topic.Space(h.spaces[p.at].id.clone()))) }
+    for p in where.shares { marks.push((p.x, p.y + 24.0, home.words.Topic.Share(h.shares[p.at].id.clone()))) }
+    for p in where.machines { marks.push((p.x, p.y - 24.0, home.words.Topic.Machine(h.machines[p.at].id.clone()))) }
+    marks.push((where.you, 740.0, .You))
+    for m in marks {
+        s.topic = .Fae
+        for input in [ui.Input.Move { x: m.0, y: m.1 }, ui.Input.Down { x: m.0, y: m.1 }, ui.Input.Up { x: m.0, y: m.1 }] {
+            sc.input_with(mut s, input, { s, mut view => agent_commander.shore_view.draw(s, mut view) }, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        assert s.topic == m.2
+    }
+}

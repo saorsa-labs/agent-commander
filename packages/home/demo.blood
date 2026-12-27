@@ -1,0 +1,42 @@
+/// An invented home, for pictures and tests. No real name may ever be added here.
+namespace home.demo
+
+/// The time the invented reading was taken, in Unix seconds.
+pub const NOW: u64 = 1_800_000_000
+
+priv fn cap(s: str) -> Vec<std.json.Value> { [std.json.Value.Str { value: s.clone() }] }
+
+priv fn grant(id: str, owner: str, to: str, agent: str, may: str, days: u64) -> home.wire.Grant {
+    home.wire.Grant { grant_id: id.clone(), owner: owner.clone(), grantee: home.wire.Grantee { user: .Some(to.clone()), agent: .None }, agents: [agent.clone()], caps: cap(may), expiry: NOW + days * 86_400, status: "active" }
+}
+
+priv fn seen(agent: str, machine: str, ago: u64, name: str, user: str) -> home.wire.Seen {
+    home.wire.Seen { agent_id: agent.clone(), machine_id: machine.clone(), last_seen: NOW - ago, self_name: .Some(name.clone()), user_id: .Some(user.clone()) }
+}
+
+priv fn person(agent: str, name: Option<str>) -> home.wire.Contact { home.wire.Contact { agent_id: agent.clone(), trust_level: "trusted", label: name.clone() } }
+
+priv fn mine(agent: str, machine: str, name: str) -> home.wire.Rostered { home.wire.Rostered { agent_id: agent.clone(), machine_id: .Some(machine.clone()), label: .Some(name.clone()), journal_label: if name == "Claude" { .Some("claude") } else { .None }, self_name: .None, revoked: false } }
+
+pub fn raw() -> home.wire.Raw {
+    home.wire.Raw {
+        me: home.wire.Me { agent_id: "a-desktop", machine_id: "m-desktop", machine_name: .Some("Desktop"), human_name: .Some("Fern"), display_name: .None, user_id: .Some("u-fern") }
+        machines: [
+            home.wire.Machine { machine_id: "m-desktop", is_this_machine: true, last_session_ms: .None, last_session_ok: .None }
+            home.wire.Machine { machine_id: "m-laptop", is_this_machine: false, last_session_ms: .Some((NOW - 40) * 1000), last_session_ok: .Some(true) }
+            home.wire.Machine { machine_id: "m-wren", is_this_machine: false, last_session_ms: .Some((NOW - 8000) * 1000), last_session_ok: .Some(true) }
+        ]
+        harnesses: [home.wire.Harness { label: "Kestrel", adapter: "local model", sub_agent_id: "a-kestrel" }, home.wire.Harness { label: "Grok", adapter: "grok", sub_agent_id: "a-grok" }]
+        roster: [mine("a-claude", "m-laptop", "Claude"), mine("a-laptop", "m-laptop", "Laptop"), mine("a-wren", "m-wren", "Wren")]
+        contacts: [person("a-rowan", .Some("Rowan")), person("a-isla", .Some("Isla")), person("a-tam", .Some("Tam")), home.wire.Contact { agent_id: "a-stranger", trust_level: "unknown", label: .None }]
+        seen: [
+            seen("a-rowan", "m-heron", 20, "rowan-main", "u-rowan"), seen("a-isla", "m-isla", 6000, "isla", "u-isla"), seen("a-tam", "m-osprey", 90, "tam", "u-tam")
+            seen("a-laptop", "m-laptop", 40, "Laptop", "u-fern"), seen("a-wren", "m-wren", 8000, "Wren", "u-fern"), seen("a-heron", "m-heron", 20, "Heron", "u-rowan"), seen("a-osprey", "m-osprey", 90, "Osprey", "u-tam"), seen("a-stranger", "m-x", 5, "Free prizes", "u-stranger")
+        ]
+        lent: [grant("g1", "u-fern", "u-rowan", "a-kestrel", "dm", 21), grant("g2", "u-fern", "u-tam", "a-claude", "exec", 3)]
+        borrowed: [grant("g3", "u-rowan", "u-fern", "a-heron", "exec", 25), grant("g4", "u-tam", "u-fern", "a-osprey", "call", 28), grant("g5", "u-stranger", "u-fern", "a-stranger", "dm", 9)]
+        groups: [home.wire.Group { group_id: "s-harbour", name: "Harbour", member_count: 4 }, home.wire.Group { group_id: "s-lantern", name: "Lantern", member_count: 2 }, home.wire.Group { group_id: "s-notes", name: "Field notes", member_count: 1 }]
+    }
+}
+
+pub fn make() -> home.model.Home { home.model.make(raw(), NOW) }

@@ -1,0 +1,385 @@
+/// Draws the home screen: the loch on the left, one page on the right.
+/// Serif is a name or a person's words, sans is the app, mono is the record.
+namespace agent_commander.shore_view
+
+/// The serif face, loaded by `main`.
+pub const SERIF: u8 = ui.FACE_USER
+
+const PI: f32 = 3.14159265
+
+/// Below this width the loch stands above the page.
+const WIDE: f32 = 980.0
+
+/// A loch lower than this has no room for its own name, nor for a separate "and N more".
+const SHORT: f32 = 560.0
+
+/// Where the app's name starts. On a Mac the window's own buttons come first.
+const MARK_X: f32 = if std.os.target() == .MacOs { 86.0 } else { 24.0 }
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn at(x: f32, y: f32) -> ui.Insets { ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0) } }
+
+/// The loch's size in a window of `w` by `h`.
+pub fn loch_size(w: f32, h: f32) -> ui.Size {
+    if w >= WIDE { ui.Size { w: std.f32.floor(w * 0.574), h } } else { ui.Size { w, h: std.f32.floor(h * 0.54) } }
+}
+
+/// Whether `t` has to do with the open page. Everything else stands back while one is open.
+priv fn near(s: agent_commander.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
+    if s.topic is .Fae || s.topic is .You || t == s.topic { return true }
+    for x in h.shares {
+        let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
+        let host = h.machines.find({ m => agent_commander.shore.about_machine(m, x) })
+        if host is .Some(m) { linked.push(.Machine(m.id.clone())) }
+        if !x.theirs { for a in x.agents { linked.push(.Agent(a.clone())) } }
+        if linked.contains(s.topic) && linked.contains(t) { return true }
+    }
+    for m in h.machines {
+        let host = home.words.Topic.Machine(m.id.clone())
+        for a in m.agents {
+            let agent = home.words.Topic.Agent(a.id.clone())
+            if (s.topic == agent && t == host) || (s.topic == host && t == agent) { return true }
+        }
+    }
+    false
+}
+
+/// Something on the loch that opens its page: `w` wide, centred on `x`.
+priv fn thing(s: agent_commander.shore.State, h: home.model.Home, mut v: ui.View<agent_commander.shore.Msg>, key: str, ix: u64, x: f32, y: f32, w: f32, topic: home.words.Topic, spoken: str, body: |mut ui.View<agent_commander.shore.Msg>| -> ()) {
+    let dim = v.style(ui.Style { opacity: if near(s, h, topic) { 1.0 } else { 0.32 } })
+    v.col_at(key, ix, ui.Box { w: .Hug, pad: at(x - w / 2.0, y) }) { mut v =>
+        v.col("t", ui.Box { w: .Fixed(w), align: .Center, style: dim }) { mut v =>
+            v.on_click(.Open(topic.clone()))
+            v.describe(if topic == s.topic { ui.SELECTED } else { 0u8 }, spoken)
+            body(mut v)
+        }
+    }
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, k: ui.Color) {
+    // The shared edge is sharp, so no seam shows down the middle.
+    c.tri_solid(a, b, d, k, ui.engine.TRI_SHARP_CA)
+    c.tri_solid(a, d, e, k, ui.engine.TRI_SHARP_AB)
+}
+
+priv fn block(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, k: ui.Color) {
+    quad(mut c, pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h), k)
+}
+
+/// The upper or lower half of an ellipse, as a fan.
+priv fn half(mut c: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, up: bool, k: ui.Color) {
+    let mid = ui.canvas.Pt.new(cx, cy)
+    let from = ui.canvas.Pt.new(cx - rx, cy)
+    for i in 1..19 {
+        let a = PI * i.to_f32() / 18.0
+        let to = ui.canvas.Pt.new(cx - rx * std.f32.cos(a), if up { cy - ry * std.f32.sin(a) } else { cy + ry * std.f32.sin(a) })
+        c.tri_solid(mid, from, to, k, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+        from = to
+    }
+}
+
+struct Paint { wall: u32, rock: u32, roof: u32, pine: u32, lit: u32, moss: u32, moss2: u32 }
+
+priv fn paint(dark: bool) -> Paint {
+    if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, pine: 0x101B1E, lit: 0xF6D3B4, moss: 0x2B4247, moss2: 0x1C2E32 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, pine: 0x37605F, lit: 0xE9B9A6, moss: 0x7E9F98, moss2: 0x5E857F } }
+}
+
+/// A croft, 62 by 40. The windows are lit when its person is here.
+priv fn croft(mut c: ui.canvas.Ctx, dark: bool, here: bool) {
+    let k = paint(dark)
+    let glass = ink(if here { k.lit } else { k.roof })
+    block(mut c, 14.0, 3.0, 6.0, 9.0, ink(k.roof))
+    block(mut c, 6.0, 23.0, 42.0, 17.0, ink(k.wall))
+    block(mut c, 48.0, 23.0, 8.0, 17.0, ink(k.rock))
+    quad(mut c, pt(2.0, 24.0), pt(11.0, 9.0), pt(45.0, 9.0), pt(52.0, 24.0), ink(k.roof))
+    quad(mut c, pt(45.0, 9.0), pt(50.0, 9.0), pt(58.0, 24.0), pt(52.0, 24.0), ink(k.pine))
+    block(mut c, 24.0, 29.0, 7.0, 11.0, ink(k.roof))
+    block(mut c, 11.0, 28.0, 8.0, 7.0, glass)
+    block(mut c, 36.0, 28.0, 8.0, 7.0, glass)
+}
+
+priv fn pine(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, k: ui.Color) {
+    c.tri_solid(pt(x, y - h), pt(x + h * 0.22, y - h * 0.5), pt(x - h * 0.22, y - h * 0.5), k, 0)
+    c.tri_solid(pt(x, y - h * 0.72), pt(x + h * 0.32, y), pt(x - h * 0.32, y), k, 0)
+}
+
+/// An island, 140 by 60, in one of three shapes.
+priv fn isle(mut c: ui.canvas.Ctx, dark: bool, shape: u64) {
+    let k = paint(dark)
+    half(mut c, 70.0, 53.0, 65.0, 6.0, false, ink(k.rock))
+    half(mut c, 70.0, 53.0, 65.0, 18.0, true, ink(k.moss))
+    half(mut c, 94.0, 53.0, 32.0, 10.0, true, ink(k.moss2))
+    let green = ink(k.pine)
+    match shape {
+        0 => {
+            pine(mut c, 38.0, 41.0, 26.0, green)
+            pine(mut c, 50.0, 37.0, 32.0, green)
+            pine(mut c, 61.0, 38.0, 22.0, green)
+            block(mut c, 96.0, 44.0, 40.0, 3.0, green)
+            for x in [104.0f32, 116.0, 128.0] { block(mut c, x, 46.0, 3.0, 8.0, green) }
+        }
+        1 => {
+            pine(mut c, 48.0, 40.0, 17.0, green)
+            quad(mut c, pt(76.0, 40.0), pt(79.0, 14.0), pt(87.0, 14.0), pt(90.0, 40.0), ink(k.wall))
+            block(mut c, 78.0, 7.0, 10.0, 8.0, ink(k.lit))
+            c.tri_solid(pt(76.0, 7.0), pt(83.0, 1.0), pt(90.0, 7.0), ink(k.roof), 0)
+        }
+        _ => {
+            c.tri_solid(pt(50.0, 42.0), pt(62.0, 24.0), pt(82.0, 42.0), ink(k.rock), 0)
+            c.tri_solid(pt(82.0, 44.0), pt(92.0, 33.0), pt(104.0, 44.0), ink(k.rock), 0)
+        }
+    }
+}
+
+/// The boat, 78 by 34: you.
+priv fn boat(mut c: ui.canvas.Ctx) {
+    c.line(ui.canvas.Pt.new(26.0, 19.0), ui.canvas.Pt.new(64.0, 3.0), ui.canvas.StrokeStyle { width: 3.0, ink: ink(0x8A6F52) })
+    half(mut c, 39.0, 14.0, 36.0, 17.0, false, ink(0x245B5E))
+    half(mut c, 39.0, 14.0, 36.0, 4.0, false, ink(0xEFE8DB))
+}
+
+/// The dashed edge of something that is not answering.
+priv fn dashes(mut c: ui.canvas.Ctx, w: f32, h: f32, k: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink: k, caps: ui.CAP_DASH, dash_period: 7.0, dash_duty: 0.55 }
+    let r = h / 2.0 - 1.0
+    c.line(pt(r + 1.0, 1.0), pt(w - r - 1.0, 1.0), st)
+    c.line(pt(r + 1.0, h - 1.0), pt(w - r - 1.0, h - 1.0), st)
+    c.arc(pt(r + 1.0, h / 2.0), r, PI * 0.5, PI * 1.5, st)
+    c.arc(pt(w - r - 1.0, h / 2.0), r, -PI * 0.5, PI * 0.5, st)
+}
+
+/// A stone's face: sandstone is yours, loch green is theirs.
+priv fn stone(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, w: f32, h: f32, name: str, under: str, theirs: bool, silent: bool, open: bool) {
+    let p = s.palette()
+    let k = if silent { ink(p.ink) } else { ink(if theirs { 0xF9F7F3 } else { 0x213034 }) }
+    let r = h * 0.54
+    let base = ui.Style { radii: .Some(ui.CornerRadii { tl: r, tr: r * 0.9, br: r * 0.78, bl: r * 0.95 }), border_w: if open { 2.0 } else { 0.0 }, border: .Some(ink(p.heather)) }
+    let face = if silent { ui.Style { bg: .Some(ui.Color.from_rgb(p.bg, 0.55)), ..base } } else {
+        ui.Style { gradient: .Some(ui.Gradient { from: ink(if theirs { 0x3F7B7C } else { 0xFBF7EF }), to: ink(if theirs { 0x1D4F52 } else { 0xDACDB8 }), vertical: true }), shadow_blur: 13.0, shadow_dy: 8.0, shadow_alpha: 0.32, ..base }
+    }
+    let look = v.style(face)
+    v.stack("s", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.col("f", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: look }) { mut v =>
+            v.text("n", x0x_base.text.clean_capped(name, std.f32.floor((w - 22.0) / 7.6).to_u64()), v.style(ui.Style { color: .Some(k), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }))
+            if !under.is_empty() { v.text("u", under, v.style(ui.Style { color: .Some(k), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })) }
+        }
+        if silent { v.canvas_static("d", ui.Size { w, h }) { mut c => dashes(mut c, w, h, ink(p.ink)) } }
+    }
+}
+
+priv fn glints(mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size, dark: bool) {
+    let top = home.place.horizon(size.h)
+    let deep = home.place.shore(size.h) - top
+    v.canvas("glints", size) { mut c, _ =>
+        for i in 0..40 {
+            let f = i.to_f32()
+            let d = (f * 0.61803) % 1.0
+            let y = top + 8.0 + d * d * (deep - 36.0)
+            let x = size.w * loch.SUN_X + ((f * 0.7548) % 1.0 - 0.5) * 2.0 * (8.0 + 62.0 * d)
+            let long = 3.0 + 13.0 * d
+            let k = ui.Color.from_rgb(if dark { 0xDCEBE6 } else { 0xFFFFFF }, 0.18 + 0.14 * d)
+            let drift = ui.canvas.Drift.Breathe { period_ns: 3_100_000_000 + i * 170_000_000, low: 0.0 }
+            for n in 0..3 {
+                let g = 1.0 - n.to_f32() * 0.3
+                c.line(ui.canvas.Pt.new(x - long * g, y), ui.canvas.Pt.new(x + long * g, y), ui.canvas.StrokeStyle { width: 0.8 + (1.0 + 1.3 * d) * n.to_f32() * 0.7, ink: k, drift })
+            }
+        }
+    }
+}
+
+priv fn pill(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, key: str, label: str, move msg: agent_commander.shore.Msg) {
+    let p = s.palette()
+    let st = v.style(ui.Style { pad: ui.Insets.xy(13.0, 8.0), corners: .Capsule, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(ink(p.line_ui)), color: .Some(ink(p.ink)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+    v.button_box(key, label, .Hug, .Fixed(34.0), st, move msg)
+}
+
+priv fn shore(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size) {
+    let dark = s.dark()
+    let p = s.palette()
+    if !s.loch.is_none() { v.image("water", size, s.loch) }
+    if !s.still { glints(mut v, size, dark) }
+    let name = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(21.0, SERIF) })
+    let small = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
+    let .Some(h) = s.home else { return }
+    let where = home.place.place(h, size.w, size.h)
+    for i in 0..where.people.len() {
+        let spot = where.people[i]
+        let who = h.people[spot.at]
+        thing(s, h, mut v, "person", i, spot.x, spot.y, 132.0, .Person(who.id.clone()), home.words.person_line(who)) { mut v =>
+            v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => croft(mut c, dark, who.standing.here()) }
+            v.text("n", x0x_base.text.clean_capped(who.name, 13), name)
+            v.text("w", home.words.person_state(who), small)
+        }
+    }
+    for i in 0..where.spaces.len() {
+        let spot = where.spaces[i]
+        let x = h.spaces[spot.at]
+        thing(s, h, mut v, "space", i, spot.x, spot.y, home.place.ISLE_W, .Space(x.id.clone()), home.words.space_line(x)) { mut v =>
+            v.canvas_static("c", ui.Size { w: 140.0, h: 60.0 }) { mut c => isle(mut c, dark, i) }
+            v.text("n", x0x_base.text.clean_capped(x.name, 18), bold)
+            v.text("w", if x.members <= 1 { "only you" } else { home.words.count(x.members, "member") }, small)
+        }
+    }
+    for i in 0..where.shares.len() {
+        let spot = where.shares[i]
+        let x = h.shares[spot.at]
+        let topic = home.words.Topic.Share(x.id.clone())
+        thing(s, h, mut v, "share", i, spot.x, spot.y, home.place.STONE_W, topic, home.words.share_line(h, x)) { mut v =>
+            stone(s, mut v, home.place.STONE_W, home.place.STONE_H, x.name, x0x_base.text.clean_capped("${x.may}, ${home.words.count(x.days, "day")}", 23), x.theirs, false, s.topic == topic)
+        }
+    }
+    for i in 0..where.machines.len() { cairn(s, h, mut v, i, h.machines[where.machines[i].at], where.machines[i], where.rows) }
+    v.col("boat", ui.Box { w: .Hug, pad: at(where.you - 39.0, size.h - 82.0) }) { mut v =>
+        v.col("t", ui.Box { w: .Fixed(78.0), align: .Center }) { mut v =>
+            v.on_click(.Open(.You))
+            v.describe(0u8, "You")
+            v.canvas_static("c", ui.Size { w: 78.0, h: 34.0 }) { mut c => boat(mut c) }
+            v.text("n", "You", bold)
+        }
+    }
+    if where.more > 0 && size.h >= SHORT {
+        let st = v.style(ui.Style { pad: ui.Insets.xy(13.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), color: .Some(ink(p.ink)), bg: .Some(ink(p.bg)), hover_bg: .Some(ink(p.bg_alt)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM) })
+        v.col("more", ui.Box { w: .Fill, align: .End, pad: ui.Insets { top: where.shore + 12.0, right: 14.0 } }) { mut v =>
+            v.button_box("b", "and ${where.more} more", .Hug, .Fixed(32.0), st, .ToggleWords)
+        }
+    }
+}
+
+/// A machine with its agents stacked on it.
+priv fn cairn(s: agent_commander.shore.State, h: home.model.Home, mut v: ui.View<agent_commander.shore.Msg>, ix: u64, m: home.model.Machine, spot: home.place.Spot, rows: u64) {
+    let shown = if m.agents.len() <= rows { m.agents.len() } else { rows - 1 }
+    let rest = m.agents.len() - shown
+    let y = spot.y - 48.0
+    let topic = home.words.Topic.Machine(m.id.clone())
+    let silent = !m.standing.here()
+    thing(s, h, mut v, "machine", ix, spot.x, y, 128.0, topic, "${m.name}. ${home.words.machine_state(m)}") { mut v =>
+        let name = if m.unnamed && !m.this { home.model.short(m.id) } else { m.name.clone() }
+        stone(s, mut v, 128.0, 48.0, name, if silent { "not answering" } else if m.this { "this machine" } else if m.unnamed { "no name yet" } else { "" }, false, silent, s.topic == topic)
+    }
+    let lean: [f32; 3] = [-7.0, 8.0, -4.0]
+    for i in 0..shown {
+        let a = m.agents[i]
+        let who = home.words.Topic.Agent(a.id.clone())
+        y -= 36.0
+        thing(s, h, mut v, "agent-$ix", i, spot.x + lean[i], y, 108.0, who, "${a.name}, on ${m.name}.") { mut v =>
+            stone(s, mut v, 108.0, 37.0, a.name, "", false, silent, s.topic == who)
+        }
+    }
+    if rest > 0 {
+        thing(s, h, mut v, "rest", ix, spot.x + lean[2], y - 34.0, 104.0, topic, "$rest more agents on ${m.name}") { mut v =>
+            stone(s, mut v, 104.0, 34.0, "and $rest more", "", false, silent, false)
+        }
+    }
+}
+
+struct Look { body: ui.StyleId, head: ui.StyleId, row: ui.StyleId, time: ui.StyleId, fact: ui.StyleId, tiny: ui.StyleId }
+
+priv fn look(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>) -> Look {
+    let p = s.palette()
+    Look {
+        body: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(15.5, ui.FACE_REGULAR) })
+        head: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(23.0, SERIF), pad: ui.Insets { top: 14.0, bottom: 2.0 } })
+        row: v.style(ui.Style { color: .Some(ink(p.accent)), hover_color: .Some(ink(p.accent_hi)), bg: .Some(ui.Color.clear()), radius: 8.0, pad: ui.Insets.xy(0.0, 7.0), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
+        time: v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
+        fact: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
+        tiny: v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    }
+}
+
+priv fn blocks(k: Look, mut v: ui.View<agent_commander.shore.Msg>, list: [agent_commander.shore.Block]) {
+    for i in 0..list.len() {
+        match list[i] {
+            .Say(text) => v.col_at("say", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.body) }
+            .Head(text) => v.col_at("head", i, ui.Box {}) { mut v => { v.text("t", text, k.head); v.describe_heading() } }
+            .Small(text) => v.col_at("small", i, ui.Box {}) { mut v => v.text_box("t", x0x_base.text.clean_capped(text, 100), .Fill, .Hug, k.tiny) }
+            .Fact(when, text) => v.row_at("fact", i, ui.Box { gap: 12.0 }) { mut v =>
+                v.text("w", when, k.time)
+                v.text_box("t", text, .Fill, .Hug, k.fact)
+            }
+            .Row(text, topic) => v.col_at("row", i, ui.Box {}) { mut v =>
+                v.text_box("t", text, .Fill, .Hug, k.row)
+                v.on_click(.Open(topic.clone()))
+            }
+        }
+    }
+}
+
+priv fn sheet(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size) {
+    let p = s.palette()
+    let k = look(s, mut v)
+    let ground = v.style(ui.Style { bg: .Some(ink(p.bg_alt)) })
+    v.scroll("ledger", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
+        v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 40.0, top: 60.0, right: 40.0, bottom: 40.0 } }) { mut v => blocks(k, mut v, agent_commander.shore.ledger(s)) }
+    }
+}
+
+priv fn page(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>) {
+    let p = s.palette()
+    let k = look(s, mut v)
+    let wide = v.vp().w >= WIDE
+    let side: f32 = if wide { 32.0 } else { 20.0 }
+    let ground = v.style(ui.Style { bg: .Some(ink(p.bg)) })
+    let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(14.5, ui.FACE_REGULAR) })
+    let (name, beside) = agent_commander.shore.title(s) ?? ("Fae", "")
+    v.col("page", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, align: .Baseline, pad: ui.Insets { left: side, top: if wide { 20.0 } else { 12.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
+            v.text("h", x0x_base.text.clean_capped(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(29.0, SERIF) }))
+            v.describe_heading()
+            v.text_box("b", beside, .Fill, .Hug, soft)
+            if s.topic != .Fae { pill(s, mut v, "back", "Back to Fae", .Open(.Fae)) }
+        }
+        let warning = s.warning()
+        if !warning.is_empty() {
+            let old = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { left: side, right: side, bottom: 8.0 } })
+            v.text_box("old", warning, .Fill, .Hug, old)
+        }
+        v.scroll("log", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Fae's page is a conversation, so its newest line sits by the box you type in.
+            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic == .Fae && wide { v.vp().h - if warning.is_empty() { 160.0 } else { 188.0 } } else { 0.0 }, justify: if s.topic == .Fae && wide { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(k, mut v, agent_commander.shore.page(s)) }
+        }
+        let dock = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(p.line_ui)), radius: 20.0, pad: ui.Insets { left: 18.0, top: 6.0, right: 7.0, bottom: 6.0 } })
+        v.col("dock", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 20.0 } }) { mut v =>
+            v.row("bar", ui.Box { gap: 8.0, align: .Center, style: dock }) { mut v =>
+                let field = v.style(ui.Style { color: .Some(ink(if s.typed.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(19.0, SERIF) })
+                v.field("find", "Find by name", s.typed, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move text => .Typed(move text) }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Go)
+                let go = v.style(ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), color: .Some(ink(p.btn_ink)), radius: 14.0, pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+                v.button_box("go", "Find", .Hug, .Fixed(42.0), go, .Go)
+            }
+        }
+    }
+}
+
+/// The loch, or the same in words, with the few controls that stand over it.
+priv fn left(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size) {
+    let p = s.palette()
+    let ground = v.style(ui.Style { bg: .Some(ink(p.code_bg)), clip_children: true })
+    let short = size.h < SHORT
+    let more: u64 = if s.home is .Some(h) && short { home.place.place(h, size.w, size.h).more } else { 0 }
+    v.stack("loch", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
+        if s.words { sheet(s, mut v, size) } else { shore(s, mut v, size) }
+        v.row("top", ui.Box { w: .Fixed(size.w), gap: 4.0, align: .Center, pad: ui.Insets { left: MARK_X, top: 10.0, right: 14.0 } }) { mut v =>
+            if !s.words && !short { v.text("mark", "Agent Commander", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF) })) }
+            v.space()
+            pill(s, mut v, "words", if s.words { "As the loch" } else if more > 0 { "$more more, in words" } else { "In words" }, .ToggleWords)
+            pill(s, mut v, "theme", x0x_base.palette.pref_label(s.theme), .NextTheme)
+        }
+    }
+}
+
+/// The whole window.
+pub fn draw(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>) {
+    let vp = v.vp()
+    let size = loch_size(vp.w, vp.h)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    if vp.w >= WIDE {
+        v.row("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut v) } }
+    } else {
+        v.col("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut v) } }
+    }
+}

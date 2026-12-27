@@ -1,0 +1,122 @@
+/// Where everything stands on the loch. Pure: a home and a size in, points out.
+/// The same home always lands the same way, so nothing jumps between two readings.
+namespace home.place
+
+pub const MAX_PEOPLE: u64 = 5
+pub const MAX_MACHINES: u64 = 6
+pub const MAX_SPACES: u64 = 3
+pub const MAX_SHARES: u64 = 8
+/// The most stones that stand on one machine.
+pub const MAX_ROWS: u64 = 3
+
+pub const STONE_W: f32 = 156.0
+pub const STONE_H: f32 = 48.0
+pub const ISLE_W: f32 = 140.0
+pub const ISLE_H: f32 = 100.0
+
+/// `at` is an index into the home's own list; `x` is a centre and `y` a top edge.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub at: u64, pub x: f32, pub y: f32 }
+
+pub struct Places {
+    pub horizon: f32 = 0.0
+    pub shore: f32 = 0.0
+    pub people: Vec<Spot> = []
+    pub machines: Vec<Spot> = []
+    pub spaces: Vec<Spot> = []
+    pub shares: Vec<Spot> = []
+    /// How many stones may stand on a machine here.
+    pub rows: u64 = MAX_ROWS
+    /// The centre of your boat, in the last place along the near shore.
+    pub you: f32 = 0.0
+    /// How many are not drawn, and are only in words.
+    pub more: u64 = 0
+}
+
+/// Kept above the shore even in a window too low for either.
+pub fn horizon(h: f32) -> f32 { std.f32.min(std.f32.max(h * 0.21, 104.0), h * 0.5) }
+
+pub fn shore(h: f32) -> f32 { h * 0.748 }
+
+priv fn has_share(h: home.model.Home, id: str) -> bool { h.shares.any({ s => s.person == id }) }
+
+/// People with a share in force first, so that no stone floats without its person.
+priv fn chosen_people(h: home.model.Home, room: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for turn in 0..4 {
+        for i in 0..h.people.len() {
+            let p = h.people[i]
+            let rank: u64 = if has_share(h, p.id) { 0 } else if p.yours { 1 } else if p.standing.here() { 2 } else { 3 }
+            if rank == turn && out.len() < room { out.push(i) }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn even(w: f32, n: u64, i: u64, margin: f32) -> f32 { margin + (w - 2.0 * margin) * (i.to_f32() + 0.5) / n.to_f32() }
+
+struct Taken { x: f32, y: f32, w: f32, h: f32 }
+
+priv fn free(taken: [Taken], x: f32, y: f32) -> bool {
+    for t in taken {
+        if std.f32.abs(t.x - x) < (t.w + STONE_W) / 2.0 + 6.0 && y < t.y + t.h + 8.0 && t.y < y + STONE_H + 8.0 { return false }
+    }
+    true
+}
+
+/// Places the home in a loch of `w` by `h` points.
+pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
+    let p = Places { horizon: horizon(h), shore: shore(h) }
+    // Each name and each stone needs a slot of its own width.
+    let fits = std.num.max(((w - 24.0) / 136.0).to_u64(), 1)
+    let people = chosen_people(home, std.num.min(MAX_PEOPLE, fits))
+    for i in 0..people.len() { p.people.push(Spot { at: people[i], x: even(w, people.len(), i, 12.0), y: p.horizon - 37.0 }) }
+
+    let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, std.num.max(fits - 1, 1)))
+    for i in 0..machines { p.machines.push(Spot { at: i, x: even(w, machines + 1, i, 12.0), y: h - 26.0 }) }
+    // A low loch has room for fewer stones on a machine.
+    p.rows = std.f32.clamp((h - 74.0 - p.shore + 40.0) / 36.0, 1.0, MAX_ROWS.to_f32()).to_u64()
+    p.you = even(w, machines + 1, machines, 12.0)
+
+    let top = p.horizon + 92.0
+    let deep = p.shore - 34.0 - top
+    let taken: Vec<Taken> = []
+    for m in p.machines {
+        let tall = 48.0 + 36.0 * std.num.min(home.machines[m.at].agents.len(), p.rows).to_f32()
+        taken.push(Taken { x: m.x, y: m.y - tall, w: 144.0, h: tall })
+    }
+    let isles = if deep < ISLE_H { 0 } else { std.num.min(home.spaces.len(), std.num.min(MAX_SPACES, (w / 200.0).to_u64())) }
+    let across: [f32; 3] = [0.33, 0.66, 0.5]
+    let down: [f32; 3] = [0.0, 0.26, 0.72]
+    for i in 0..isles {
+        let x = w * across[i]
+        let y = top + (deep - ISLE_H) * down[i]
+        p.spaces.push(Spot { at: i, x, y })
+        taken.push(Taken { x, y, w: ISLE_W, h: ISLE_H })
+    }
+    for i in 0..home.shares.len() {
+        if p.shares.len() == MAX_SHARES { break }
+        // A stone whose person is not drawn would float with nobody behind it.
+        let .Some(who) = p.people.find({ s => home.people[s.at].id == home.shares[i].person }) else { continue }
+        let near = who.x
+        let spot: Option<Spot> = .None
+        // Under its person when there is room, otherwise the nearest open water.
+        for step in 0..24 {
+            if spot.is_some() { break }
+            let side = ((step + 1) / 2).to_f32() * 40.0
+            let x = std.f32.clamp(if step % 2 == 0 { near + side } else { near - side }, STONE_W / 2.0 + 8.0, std.f32.max(w - STONE_W / 2.0 - 8.0, STONE_W / 2.0 + 8.0))
+            for row in 0..12 {
+                let y = top + row.to_f32() * 28.0
+                if y + STONE_H > p.shore - 20.0 { break }
+                if free(taken, x, y) { spot = .Some(Spot { at: i, x, y }); break }
+            }
+        }
+        let .Some(s) = spot else { continue }
+        p.shares.push(s)
+        taken.push(Taken { x: s.x, y: s.y, w: STONE_W, h: STONE_H })
+    }
+    let all = home.people.len() + home.machines.len() + home.spaces.len() + home.shares.len()
+    p.more = all - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len()
+    p
+}
