@@ -1,0 +1,126 @@
+namespace fae_skills.tests
+
+pub const HASH_V1: str = "1111111111111111111111111111111111111111111111111111111111111111"
+pub const HASH_V2: str = "2222222222222222222222222222222222222222222222222222222222222222"
+pub const PEER_HEX: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+test "draft to shadow to active requires tests, owner approval, and clean taint" {
+    let reg = fae_skills.SkillRegistry.new()
+    let b = fae_skills.SkillBundle { id: "chess", version: 1, title: "Chess Game", caps: ["ui"], artifact_sha256: HASH_V1 }
+    let diff = reg.stage_draft(b) catch { _ => { assert false; return } }
+    assert diff.added == ["ui"]
+
+    // record_run must reject Draft skills.
+    let draft_run = try { let _ = reg.record_run("chess", false, 10, 10)?; false } catch {
+        fae_skills.SkillError.InvalidTransition { .. } => true
+        _ => false
+    }
+    assert draft_run
+
+    let no_test = try { reg.enter_shadow("chess", false)?; false } catch {
+        fae_skills.SkillError.TestsNotPassed => true
+        _ => false
+    }
+    assert no_test
+    let _ = reg.enter_shadow("chess", true) catch { _ => { assert false; return } }
+
+    let untrusted = try { reg.promote_active("chess", true, .Untrusted)?; false } catch {
+        fae_skills.SkillError.UntrustedPromotionDenied => true
+        _ => false
+    }
+    assert untrusted
+    let _ = reg.promote_active("chess", true, .Clean) catch { _ => { assert false; return } }
+    match reg.get("chess") {
+        .Some(rec) => assert rec.status == .Active
+        .None => assert false
+    }
+}
+
+test "3 consecutive failures quarantine when no previous version and request repair" {
+    let reg = fae_skills.SkillRegistry.new()
+    let b = fae_skills.SkillBundle { id: "digest", version: 1, title: "Daily Digest", caps: ["read"], artifact_sha256: HASH_V1 }
+    let _ = reg.stage_draft(b) catch { _ => { assert false; return } }
+    let _ = reg.enter_shadow("digest", true) catch { _ => { assert false; return } }
+    let _ = reg.promote_active("digest", true, .Clean) catch { _ => { assert false; return } }
+
+    assert (reg.record_run("digest", false, 50, 100) catch { _ => .Draft }) == .Active
+    assert (reg.record_run("digest", false, 50, 100) catch { _ => .Draft }) == .Active
+    assert (reg.record_run("digest", false, 50, 100) catch { _ => .Draft }) == .Quarantined
+    match reg.get("digest") {
+        .Some(rec) => {
+            assert rec.repair_branch_requested
+            assert rec.ema_pass_bp < 10_000
+        }
+        .None => assert false
+    }
+}
+
+test "3 failures on v2 atomically rollback full v1 bundle including caps and version" {
+    let reg = fae_skills.SkillRegistry.new()
+    let v1 = fae_skills.SkillBundle { id: "notes", version: 1, title: "Notes", caps: ["read"], artifact_sha256: HASH_V1 }
+    let _ = reg.stage_draft(v1) catch { _ => { assert false; return } }
+    let _ = reg.enter_shadow("notes", true) catch { _ => { assert false; return } }
+    let _ = reg.promote_active("notes", true, .Clean) catch { _ => { assert false; return } }
+
+    let v2 = fae_skills.SkillBundle { id: "notes", version: 2, title: "Notes v2", caps: ["read", "net"], artifact_sha256: HASH_V2 }
+    let diff = reg.stage_draft(v2) catch { _ => { assert false; return } }
+    assert diff.added == ["net"]
+    let _ = reg.enter_shadow("notes", true) catch { _ => { assert false; return } }
+    let _ = reg.promote_active("notes", true, .Clean) catch { _ => { assert false; return } }
+
+    let _ = reg.record_run("notes", false, 10, 10) catch { _ => { assert false; return } }
+    let _ = reg.record_run("notes", false, 10, 10) catch { _ => { assert false; return } }
+    let after = reg.record_run("notes", false, 10, 10) catch { _ => { assert false; return } }
+    assert after == .Active
+    match reg.get("notes") {
+        .Some(rec) => {
+            assert rec.bundle.artifact_sha256 == HASH_V1
+            assert rec.bundle.version == 1
+            assert rec.bundle.title == "Notes"
+            assert rec.bundle.caps == ["read"]
+            assert rec.repair_branch_requested
+        }
+        .None => assert false
+    }
+}
+
+test "p2p import rejects collisions, unicode spoof chars, and missing sig" {
+    let reg = fae_skills.SkillRegistry.new()
+    let spoof = fae_skills.SkillBundle {
+        id: "evil"
+        version: 1
+        title: "Safe\u{200B}Skill"
+        caps: ["read"]
+        artifact_sha256: HASH_V1
+    }
+    let bad_spoof = try { let _ = reg.import_p2p(PEER_HEX, spoof, true)?; false } catch {
+        fae_skills.SkillError.SpoofCharDetected { .. } => true
+        _ => false
+    }
+    assert bad_spoof
+
+    let good = fae_skills.SkillBundle { id: "clean", version: 1, title: "Clean Skill", caps: ["read"], artifact_sha256: HASH_V1 }
+    let no_sig = try { let _ = reg.import_p2p(PEER_HEX, good.clone(), false)?; false } catch {
+        fae_skills.SkillError.MissingSignature => true
+        _ => false
+    }
+    assert no_sig
+
+    let ok = reg.import_p2p(PEER_HEX, good.clone(), true) catch { _ => { assert false; return } }
+    assert ok.status == .Draft
+    assert ok.diff.added == ["read"]
+
+    // Promote clean skill to Active, then confirm a peer CANNOT overwrite/demote it.
+    let _ = reg.enter_shadow("clean", true) catch { _ => { assert false; return } }
+    let _ = reg.promote_active("clean", true, .Clean) catch { _ => { assert false; return } }
+    let overwrite = fae_skills.SkillBundle { id: "clean", version: 99, title: "Hijack", caps: ["net"], artifact_sha256: HASH_V2 }
+    let denied = try { let _ = reg.import_p2p(PEER_HEX, overwrite, true)?; false } catch {
+        fae_skills.SkillError.IdAlreadyExists { .. } => true
+        _ => false
+    }
+    assert denied
+    match reg.get("clean") {
+        .Some(rec) => assert rec.status == .Active && rec.bundle.artifact_sha256 == HASH_V1
+        .None => assert false
+    }
+}
