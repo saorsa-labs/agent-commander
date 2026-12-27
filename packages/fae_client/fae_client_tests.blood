@@ -195,12 +195,14 @@ test "windows places use semicolon PATH, drive letters, fae.exe, FAE_BIN first, 
         .Windows,
         "C:\\Custom\\fae.exe",
         "C:\\Program Files\\MootStone",
-        "C:\\Tools;relative;C:\\Tools",
+        "\"C:\\Tools\";relative;C:\\Tools",
         "C:\\Users\\fern",
     )
     assert got[0] == "C:\\Custom\\fae.exe"
-    assert got[1].ends_with("fae.exe")
-    assert fae_client.find.is_abs("C:\\Tools") && fae_client.find.is_abs("D:/bin") && !fae_client.find.is_abs("relative")
+    assert got[1] == "C:\\Tools\\fae.exe"
+    assert fae_client.find.is_abs_for(.Windows, "C:\\Tools") && fae_client.find.is_abs_for(.Windows, "D:/bin")
+    assert !fae_client.find.is_abs_for(.Windows, "relative") && !fae_client.find.is_abs_for(.Windows, "/foo") && !fae_client.find.is_abs_for(.Windows, "\\\\")
+    assert !fae_client.find.is_abs_for(.MacOs, "C:\\Tools") && fae_client.find.is_abs_for(.MacOs, "/usr/bin")
     assert fae_client.find.folder_with_local(.Windows, "C:\\Users\\fern", "", "C:\\Users\\fern\\AppData\\Local") == "C:\\Users\\fern\\AppData\\Local\\saorsa-fae"
 }
 
