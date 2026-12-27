@@ -31,6 +31,8 @@ pub enum Job {
     /// Asks a lender what an offer is.
     See(u64, str)
     Model(u64, home.lend.Ask)
+    /// Asks one of your other machines which models it has.
+    Minds(home.model.Machine)
     Net
     /// Asks for a picture for this thing.
     Face(str, Vec<(str, str)>)
@@ -52,6 +54,8 @@ pub enum News {
     Opened
     Lent(home.lend.Book)
     Told(u64, std.Result<home.lend.Terms, str>)
+    /// Which machine, and what came of asking it.
+    Minds(str, std.Result<home.minds.Word, home.minds.Trouble>)
     Net(home.net.Raw)
     NoNet(str)
     /// For what, and the name of its file; that is empty when none was chosen.
@@ -103,9 +107,9 @@ pub struct Slip {
 
 pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) }
 
-/// Which of the four hands does a job. A command, a lender, or an open file window, must not hold up a message.
+/// Which of the five hands does a job. A command, a lender, a machine that is asleep, or an open file window, must not hold up a message.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Minds(_) => 4, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
 pub struct Around {
@@ -137,7 +141,9 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
             .Model(n, a) => .Came(n, home.lend.act(t, a))
             .Lent(before, _) => {
                 let b = home.lend.read(t)
-                if before && b.here && !b.runs { if home.lend.runs(t) is .Ok(_) { b = home.lend.read(t) } } else if before && b.runs && b.loans.is_empty() { home.lend.rest(t) }
+                if before && b.here && !b.runs { if home.lend.runs(t) is .Ok(_) { b = home.lend.read(t) } }
+                // Also when it was only started to find out.
+                if before && b.runs && b.loans.is_empty() && b.own is .Some(x) && !x.on { home.lend.rest(t) }
                 .Lent(b)
             }
             _ => .Kept(0, "")
@@ -159,6 +165,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Disallow(n, id) => .Came(n, home.act.disallow(d, id))
         .Link(n, yes) => .Came(n, if yes { home.act.link(d) } else { home.act.unlink(d) })
         .Plan(_) | .Open(_) => .NoPlan("")
+        .Minds(m) => .Minds(m.id.clone(), try home.minds.at(d, m))
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
         .Forget(_) | .Visit(_) => .Kept(0, "")
@@ -176,6 +183,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
+        .Minds(m) => .Minds(m.id.clone(), .Err(.X0x(why.clone())))
         .Forget(_) | .Visit(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
@@ -201,7 +209,7 @@ pub struct Kept {
     pub no_gift: bool = false
     /// The version of that model that you do not want to be offered.
     pub no_update: str = ""
-    /// You lend a model, so the program for that has to run.
+    /// You lend a model, or your own machines may use those here, so the program for that has to run.
     pub lends: bool = false
     /// Addresses of model servers on this machine that you gave.
     pub servers: Vec<str> = []

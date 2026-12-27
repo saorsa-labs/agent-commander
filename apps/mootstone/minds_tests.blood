@@ -1,0 +1,95 @@
+/// Tests of what another machine's page says about its models. Nothing here reaches x0x.
+namespace mootstone.minds
+
+const LAPTOP: str = "m-laptop"
+
+fn opened() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 100_000 }
+    s.take(home.demo.make(), "20:41")
+    s.go_to(.Machine(LAPTOP))
+    s.jobs = []
+    s
+}
+
+/// All that the page says about models.
+fn page(s: mootstone.shore.State) -> str {
+    let out = ""
+    for b in mootstone.shore.page(s) { match b { .Say(t) | .Small(t) | .Head(t) => if t.lower().contains("model") || t.starts_with("Last heard") { out.push(t); out.push("\n") }, _ => {} } }
+    out
+}
+
+test "a machine is asked when its page is open, once a minute, and one at a time" {
+    let s = opened()
+    look(mut s)
+    look(mut s)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Minds(m) && m.id == LAPTOP && s.jobs[0].hand() == 4
+    assert page(s).is_empty()
+    s.jobs = []
+    hear(mut s, LAPTOP, .Ok(.Quiet))
+    s.now_ms += EVERY_MS - 1
+    look(mut s)
+    assert s.jobs.is_empty()
+    s.now_ms += 1
+    look(mut s)
+    assert s.jobs.len() == 1
+    // Another page is asked for as soon as the first has answered.
+    s.go_to(.Machine("m-wren"))
+    s.jobs = []
+    look(mut s)
+    assert s.jobs.is_empty()
+    hear(mut s, LAPTOP, .Ok(.Quiet))
+    look(mut s)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Minds(m) && m.id == "m-wren"
+}
+
+test "nobody is asked from this machine's page, from other pages, or before this machine is linked" {
+    for t in [home.words.Topic.Machine("m-desktop"), .Fae, .You, .Models] {
+        let s = opened()
+        s.go_to(t.clone())
+        s.jobs = []
+        look(mut s)
+        assert s.jobs.is_empty()
+    }
+    let s = opened()
+    if std.mem.take(mut s.home) is .Some(h) { h.link = .Quiet; s.home = .Some(move h) }
+    look(mut s)
+    assert s.jobs.is_empty()
+}
+
+test "the page names what the machine has, without folders, and each once" {
+    let s = opened()
+    hear(mut s, LAPTOP, .Ok(.Has(["/srv/Kestrel-8B.gguf", "maker/Kestrel-8B", "heron"])))
+    assert page(s) == "Models\nLaptop lets your other machines use its models: Kestrel-8B and heron.\n"
+    hear(mut s, LAPTOP, .Ok(.Has([])))
+    assert page(s).contains("none now")
+    let many: Vec<str> = []
+    for i in 0..11 { many.push("bird-$i") }
+    hear(mut s, LAPTOP, .Ok(.Has(many)))
+    assert page(s).contains("bird-7 and 3 more.") && !page(s).contains("bird-8")
+    s.go_to(.Machine("m-wren"))
+    assert page(s).is_empty()
+}
+
+test "no answer is one quiet line, and what was heard before stays with its time" {
+    let s = opened()
+    hear(mut s, LAPTOP, .Ok(.Quiet))
+    assert page(s) == "No answer from Laptop about its models.\n"
+    hear(mut s, LAPTOP, .Ok(.Has(["heron"])))
+    let at = mootstone.pages.when(s, s.unix_ms)
+    s.unix_ms += 3_600_000
+    hear(mut s, LAPTOP, .Ok(.Quiet))
+    assert page(s) == "Models\nNo answer from Laptop about its models. Last heard, $at: heron.\n"
+    hear(mut s, LAPTOP, .Ok(.Odd))
+    assert page(s).contains("could not be understood")
+    hear(mut s, LAPTOP, .Err(.NoWays))
+    assert page(s).contains("Laptop was not asked for its models. x0x does not connect this machine with others yet.")
+}
+
+test "a machine that is no longer linked does not say that it can use another's models" {
+    let s = opened()
+    hear(mut s, LAPTOP, .Ok(.Has(["heron"])))
+    if std.mem.take(mut s.home) is .Some(h) { h.link = .Quiet; s.home = .Some(move h) }
+    assert page(s) == "Models\nLast heard, ${mootstone.pages.when(s, s.unix_ms)}: heron.\n"
+    hear(mut s, LAPTOP, .Ok(.Has([])))
+    assert page(s).is_empty()
+}

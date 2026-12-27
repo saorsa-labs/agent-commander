@@ -40,3 +40,59 @@ test "only an address on this machine is asked for models" {
     assert address("http://[::1]:1/api/v3") == .Ok("http://[::1]:1/api/v3")
     for bad in ["", "http://127.0.0.1:", "http://127.0.0.1:80@192.0.2.1/v1", "http://192.0.2.1:80/v1", "https://127.0.0.1:80", "http://127.0.0.1:80/v1?x", "http://127.0.0.1:123456/v1", "http://127.0.0.1:/v1"] { assert address(bad).is_err() }
 }
+
+/// Stands in for the program that lends models. It keeps what it was told, answers for `loans` and `home`, and refuses
+/// to let anybody in when `refuses`.
+priv layer Lender(move told: std.sync.Shared<std.sync.Mutex<Vec<str>>>, loans: str, own: str, refuses: bool): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = ""
+        for i in 2..cmd.args.len() { if !line.is_empty() { line.push(" ") }; line.push(cmd.args[i]) }
+        told.with_mutex({ mut all => all.push(line.clone()) })
+        let bad = refuses && line == "home on"
+        let text = match line { "loans" => loans.clone(), "home" => own.clone(), "home on" if bad => r#"{"error":"x0x lets a friend reach it"}"#, _ => "{}" }
+        std.sys.Output { status: std.sys.Exit.Code { code: if bad { 1u8 } else { 0u8 } }, stdout: text, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/test" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+/// What the program was told, and what came of it.
+fn after(a: Ask, loans: str, own: str, refuses: bool) -> (Vec<str>, home.wire.Outcome) needs { std.tasks.Tasks } {
+    let none: Vec<str> = []
+    let told = std.sync.Shared.new_mutex<Vec<str>>(none)
+    defer std.sync.Shared.release_mutex(move told)
+    let mine = told.share()
+    let env: Vec<(str, str)> = []
+    let t = Tool { path: "/x0x-lend", dir: "/x0x", x0x: "", env }
+    let out = provide { Lender(move mine, loans, own, refuses) } { act(t, a) }
+    (told.with_mutex({ all => all.clone() }), out)
+}
+
+const NONE: str = r#"{"loans":[]}"#
+const ONE: str = r#"{"loans":[{"id":"1","offer":null,"model":"m","agent":"a","ends":1,"limits":{"requests":null},"today":{"requests":0},"problem":null}]}"#
+const ON: str = r#"{"on":true,"open":true,"port":28000,"problem":null}"#
+const OFF: str = r#"{"on":false,"open":false,"port":28000,"problem":null}"#
+
+test "the program rests only when it has nothing to do for a friend or for your own machines" {
+    provide { std.tasks.PoolTasks } {
+        for (loans, own, rests) in [(NONE, OFF, true), (NONE, ON, false), (ONE, OFF, false), (NONE, "?", false), ("?", OFF, false)] {
+            let (told, _) = after(.End("7"), loans, own, false)
+            assert told[0] == "unlend 7" && told.contains("background off") == rests
+        }
+    }
+}
+
+test "your own machines are let in and shut out by the program, which says so first" {
+    provide { std.tasks.PoolTasks } {
+        let (told, out) = after(.Own(true), NONE, OFF, false)
+        assert told == ["loans", "home on"] && out is .Done { .. }
+        let (told, out) = after(.Own(false), NONE, OFF, false)
+        assert told == ["home off", "loans", "home", "background off"] && out is .Done { .. }
+        // Refused, it is not left running for nothing.
+        let (told, out) = after(.Own(true), NONE, OFF, true)
+        assert told == ["loans", "home on", "loans", "home", "background off"] && out == .Refused("x0x lets a friend reach it.")
+    }
+}

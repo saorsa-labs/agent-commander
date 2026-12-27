@@ -111,6 +111,14 @@ Your machines can run commands for each other once each of them is linked. Open 
 
 A step in a terminal is a short script. You see every line of it before it is opened, and it takes itself away when it starts. *Unlink* ends commands between that machine and your others at once. It does not shut out a machine that you lost: `x0x owner lose-device` does.
 
+### Using a model on your other machines
+
+![This machine's page, where your other machines can use its models](docs/pictures/own.png)
+
+A model that runs on one of your machines can serve the others too. On the page of the machine that it runs on, under *Models*, press *Let them*. Nobody but your own linked machines gets in, the models stay where they are, and it goes on while MootStone is closed. *Stop* ends it at once.
+
+The page of that machine, on your others, then names the models it has. This version only shows them: nothing in MootStone uses them yet.
+
 ### Lending a model to a friend
 
 ![Lending a model to somebody](docs/pictures/lend.png)

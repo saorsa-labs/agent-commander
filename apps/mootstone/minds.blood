@@ -1,0 +1,88 @@
+/// Which models your other machines have. One says so when its owner let your machines use them, on its own page there.
+/// Only the machine whose page is open is asked, and only for names.
+namespace mootstone.minds
+
+/// What one machine said last, and when, in Unix milliseconds.
+struct Heard { machine: str, names: Vec<str> = [], at_ms: u64 = 0, last: Last = .Quiet }
+/// What came of asking it this time.
+enum Last { Has, Quiet, Odd, Here(str) }
+
+pub struct Shelf {
+    /// No answer has come yet.
+    pub asked: bool = false
+    /// The machine that was asked last, and when.
+    pub of: str = ""
+    pub at_ms: u64 = 0
+    heard: Vec<Heard> = []
+}
+
+/// While its page is open it is asked again after this long.
+const EVERY_MS: u64 = 60_000
+/// More names would hide the rest of the page.
+const SHOWN: u64 = 8
+
+/// Asks the machine whose page is open, when it is time to.
+pub fn look(mut s: mootstone.shore.State) {
+    if s.minds.asked || s.demo { return }
+    let .Some(h) = s.home else { return }
+    let .Machine(id) = s.topic else { return }
+    // Without a link it would not let this machine in.
+    if !(h.link is .Told) || (s.minds.of == id && s.now_ms < s.minds.at_ms + EVERY_MS) { return }
+    let .Some(m) = h.machines.find({ m => m.id == id && !m.this && !m.own.is_empty() }) else { return }
+    s.minds.asked = true
+    s.minds.of = id.clone()
+    s.minds.at_ms = s.now_ms
+    s.jobs.push(.Minds(m.clone()))
+}
+
+pub fn hear(mut s: mootstone.shore.State, id: str, move got: std.Result<home.minds.Word, home.minds.Trouble>) {
+    s.minds.asked = false
+    if !s.minds.heard.any({ x => x.machine == id }) { s.minds.heard.push(Heard { machine: id.clone() }) }
+    let .Some(i) = s.minds.heard.find_index({ x => x.machine == id }) else { return }
+    match move got {
+        .Ok(.Has(all)) => {
+            let names: Vec<str> = []
+            for x in all { let n = home.lend.nice(x); if !names.contains(n) { names.push(n) } }
+            s.minds.heard[i].names = names
+            s.minds.heard[i].at_ms = s.unix_ms
+            s.minds.heard[i].last = .Has
+        }
+        .Ok(.Quiet) => s.minds.heard[i].last = .Quiet
+        .Ok(.Odd) => s.minds.heard[i].last = .Odd
+        .Err(t) => s.minds.heard[i].last = .Here(t.say())
+    }
+}
+
+/// The part of another machine's page about its models. Until it has said something there is none.
+pub fn fill(s: mootstone.shore.State, h: home.model.Home, m: home.model.Machine, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(x) = s.minds.heard.find({ x => x.machine == m.id }) else { return }
+    // Not linked, this machine is not let in, and the page says that already.
+    let linked = h.link is .Told
+    if x.last is .Has && linked {
+        out.push(.Head("Models"))
+        out.push(.Say(if x.names.is_empty() { "${m.name} lets your other machines use its models. It has none now." } else { "${m.name} lets your other machines use its models: ${listed(x.names)}." }))
+        return
+    }
+    if !linked && x.names.is_empty() { return }
+    let why = if !linked { "" } else { match x.last { .Odd => "What ${m.name} says of its models could not be understood. ", .Here(why) => "${m.name} was not asked for its models. $why ", _ => "No answer from ${m.name} about its models. " } }
+    if x.names.is_empty() { out.push(.Small(why.trim())); return }
+    out.push(.Head("Models"))
+    out.push(.Say("${why}Last heard, ${mootstone.pages.when(s, x.at_ms)}: ${listed(x.names)}."))
+}
+
+fn listed(names: [str]) -> str {
+    if names.len() <= SHOWN { return home.model.join(names) }
+    let some: Vec<str> = []
+    for i in 0..SHOWN { some.push(names[i].clone()) }
+    some.push("${names.len() - SHOWN} more")
+    home.model.join(some)
+}
+
+/// How the invented home shows another machine that says what it has, or that no longer answers.
+pub fn pose(mut s: mootstone.shore.State, answers: bool) {
+    let .Some(h) = s.home else { return }
+    let id = h.machines[1].id.clone()
+    s.go_to(.Machine(id.clone()))
+    hear(mut s, id, .Ok(.Has(["lantern-70b", "kestrel-8b", "osprey-coder-30b"])))
+    if !answers { s.minds.heard[0].at_ms -= 3_600_000; hear(mut s, id, .Ok(.Quiet)) }
+}

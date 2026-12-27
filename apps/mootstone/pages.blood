@@ -383,6 +383,7 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .NoFace(why) => { s.choosing = ""; s.notice = why }
         .Lent(b) => mootstone.lends.hear(mut s, move b)
         .Told(n, got) => mootstone.lends.told(mut s, n, move got)
+        .Minds(id, got) => mootstone.minds.hear(mut s, id, move got)
         .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, h.where, s.net, s.now_ms)); s.net_why = "" } }
         .NoNet(why) => s.net_why = why
     }
@@ -416,7 +417,7 @@ fn came(mut s: mootstone.shore.State, n: u64, o: home.wire.Outcome) {
         }
         .Rule => s.jobs.push(.Gate)
         .Link => { let line = mootstone.links.became(key == "link", o); s.slips[i].said = line.clone(); s.note(at, line) }
-        .Model => { let line = mootstone.lends.became(what, o); s.slips[i].said = line.clone(); if o is .Done { .. } && !line.is_empty() { s.note(at, line) }; mootstone.lends.again(mut s) }
+        .Model => { let line = mootstone.lends.became(what, o); s.slips[i].said = line.clone(); if o is .Done { .. } { if !line.is_empty() { s.note(at, line) }; mootstone.lends.done(mut s, key) }; mootstone.lends.again(mut s) }
         .Caller => if o is .Done { .. } { s.callers.retain({ c => c.id != key }) }
         .Command => s.slips[i].said = match o { .Refused(why) => why.clone(), _ => "" }
         .Letter => {}
@@ -770,6 +771,7 @@ fn machine(s: mootstone.shore.State, h: home.model.Home, m: home.model.Machine, 
     held(s, h, mut out, "Shared")
     if m.this { mootstone.lends.fill(s, h, mut out); mootstone.links.fill(s, h, mut out); gate(s, mut out) } else if !m.own.is_empty() {
         mootstone.links.first(h, mut out)
+        mootstone.minds.fill(s, h, m, mut out)
         out.push(.Head("Commands"))
         let worked: Vec<str> = []
         let refused: Vec<str> = []

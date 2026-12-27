@@ -42,6 +42,15 @@ pub struct Borrowed { pub name: str, pub offer: str, pub model: str, pub lender:
 @derive(Eq, Show)
 pub struct Ways { pub on: bool, pub file: str }
 
+/// Whether your own other machines may use the models here.
+@derive(Eq, Show, std.Json)
+pub struct Own {
+    pub on: bool
+    /// They can now.
+    pub open: bool = false
+    pub problem: Option<str>
+}
+
 /// All of it, as it was last read.
 @derive(Eq)
 pub struct Book {
@@ -54,6 +63,8 @@ pub struct Book {
     /// Addresses you gave where no model answers.
     pub silent: Vec<str> = []
     pub loans: Vec<Loan> = []
+    /// Only the running program knows it.
+    pub own: Option<Own> = .None
     pub paused: bool = false
     /// Friends may use your models while this computer runs on its battery.
     pub battery: bool = false
@@ -70,6 +81,8 @@ pub enum Ask {
     End(str)
     Pause(bool)
     Battery(bool)
+    /// Lets your own other machines use the models here, or no longer.
+    Own(bool)
     /// Borrows it, and makes an agent that answers with it. Both get this name.
     Take { offer: str, model: str, name: str }
     /// Gives it back. The agents that answer with it go first.
@@ -159,6 +172,7 @@ pub fn read(t: Tool) -> Book needs { std.sys.Fs, std.sys.Process, std.tasks.Task
             out.runs = true
         } catch { _ => {} }
     }
+    if out.runs { out.own = own(t) }
     if ask(t, ["offers"]) is .Ok(text) {
         try {
             let o = std.json.decode<Offers>(text)?
@@ -169,6 +183,11 @@ pub fn read(t: Tool) -> Book needs { std.sys.Fs, std.sys.Process, std.tasks.Task
         } catch { _ => {} }
     }
     out
+}
+
+fn own(t: Tool) -> Option<Own> needs { std.sys.Process } {
+    if ask(t, ["home"]) is .Ok(text) { return try { .Some(std.json.decode<Own>(text)?) } catch { _ => .None } }
+    .None
 }
 
 /// Asks the lender what an offer is.
@@ -225,6 +244,17 @@ pub fn act(t: Tool, a: Ask) -> home.wire.Outcome needs { std.sys.Process, std.ta
         }
         .Pause(yes) => tell(t, [if yes { "pause" } else { "resume" }])
         .Battery(yes) => tell(t, ["battery", if yes { "yes" } else { "no" }])
+        .Own(true) => {
+            if runs(t) is .Err(why) { return .Refused("The program that lends models did not start. $why") }
+            let done = tell(t, ["home", "on"])
+            if done is .Refused(_) { rest(t) }
+            done
+        }
+        .Own(false) => {
+            let done = tell(t, ["home", "off"])
+            if done is .Done { .. } { rest(t) }
+            done
+        }
         .Take { offer, model, name } => {
             if !plain(offer) || !plain(model) || !plain(name) { return .Refused(GONE.clone()) }
             if t.x0x.is_empty() { return .Refused(NO_X0X.clone()) }
@@ -267,9 +297,11 @@ fn tell(t: Tool, move args: Vec<str>) -> home.wire.Outcome needs { std.sys.Proce
     match ask(t, move args) { .Ok(_) => .Done { waiting: 0 }, .Err(why) => .Refused(why.clone()) }
 }
 
-/// With nothing lent, nothing has to run.
+/// With nothing lent, and nothing for your own machines, nothing has to run. In doubt it goes on.
 pub fn rest(t: Tool) needs { std.sys.Process } {
-    if ask(t, ["loans"]) is .Ok(text) { if (try { std.json.decode<Loans>(text)?.loans.is_empty() } catch { _ => false }) { let _ = ask(t, ["background", "off"]) } }
+    let .Ok(text) = ask(t, ["loans"]) else { return }
+    let idle = try { std.json.decode<Loans>(text)?.loans.is_empty() } catch { _ => false }
+    if idle && own(t) is .Some(x) && !x.on { let _ = ask(t, ["background", "off"]) }
 }
 
 /// Has the program run from now on, also after a restart of this computer. Comes back once it answers.

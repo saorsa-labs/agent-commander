@@ -11,6 +11,8 @@ pub enum Wish {
     End(str)
     Pause(bool)
     Battery(bool)
+    /// Lets your own other machines use the models here, or no longer.
+    Own(bool)
     /// Asks the lender what this offer is. The answer opens a card.
     See(str)
     Leave(str)
@@ -71,6 +73,9 @@ const EVERY_MS: u64 = 15_000
 const SOON_MS: u64 = 5_000
 /// More would hide the rest of the page. All of them are on the card.
 const SHOWN: u64 = 6
+/// What came of letting your own machines in, and of shutting them out.
+const LET: str = "own on"
+const STOP: str = "own off"
 /// Begins the notice that stands until the servers have been asked.
 const ASKING: str = "Asking http"
 
@@ -102,10 +107,21 @@ pub fn hear(mut s: mootstone.shore.State, move b: home.lend.Book) {
     s.lends.asked = false
     s.lends.at_ms = s.now_ms
     if s.notice.starts_with(ASKING) { s.notice = "" }
-    if b.runs && s.kept.lends == b.loans.is_empty() { s.kept.lends = !b.loans.is_empty(); s.keep = true }
+    // It has to run for either. What it does not say changes nothing.
+    if b.runs && b.own is .Some(x) { let must = x.on || !b.loans.is_empty(); if s.kept.lends != must { s.kept.lends = must; s.keep = true } }
     if b.ways is .Some(w) && w.on && !(s.home is .Some(h) && h.link is .NoOwner) { s.lends.wanted = false }
     s.lends.book = .Some(move b)
+    // The page says now how it stands.
+    s.slips.retain({ x => !(x.sort is .Model && (x.key == LET || x.key == STOP) && x.stage is .Done) })
     mootstone.links.settle(mut s)
+}
+
+/// Something was done. When that was the last thing the program had to do, it has stopped, and must not be started to
+/// say so.
+pub fn done(mut s: mootstone.shore.State, key: str) {
+    let .Some(b) = book(s) else { return }
+    let must = if key == LET { true } else if key == STOP { !b.loans.is_empty() } else if !b.loans.is_empty() && b.loans.all({ l => (l.offer ?? l.id) == key }) { serves(b) } else { return }
+    if s.kept.lends != must { s.kept.lends = must; s.keep = true }
 }
 
 // ---- Names
@@ -165,7 +181,7 @@ fn closed(s: mootstone.shore.State, b: home.lend.Book, mut out: Vec<mootstone.sh
     let .Some(w) = b.ways else { out.push(say("x0x does not say whether it opens ways to other machines, so a model cannot be lent or used now.")); return true }
     if w.on { return false }
     if mootstone.links.step(s, 2, mut out) { return true }
-    out.push(say("A lent model is reached through x0x, and x0x opens no ways between machines on this computer yet. Switching that on lets in nobody but your own machines, and needs this computer's password."))
+    out.push(say("A model is reached from another computer through x0x, and x0x opens no ways between machines on this one yet. Switching that on lets in nobody but your own machines, and needs this computer's password."))
     let failed = s.errand is .Failed(k, _) && k is .Ways
     if !failed && (w.file.is_empty() || w.file == upkeep.steps.ways(std.os.target())) { out.push(.Press([("Switch it on", .Plan(.Ways)), ("Look again", .Model(.Look))])); return true }
     out.push(say("To do it by hand, put these lines into this file, then restart x0x."))
@@ -181,11 +197,12 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
     // One whose share has gone has no page of its own any more.
     let left = b.borrowed.filter({ x => !h.shares.any({ y => y.theirs && home.lend.offer_of(y.id) == x.offer }) })
     let refused = s.slips.any({ p => p.sort is .Model && p.about == s.topic && p.stage is .Refused(_) })
-    if !any(s) && b.loans.is_empty() && !(s.kept.lends && !b.runs) && left.is_empty() && !refused { return }
+    if !any(s) && !serves(b) && b.loans.is_empty() && !(s.kept.lends && !b.runs) && left.is_empty() && !refused { return }
     out.push(.Head("Models"))
     slips(s, mut out)
     chips(b, mut out)
     lent(s, h, b, mut out)
+    others(s, h, b, mut out)
     for x in left { borrowed(s, h, b, x, mut out) }
 }
 
@@ -198,6 +215,34 @@ fn chips(b: home.lend.Book, mut out: Vec<mootstone.shore.Block>) {
     } }
     if !all.is_empty() { out.push(.Press(all)) }
     if more > 0 { out.push(.Small("$more more can be chosen on the card.")) }
+}
+
+/// Whether your own other machines may use the models here.
+fn serves(b: home.lend.Book) -> bool { b.own is .Some(x) && x.on }
+
+/// Whether you have other machines that x0x would let in, and a model for them.
+pub fn helps(s: mootstone.shore.State) -> bool { s.home is .Some(h) && h.link is .Told && h.machines.len() > 1 && any(s) }
+
+/// Whether your other machines can use the models here, with the one button that changes it. The way to stop it is
+/// there for as long as it is on.
+fn others(s: mootstone.shore.State, h: home.model.Home, b: home.lend.Book, mut out: Vec<mootstone.shore.Block>) {
+    // `lent` says it when the program does not run. When it runs and does not say how this stands, nobody knows.
+    if if b.runs { b.own.is_none() } else { s.kept.lends } { return }
+    for p in s.slips {
+        if !(p.sort is .Model) || (p.key != LET && p.key != STOP) { continue }
+        // The page says so already.
+        if p.open() { return }
+        // It is done, and how it stands now is being read.
+        if p.stage is .Done { out.push(say(p.said)); return }
+    }
+    if b.own is .Some(x) && x.on {
+        let now = if x.problem is .Some(why) { "Your other machines may use the models here. Not now: ${home.lend.sentence(why)}" } else if !x.open { "Your other machines may use the models here. The way for them is not open yet." } else if !(h.link is .Told) { "Your other machines may use the models here, once this machine is linked to them." } else { "Your other machines can use the models here." }
+        out.push(say(now))
+        out.push(.Press([("Stop", .Model(.Own(false)))]))
+    } else if helps(s) {
+        out.push(say("Your other machines cannot use the models here."))
+        out.push(.Press([("Let them", .Model(.Own(true)))]))
+    }
 }
 
 /// The page of its own: the models here, or the way to a first one, and what is missing to lend it.
@@ -231,7 +276,7 @@ pub fn own(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.
 
 fn lent(s: mootstone.shore.State, h: home.model.Home, b: home.lend.Book, mut out: Vec<mootstone.shore.Block>) {
     if !b.runs && s.kept.lends {
-        out.push(say("You lend a model, but the program that answers does not run, so nobody can use it now."))
+        out.push(say("The program that answers for your models does not run, so nobody else can use them now."))
         out.push(.Press([("Start it", .Model(.Look))]))
         return
     }
@@ -355,6 +400,11 @@ pub fn press(mut s: mootstone.shore.State, move w: Wish) {
         }
         .Pause(yes) => ask(mut s, "pause", "One moment.", if yes { "You paused the models that you lend." } else { "You lend your models again." }, .Pause(yes))
         .Battery(yes) => ask(mut s, "battery", "One moment.", if yes { "What you lend goes on while this computer runs on its battery." } else { "What you lend rests while this computer runs on its battery." }, .Battery(yes))
+        .Own(yes) => {
+            let .Some(b) = book(s) else { return }
+            if yes && !(b.ways is .Some(x) && x.on) { s.go_to(.Models); s.lends.wanted = true; return }
+            ask(mut s, if yes { LET } else { STOP }, "One moment.", if yes { "Your other machines can use the models here, also when MootStone is closed." } else { "Your other machines can no longer use the models here." }, .Own(yes))
+        }
         .See(id) => if begin(mut s, id, "Asking. This can take a minute.", "") is .Some(n) { mootstone.pages.put(mut s, n, .See(n, id)) }
         .Leave(name) => ask(mut s, name, "Giving it back.", "You gave the model $name back.", .Leave(name.clone()))
         .Remove(name) => ask(mut s, name, "Removing it.", "You removed the agent $name.", .Remove(name.clone()))
@@ -491,12 +541,14 @@ pub fn became(what: str, o: home.wire.Outcome) -> str {
 
 // ---- The invented home
 
-/// How the invented home shows each state: `none`, `ways`, `here`, `lent`, `card`, `offer`, `take`, `mine`.
+/// How the invented home shows each state: `none`, `ways`, `here`, `own`, `lent`, `card`, `offer`, `take`, `mine`; and
+/// for another machine of yours `far` and `quiet`.
 pub fn pose(mut s: mootstone.shore.State, how: str) {
     let now = home.demo.NOW
     let b = home.lend.Book { here: true, runs: true, ways: .Some(home.lend.Ways { on: how != "ways", file: upkeep.steps.ways(std.os.target()) }) }
     b.servers = [home.lend.Server { url: "http://127.0.0.1:1234/v1", models: ["osprey-coder-30b", "heron-small-8b"] }]
     if how == "none" { b.servers = [] }
+    b.own = .Some(home.lend.Own { on: how == "own", open: how == "own", problem: .None })
     if how == "lent" { b.loans = [home.lend.Loan { id: "loan", offer: .Some(home.lend.offer_of("g7")), model: "osprey-coder-30b", agent: "a-rowan", ends: now + 30 * 86_400, limits: home.lend.Limits { requests: .Some(200) }, today: home.lend.Day { requests: 12 }, open: true, problem: .None }] }
     let id = home.lend.offer_of("g8")
     let ends = now + 30 * 86_400
@@ -510,6 +562,7 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
         "offer" | "take" | "mine" => s.go_to(.Share("g8"))
         "card" => s.go_to(.Person("u-rowan"))
         "none" => s.go_to(.Models)
+        "far" | "quiet" => mootstone.minds.pose(mut s, how == "far")
         "ways" => { s.go_to(.Models); s.lends.wanted = true }
         _ => s.go_to(.Machine(here))
     }

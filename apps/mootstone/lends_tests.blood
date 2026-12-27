@@ -317,3 +317,114 @@ test "the step about the owner stays, and a loan made on the page of models is s
     mootstone.pages.hear(mut t, .Came(t.slips[0].n, .Done { waiting: 0 }))
     assert says_so(t, "You lend osprey-coder-30b to Rowan.")
 }
+
+const YES: mootstone.shore.Deed = .Model(.Own(true))
+const NO: mootstone.shore.Deed = .Model(.Own(false))
+
+/// This machine's page, where the program says this about your other machines.
+fn owning(on: bool, open: bool, problem: Option<str>) -> mootstone.shore.State {
+    let s = posed("here")
+    if std.mem.take(mut s.lends.book) is .Some(b) { b.own = .Some(home.lend.Own { on, open, problem: problem.clone() }); s.lends.book = .Some(move b) }
+    s
+}
+
+test "your other machines are let in with one press, and shut out with one" {
+    let s = posed("here")
+    assert can(s, YES) && !can(s, NO) && says_so(s, "Your other machines cannot use the models here.")
+    mootstone.pages.press(mut s, YES.clone())
+    mootstone.pages.press(mut s, YES.clone())
+    assert one(s) == .Some(.Own(true))
+    // Nothing is said to be done before the program said so.
+    assert says_so(s, "One moment.") && !can(s, YES) && !can(s, NO) && !says_so(s, "Your other machines")
+    let n = s.slips[s.slips.len() - 1].n
+    mootstone.pages.hear(mut s, .Came(n, .Done { waiting: 0 }))
+    // It is read again. Until then the page does not go back to what it said before.
+    assert !can(s, YES) && says_so(s, "also when MootStone is closed")
+    let on = if owning(true, true, .None).lends.book is .Some(b) { b.clone() } else { home.lend.Book {} }
+    hear(mut s, on)
+    assert can(s, NO) && !can(s, YES) && says_so(s, "Your other machines can use the models here.") && s.kept.lends && s.keep
+    s.jobs = []
+    mootstone.pages.press(mut s, NO.clone())
+    assert one(s) == .Some(.Own(false))
+    // Nothing else is lent, so the program has stopped. It is not started again only to hear that.
+    let n = s.slips[s.slips.len() - 1].n
+    mootstone.pages.hear(mut s, .Came(n, .Done { waiting: 0 }))
+    assert !s.kept.lends && s.jobs.any({ j => j is .Lent(before, _) && !before })
+    hear(mut s, home.lend.Book { here: true, servers: [home.lend.Server { url: "http://127.0.0.1:1234/v1", models: ["heron"] }] })
+    assert can(s, YES) && !says_so(s, "does not run")
+}
+
+test "what was done is said until it is read again, and not each time after" {
+    let s = posed("here")
+    mootstone.pages.press(mut s, YES.clone())
+    let n = s.slips[s.slips.len() - 1].n
+    mootstone.pages.hear(mut s, .Came(n, .Done { waiting: 0 }))
+    let on = if owning(true, true, .None).lends.book is .Some(b) { b.clone() } else { home.lend.Book {} }
+    hear(mut s, on)
+    s.lends.asked = true
+    assert can(s, NO) && !says_so(s, "also when MootStone is closed")
+}
+
+test "ending the last loan leaves the program to your own machines, if they use it" {
+    for on in [false, true] {
+        let s = posed("lent")
+        s.kept.lends = true
+        if std.mem.take(mut s.lends.book) is .Some(b) { b.own = .Some(home.lend.Own { on, problem: .None }); s.lends.book = .Some(move b) }
+        done(mut s, home.lend.offer_of("g7"))
+        assert s.kept.lends == on
+        done(mut s, "pause")
+        assert s.kept.lends == on
+        // Whatever was last read, what you pressed counts.
+        done(mut s, LET)
+        assert s.kept.lends
+    }
+}
+
+test "a refusal stands on the page, and the button with it" {
+    let s = posed("here")
+    mootstone.pages.press(mut s, YES.clone())
+    let n = s.slips[s.slips.len() - 1].n
+    mootstone.pages.hear(mut s, .Came(n, .Refused("x0x lets a friend reach port 28000.")))
+    assert says_so(s, "x0x lets a friend reach port 28000.") && can(s, YES)
+}
+
+test "without ways between machines the missing step comes first" {
+    let s = posed("ways")
+    let here = if s.home is .Some(h) { h.machines[0].id.clone() } else { "" }
+    s.go_to(.Machine(here))
+    s.jobs = []
+    mootstone.pages.press(mut s, YES.clone())
+    assert s.topic is .Models && can(s, .Plan(.Ways)) && s.slips.is_empty()
+}
+
+test "nobody is offered what cannot be used, and what is on can always be stopped" {
+    for how in ["alone", "quiet", "none"] {
+        for on in [false, true] {
+            let s = owning(on, true, .None)
+            if std.mem.take(mut s.home) is .Some(h) {
+                if how == "alone" { h.machines.retain({ m => m.this }) }
+                if how == "quiet" { h.link = .Quiet }
+                s.home = .Some(move h)
+            }
+            if how == "none" { if std.mem.take(mut s.lends.book) is .Some(b) { b.servers = []; s.lends.book = .Some(move b) } }
+            assert !can(s, YES) && can(s, NO) == on
+        }
+    }
+    let s = owning(true, false, .Some("x0x does not answer"))
+    assert can(s, NO) && says_so(s, "Not now: x0x does not answer.")
+}
+
+test "the program goes on for your own machines when nothing is lent" {
+    let s = owning(true, true, .None)
+    s.kept.lends = false
+    let b = if s.lends.book is .Some(b) { b.clone() } else { home.lend.Book {} }
+    hear(mut s, b.clone())
+    assert s.kept.lends && s.keep
+    // What it does not say changes nothing.
+    b.own = .None
+    hear(mut s, b.clone())
+    assert s.kept.lends && !can(s, YES) && !can(s, NO)
+    b.own = .Some(home.lend.Own { on: false, problem: .None })
+    hear(mut s, b)
+    assert !s.kept.lends
+}

@@ -382,6 +382,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move desk2)
         let desk3 = std.sync.Channel.new<mootstone.desk.Job>(8)
         defer std.sync.Channel.release(move desk3)
+        let desk4 = std.sync.Channel.new<mootstone.desk.Job>(4)
+        defer std.sync.Channel.release(move desk4)
         let tend = std.sync.Channel.new<upkeep.x0x.Ask>(8)
         defer std.sync.Channel.release(move tend)
         let stands = std.sync.Channel.new<upkeep.x0x.Standing>(16)
@@ -421,6 +423,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand1 = fork { hand(opts.dir, own, around, desk1, news) }
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
+            let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
             let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, feed) } }
             let r = ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>()
@@ -486,6 +489,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         // The map is read again and again only while it is looked at.
                         if s.sight is .Network && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
                         if mootstone.lends.due(s) { mootstone.lends.read(mut s) }
+                        mootstone.minds.look(mut s)
                         s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
                     } else { mootstone.shore.on(mut s, move msg, mut cmds) }
                 },
@@ -563,7 +567,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     if opts.demo { continue }
                     let which = j.hand()
                     // A desk that is full takes it a moment later. Nothing you pressed is dropped.
-                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), _ => desk0.try_send(move j) }
+                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
                 for a in std.mem.take(mut s.asks) { if !s.asks.is_empty() || asks.try_send(a) is .Err(_) { s.asks.push(a) } }
@@ -637,6 +641,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move hand1)
             std.tasks.Task.cancel(move hand2)
             std.tasks.Task.cancel(move hand3)
+            std.tasks.Task.cancel(move hand4)
         }
         // The window has closed. An approval pressed just before may still wait here, and an approved message may
         // still be on its way.
