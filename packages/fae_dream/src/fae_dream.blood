@@ -1,0 +1,236 @@
+/// Blood 0.0.23 F2 overnight `P3` dream consolidation & Morning Brief (`packages/fae_dream`):
+/// - Pure-Blood zero-cap design (`caps: []`).
+/// - Strictly gated on `fae_scheduler.can_dispatch_p3(power)` (`mains && idle && !thermal_throttled`).
+/// - Accounts token spend against `fae_scheduler` hard daily budget.
+/// - Produces a signed `fae_memory.ConsolidationEpoch` + bounded `MorningBrief` (<=5 items).
+/// - Each brief item carries `source_seq`, `confidence_bp`, `taint`, and `coalesce_key`.
+/// - Dismissing a brief item feeds `coalesce_key` directly back into Stage-0 `mute_key`.
+namespace fae_dream
+
+pub const MAX_BRIEF_ITEMS: u64 = 5
+pub const MAX_CONFIDENCE_BP: u16 = 10_000
+pub const MIN_AUTO_MUTE_KEY_LEN: u64 = 4
+
+@derive(Copy, Eq, Show)
+pub enum BriefKind {
+    ActionNeeded
+    ChangedBelief
+    RoutineDigest
+    SkillCandidate
+}
+
+@derive(Eq, Show)
+pub struct BriefItem {
+    id: str
+    kind: BriefKind
+    title: str
+    source_seq: u64
+    confidence_bp: u16
+    taint: fae_membrane.Taint
+    coalesce_key: str
+    dismissed: bool
+}
+
+@derive(Eq, Show)
+pub struct MorningBrief {
+    epoch: fae_memory.ConsolidationEpoch
+    items: Vec<BriefItem>
+    wal_records_seen: u64
+    dropped_zero_token: u64
+    tokens_spent: u64
+}
+
+@derive(Eq, Show)
+pub enum DreamError {
+    PowerNotEligible
+    BudgetExceeded { requested: u64, remaining: u64 }
+}
+
+/// Candidate item supplied by the planner/extractors before dream capping.
+@derive(Eq, Show)
+pub struct DreamCandidate {
+    kind: BriefKind
+    title: str
+    source_seq: u64
+    confidence_bp: u16
+    taint: fae_membrane.Taint
+    coalesce_key: str
+}
+
+priv fn kind_rank(k: BriefKind) -> u8 {
+    match k {
+        .ActionNeeded => 0
+        .ChangedBelief => 1
+        .SkillCandidate => 2
+        .RoutineDigest => 3
+    }
+}
+
+priv fn taint_rank(t: fae_membrane.Taint) -> u8 {
+    match t {
+        .Clean => 0
+        .Untrusted => 1
+    }
+}
+
+priv fn already_selected_key(selected: Vec<BriefItem>, key: str) -> bool {
+    for it in selected {
+        if it.coalesce_key == key { return true }
+    }
+    false
+}
+
+/// Safe auto-mute check: only Clean, non-ActionNeeded items with a specific
+/// key (`>= 4` bytes and not a reserved `gate.`/`sec.` prefix) may auto-mute Stage-0.
+priv fn is_safe_auto_mute_key(key: str) -> bool {
+    let trimmed = key.trim()
+    if trimmed.len() < MIN_AUTO_MUTE_KEY_LEN { return false }
+    if trimmed.starts_with("gate.") || trimmed.starts_with("sec.") || trimmed.starts_with("user.") {
+        return false
+    }
+    true
+}
+
+/// Pick up to `MAX_BRIEF_ITEMS` highest-priority unique-key candidates:
+/// `(kind_rank asc, taint_rank asc, confidence_bp desc, source_seq desc)`.
+pub fn select_brief_items(candidates: Vec<DreamCandidate>) -> Vec<BriefItem> {
+    let selected: Vec<BriefItem> = []
+    let used: Vec<bool> = []
+    let u: u64 = 0
+    while u < candidates.len() {
+        used.push(false)
+        u = u + 1
+    }
+    let count: u64 = 0
+    while count < MAX_BRIEF_ITEMS {
+        let best_idx: Option<u64> = .None
+        let best_rank: u8 = 255
+        let best_taint: u8 = 255
+        let best_conf: u16 = 0
+        let best_seq: u64 = 0
+        let i: u64 = 0
+        while i < candidates.len() {
+            if !used[i] && !already_selected_key(selected, candidates[i].coalesce_key) {
+                let r = kind_rank(candidates[i].kind)
+                let t = taint_rank(candidates[i].taint)
+                let raw_c = candidates[i].confidence_bp
+                let c = if raw_c > MAX_CONFIDENCE_BP { MAX_CONFIDENCE_BP } else { raw_c }
+                let seq = candidates[i].source_seq
+                let better = best_idx is .None
+                    || r < best_rank
+                    || (r == best_rank && t < best_taint)
+                    || (r == best_rank && t == best_taint && c > best_conf)
+                    || (r == best_rank && t == best_taint && c == best_conf && seq > best_seq)
+                if better {
+                    best_rank = r
+                    best_taint = t
+                    best_conf = c
+                    best_seq = seq
+                    best_idx = .Some(i)
+                }
+            }
+            i = i + 1
+        }
+        match best_idx {
+            .None => break
+            .Some(idx) => {
+                used[idx] = true
+                let cand = candidates[idx].clone()
+                let clamped = if cand.confidence_bp > MAX_CONFIDENCE_BP {
+                    MAX_CONFIDENCE_BP
+                } else {
+                    cand.confidence_bp
+                }
+                selected.push(BriefItem {
+                    id: "brief-${count + 1}"
+                    kind: cand.kind
+                    title: cand.title
+                    source_seq: cand.source_seq
+                    confidence_bp: clamped
+                    taint: cand.taint
+                    coalesce_key: cand.coalesce_key
+                    dismissed: false
+                })
+            }
+        }
+        count = count + 1
+    }
+    selected
+}
+
+/// Filter candidates to valid WAL provenance (`source_seq <= wal_len`).
+priv fn valid_candidates(candidates: Vec<DreamCandidate>, wal_len: u64) -> Vec<DreamCandidate> {
+    let out: Vec<DreamCandidate> = []
+    for c in candidates {
+        if c.source_seq <= wal_len {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+/// Run an overnight `P3` dream consolidation cycle:
+/// 1. Gate on `power` (`mains && idle && !thermal_throttled`).
+/// 2. Charge `estimated_tokens` to `sched`'s hard daily budget.
+/// 3. Filter dangling provenance (`source_seq > wal_len`) and select at most `MAX_BRIEF_ITEMS` (5).
+/// 4. Commit a signed `ConsolidationEpoch` binding summary and selected brief IDs/keys.
+pub fn run_dream(
+    mut store: fae_memory.MemoryStore,
+    mut sched: fae_scheduler.Scheduler,
+    power: fae_scheduler.PowerState,
+    candidates: Vec<DreamCandidate>,
+    estimated_tokens: u64,
+    summary: str,
+    ts_ms: u64,
+) -> MorningBrief fails { DreamError } {
+    if !fae_scheduler.can_dispatch_p3(power) {
+        fail DreamError.PowerNotEligible
+    }
+    sched.consume_tokens(estimated_tokens, false) catch {
+        fae_scheduler.SchedulerError.BudgetExceeded { requested, remaining } => {
+            fail DreamError.BudgetExceeded { requested: requested, remaining: remaining }
+        }
+        _ => fail DreamError.BudgetExceeded { requested: estimated_tokens, remaining: 0 }
+    }
+    let items = select_brief_items(valid_candidates(candidates, store.wal_len()))
+    let bound_summary = summary.clone()
+    bound_summary.push("|items:${items.len()}")
+    for it in items {
+        bound_summary.push("|${it.id}:${it.source_seq}:${it.coalesce_key}")
+    }
+    let ep = store.commit_epoch(ts_ms, bound_summary, .None)
+    let st = sched.stats()
+    MorningBrief {
+        epoch: ep
+        items: items
+        wal_records_seen: store.wal_len()
+        dropped_zero_token: st.dropped_zero_token
+        tokens_spent: estimated_tokens
+    }
+}
+
+/// Owner dismisses a Morning Brief item — feeds its `coalesce_key` back into
+/// Stage-0 `mute_key` ONLY when the item is `Clean`, not `ActionNeeded`, and has
+/// a safe non-reserved key (`>= 4` bytes).
+pub fn dismiss_brief_item(
+    mut brief: MorningBrief,
+    mut sched: fae_scheduler.Scheduler,
+    item_id: str,
+) -> bool {
+    let i: u64 = 0
+    while i < brief.items.len() {
+        if brief.items[i].id == item_id && !brief.items[i].dismissed {
+            brief.items[i].dismissed = true
+            let key = brief.items[i].coalesce_key.clone()
+            let can_mute = brief.items[i].kind != .ActionNeeded
+                && brief.items[i].taint == .Clean
+                && is_safe_auto_mute_key(key)
+            if can_mute {
+                sched.mute_key(key)
+            }
+            return true
+        }
+        i = i + 1
+    }
+    false
+}

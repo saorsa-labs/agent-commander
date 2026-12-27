@@ -1,0 +1,114 @@
+namespace fae_dream.tests
+
+priv fn seed_wal(mut store: fae_memory.MemoryStore, count: u64) {
+    let i: u64 = 0
+    while i < count {
+        let _ = try { let _ = store.append_l1(100 + i, .T1Local, .Clean, "seed", "ev-${i}")?; true } catch { _ => false }
+        i = i + 1
+    }
+}
+
+priv fn sample_candidates() -> Vec<fae_dream.DreamCandidate> {
+    [
+        fae_dream.DreamCandidate { kind: .RoutineDigest, title: "CI green", source_seq: 1, confidence_bp: 8000, taint: .Clean, coalesce_key: "ci.green" },
+        fae_dream.DreamCandidate { kind: .RoutineDigest, title: "Backup ok", source_seq: 2, confidence_bp: 9000, taint: .Clean, coalesce_key: "backup.ok" },
+        fae_dream.DreamCandidate { kind: .ChangedBelief, title: "Prefers tea", source_seq: 3, confidence_bp: 9500, taint: .Clean, coalesce_key: "pref.tea" },
+        fae_dream.DreamCandidate { kind: .ActionNeeded, title: "Approve PR #12", source_seq: 4, confidence_bp: 9900, taint: .Clean, coalesce_key: "gate.pr12" },
+        fae_dream.DreamCandidate { kind: .SkillCandidate, title: "Draft git-digest", source_seq: 5, confidence_bp: 8500, taint: .Clean, coalesce_key: "skill.git" },
+        fae_dream.DreamCandidate { kind: .RoutineDigest, title: "Extra low item", source_seq: 6, confidence_bp: 5000, taint: .Untrusted, coalesce_key: "noisy.feed" },
+    ]
+}
+
+test "dream blocks on battery or thermal throttle and runs on mains idle cool" {
+    let store = fae_memory.MemoryStore.new("k1")
+    seed_wal(mut store, 6)
+    let sched = fae_scheduler.Scheduler.with_caps(3, 10_000, 1_000)
+    let on_battery = fae_scheduler.PowerState { mains: false, battery_pct: 80, thermal_throttled: false, idle: true }
+    let hot = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: true, idle: true }
+    let ready = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+
+    let blocked_bat = try {
+        let _ = fae_dream.run_dream(mut store, mut sched, on_battery, sample_candidates(), 500, "n1", 10)?
+        false
+    } catch {
+        fae_dream.DreamError.PowerNotEligible => true
+        _ => false
+    }
+    assert blocked_bat
+
+    let blocked_hot = try {
+        let _ = fae_dream.run_dream(mut store, mut sched, hot, sample_candidates(), 500, "n2", 11)?
+        false
+    } catch {
+        fae_dream.DreamError.PowerNotEligible => true
+        _ => false
+    }
+    assert blocked_hot
+    assert store.epoch_count() == 0
+
+    let brief = fae_dream.run_dream(mut store, mut sched, ready, sample_candidates(), 500, "nightly", 12) catch {
+        _ => { assert false; return }
+    }
+    assert store.epoch_count() == 1
+    assert brief.tokens_spent == 500
+    assert brief.items.len() == fae_dream.MAX_BRIEF_ITEMS
+    assert brief.items[0].kind == .ActionNeeded
+    assert brief.items[1].kind == .ChangedBelief
+    assert brief.items[2].kind == .SkillCandidate
+    assert brief.items[3].title == "Backup ok"
+    assert brief.items[4].title == "CI green"
+}
+
+test "dismissing routine digest item mutes its key in Stage-0 while ActionNeeded never auto-mutes" {
+    let store = fae_memory.MemoryStore.new("k1")
+    seed_wal(mut store, 6)
+    let sched = fae_scheduler.Scheduler.with_caps(3, 10_000, 1_000)
+    let ready = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+    let brief = fae_dream.run_dream(mut store, mut sched, ready, sample_candidates(), 200, "nightly", 20) catch {
+        _ => { assert false; return }
+    }
+
+    assert fae_dream.dismiss_brief_item(mut brief, mut sched, "brief-1")
+    let gate_ev = fae_scheduler.Event.new("gate.pr12", .P1Live, .GateBadge, "new ask", true, false, 100)
+    assert sched.submit(gate_ev) catch { _ => false }
+
+    assert fae_dream.dismiss_brief_item(mut brief, mut sched, "brief-4")
+    let noisy_ev = fae_scheduler.Event.new("backup.ok", .P2Routine, .CronRoutine, "ok again", true, false, 101)
+    assert !(sched.submit(noisy_ev) catch { _ => true })
+}
+
+test "untrusted or reserved-prefix brief items never auto-mute and duplicate keys dedup" {
+    let store = fae_memory.MemoryStore.new("k1")
+    seed_wal(mut store, 3)
+    let sched = fae_scheduler.Scheduler.with_caps(3, 10_000, 1_000)
+    let ready = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+    let cands: Vec<fae_dream.DreamCandidate> = [
+        fae_dream.DreamCandidate { kind: .RoutineDigest, title: "Spoof", source_seq: 1, confidence_bp: 9000, taint: .Untrusted, coalesce_key: "peer.spam" },
+        fae_dream.DreamCandidate { kind: .RoutineDigest, title: "Reserved", source_seq: 2, confidence_bp: 8500, taint: .Clean, coalesce_key: "gate.important" },
+        fae_dream.DreamCandidate { kind: .RoutineDigest, title: "Dup", source_seq: 3, confidence_bp: 8000, taint: .Clean, coalesce_key: "gate.important" },
+    ]
+    let brief = fae_dream.run_dream(mut store, mut sched, ready, cands, 50, "audit", 40) catch {
+        _ => { assert false; return }
+    }
+    assert brief.items.len() == 2
+    assert fae_dream.dismiss_brief_item(mut brief, mut sched, "brief-1")
+    assert fae_dream.dismiss_brief_item(mut brief, mut sched, "brief-2")
+    assert sched.submit(fae_scheduler.Event.new("peer.spam", .P2Routine, .X0xMessage, "real msg", true, false, 200)) catch { _ => false }
+    assert sched.submit(fae_scheduler.Event.new("gate.important", .P1Live, .GateBadge, "real gate", true, false, 201)) catch { _ => false }
+}
+
+test "dream respects scheduler token budget" {
+    let store = fae_memory.MemoryStore.new("k1")
+    seed_wal(mut store, 6)
+    let sched = fae_scheduler.Scheduler.with_caps(3, 100, 1_000)
+    let ready = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+    let denied = try {
+        let _ = fae_dream.run_dream(mut store, mut sched, ready, sample_candidates(), 500, "too big", 30)?
+        false
+    } catch {
+        fae_dream.DreamError.BudgetExceeded { .. } => true
+        _ => false
+    }
+    assert denied
+    assert store.epoch_count() == 0
+}
