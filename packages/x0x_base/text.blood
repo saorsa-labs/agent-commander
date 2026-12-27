@@ -1,15 +1,48 @@
 /// Untrusted text sanitization and short identifier helpers.
 namespace x0x_base.text
 
-/// Strips ASCII/C1 control characters and Unicode bidi/zero-width overrides,
+/// Characters that draw nothing: control characters, direction overrides, zero-width characters, fillers,
+/// variation selectors and tags. Two names that differ only in these look the same.
+priv fn hidden(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160
+        || c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f) || (c >= 0x200b && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0x2800 || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f)
+        || c == 0xfeff || c == 0xffa0 || (c >= 0xfff9 && c <= 0xfffb) || (c >= 0x1d173 && c <= 0x1d17a)
+        || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// A space of another width.
+priv fn blank(c: u32) -> bool {
+    c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// A mark that is drawn over the letter before it.
+pub fn is_mark(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36f) || (c >= 0x483 && c <= 0x489) || (c >= 0x591 && c <= 0x5bd) || (c >= 0x610 && c <= 0x61a)
+        || (c >= 0x64b && c <= 0x65f) || c == 0xe31 || (c >= 0xe34 && c <= 0xe3a) || (c >= 0xe47 && c <= 0xe4e)
+        || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) || (c >= 0xfe20 && c <= 0xfe2f)
+}
+
+/// Text from the network without what cannot be seen. Marks piled on one letter would run over the lines
+/// above and below, so no more than two of them stay.
+priv fn visible(s: str) -> str {
+    let out = ""
+    let marks: u64 = 0
+    for c in s.chars() {
+        if hidden(c) { continue }
+        marks = if is_mark(c) { marks + 1 } else { 0 }
+        if marks > 2 { continue }
+        std.text.push_scalar(mut out, if blank(c) { 0x20 } else { c })
+    }
+    out
+}
+
+/// Strips what cannot be seen (control characters, bidi and zero-width characters, fillers and the like),
 /// truncating to at most `max_chars` scalar values (note: appends `"..."` on truncation).
 pub fn clean(s: str, max_chars: u64) -> str {
     let out = ""
     let n: u64 = 0
-    for c in s.chars() {
-        let control = c < 32 || (c >= 127 && c < 160)
-        let direction = (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
-        if control || direction { continue }
+    for c in visible(s).chars() {
         if n == max_chars { out.push("..."); break }
         std.text.push_scalar(mut out, c)
         n += 1
@@ -17,19 +50,12 @@ pub fn clean(s: str, max_chars: u64) -> str {
     out.trim()
 }
 
-/// Strips ASCII/C1 control characters and Unicode bidi/zero-width overrides, trims
+/// Strips what cannot be seen, as `clean` does, trims
 /// leading/trailing whitespace first, and enforces an exact scalar-character ceiling of
 /// `<= max_chars` (including any `"..."` truncation suffix). Idempotent: calling
 /// `clean_capped(clean_capped(s, n), n) == clean_capped(s, n)` always holds.
 pub fn clean_capped(s: str, max_chars: u64) -> str {
-    let filtered = ""
-    for c in s.chars() {
-        let control = c < 32 || (c >= 127 && c < 160)
-        let direction = (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
-        if control || direction { continue }
-        std.text.push_scalar(mut filtered, c)
-    }
-    let trimmed = filtered.trim()
+    let trimmed = visible(s).trim()
     let total: u64 = 0
     for _ in trimmed.chars() {
         total += 1
@@ -37,29 +63,16 @@ pub fn clean_capped(s: str, max_chars: u64) -> str {
     if total <= max_chars {
         return move trimmed
     }
-    if max_chars == 0 {
-        return ""
-    }
-    if max_chars <= 3 {
-        let out = ""
-        let kept: u64 = 0
-        for c in trimmed.chars() {
-            if kept == max_chars { break }
-            std.text.push_scalar(mut out, c)
-            kept += 1
-        }
-        return out.trim()
-    }
-    let body_cap = max_chars - 3
+    let dots = if max_chars > 3 { "..." } else { "" }
+    let room = max_chars - dots.len()
     let out = ""
     let kept: u64 = 0
     for c in trimmed.chars() {
-        if kept == body_cap { break }
+        if kept == room { break }
         std.text.push_scalar(mut out, c)
         kept += 1
     }
-    let trimmed_body = out.trim()
-    "$trimmed_body..."
+    "${out.trim()}$dots"
 }
 
 /// Returns the first `n` characters of an identifier safely on a UTF-8 boundary.

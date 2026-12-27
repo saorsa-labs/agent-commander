@@ -35,3 +35,27 @@ test "text clean strips control and bidi chars" {
     assert x0x_base.text.clean(dirty, 32) == "HelloWorld!"
     assert x0x_base.text.short_id("e54550f72c4b5071", 8) == "e54550f7"
 }
+
+test "text.clean and text.clean_capped take out everything that cannot be seen" {
+    for c in [0xadu32, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180f, 0x200b, 0x200d, 0x202e, 0x2060, 0x206f, 0x2800, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfffb, 0x1d173, 0xe0001, 0xe0fff] {
+        let dirty = "Fe${std.text.from_scalar(c)}rn"
+        assert x0x_base.text.clean(dirty, 32) == "Fern"
+        assert x0x_base.text.clean_capped(dirty, 32) == "Fern"
+        assert x0x_base.text.clean(std.text.from_scalar(c), 32).is_empty()
+    }
+}
+
+test "text.clean makes every other space a space" {
+    for c in [0xa0u32, 0x1680, 0x2000, 0x200a, 0x202f, 0x205f, 0x3000] {
+        let s = std.text.from_scalar(c)
+        assert x0x_base.text.clean("${s}Fern$s${s}Rowan$s", 32) == "Fern  Rowan"
+        assert x0x_base.text.clean_capped("${s}Fern${s}Rowan$s", 32) == "Fern Rowan"
+    }
+}
+
+test "text.clean leaves at most two marks on a letter" {
+    assert x0x_base.text.clean("e\u{301}\u{302}\u{303}\u{304}a\u{301}", 32) == "e\u{301}\u{302}a\u{301}"
+    let capped = x0x_base.text.clean_capped("e\u{301}\u{200d}\u{302}\u{303}", 32)
+    assert capped == "e\u{301}\u{302}"
+    assert x0x_base.text.clean_capped(capped.clone(), 32) == capped
+}
