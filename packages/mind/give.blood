@@ -1,0 +1,90 @@
+/// Fetches Fae's model in the background, when you ask for it and never by itself.
+namespace mind.give
+
+/// The model that this app wants for Fae. One that needs a newer Fae gets a new name.
+pub const ID: str = "fae-small"
+/// About how large it is, for as long as no list has said it.
+pub const SIZE: u64 = 1_561_318_368
+
+@derive(Eq, Show)
+pub enum Standing {
+    /// Nothing is going on, and so much of `size` is here already. `size` is 0 when nobody has said it yet.
+    Quiet { got: u64, size: u64 }
+    /// So much of it is here. `size` is 0 until the list has come.
+    Fetching { got: u64, size: u64 }
+    Checking
+    /// The server did not answer well, and is asked again in a moment.
+    Waiting { got: u64, size: u64 }
+    Failed(mind.fetch.Failed)
+    /// It is in its place, and is used when Fae wakes next.
+    Here
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ask {
+    Fetch
+    /// Also a version that did not start here before.
+    Again
+    Pause
+}
+
+pub fn Standing.going(s: Standing) -> bool { s is .Fetching { .. } || s is .Checking || s is .Waiting { .. } }
+
+/// What is told again is told in steps of this size.
+const STEP: u64 = 5_000_000
+
+/// How much of the model came at an earlier time.
+pub fn begun(dir: str) -> u64 needs { std.sys.Fs } {
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => [] } {
+        if e.name.starts_with("$ID@") && e.name.ends_with(".part") { return try { std.sys.Fs.stat(std.path.join(dir, e.name))?.len } catch { _ => 0 } }
+    }
+    0
+}
+
+/// Whether to go on. What you pressed last counts.
+fn goes(asks: std.sync.Channel<Ask>, mut paused: bool) -> bool needs { std.tasks.Tasks } {
+    while asks.try_recv() is .Ok(a) { paused = a is .Pause }
+    !paused && !std.tasks.scope_cancelled()
+}
+
+/// Runs until it is cancelled. `tell` hears how things stand whenever that changes.
+pub fn run(src: mind.list.Source, dir: str, asks: std.sync.Channel<Ask>, tell: std.sync.Channel<Standing>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, std.tasks.Tasks } {
+    let before = begun(dir)
+    if before > 0 { let _ = tell.send(.Quiet { got: before, size: 0 }) }
+    // Holds until it ends otherwise than by a pause.
+    let again = false
+    loop {
+        match try asks.recv() { .Ok(.Fetch) => {}, .Ok(.Again) => again = true, .Ok(.Pause) => continue, .Err(_) => return }
+        let got: u64 = 0
+        let size: u64 = 0
+        let told: u64 = 0
+        let paused = false
+        let _ = tell.send(.Fetching { got, size })
+        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        let r = try mind.fetch.bring(src, ID, dir, || -> mind.fetch.Room { mind.room.look(dir) }, now, again, { secs: u64 =>
+            // In small steps, so that what you press is not kept waiting. It ends this round, and is read at the
+            // start of the next.
+            let left = secs * 5
+            while left > 0 && asks.len() == 0 && (try std.tasks.sleep(std.time.millis(200))).is_ok() { left -= 1 }
+            asks.len() == 0 && !std.tasks.scope_cancelled()
+        }, { x: mind.fetch.Step =>
+            match x {
+                .Fetching { got: g, size: n } => {
+                    let first = size == 0 && n > 0
+                    if n > 0 { got = g; size = n }
+                    if first || g < told || g - told >= STEP || (g == n && n > 0) { told = g; let _ = tell.try_send(.Fetching { got, size }) }
+                }
+                .Checking { done, .. } => if done == 0 { let _ = tell.try_send(.Checking) }
+                // What comes after this is told at once.
+                .Waiting(_) => { told = 0xffff_ffff_ffff_ffff; let _ = tell.try_send(.Waiting { got, size }) }
+            }
+            goes(asks, mut paused)
+        })
+        if !(r is .Err(.Stopped)) { again = false }
+        let _ = tell.send(match r {
+            .Ok(_) => .Here
+            .Err(.Stopped) => .Quiet { got: begun(dir), size }
+            .Err(e) => .Failed(e)
+        })
+    }
+}

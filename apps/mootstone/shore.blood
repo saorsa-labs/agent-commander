@@ -85,6 +85,10 @@ pub enum Deed {
     X0x(upkeep.x0x.Ask)
     /// Something to do about new versions of this app.
     Version(upkeep.watch.Ask)
+    /// Something to do about the model that Fae needs.
+    Gift(mind.give.Ask)
+    /// Does not offer it on her page any more.
+    NoGift
     /// Closes this app and opens the new version.
     Renew
 }
@@ -196,6 +200,15 @@ pub struct State {
     pub fae_folder: str = ""
     /// She has a language model, so she understands plain words.
     pub fae_mind: bool = false
+    /// A model for her can be fetched, and she has none.
+    pub mindless: bool = false
+    pub gift: mind.give.Standing = .Quiet { got: 0, size: 0 }
+    /// You pressed Pause, and the work has not said yet that it heard.
+    pub paused: bool = false
+    /// She has a model, and it failed again and again.
+    pub stuck: bool = false
+    /// What `mind.give` is to do. The window hands it on.
+    pub asks: Vec<mind.give.Ask> = []
     /// Why she cannot be woken from this window, or `""`.
     pub fae_off: str = ""
     /// You asked for Fae to be woken. The window does it.
@@ -628,6 +641,8 @@ pub enum Block {
     Small(str)
     /// Buttons, side by side. The first is the one to press first.
     Press(Vec<(str, Deed)>)
+    /// A thin line, so much of it filled.
+    Bar(f32)
     /// What somebody wrote to you, and when.
     Theirs(str, str)
     /// What you wrote, and what became of it.
@@ -703,7 +718,7 @@ pub fn title(s: State) -> Option<(str, str)> {
 /// The page, top to bottom.
 pub fn page(s: State) -> Vec<Block> {
     let out: Vec<Block> = []
-    if s.topic is .Fae { fae(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
+    if s.topic is .Fae { fae(s, mut out); mootstone.gift.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }
     if s.topic is .Can { mootstone.can.fill(s, mut out); return out }
     if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
@@ -767,7 +782,7 @@ priv fn state(s: State, mut out: Vec<Block>) {
         .Awake => {
             if s.spoken() { return }
             out.push(.Say("Fae is awake. Ask her with the buttons below, or type to her. She asks you before she sends or saves anything."))
-            out.push(if s.fae_mind { .Say("She understands plain words, such as \"remember that Ann prefers oolong\" or \"what needs my attention?\". The model that reads them runs on this computer.") } else {.Say("She understands plain words once she has a language model of her own on this machine. Until then she takes commands, such as /remember and what to remember.") })
+            out.push(if s.fae_mind { .Say("She understands plain words, such as \"remember that Ann prefers oolong\" or \"what needs my attention?\". The model that reads them runs on this computer.") } else {.Say("For now she takes commands, such as \"/remember Ann prefers oolong\".") })
         }
     }
     if s.home.is_some() { out.push(.Row("What you can do", .Can)) }

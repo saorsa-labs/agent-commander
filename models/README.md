@@ -16,7 +16,7 @@ MootStone fetches a model only when it is in a list signed with a key that the a
    scripts/publish-model.py public main.pem
    ```
 
-   Put the public half of both into `models/keys`, as `main:…` and `spare:…`.
+   Put the public half of both into `models/keys`, as `main:…` and `spare:…`, and into `apps/mootstone/gift.blood` with the address of the list, `https://models.example.com/models.json`. A copy of the app that is built after that offers the model on Fae's page.
 
 ## For each model
 

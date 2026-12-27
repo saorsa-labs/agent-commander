@@ -19,6 +19,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - name: The app has the same keys
+        run: |
+          while IFS= read -r K || [[ -n "$K" ]]; do
+            [[ -z "$K" || "$K" == '#'* ]] && continue
+            grep -qF "\"${K#*:}\"" apps/mootstone/gift.blood || { echo "::error::apps/mootstone/gift.blood does not have the key ${K%%:*}"; exit 1; }
+          done < models/keys
       - uses: ./.github/actions/blood
       - run: '"$BLOOD" build apps/fetch_model -o build/fetch_model'
       - run: scripts/publish-model.py list models --keys models/keys --tool build/fetch_model
