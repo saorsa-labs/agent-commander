@@ -18,6 +18,9 @@ pub const ISLE_H: f32 = 100.0
 @derive(Copy, Eq, Show)
 pub struct Spot { pub at: u64, pub x: f32, pub y: f32 }
 
+/// The near shore's right end, kept for you and the standing stone.
+pub const MOOT_W: f32 = 160.0
+
 pub struct Places {
     pub horizon: f32 = 0.0
     pub shore: f32 = 0.0
@@ -27,8 +30,6 @@ pub struct Places {
     pub shares: Vec<Spot> = []
     /// How many stones may stand on a machine here.
     pub rows: u64 = MAX_ROWS
-    /// The centre of your boat, in the last place along the near shore.
-    pub you: f32 = 0.0
     /// How many are not drawn, and are only in words.
     pub more: u64 = 0
 }
@@ -37,6 +38,18 @@ pub struct Places {
 pub fn horizon(h: f32) -> f32 { std.f32.min(std.f32.max(h * 0.21, 104.0), h * 0.5) }
 
 pub fn shore(h: f32) -> f32 { h * 0.748 }
+
+/// The centre of the standing stone, in a loch `w` wide.
+pub fn moot_x(w: f32) -> f32 { w - 58.0 }
+
+/// The centre of your boat, drawn up beside the stone.
+pub fn boat_x(w: f32) -> f32 { w - 134.0 }
+
+/// How high the stone stands. Its top never reaches the open water, where the shares are.
+pub fn moot_tall(h: f32) -> f32 {
+    let sand = h - shore(h)
+    std.f32.clamp(std.f32.min(sand * 0.7, sand - 30.0), 20.0, 144.0)
+}
 
 priv fn has_share(h: home.model.Home, id: str) -> bool { h.shares.any({ s => s.person == id }) }
 
@@ -54,6 +67,9 @@ priv fn chosen_people(h: home.model.Home, room: u64) -> Vec<u64> {
     out
 }
 
+/// How many names or machines fit side by side in `w`, each in a slot of its own width.
+priv fn slots(w: f32) -> u64 { std.num.max((std.f32.max(w - 24.0, 0.0) / 136.0).to_u64(), 1) }
+
 priv fn even(w: f32, n: u64, i: u64, margin: f32) -> f32 { margin + (w - 2.0 * margin) * (i.to_f32() + 0.5) / n.to_f32() }
 
 struct Taken { x: f32, y: f32, w: f32, h: f32 }
@@ -68,16 +84,14 @@ priv fn free(taken: [Taken], x: f32, y: f32) -> bool {
 /// Places the home in a loch of `w` by `h` points.
 pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
     let p = Places { horizon: horizon(h), shore: shore(h) }
-    // Each name and each stone needs a slot of its own width.
-    let fits = std.num.max(((w - 24.0) / 136.0).to_u64(), 1)
-    let people = chosen_people(home, std.num.min(MAX_PEOPLE, fits))
+    let people = chosen_people(home, std.num.min(MAX_PEOPLE, slots(w)))
     for i in 0..people.len() { p.people.push(Spot { at: people[i], x: even(w, people.len(), i, 12.0), y: p.horizon - 37.0 }) }
 
-    let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, std.num.max(fits - 1, 1)))
-    for i in 0..machines { p.machines.push(Spot { at: i, x: even(w, machines + 1, i, 12.0), y: h - 26.0 }) }
+    let sand = w - MOOT_W
+    let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, slots(sand)))
+    for i in 0..machines { p.machines.push(Spot { at: i, x: even(sand, machines, i, 12.0), y: h - 26.0 }) }
     // A low loch has room for fewer stones on a machine.
     p.rows = std.f32.clamp((h - 74.0 - p.shore + 40.0) / 36.0, 1.0, MAX_ROWS.to_f32()).to_u64()
-    p.you = even(w, machines + 1, machines, 12.0)
 
     let top = p.horizon + 92.0
     let deep = p.shore - 34.0 - top

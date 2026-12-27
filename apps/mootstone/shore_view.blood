@@ -1,6 +1,6 @@
 /// Draws the home screen: the loch on the left, one page on the right.
 /// Serif is a name or a person's words, sans is the app, mono is the record.
-namespace agent_commander.shore_view
+namespace mootstone.shore_view
 
 /// The serif face, loaded by `main`.
 pub const SERIF: u8 = ui.FACE_USER
@@ -10,8 +10,11 @@ const PI: f32 = 3.14159265
 /// Below this width the loch stands above the page.
 const WIDE: f32 = 980.0
 
-/// A loch lower than this has no room for its own name, nor for a separate "and N more".
+/// A loch lower than this has no room for its own name.
 const SHORT: f32 = 560.0
+
+/// A loch narrower than this has no room for its own name beside the controls.
+const NAMED: f32 = 510.0
 
 /// Where the app's name starts. On a Mac the window's own buttons come first.
 const MARK_X: f32 = if std.os.target() == .MacOs { 86.0 } else { 24.0 }
@@ -26,11 +29,11 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
 }
 
 /// Whether `t` has to do with the open page. Everything else stands back while one is open.
-priv fn near(s: agent_commander.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
+priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.topic is .Fae || s.topic is .You || t == s.topic { return true }
     for x in h.shares {
         let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
-        let host = h.machines.find({ m => agent_commander.shore.about_machine(m, x) })
+        let host = h.machines.find({ m => mootstone.shore.about_machine(m, x) })
         if host is .Some(m) { linked.push(.Machine(m.id.clone())) }
         if !x.theirs { for a in x.agents { linked.push(.Agent(a.clone())) } }
         if linked.contains(s.topic) && linked.contains(t) { return true }
@@ -46,7 +49,7 @@ priv fn near(s: agent_commander.shore.State, h: home.model.Home, t: home.words.T
 }
 
 /// Something on the loch that opens its page: `w` wide, centred on `x`.
-priv fn thing(s: agent_commander.shore.State, h: home.model.Home, mut v: ui.View<agent_commander.shore.Msg>, key: str, ix: u64, x: f32, y: f32, w: f32, topic: home.words.Topic, spoken: str, body: |mut ui.View<agent_commander.shore.Msg>| -> ()) {
+priv fn thing(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, key: str, ix: u64, x: f32, y: f32, w: f32, topic: home.words.Topic, spoken: str, body: |mut ui.View<mootstone.shore.Msg>| -> ()) {
     let dim = v.style(ui.Style { opacity: if near(s, h, topic) { 1.0 } else { 0.32 } })
     v.col_at(key, ix, ui.Box { w: .Hug, pad: at(x - w / 2.0, y) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(w), align: .Center, style: dim }) { mut v =>
@@ -141,6 +144,35 @@ priv fn boat(mut c: ui.canvas.Ctx) {
     half(mut c, 39.0, 14.0, 36.0, 4.0, false, ink(0xEFE8DB))
 }
 
+/// The standing stone in the loch's own light: warm where the low sun meets it. The warm side is lit while
+/// Fae's page is open.
+priv fn facets(dark: bool, lit: bool) -> mootstone.mark.Facets {
+    if dark { return mootstone.mark.Facets { left: if lit { 0xB9674C } else { 0x6B5F5A }, right: 0x3E4E51, crown: 0x55676A, front: 0x26343A } }
+    mootstone.mark.Facets { left: if lit { 0xC8694A } else { 0xC9AE98 }, right: 0x7C8785, crown: 0x9BA5A1, front: 0x56625F }
+}
+
+/// The place where everything is talked over. It opens Fae's page.
+priv fn moot(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, name: ui.StyleId) {
+    let dark = s.dark()
+    let open = s.topic is .Fae
+    let tall = home.place.moot_tall(size.h)
+    let wide = mootstone.mark.width(tall)
+    v.col("stone", ui.Box { w: .Hug, pad: at(home.place.moot_x(size.w) - 48.0, size.h - 48.0 - tall) }) { mut v =>
+        v.col("t", ui.Box { w: .Fixed(96.0), align: .Center }) { mut v =>
+            v.on_click(.Open(.Fae))
+            v.describe(if open { ui.SELECTED } else { 0u8 }, "The standing stone. Opens Fae's page.")
+            v.canvas_static("c", ui.Size { w: 96.0, h: tall }) { mut c =>
+                // The sun is low and to the left, so the shadow lies to the right.
+                let shade = ui.Color.from_rgb(0x213034, if dark { 0.45 } else { 0.2 })
+                half(mut c, 48.0 + wide * 0.14, tall - 3.0, wide * 0.6, 4.5, true, shade)
+                half(mut c, 48.0 + wide * 0.14, tall - 3.0, wide * 0.6, 3.0, false, shade)
+                mootstone.mark.draw(mut c, 48.0, 0.0, tall - 2.0, facets(dark, open))
+            }
+            v.text("n", "Fae", name)
+        }
+    }
+}
+
 /// The dashed edge of something that is not answering.
 priv fn dashes(mut c: ui.canvas.Ctx, w: f32, h: f32, k: ui.Color) {
     let st = ui.canvas.StrokeStyle { width: 1.5, ink: k, caps: ui.CAP_DASH, dash_period: 7.0, dash_duty: 0.55 }
@@ -152,7 +184,7 @@ priv fn dashes(mut c: ui.canvas.Ctx, w: f32, h: f32, k: ui.Color) {
 }
 
 /// A stone's face: sandstone is yours, loch green is theirs.
-priv fn stone(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, w: f32, h: f32, name: str, under: str, theirs: bool, silent: bool, open: bool) {
+priv fn stone(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, w: f32, h: f32, name: str, under: str, theirs: bool, silent: bool, open: bool) {
     let p = s.palette()
     let k = if silent { ink(p.ink) } else { ink(if theirs { 0xF9F7F3 } else { 0x213034 }) }
     let r = h * 0.54
@@ -170,7 +202,7 @@ priv fn stone(s: agent_commander.shore.State, mut v: ui.View<agent_commander.sho
     }
 }
 
-priv fn glints(mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size, dark: bool) {
+priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool) {
     let top = home.place.horizon(size.h)
     let deep = home.place.shore(size.h) - top
     v.canvas("glints", size) { mut c, _ =>
@@ -190,13 +222,13 @@ priv fn glints(mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size, dark: b
     }
 }
 
-priv fn pill(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, key: str, label: str, move msg: agent_commander.shore.Msg) {
+priv fn pill(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, label: str, move msg: mootstone.shore.Msg) {
     let p = s.palette()
     let st = v.style(ui.Style { pad: ui.Insets.xy(13.0, 8.0), corners: .Capsule, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(ink(p.line_ui)), color: .Some(ink(p.ink)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
     v.button_box(key, label, .Hug, .Fixed(34.0), st, move msg)
 }
 
-priv fn shore(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size) {
+priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let dark = s.dark()
     let p = s.palette()
     if !s.loch.is_none() { v.image("water", size, s.loch) }
@@ -204,6 +236,7 @@ priv fn shore(s: agent_commander.shore.State, mut v: ui.View<agent_commander.sho
     let name = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(21.0, SERIF) })
     let small = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
+    moot(s, mut v, size, bold)
     let .Some(h) = s.home else { return }
     let where = home.place.place(h, size.w, size.h)
     for i in 0..where.people.len() {
@@ -233,7 +266,7 @@ priv fn shore(s: agent_commander.shore.State, mut v: ui.View<agent_commander.sho
         }
     }
     for i in 0..where.machines.len() { cairn(s, h, mut v, i, h.machines[where.machines[i].at], where.machines[i], where.rows) }
-    v.col("boat", ui.Box { w: .Hug, pad: at(where.you - 39.0, size.h - 82.0) }) { mut v =>
+    v.col("boat", ui.Box { w: .Hug, pad: at(home.place.boat_x(size.w) - 39.0, size.h - 82.0) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(78.0), align: .Center }) { mut v =>
             v.on_click(.Open(.You))
             v.describe(0u8, "You")
@@ -241,16 +274,10 @@ priv fn shore(s: agent_commander.shore.State, mut v: ui.View<agent_commander.sho
             v.text("n", "You", bold)
         }
     }
-    if where.more > 0 && size.h >= SHORT {
-        let st = v.style(ui.Style { pad: ui.Insets.xy(13.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), color: .Some(ink(p.ink)), bg: .Some(ink(p.bg)), hover_bg: .Some(ink(p.bg_alt)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM) })
-        v.col("more", ui.Box { w: .Fill, align: .End, pad: ui.Insets { top: where.shore + 12.0, right: 14.0 } }) { mut v =>
-            v.button_box("b", "and ${where.more} more", .Hug, .Fixed(32.0), st, .ToggleWords)
-        }
-    }
 }
 
 /// A machine with its agents stacked on it.
-priv fn cairn(s: agent_commander.shore.State, h: home.model.Home, mut v: ui.View<agent_commander.shore.Msg>, ix: u64, m: home.model.Machine, spot: home.place.Spot, rows: u64) {
+priv fn cairn(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, ix: u64, m: home.model.Machine, spot: home.place.Spot, rows: u64) {
     let shown = if m.agents.len() <= rows { m.agents.len() } else { rows - 1 }
     let rest = m.agents.len() - shown
     let y = spot.y - 48.0
@@ -278,7 +305,7 @@ priv fn cairn(s: agent_commander.shore.State, h: home.model.Home, mut v: ui.View
 
 struct Look { body: ui.StyleId, head: ui.StyleId, row: ui.StyleId, time: ui.StyleId, fact: ui.StyleId, tiny: ui.StyleId }
 
-priv fn look(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>) -> Look {
+priv fn look(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) -> Look {
     let p = s.palette()
     Look {
         body: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(15.5, ui.FACE_REGULAR) })
@@ -290,7 +317,7 @@ priv fn look(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shor
     }
 }
 
-priv fn blocks(k: Look, mut v: ui.View<agent_commander.shore.Msg>, list: [agent_commander.shore.Block]) {
+priv fn blocks(k: Look, mut v: ui.View<mootstone.shore.Msg>, list: [mootstone.shore.Block]) {
     for i in 0..list.len() {
         match list[i] {
             .Say(text) => v.col_at("say", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.body) }
@@ -308,23 +335,23 @@ priv fn blocks(k: Look, mut v: ui.View<agent_commander.shore.Msg>, list: [agent_
     }
 }
 
-priv fn sheet(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size) {
+priv fn sheet(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let p = s.palette()
     let k = look(s, mut v)
     let ground = v.style(ui.Style { bg: .Some(ink(p.bg_alt)) })
     v.scroll("ledger", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
-        v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 40.0, top: 60.0, right: 40.0, bottom: 40.0 } }) { mut v => blocks(k, mut v, agent_commander.shore.ledger(s)) }
+        v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 40.0, top: 60.0, right: 40.0, bottom: 40.0 } }) { mut v => blocks(k, mut v, mootstone.shore.ledger(s)) }
     }
 }
 
-priv fn page(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>) {
+priv fn page(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     let p = s.palette()
     let k = look(s, mut v)
     let wide = v.vp().w >= WIDE
     let side: f32 = if wide { 32.0 } else { 20.0 }
     let ground = v.style(ui.Style { bg: .Some(ink(p.bg)) })
     let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(14.5, ui.FACE_REGULAR) })
-    let (name, beside) = agent_commander.shore.title(s) ?? ("Fae", "")
+    let (name, beside) = mootstone.shore.title(s) ?? ("Fae", "")
     v.col("page", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
         v.row("head", ui.Box { gap: 12.0, align: .Baseline, pad: ui.Insets { left: side, top: if wide { 20.0 } else { 12.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
             v.text("h", x0x_base.text.clean_capped(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(29.0, SERIF) }))
@@ -339,7 +366,7 @@ priv fn page(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shor
         }
         v.scroll("log", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             // Fae's page is a conversation, so its newest line sits by the box you type in.
-            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic == .Fae && wide { v.vp().h - if warning.is_empty() { 160.0 } else { 188.0 } } else { 0.0 }, justify: if s.topic == .Fae && wide { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(k, mut v, agent_commander.shore.page(s)) }
+            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic == .Fae && wide { v.vp().h - if warning.is_empty() { 160.0 } else { 188.0 } } else { 0.0 }, justify: if s.topic == .Fae && wide { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(k, mut v, mootstone.shore.page(s)) }
         }
         let dock = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(p.line_ui)), radius: 20.0, pad: ui.Insets { left: 18.0, top: 6.0, right: 7.0, bottom: 6.0 } })
         v.col("dock", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 20.0 } }) { mut v =>
@@ -355,15 +382,21 @@ priv fn page(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shor
 }
 
 /// The loch, or the same in words, with the few controls that stand over it.
-priv fn left(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>, size: ui.Size) {
+priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let p = s.palette()
     let ground = v.style(ui.Style { bg: .Some(ink(p.code_bg)), clip_children: true })
     let short = size.h < SHORT
-    let more: u64 = if s.home is .Some(h) && short { home.place.place(h, size.w, size.h).more } else { 0 }
+    let more: u64 = if s.home is .Some(h) && !s.words { home.place.place(h, size.w, size.h).more } else { 0 }
     v.stack("loch", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
         if s.words { sheet(s, mut v, size) } else { shore(s, mut v, size) }
         v.row("top", ui.Box { w: .Fixed(size.w), gap: 4.0, align: .Center, pad: ui.Insets { left: MARK_X, top: 10.0, right: 14.0 } }) { mut v =>
-            if !s.words && !short { v.text("mark", "Agent Commander", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF) })) }
+            if !s.words && !short && size.w >= NAMED {
+                // The mark in its own colours, on the plate it has on mootstone.com.
+                v.stack("plate", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(ink(p.crest_plate)), border_w: 1.0, border: .Some(ink(p.crest_plate_border)), radius: 7.0 }) }) { mut v =>
+                    v.canvas_static("m", ui.Size { w: 28.0, h: 28.0 }) { mut c => mootstone.mark.draw(mut c, 14.0, 4.0, 20.0, mootstone.mark.BRAND) }
+                }
+                v.text("mark", "MootStone", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF), pad: ui.Insets { left: 6.0 } }))
+            }
             v.space()
             pill(s, mut v, "words", if s.words { "As the loch" } else if more > 0 { "$more more, in words" } else { "In words" }, .ToggleWords)
             pill(s, mut v, "theme", x0x_base.palette.pref_label(s.theme), .NextTheme)
@@ -372,7 +405,7 @@ priv fn left(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shor
 }
 
 /// The whole window.
-pub fn draw(s: agent_commander.shore.State, mut v: ui.View<agent_commander.shore.Msg>) {
+pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     let vp = v.vp()
     let size = loch_size(vp.w, vp.h)
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)

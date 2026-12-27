@@ -1,5 +1,5 @@
-/// Pure state, provenance helpers, and deterministic reducer for Agent Commander.
-namespace agent_commander.model
+/// Pure state, provenance helpers, and deterministic reducer for MootStone.
+namespace mootstone.model
 
 pub const UNKNOWN_WRITER: str = "Unknown writer"
 pub const STAGE_LOCK_MS: u64 = 400
@@ -90,7 +90,7 @@ pub struct ApprovalCard {
     pub relaxes_safety: bool
     pub diff_before: str
     pub diff_after: str
-    pub gate: commander_core.fae_bridge.StageGateState
+    pub gate: moot_core.fae_bridge.StageGateState
     pub resolved: bool
     pub approved: bool
 }
@@ -100,8 +100,8 @@ pub struct State {
     pub dark_mode: bool = false
     pub palette_open: bool = false
     pub filter_needs_you: bool = false
-    pub approval_mode: commander_core.policy.ApprovalMode = .Manual
-    pub auto_tracker: commander_core.policy.AutoTracker = commander_core.policy.AutoTracker {
+    pub approval_mode: moot_core.policy.ApprovalMode = .Manual
+    pub auto_tracker: moot_core.policy.AutoTracker = moot_core.policy.AutoTracker {
         consecutive_holds: 0,
         total_holds: 0,
     }
@@ -115,8 +115,8 @@ pub struct State {
     pub x0x_has_token: bool = false
     pub x0x_summary: str = "demo mode"
     pub fae_bin_path: str = ""
-    pub endpoints: Vec<commander_core.models.Endpoint> = []
-    pub bindings: Vec<commander_core.models.ModelBinding> = []
+    pub endpoints: Vec<moot_core.models.Endpoint> = []
+    pub bindings: Vec<moot_core.models.ModelBinding> = []
     pub identities: Vec<identity_spaces.identity.IdentityRecord> = []
     pub spaces: Vec<identity_spaces.spaces.SpaceRecord> = []
     pub docs: Vec<identity_spaces.spaces.CrdtDoc> = []
@@ -125,7 +125,7 @@ pub struct State {
     pub drag_target_col: Option<identity_spaces.spaces.BoardCol> = .None
     pub drag_card_w: f32 = 180.0
     pub approvals: Vec<ApprovalCard> = []
-    pub rules: Vec<commander_core.policy.PolicyRule> = []
+    pub rules: Vec<moot_core.policy.PolicyRule> = []
     pub dry_run_policy: bool = true
     pub draft_msg: str = ""
     pub planned_argv: str = ""
@@ -139,7 +139,7 @@ pub enum Msg {
     TogglePalette
     ClosePalette
     SetFilterNeedsYou(bool)
-    RequestApprovalMode(commander_core.policy.ApprovalMode)
+    RequestApprovalMode(moot_core.policy.ApprovalMode)
     AdvanceGateTick(u64)
     MarkScrolledToEnd(str)
     ApproveCard(str)
@@ -210,7 +210,7 @@ pub fn active_rules_count(s: State) -> u64 {
     n
 }
 
-pub fn mode_label(m: commander_core.policy.ApprovalMode) -> str {
+pub fn mode_label(m: moot_core.policy.ApprovalMode) -> str {
     match m {
         .Manual => "Manual"
         .Auto => "Auto"
@@ -218,7 +218,7 @@ pub fn mode_label(m: commander_core.policy.ApprovalMode) -> str {
     }
 }
 
-pub fn backend_kind_label(k: commander_core.models.BackendKind) -> str {
+pub fn backend_kind_label(k: moot_core.models.BackendKind) -> str {
     match k {
         .OpenAiCompatLoopback => "Loopback OpenAI-Compat"
         .X0xComputeMesh => "x0x Compute Mesh"
@@ -226,7 +226,7 @@ pub fn backend_kind_label(k: commander_core.models.BackendKind) -> str {
     }
 }
 
-pub fn reservation_label(r: commander_core.models.MachineReservation) -> str {
+pub fn reservation_label(r: moot_core.models.MachineReservation) -> str {
     match r {
         .Inference => "Inference"
         .CiBuild => "CI / Build Reserved"
@@ -234,7 +234,7 @@ pub fn reservation_label(r: commander_core.models.MachineReservation) -> str {
     }
 }
 
-pub fn role_label(r: commander_core.models.ModelRole) -> str {
+pub fn role_label(r: moot_core.models.ModelRole) -> str {
     match r {
         .Planner => "Planner"
         .Executor => "Executor"
@@ -244,7 +244,7 @@ pub fn role_label(r: commander_core.models.ModelRole) -> str {
     }
 }
 
-pub fn action_label(a: commander_core.policy.ActionKind) -> str {
+pub fn action_label(a: moot_core.policy.ActionKind) -> str {
     match a {
         .ReadOnly => "Read Only"
         .RoutineEdit => "Routine Edit"
@@ -394,8 +394,8 @@ pub fn demo() -> State {
         },
     ]
 
-    let endpoints: Vec<commander_core.models.Endpoint> = [
-        commander_core.models.Endpoint {
+    let endpoints: Vec<moot_core.models.Endpoint> = [
+        moot_core.models.Endpoint {
             id: "ep-loopback",
             kind: .OpenAiCompatLoopback,
             base_url: "http://127.0.0.1:8080/v1",
@@ -403,7 +403,7 @@ pub fn demo() -> State {
             reservation: .Inference,
             enabled: true,
         },
-        commander_core.models.Endpoint {
+        moot_core.models.Endpoint {
             id: "ep-mesh",
             kind: .X0xComputeMesh,
             base_url: "x0x://mesh/compute/default",
@@ -411,7 +411,7 @@ pub fn demo() -> State {
             reservation: .General,
             enabled: true,
         },
-        commander_core.models.Endpoint {
+        moot_core.models.Endpoint {
             id: "ep-ci",
             kind: .X0xComputeMesh,
             base_url: "x0x://mesh/compute/builder",
@@ -421,28 +421,28 @@ pub fn demo() -> State {
         },
     ]
 
-    let bindings: Vec<commander_core.models.ModelBinding> = [
-        commander_core.models.ModelBinding {
+    let bindings: Vec<moot_core.models.ModelBinding> = [
+        moot_core.models.ModelBinding {
             role: .Planner,
             endpoint_id: "ep-loopback",
             model_id: "general-planner",
         },
-        commander_core.models.ModelBinding {
+        moot_core.models.ModelBinding {
             role: .Executor,
             endpoint_id: "ep-loopback",
             model_id: "general-executor",
         },
-        commander_core.models.ModelBinding {
+        moot_core.models.ModelBinding {
             role: .Critic,
             endpoint_id: "ep-mesh",
             model_id: "general-critic",
         },
-        commander_core.models.ModelBinding {
+        moot_core.models.ModelBinding {
             role: .Butler,
             endpoint_id: "ep-loopback",
             model_id: "local-butler",
         },
-        commander_core.models.ModelBinding {
+        moot_core.models.ModelBinding {
             role: .VoiceOmni,
             endpoint_id: "ep-mesh",
             model_id: "general-voice",
@@ -622,7 +622,7 @@ pub fn demo() -> State {
             relaxes_safety: true,
             diff_before: "foreign_wake: off",
             diff_after: "foreign_wake: text-only (no auto-exec)",
-            gate: commander_core.fae_bridge.StageGateState {
+            gate: moot_core.fae_bridge.StageGateState {
                 digest_matches: true,
                 keyboard_focused_ms: 0,
                 scrolled_to_end: false,
@@ -642,7 +642,7 @@ pub fn demo() -> State {
             relaxes_safety: true,
             diff_before: "share: deny",
             diff_after: "share: allow external peer",
-            gate: commander_core.fae_bridge.StageGateState {
+            gate: moot_core.fae_bridge.StageGateState {
                 digest_matches: false,
                 keyboard_focused_ms: 0,
                 scrolled_to_end: false,
@@ -653,13 +653,13 @@ pub fn demo() -> State {
         },
     ]
 
-    let rules: Vec<commander_core.policy.PolicyRule> = [
-        commander_core.policy.PolicyRule { id: "forbid-payment", forbid: true, action: .Payment, enabled: true },
-        commander_core.policy.PolicyRule { id: "forbid-credentials", forbid: true, action: .Credentials, enabled: true },
-        commander_core.policy.PolicyRule { id: "forbid-delete", forbid: true, action: .Delete, enabled: true },
-        commander_core.policy.PolicyRule { id: "ask-share", forbid: false, action: .Share, enabled: true },
-        commander_core.policy.PolicyRule { id: "ask-security", forbid: false, action: .SecuritySetting, enabled: true },
-        commander_core.policy.PolicyRule { id: "ask-policy-change", forbid: false, action: .PolicyChange, enabled: true },
+    let rules: Vec<moot_core.policy.PolicyRule> = [
+        moot_core.policy.PolicyRule { id: "forbid-payment", forbid: true, action: .Payment, enabled: true },
+        moot_core.policy.PolicyRule { id: "forbid-credentials", forbid: true, action: .Credentials, enabled: true },
+        moot_core.policy.PolicyRule { id: "forbid-delete", forbid: true, action: .Delete, enabled: true },
+        moot_core.policy.PolicyRule { id: "ask-share", forbid: false, action: .Share, enabled: true },
+        moot_core.policy.PolicyRule { id: "ask-security", forbid: false, action: .SecuritySetting, enabled: true },
+        moot_core.policy.PolicyRule { id: "ask-policy-change", forbid: false, action: .PolicyChange, enabled: true },
     ]
 
     State {
@@ -667,7 +667,7 @@ pub fn demo() -> State {
         palette_open: false,
         filter_needs_you: false,
         approval_mode: .Manual,
-        auto_tracker: commander_core.policy.AutoTracker { consecutive_holds: 0, total_holds: 0 },
+        auto_tracker: moot_core.policy.AutoTracker { consecutive_holds: 0, total_holds: 0 },
         activity,
         harnesses,
         custom_profiles_count: 0,
@@ -691,8 +691,8 @@ pub fn demo() -> State {
 
 priv fn push_mode_downgrade_card(
     mut s: State,
-    from: commander_core.policy.ApprovalMode,
-    to: commander_core.policy.ApprovalMode,
+    from: moot_core.policy.ApprovalMode,
+    to: moot_core.policy.ApprovalMode,
 ) {
     let idx = s.approvals.len() + 1
     let id = "mode-card-$idx"
@@ -709,7 +709,7 @@ priv fn push_mode_downgrade_card(
         relaxes_safety: true,
         diff_before: "approval_mode: ${mode_label(from)}",
         diff_after: "approval_mode: ${mode_label(to)}",
-        gate: commander_core.fae_bridge.StageGateState {
+        gate: moot_core.fae_bridge.StageGateState {
             digest_matches: true,
             keyboard_focused_ms: 0,
             scrolled_to_end: false,
@@ -754,7 +754,7 @@ pub fn reduce(mut s: State, move msg: Msg) {
             if target == s.approval_mode {
                 return
             }
-            if commander_core.policy.is_safety_downgrade(s.approval_mode, target) {
+            if moot_core.policy.is_safety_downgrade(s.approval_mode, target) {
                 push_mode_downgrade_card(mut s, s.approval_mode, target)
             } else {
                 s.approval_mode = target
@@ -782,13 +782,13 @@ pub fn reduce(mut s: State, move msg: Msg) {
             for i in 0..s.approvals.len() {
                 if s.approvals[i].id == id && !s.approvals[i].resolved {
                     let card_digest_ok = s.approvals[i].shown_sha256 == s.approvals[i].actual_sha256
-                    let effective_gate = commander_core.fae_bridge.StageGateState {
+                    let effective_gate = moot_core.fae_bridge.StageGateState {
                         digest_matches: s.approvals[i].gate.digest_matches && card_digest_ok,
                         keyboard_focused_ms: s.approvals[i].gate.keyboard_focused_ms,
                         scrolled_to_end: s.approvals[i].gate.scrolled_to_end,
                         key_held_down: s.approvals[i].gate.key_held_down,
                     }
-                    if !commander_core.fae_bridge.can_approve_stage(effective_gate) {
+                    if !moot_core.fae_bridge.can_approve_stage(effective_gate) {
                         s.toast = "Stage Gate locked — digest, 400ms focus, and scroll-end required."
                         return
                     }
@@ -806,7 +806,7 @@ pub fn reduce(mut s: State, move msg: Msg) {
                     s.approvals[i].approved = false
                     s.auto_tracker.consecutive_holds += 1
                     s.auto_tracker.total_holds += 1
-                    if commander_core.policy.should_revert_auto_to_manual(s.auto_tracker)
+                    if moot_core.policy.should_revert_auto_to_manual(s.auto_tracker)
                         && s.approval_mode == .Auto
                     {
                         s.approval_mode = .Manual
@@ -897,7 +897,7 @@ pub fn reduce(mut s: State, move msg: Msg) {
                             relaxes_safety: true,
                             diff_before: "trust($id): ${identity_spaces.identity.trust_label(from)}",
                             diff_after: "trust($id): ${identity_spaces.identity.trust_label(target)}",
-                            gate: commander_core.fae_bridge.StageGateState {
+                            gate: moot_core.fae_bridge.StageGateState {
                                 digest_matches: true,
                                 keyboard_focused_ms: 0,
                                 scrolled_to_end: false,

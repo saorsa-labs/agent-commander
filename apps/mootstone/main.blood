@@ -1,5 +1,5 @@
-/// Agent Commander: your machines, agents, people and spaces on x0x, and Fae.
-namespace agent_commander
+/// MootStone: your machines, agents, people and spaces on x0x, and Fae.
+namespace mootstone
 
 /// What the reading task hands to the window.
 priv enum Reading {
@@ -22,7 +22,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "Agent Commander\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --open NAME\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --open NAME\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -112,15 +112,15 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg) } {
         if opts.classic { return classic() }
-        let s = agent_commander.shore.State { words: opts.words }
+        let s = mootstone.shore.State { words: opts.words }
         if opts.demo { pose(mut s, opts) } else { s.fae_here = !fae_bin().is_empty() }
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
         scope {
             let reader = fork { if !opts.demo { watch(opts.dir, feed) } }
-            let r = ui.app.Runner.open<ui.app.Main, agent_commander.shore.Msg>()
+            let r = ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>()
             defer r.close()
-            r.font(agent_commander.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
+            r.font(mootstone.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
             let painted: Option<loch.Scene> = .None
             let wanted: Option<loch.Scene> = .None
             let ticks: u64 = 0
@@ -131,10 +131,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
             while r.next(
                 mut s,
                 { s, mut sh =>
-                    sh.window(ui.app.MAIN, "Agent Commander", opts.wide, opts.tall)
+                    sh.window(ui.app.MAIN, "MootStone", opts.wide, opts.tall)
                     sh.every("tick", std.time.millis(if s.brisk { 150 } else { 1000 }), .Tick)
                 },
-                { _, s, mut v => agent_commander.shore_view.draw(s, mut v) },
+                { _, s, mut v => mootstone.shore_view.draw(s, mut v) },
                 { mut s, move msg, mut cmds =>
                     if msg is .Tick {
                         ticks += 1
@@ -146,7 +146,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             }
                         }
                         s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
-                    } else { agent_commander.shore.on(mut s, move msg, mut cmds) }
+                    } else { mootstone.shore.on(mut s, move msg, mut cmds) }
                 },
             ) {
                 let .Some(win) = r.window(ui.app.MAIN) else { continue }
@@ -157,7 +157,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 }
                 front = win.focused
                 s.still = less || !win.focused
-                let size = agent_commander.shore_view.loch_size(win.w, win.h)
+                let size = mootstone.shore_view.loch_size(win.w, win.h)
                 let want = water(size, win.scale, s.dark())
                 if wanted != .Some(want) { wanted = .Some(want); resting = false }
                 // The old picture stretches while the window is being pulled, and is painted again when it rests.
@@ -183,7 +183,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 /// Fills the window with the invented home.
-priv fn pose(mut s: agent_commander.shore.State, opts: Options) {
+priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
     s.take(home.demo.make(), "20:41")
     s.note("20:58", "Wren stopped answering. It may still be running.")
@@ -196,19 +196,19 @@ priv fn pose(mut s: agent_commander.shore.State, opts: Options) {
 
 /// The earlier screen. It goes when this one can do its work.
 priv fn classic() -> u8 needs { std.sys.Host, ui.WindowHost } {
-    let s = agent_commander.model.demo()
-    agent_commander.model.apply_discovery(mut s, local_discovery.scanner.scan_now())
-    agent_commander.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), fae_bin())
-    let r = ui.app.Runner.open<ui.app.Main, agent_commander.model.Msg>()
+    let s = mootstone.model.demo()
+    mootstone.model.apply_discovery(mut s, local_discovery.scanner.scan_now())
+    mootstone.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), fae_bin())
+    let r = ui.app.Runner.open<ui.app.Main, mootstone.model.Msg>()
     defer r.close()
     while r.next(
         mut s,
         { _, mut sh =>
-            sh.window(ui.app.MAIN, "Agent Commander", 1280.0, 800.0)
+            sh.window(ui.app.MAIN, "MootStone", 1280.0, 800.0)
             sh.every("tick", std.time.millis(100), .Tick)
         },
-        { _, s, mut v => agent_commander.view.draw(s, mut v) },
-        { mut s, move msg, mut cmds => agent_commander.view.on(mut s, move msg, mut cmds) },
+        { _, s, mut v => mootstone.view.draw(s, mut v) },
+        { mut s, move msg, mut cmds => mootstone.view.on(mut s, move msg, mut cmds) },
     ) {}
     0
 }
