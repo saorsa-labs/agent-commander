@@ -1,0 +1,324 @@
+/// Fetches a model, however often it is broken off.
+///
+/// The pieces go one after another into a single file, and each is checked on the disk against the signed list. What
+/// is there already is checked again at every start, so nothing has to be remembered and nothing can be out of step.
+namespace mind.fetch
+
+/// How things stand while it goes on.
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// Checking what is here already.
+    Checking { done: u64, size: u64 }
+    Fetching { got: u64, size: u64 }
+    /// A server did not answer well. It is asked again in so many seconds.
+    Waiting(u64)
+}
+
+@derive(Eq, Show)
+pub enum Failed {
+    /// You stopped it. What has come is kept.
+    Stopped
+    /// Another window is doing this.
+    Busy
+    /// No list could be had.
+    NoList
+    List(mind.list.Bad)
+    /// The list has no such model.
+    NoModel
+    /// It did not start here before.
+    Refused
+    Memory { need_gb: u64 }
+    Disk { need: u64, free: u64 }
+    /// No server sent it whole. What has come is kept.
+    Unreachable
+    /// The file could not be written.
+    Write
+}
+
+@derive(Eq, Show)
+pub enum Done {
+    /// It is in use from now on.
+    New(str)
+    /// The one in the list is in use already.
+    Same(str)
+}
+
+/// What this machine has, in bytes. `.None` where nobody could tell, and then it is tried.
+@derive(Copy)
+pub struct Room { pub free: Option<u64> = .None, pub memory: Option<u64> = .None }
+
+/// What stays free on the disk.
+const SPARE: u64 = 1_000_000_000
+const GB: u64 = 1_073_741_824
+const CHUNK: u64 = 1_048_576
+const HOPS: u64 = 5
+
+/// How often in a row a mirror may fail, and how many whole pieces it may get wrong, before the next is asked.
+const TRIES: u64 = 5
+const LIES: u64 = 2
+/// So much has to come for a break to count as the first again.
+const PROGRESS: u64 = 1_048_576
+
+/// Fetches the model `id` into `dir` and puts it into use. `room` is asked once `dir` is there and tidy. `wait` waits for so many seconds, and `tell` hears how
+/// things stand. Both answer whether to go on. `again` also takes a version that did not start here before.
+pub fn bring(src: mind.list.Source, id: str, dir: str, room: () -> Room, now: u64, again: bool, wait: (u64) -> bool, tell: (Step) -> bool) -> Done needs { std.sys.Fs, http.Client } fails { Failed } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => fail Failed.Write }
+    let held = try { std.sys.Fs.try_lock_path(std.path.join(dir, "fetch"))? } catch { _ => fail Failed.Write }
+    let .Some(lock) = move held else { fail Failed.Busy }
+    defer lock.release()
+    let list = listed(src, mind.store.read(dir).seen, now, || -> bool { tell(.Fetching { got: 0, size: 0 }) })?
+    if !mind.store.saw(dir, list.key, list.sequence) { fail Failed.Write }
+    let book = mind.store.read(dir)
+    let found = list.models.filter({ x => x.id == id })
+    if found.is_empty() { fail Failed.NoModel }
+    let m = found[0].clone()
+    let folder = mind.store.folder_of(m)
+    if book.using is .Some(u) && u.folder == folder && u.size == m.size && mind.store.whole(dir, u) && (!again || right(mind.store.path(dir, u), m, tell)?) { return .Same(folder) }
+    if book.refused.contains(folder) && !again { fail Failed.Refused }
+    let part = std.path.join(dir, "$folder.part")
+    // Parts of other versions are of no use any more.
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => [] } { if e.name.ends_with(".part") && e.name != "$folder.part" { let _ = try std.sys.Fs.remove(std.path.join(dir, e.name)) } }
+    let has = room()
+    if has.memory is .Some(have) && have + GB / 2 < m.min_memory_gb * GB { fail Failed.Memory { need_gb: m.min_memory_gb } }
+    let one = mind.store.One { folder: folder.clone(), file: m.file.clone(), size: m.size }
+    let there = mind.store.path(dir, one)
+    let kept = book.before is .Some(x) && x.folder == folder
+    // The one before is what there is to fall back on, so it stays where it is.
+    if kept && mind.store.whole(dir, one) && right(there, m, tell)? {
+        if !mind.store.install(dir, there, m) { fail Failed.Write }
+        return .New(folder)
+    }
+    // One that is in its place and not in use was cut short there, or has been spoilt since. What is right of it is kept.
+    if !kept && mind.store.whole(dir, one) && !(std.sys.Fs.exists(part) ?? false) { let _ = try std.sys.Fs.rename(there, part) }
+    fill(m, part, src.trial, has.free, wait, tell)?
+    if !mind.store.install(dir, part, m) { fail Failed.Write }
+    .New(folder)
+}
+
+/// The first list that can be had and believed.
+fn listed(src: mind.list.Source, seen: [mind.list.Seen], now: u64, go_on: () -> bool) -> mind.list.List needs { http.Client } fails { Failed } {
+    let why = Failed.NoList
+    for url in src.lists {
+        if !mind.list.safe(url, src.trial) { continue }
+        let (bytes, mark) = try { (x0x_base.fetch.bytes(url, mind.list.MOST_BYTES, |_: u64| -> bool { go_on() })?, x0x_base.fetch.bytes("$url.sig", 1_024, |_: u64| -> bool { go_on() })?) } catch {
+            x0x_base.fetch.Failed.Stopped => fail Failed.Stopped
+            _ => continue
+        }
+        match try mind.list.read(bytes.view_of(), std.text.from_utf8_lossy(mark.view_of()), src, seen, now) {
+            .Ok(l) => return l
+            .Err(e) => why = Failed.List(e)
+        }
+    }
+    fail why
+}
+
+/// What a server did with one request.
+@derive(Copy, Eq, Show)
+enum Answer {
+    /// All that was asked for has come.
+    Whole
+    /// It broke off, or never began.
+    Broken
+    /// It will not give this, however often it is asked.
+    No
+}
+
+/// Brings the file at `part` to the whole model.
+fn fill(m: mind.list.Model, part: str, trial: bool, free: Option<u64>, wait: (u64) -> bool, tell: (Step) -> bool) needs { std.sys.Fs, http.Client } fails { Failed } {
+    let fd = try { std.sys.Fs.open(part, .ReadWriteCreateNoFollow)? } catch { _ => fail Failed.Write }
+    defer std.sys.Fs.close_quiet(move fd)
+    let (next, start) = here(fd, m, tell)?
+    let have = length(fd)?
+    if free is .Some(f) && f < m.size - have + SPARE { fail Failed.Disk { need: m.size - have + SPARE, free: f } }
+    let misses: Vec<u64> = []
+    let lies: Vec<u64> = []
+    for _ in m.mirrors { misses.push(0); lies.push(0) }
+    let at: u64 = 0
+    for i in next..m.pieces.len() {
+        let p = m.pieces[i].clone()
+        // The mirror that all of this piece came from, or nobody when it is mixed or from an earlier start.
+        let from: Option<u64> = .None
+        loop {
+            let got = length(fd)? - start
+            if got < p.size {
+                if got == 0 { from = .Some(at) } else if from != .Some(at) { from = .None }
+                let (answer, afresh) = ask("${m.mirrors[at]}${name(i)}", fd, start, p.size, trial, { n: u64 => tell(.Fetching { got: start + n, size: m.size }) })?
+                if afresh { from = .Some(at) }
+                let now = length(fd)? - start
+                if answer is .Whole { misses[at] = 0 } else {
+                    misses[at] = if answer is .No { TRIES } else if now >= got + PROGRESS { 1 } else { misses[at] + 1 }
+                    if misses[at] < TRIES {
+                        // One second, then two, four and eight.
+                        let secs = 1u64 << (misses[at] - 1)
+                        if !tell(.Waiting(secs)) || !wait(secs) { fail Failed.Stopped }
+                    } else { at = other(at, misses, lies)? }
+                    continue
+                }
+            }
+            if hash(fd, start, p.size, |_: u64| -> bool { true })? == p.sha256 { break }
+            cut(fd, start)?
+            // Only a mirror that sent all of it can be blamed.
+            if from is .Some(who) {
+                lies[who] += 1
+                if lies[who] >= LIES { at = other(who, misses, lies)? }
+            }
+        }
+        start += p.size
+    }
+    // Every piece was right, so this fails only when the list contradicts itself or the disk does not keep its word.
+    if hash(fd, 0, m.size, { n: u64 => tell(.Checking { done: n, size: m.size }) })? != m.sha256 { cut(fd, 0)?; fail Failed.List(.Broken) }
+    try { std.sys.Fs.sync(fd, .Stable)? } catch { _ => fail Failed.Write }
+}
+
+/// The name of a piece on every mirror.
+pub fn name(i: u64) -> str {
+    let n = "$i"
+    while n.len() < 4 { n = "0$n" }
+    n
+}
+
+/// The next mirror that may still be asked.
+fn other(at: u64, misses: [u64], lies: [u64]) -> u64 fails { Failed } {
+    for k in 1..misses.len() + 1 {
+        let x = (at + k) % misses.len()
+        if misses[x] < TRIES && lies[x] < LIES { return x }
+    }
+    fail Failed.Unreachable
+}
+
+/// How many pieces are here and right, and where the next one begins. What is wrong is cut off. What has come of the
+/// piece after them stays, and is judged with the rest of it.
+fn here(fd: std.os.Fd, m: mind.list.Model, tell: (Step) -> bool) -> (u64, u64) needs { std.sys.Fs } fails { Failed } {
+    let have = length(fd)?
+    let start: u64 = 0
+    for i in 0..m.pieces.len() {
+        let p = m.pieces[i]
+        if have < start + p.size { return (i, start) }
+        if hash(fd, start, p.size, { n: u64 => tell(.Checking { done: start + n, size: m.size }) })? != p.sha256 { cut(fd, start)?; return (i, start) }
+        start += p.size
+    }
+    if have > m.size { cut(fd, m.size)? }
+    (m.pieces.len(), start)
+}
+
+/// Whether the file that is in its place still has every byte as it should be.
+fn right(path: str, m: mind.list.Model, tell: (Step) -> bool) -> bool needs { std.sys.Fs } fails { Failed } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    hash(fd, 0, m.size, { n: u64 => tell(.Checking { done: n, size: m.size }) })? == m.sha256
+}
+
+/// Asks for what is missing of one piece and writes it down as it comes. The second is whether the server sent it from
+/// its beginning, so that nothing is left of what was there.
+fn ask(url: str, fd: std.os.Fd, start: u64, size: u64, trial: bool, go_on: (u64) -> bool) -> (Answer, bool) needs { std.sys.Fs, http.Client } fails { Failed } {
+    let got = length(fd)? - start
+    if !go_on(got) { fail Failed.Stopped }
+    let limits = http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 3_600_000, idle_ms: 30_000 }
+    let req = http.ClientRequest.get(url).with_timeout(limits).with_max_response_bytes(size + 1)
+    req = try { req.with_header("User-Agent", "MootStone")?.with_header("Accept-Encoding", "identity")? } catch { _ => return (.No, false) }
+    if got > 0 { req = try { req.with_header("Range", "bytes=$got-")? } catch { _ => return (.No, false) } }
+    for _ in 0..HOPS + 1 {
+        let (status, headers, body) = (try { http.Client.open(req)? } catch { _ => return (.Broken, false) }).into_parts()
+        if http.is_redirect(status) {
+            body.close_quiet()
+            let next = try {
+                let u = http.parse_url(req.url)?
+                http.redirect_next_request(status, u.scheme, u.host, u.port, headers.get("location") ?? "", req.clone())?
+            } catch { _ => return (.Broken, false) }
+            let .Some(on) = move next else { return (.Broken, false) }
+            if !mind.list.safe(on.url, trial) { return (.No, false) }
+            req = move on
+            continue
+        }
+        let end = take(status, headers, mut body, fd, start, size, got, go_on)
+        body.close_quiet()
+        return (try { end? } catch { e => fail e }, status == 200)
+    }
+    (.No, false)
+}
+
+fn take(status: u16, headers: http.ClientHeaders, mut body: http.BodyHandle, fd: std.os.Fd, start: u64, size: u64, before: u64, go_on: (u64) -> bool) -> std.Result<Answer, Failed> needs { std.sys.Fs, http.Client } {
+    let got = before
+    if status == 200 {
+        // It sends everything, whether it was asked to or not.
+        got = 0
+        if (try cut(fd, start)).is_err() { return .Err(.Write) }
+    } else if status == 206 {
+        // Written after what is here only if it says that it belongs there.
+        if before == 0 || headers.get("content-range") != .Some("bytes $before-${size - 1}/$size") { return .Ok(.Broken) }
+    } else if status == 416 {
+        if (try cut(fd, start)).is_err() { return .Err(.Write) }
+        return .Ok(.Broken)
+    } else { return .Ok(if status == 408 || status == 429 || status >= 500 { .Broken } else { .No }) }
+    if (headers.get("content-encoding") ?? "identity") != "identity" { return .Ok(.No) }
+    loop {
+        let piece = try { http.Client.read_body(mut body, 65_536)? } catch { _ => return .Ok(.Broken) }
+        if got + piece.data.len() > size {
+            // Not the piece that was asked for.
+            return if (try cut(fd, start)).is_err() { .Err(.Write) } else { .Ok(.Broken) }
+        }
+        if (try put(fd, start + got, piece.data)).is_err() { return .Err(.Write) }
+        got += piece.data.len()
+        if piece.done { return .Ok(if got == size { .Whole } else { .Broken }) }
+        if !go_on(got) { return .Err(.Stopped) }
+    }
+}
+
+fn put(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let n = try { std.sys.Fs.write_at(fd, at + done, bytes[done..])? } catch { _ => fail Failed.Write }
+        if n == 0 { fail Failed.Write }
+        done += n
+    }
+}
+
+fn length(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.stat_fd(fd)?.len } catch { _ => fail Failed.Write }
+}
+
+fn cut(fd: std.os.Fd, at: u64) needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.truncate(fd, at)? } catch { _ => fail Failed.Write }
+}
+
+/// The SHA-256 of a stretch of the file, in hex.
+fn hash(fd: std.os.Fd, from: u64, size: u64, go_on: (u64) -> bool) -> str needs { std.sys.Fs } fails { Failed } {
+    let h = std.crypto.Sha256.new()
+    let into = std.bytes.Bytes.new()
+    let done: u64 = 0
+    while done < size {
+        if !go_on(done) { fail Failed.Stopped }
+        into.clear()
+        let n = try { std.sys.Fs.read_at(fd, from + done, std.num.min(CHUNK, size - done), mut into)? } catch { _ => fail Failed.Write }
+        if n == 0 { break }
+        h.update(into.view_of())
+        done += n
+    }
+    hex(h.finish())
+}
+
+pub fn hex(sum: [u8; 32]) -> str {
+    let out = ""
+    std.enc.push_hex_in(mut out, sum, 32, .Lower)
+    out
+}
+
+/// Billions of bytes with one figure after the point.
+fn gb(n: u64) -> str { "${n / 1_000_000_000}.${n / 100_000_000 % 10}" }
+
+/// What went wrong, for a person.
+pub fn Failed.say(f: Failed) -> str {
+    match f {
+        .Stopped => "It was stopped. What has come so far is kept."
+        .Busy => "Another MootStone is fetching it."
+        .NoList | .Unreachable => "The servers did not answer well. What has come so far is kept."
+        .List(.Expired) => "The list of models looks out of date. Is the clock of this computer right?"
+        .List(.Broken) => "The list of models is of a kind that this MootStone does not know. A newer one may."
+        .List(_) => "The list of models was not signed by the makers of MootStone, or is an old one. Nothing was taken from it."
+        .NoModel => "There is no model for Fae in the list."
+        .Refused => "This version did not start on this computer before."
+        .Memory { need_gb } => "The model needs a computer with $need_gb GB of memory."
+        .Disk { need, free } => "The model needs ${gb(need + 99_999_999)} GB of free space, and there are ${gb(free)}."
+        .Write => "The model could not be written to the disk."
+    }
+}

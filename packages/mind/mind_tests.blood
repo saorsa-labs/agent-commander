@@ -34,6 +34,11 @@ test "both files have to be here, and a server that Fae was given is left to her
         std.sys.Fs.write("/own/models/$MODEL", std.bytes.of_str("x"))?
         assert find("/app", "/own", "/fae") == Place { runner: "/app/llama-server", model: "/own/models/$MODEL" }
         assert !find("", "/own", "/fae").here()
+        // One that was fetched comes first.
+        std.sys.Fs.make_dir_all("/own/models/fae-small-1")?
+        std.sys.Fs.write("/own/models/fae-small-1/m.gguf", std.bytes.of_str("xyz"))?
+        assert mind.store.write("/own/models", mind.store.Book { using: .Some(mind.store.One { folder: "fae-small-1", file: "m.gguf", size: 3 }) })
+        assert find("/app", "/own", "/fae") == Place { runner: "/app/llama-server", model: "/own/models/fae-small-1/m.gguf", fetched: "fae-small-1" }
         std.sys.Fs.write("/fae/config.json", std.bytes.of_str("{\"schema_version\":1}"))?
         assert find("/app", "/own", "/fae").here()
         std.sys.Fs.write("/fae/config.json", std.bytes.of_str("{\"schema_version\":1,\"butler_url\":\"http://127.0.0.1:9\"}"))?

@@ -351,6 +351,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let thinks = mind.Mind.none()
         // Fae wakes because her model stopped, and not because you asked for her.
         let again = false
+        // This run of her model has been counted as a good one.
+        let counted = false
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
         let news = std.sync.Channel.new<mootstone.desk.News>(64)
@@ -460,10 +462,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if win.focused && !front { mootstone.pages.again(mut s) }
                 front = win.focused
                 s.front = win.focused || !opts.picture.is_empty()
+                let loading = thinks.stands is .Loading
+                let running = loading || thinks.stands is .Ready(_)
                 thinks.look(now_ms())
+                if !counted && thinks.steady(now_ms()) { counted = true; mind.store.well(mind.models(own), place_of_mind.fetched) }
+                if running && thinks.stands is .Gone && !place_of_mind.fetched.is_empty() {
+                    // It is tried twice. Then a new version makes way for the one before it.
+                    if thinks.given_up() && mind.store.bad(mind.models(own), place_of_mind.fetched) {
+                        place_of_mind = mind.find(beside(), own, s.fae_folder)
+                        thinks.rest()
+                    }
+                    if loading && !thinks.given_up() { thinks.stop(); again = true }
+                }
                 if s.wake && thinks.stands is .Off {
                     if !again { thinks.rest() }
                     again = false
+                    counted = false
                     thinks.start(place_of_mind, few(), now_ms())
                 }
                 // She is told of her model when she wakes, so she waits until it is ready or is known not to be.

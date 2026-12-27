@@ -1,0 +1,49 @@
+/// Fetches a model exactly as MootStone does, from a list and a key that you name. For trying a release of a model
+/// before anybody else gets it, and for `scripts/try-fetch.py`. It is not part of the app.
+namespace fetch_model
+
+const HELP: str = "fetch_model --list URL [--list URL] --key NAME:HEX [--id fae-small] --to FOLDER [--again] [--trial]\n\n  --again   also take a version that did not start here before\n  --trial   also take addresses that begin with http://127.0.0.1:\n"
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let src = mind.list.Source { lists: [], keys: [] }
+    let id = "fae-small"
+    let to = ""
+    let again = false
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        let next = std.sys.Env.arg(i + 1) ?? ""
+        match a {
+            "--list" => { src.lists.push(next); i += 1 }
+            "--key" => { let at = next.split(":"); if at.len() == 2 { src.keys.push(mind.list.Key { name: at[0].clone(), hex: at[1].clone() }) }; i += 1 }
+            "--id" => { id = next; i += 1 }
+            "--to" => { to = next; i += 1 }
+            "--again" => again = true
+            "--trial" => src.trial = true
+            _ => {}
+        }
+        i += 1
+    }
+    if src.lists.is_empty() || src.keys.is_empty() || to.is_empty() { say(HELP); return 2 }
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        let cfg = http.ClientReactorConfig { allow_http: src.trial, allow_private_ips: src.trial }
+        provide { http.Client.Reactor(cfg) } {
+            let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+            let told: u64 = 0
+            let r = try mind.fetch.bring(src, id, to, || -> mind.fetch.Room { mind.room.look(to) }, now, again, { n: u64 => (try std.tasks.sleep(std.time.millis((n * 1000).to_i64()))).is_ok() }, { x: mind.fetch.Step =>
+                match x {
+                    .Fetching { got, size } => if got == size || got >= told + 50_000_000 || got < told { told = got; say("fetching $got of $size\n") }
+                    .Checking { done, size } => if done == 0 { say("checking $size\n") }
+                    .Waiting(n) => say("waiting $n\n")
+                }
+                true
+            })
+            match r {
+                .Ok(.New(v)) => { say("in use: $v\n"); 0 }
+                .Ok(.Same(v)) => { say("in use already: $v\n"); 0 }
+                .Err(e) => { say("failed: ${e.say()}\n"); 1 }
+            }
+        }
+    }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
