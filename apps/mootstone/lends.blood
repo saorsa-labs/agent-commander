@@ -112,10 +112,10 @@ pub fn loan_of(s: mootstone.shore.State, share: str) -> Option<home.lend.Loan> {
     .None
 }
 
-/// What came of ending the loan behind a share of yours. A refusal is not the end of it, and stands on the page by itself.
-pub fn ending(s: mootstone.shore.State, share: str) -> Option<str> {
+/// What came of ending the loan behind a share of yours.
+pub fn ending(s: mootstone.shore.State, share: str) -> Option<std.Result<str, str>> {
     let id = home.lend.offer_of(share)
-    for p in s.slips { if p.sort is .Model && p.key == id && !(p.stage is .Refused(_)) { return .Some(p.said.clone()) } }
+    for p in s.slips { if p.sort is .Model && p.key == id { return .Some(if p.stage is .Refused(why) { .Err(why.clone()) } else { .Ok(p.said.clone()) }) } }
     .None
 }
 
@@ -133,6 +133,8 @@ pub fn line(s: mootstone.shore.State, h: home.model.Home, l: home.lend.Loan) -> 
 pub fn slips(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     for p in s.slips {
         if !(p.sort is .Model) || p.about != s.topic { continue }
+        // What came of ending a loan stands beside its button.
+        if s.held.any({ x => !x.theirs && home.lend.offer_of(x.id) == p.key }) { continue }
         match p.stage {
             .Done => {}
             .Refused(why) => out.push(say(why))
