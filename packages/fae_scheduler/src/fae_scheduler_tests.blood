@@ -1,0 +1,130 @@
+namespace fae_scheduler.tests
+
+test "stage-0 drops at least 95 percent of synthetic noise at zero tokens" {
+    let s = fae_scheduler.Scheduler.with_caps(3, 50_000, 60_000)
+    s.mute_key("noisy.plugin.")
+
+    // 960 unchanged heartbeats/hooks + muted/empty events + 40 real signals = 1000 events.
+    let i: u64 = 0
+    while i < 900 {
+        let ev = fae_scheduler.Event.new("hb.${i}", .P2Routine, .Heartbeat, "tick", false, false, 1000 + i)
+        let kept = s.submit(ev) catch { _ => { assert false; return } }
+        assert !kept
+        i = i + 1
+    }
+    let j: u64 = 0
+    while j < 40 {
+        let ev = fae_scheduler.Event.new("noisy.plugin.${j}", .P2Routine, .FsHook, "log", true, false, 2000 + j)
+        let kept = s.submit(ev) catch { _ => { assert false; return } }
+        assert !kept
+        j = j + 1
+    }
+    let k: u64 = 0
+    while k < 20 {
+        let ev = fae_scheduler.Event.new("empty.${k}", .P2Routine, .CronRoutine, "   ", true, false, 3000 + k)
+        let kept = s.submit(ev) catch { _ => { assert false; return } }
+        assert !kept
+        k = k + 1
+    }
+    let m: u64 = 0
+    while m < 40 {
+        let ev = fae_scheduler.Event.new("real.${m}", .P1Live, .X0xMessage, "hello ${m}", true, false, 4000 + m)
+        let kept = s.submit(ev) catch { _ => { assert false; return } }
+        assert kept
+        m = m + 1
+    }
+
+    let st = s.stats()
+    assert st.seen == 1000
+    assert st.dropped_zero_token == 960
+    assert st.accepted == 40
+    assert st.drop_pct() >= 95
+}
+
+test "priority lanes order P0 then P1 then P2 and gate P3 on mains idle cool" {
+    let s = fae_scheduler.Scheduler.new()
+    let _ = s.submit(fae_scheduler.Event.new("dream", .P3Dream, .DreamJob, "nightly", true, false, 10)) catch { _ => { assert false; return } }
+    let _ = s.submit(fae_scheduler.Event.new("cron", .P2Routine, .CronRoutine, "digest", true, false, 11)) catch { _ => { assert false; return } }
+    let _ = s.submit(fae_scheduler.Event.new("x0x", .P1Live, .X0xMessage, "ping", true, false, 12)) catch { _ => { assert false; return } }
+    let _ = s.submit(fae_scheduler.Event.new("user", .P0Interactive, .UserTyped, "hi", true, true, 13)) catch { _ => { assert false; return } }
+
+    let on_battery = fae_scheduler.PowerState { mains: false, battery_pct: 60, thermal_throttled: false, idle: true }
+    let on_mains_idle = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+
+    match s.pop_next(on_battery) { .Some(e) => assert e.lane == .P0Interactive, .None => assert false }
+    match s.pop_next(on_battery) { .Some(e) => assert e.lane == .P1Live, .None => assert false }
+    match s.pop_next(on_battery) { .Some(e) => assert e.lane == .P2Routine, .None => assert false }
+    // P3 blocked while on battery.
+    assert s.pop_next(on_battery) is .None
+    // P3 allowed on mains + idle + cool.
+    match s.pop_next(on_mains_idle) { .Some(e) => assert e.lane == .P3Dream, .None => assert false }
+}
+
+test "coalescing bumps count and promotes lane without duplicating" {
+    let s = fae_scheduler.Scheduler.new()
+    let _ = s.submit(fae_scheduler.Event.new("repo.ci", .P2Routine, .FsHook, "pending", true, false, 100)) catch { _ => { assert false; return } }
+    let _ = s.submit(fae_scheduler.Event.new("repo.ci", .P1Live, .X0xMessage, "failed", true, true, 101)) catch { _ => { assert false; return } }
+    assert s.queue_len() == 1
+    assert s.stats().coalesced == 1
+    let power = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+    match s.pop_next(power) {
+        .Some(e) => {
+            assert e.lane == .P1Live
+            assert e.coalesce_count == 2
+            assert e.payload == "failed"
+        }
+        .None => assert false
+    }
+}
+
+test "daily interrupt cap enforces 3 per day and resets next day" {
+    let s = fae_scheduler.Scheduler.with_caps(3, 10_000, 1_000)
+    let u = fae_scheduler.Event.new("u", .P1Live, .X0xMessage, "hi", true, true, 1)
+    assert s.decide_disposition(u) == .Interrupt
+    assert s.decide_disposition(u) == .Interrupt
+    assert s.decide_disposition(u) == .Interrupt
+    assert s.decide_disposition(u) == .Digest
+    assert s.interrupts_sent() == 3
+
+    // Security alert bypasses quiet cap.
+    let sec = fae_scheduler.Event.new("sec", .P0Interactive, .SecurityAlert, "intrusion", true, true, 2)
+    assert s.decide_disposition(sec) == .Interrupt
+
+    // Day rollover resets counter; rollback (smaller day) is ignored.
+    s.reset_day(1)
+    assert s.interrupts_sent() == 0
+    assert s.decide_disposition(u) == .Interrupt
+    s.reset_day(0)
+    assert s.interrupts_sent() == 1
+    assert s.security_alerts_sent() == 0
+}
+
+test "token budget enforces hard cap and saturates without wrapping" {
+    let s = fae_scheduler.Scheduler.with_caps(3, 500, 1_000)
+    let _ = s.consume_tokens(400, false) catch { _ => { assert false; return } }
+    let blocked = try { s.consume_tokens(200, false)?; false } catch {
+        fae_scheduler.SchedulerError.BudgetExceeded { .. } => true
+        _ => false
+    }
+    assert blocked
+    assert s.tokens_used() == 400
+    let _ = s.consume_tokens(fae_scheduler.MAX_U64, true) catch { _ => { assert false; return } }
+    assert s.tokens_used() == fae_scheduler.MAX_U64
+}
+
+test "empty mute prefix ignored and security evicts deferred P3 when queue full" {
+    let s = fae_scheduler.Scheduler.new()
+    s.mute_key("")
+    s.mute_key("   ")
+    let i: u64 = 0
+    while i < fae_scheduler.MAX_QUEUE_LEN {
+        let ev = fae_scheduler.Event.new("dream.${i}", .P3Dream, .DreamJob, "bg", true, false, 100 + i)
+        let kept = s.submit(ev) catch { _ => { assert false; return } }
+        assert kept
+        i = i + 1
+    }
+    let sec = fae_scheduler.Event.new("sec.alert", .P0Interactive, .SecurityAlert, "urgent", true, true, 9999)
+    let kept_sec = s.submit(sec) catch { _ => { assert false; return } }
+    assert kept_sec
+    assert s.queue_len() == fae_scheduler.MAX_QUEUE_LEN
+}
