@@ -1,0 +1,75 @@
+namespace fae_inference_sidecar.tests
+
+priv fn valid_thinker() -> fae_inference_sidecar.ThinkerConfig {
+    fae_inference_sidecar.ThinkerConfig {
+        host_ip: "127.0.0.1"
+        port: 18_920
+        model: "qwen4-35b-a3b"
+        owner: .Me
+        timeout_ms: fae_inference_sidecar.THINKER_TIMEOUT_MS
+        max_tokens: fae_inference_sidecar.THINKER_MAX_TOKENS
+        allow_redirects: false
+    }
+}
+
+test "thinker config enforces loopback, forbids x0xd port 12700, and refuses friend" {
+    let ok = valid_thinker()
+    assert (fae_inference_sidecar.thinker_models_url(ok) catch { _ => "" }) == "http://127.0.0.1:18920/v1/models"
+    assert (fae_inference_sidecar.thinker_chat_url(ok) catch { _ => "" }) == "http://127.0.0.1:18920/v1/chat/completions"
+
+    let bad_x0xd = fae_inference_sidecar.ThinkerConfig {
+        host_ip: "127.0.0.1", port: 12_700, model: "m", owner: .Me, timeout_ms: 60_000, max_tokens: 2_048, allow_redirects: false
+    }
+    assert (try { bad_x0xd.validate()?; false } catch { fae_inference_sidecar.ThinkerError.ForbiddenX0xdPort => true, _ => false })
+
+    let bad_friend = fae_inference_sidecar.ThinkerConfig {
+        host_ip: "127.0.0.1", port: 18_920, model: "m", owner: .Friend, timeout_ms: 60_000, max_tokens: 2_048, allow_redirects: false
+    }
+    assert (try { bad_friend.validate()?; false } catch { fae_inference_sidecar.ThinkerError.FriendOwnerRefused => true, _ => false })
+
+    let bad_host = fae_inference_sidecar.ThinkerConfig {
+        host_ip: "example.com", port: 18_920, model: "m", owner: .Me, timeout_ms: 60_000, max_tokens: 2_048, allow_redirects: false
+    }
+    assert (try { bad_host.validate()?; false } catch { fae_inference_sidecar.ThinkerError.InvalidHost { .. } => true, _ => false })
+
+    let bad_timeout = fae_inference_sidecar.ThinkerConfig {
+        host_ip: "127.0.0.1", port: 18_920, model: "m", owner: .Me, timeout_ms: 61_000, max_tokens: 2_048, allow_redirects: false
+    }
+    assert (try { bad_timeout.validate()?; false } catch { fae_inference_sidecar.ThinkerError.TimeoutTooLarge { .. } => true, _ => false })
+}
+
+test "thinker request includes explicit model name and no tools field" {
+    let body = fae_inference_sidecar.encode_thinker_request(valid_thinker(), "harbour trip?") catch {
+        _ => { assert false; return }
+    }
+    assert body.contains(r#""model":"qwen4-35b-a3b""#)
+    assert body.contains(r#""max_tokens":2048"#)
+    assert !body.contains(r#""tools""#)
+}
+
+test "thinker decode strips reasoning_content and think blocks, refuses tool calls, caps 4096 bytes" {
+    let cfg = valid_thinker()
+    let resp = r#"{"choices":[{"message":{"reasoning_content":"secret chain","content":"<think>internal</think> Harbour trip departs at 09:00."}}]}"#
+    let got = fae_inference_sidecar.decode_thinker_response(cfg, resp) catch {
+        _ => { assert false; return }
+    }
+    assert got == "Harbour trip departs at 09:00."
+    assert !got.contains("secret chain")
+    assert !got.contains("internal")
+
+    let tool_resp = r#"{"choices":[{"message":{"content":"ok","tool_calls":[{"id":"c1"}]}}]}"#
+    assert (try { let _ = fae_inference_sidecar.decode_thinker_response(cfg, tool_resp)?; false } catch {
+        fae_inference_sidecar.ThinkerError.ToolCallRefused => true
+        _ => false
+    })
+
+    // Unclosed, uppercase, and nested <think> blocks are all stripped cleanly.
+    assert fae_inference_sidecar.strip_think_blocks("Answer.<think>cut off") == "Answer."
+    assert fae_inference_sidecar.strip_think_blocks("<THINK>hidden</THINK> Visible.") == "Visible."
+    assert fae_inference_sidecar.strip_think_blocks("<think>a<think>b</think>leak</think> Clean.") == "Clean."
+
+    // Oversize reply truncated cleanly at <= 4096 bytes.
+    let big = "a".repeat(5_000)
+    let cut = fae_inference_sidecar.truncate_utf8_bytes(big, fae_inference_sidecar.THINKER_MAX_REPLY_BYTES)
+    assert cut.len() == fae_inference_sidecar.THINKER_MAX_REPLY_BYTES
+}

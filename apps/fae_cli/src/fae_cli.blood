@@ -6,6 +6,9 @@ namespace fae_cli
 pub const VERSION: str = "0.1.0-blood"
 pub const FLAG_JSONL: str = "--jsonl"
 pub const FLAG_CONFIRM_NOTES: str = "--confirm-notes"
+pub const FLAG_THINKER_URL: str = "--thinker-url"
+pub const FLAG_THINKER_MODEL: str = "--thinker-model"
+pub const FLAG_THINKER_OWNER: str = "--thinker-owner"
 
 /// Process a single raw JSONL line through `fae_butler` and return encoded output lines.
 /// Mirrors `fae-io-v1` framing expected by `fae_client.talk.Talk`:
@@ -115,16 +118,41 @@ pub fn main() {
         let args = std.os.args()
         let jsonl = false
         let confirm_notes = false
-        for a in args {
+        let thinker_url: str = ""
+        let thinker_model: str = ""
+        let thinker_owner: str = "friend"
+        let idx: u64 = 0
+        while idx < args.len() {
+            let a = args[idx]
             if a == FLAG_JSONL {
                 jsonl = true
             } else if a == FLAG_CONFIRM_NOTES {
                 confirm_notes = true
+            } else if a == FLAG_THINKER_URL && idx + 1 < args.len() {
+                idx = idx + 1
+                thinker_url = args[idx].clone()
+            } else if a == FLAG_THINKER_MODEL && idx + 1 < args.len() {
+                idx = idx + 1
+                thinker_model = args[idx].clone()
+            } else if a == FLAG_THINKER_OWNER && idx + 1 < args.len() {
+                idx = idx + 1
+                thinker_owner = args[idx].clone()
             } else if a == "--version" {
-                let _ = write_line("fae_cli ${VERSION} (protocol fae-io-v1; ${FLAG_CONFIRM_NOTES}; digest fae.io.v1.shown)")
+                let _ = write_line("fae_cli ${VERSION} (protocol fae-io-v1; ${FLAG_CONFIRM_NOTES}; ${FLAG_THINKER_URL}; digest fae.io.v1.shown)")
                 return
             } else if a == "--help" || a == "-h" {
-                let _ = write_line("usage: fae_cli [--jsonl] [--confirm-notes] [--version]")
+                let _ = write_line("usage: fae_cli [--jsonl] [--confirm-notes] [${FLAG_THINKER_URL} URL] [${FLAG_THINKER_MODEL} NAME] [${FLAG_THINKER_OWNER} me|friend] [--version]")
+                return
+            }
+            idx = idx + 1
+        }
+        if !thinker_url.is_empty() {
+            if thinker_owner != "me" {
+                let _ = write_line("fae_cli: refusing --thinker-url for owner '${thinker_owner}' (only 'me' is allowed)")
+                return
+            }
+            if thinker_model.trim().is_empty() {
+                let _ = write_line("fae_cli: --thinker-model NAME is required with --thinker-url")
                 return
             }
         }

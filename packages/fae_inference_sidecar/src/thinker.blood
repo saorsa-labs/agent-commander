@@ -1,0 +1,231 @@
+/// Second optional model address (`--thinker-url`) for a stronger model
+/// (see `saorsa-labs/mootstone#27`):
+/// - Loopback IP literal ONLY (`127.0.0.1` or `::1`), non-zero port, NEVER `x0xd` (12700).
+/// - Requires explicit `--thinker-model NAME`.
+/// - Defaults to `--thinker-owner friend`, which is refused for now.
+/// - Allows up to 60s / 2,048 tokens (2s `GET /v1/models` probe before each question).
+/// - Ignores `reasoning_content`, strips `<think>...</think>` blocks, refuses tool calls,
+///   and UTF-8-safely cuts the final reply to `4,096` bytes (`fae_io_v1.MAX_TEXT_BYTES`).
+namespace fae_inference_sidecar
+
+pub const THINKER_TIMEOUT_MS: u64 = 60_000
+pub const THINKER_PROBE_TIMEOUT_MS: u64 = 2_000
+pub const THINKER_MAX_TOKENS: u64 = 2_048
+pub const THINKER_MAX_REPLY_BYTES: u64 = 4_096
+pub const X0XD_FORBIDDEN_PORT: u16 = 12_700
+
+@derive(Copy, Eq, Show)
+pub enum ThinkerOwner {
+    Me
+    Friend
+}
+
+pub fn parse_thinker_owner(s: str) -> ThinkerOwner fails { ThinkerError } {
+    let t = s.trim()
+    if t == "me" { return .Me }
+    if t == "friend" { return .Friend }
+    fail ThinkerError.InvalidOwner { value: s.clone() }
+}
+
+@derive(Eq, Show)
+pub enum ThinkerError {
+    InvalidHost { host: str }
+    InvalidPort { port: u16 }
+    ForbiddenX0xdPort
+    RedirectsForbidden
+    EmptyModel
+    InvalidOwner { value: str }
+    FriendOwnerRefused
+    TimeoutTooLarge { ms: u64, max: u64 }
+    MaxTokensTooLarge { tokens: u64, max: u64 }
+    ResponseTooLarge { len: u64, max: u64 }
+    MalformedJson
+    EmptyChoices
+    ToolCallRefused
+    EmptyContent
+}
+
+@derive(Eq, Show)
+pub struct ThinkerConfig {
+    host_ip: str
+    port: u16
+    model: str
+    owner: ThinkerOwner
+    timeout_ms: u64
+    max_tokens: u64
+    allow_redirects: bool
+}
+
+pub fn ThinkerConfig.validate(cfg: ThinkerConfig) -> () fails { ThinkerError } {
+    if !fae_inference.is_loopback_ip_literal(cfg.host_ip) {
+        fail ThinkerError.InvalidHost { host: cfg.host_ip.clone() }
+    }
+    if cfg.port == 0 {
+        fail ThinkerError.InvalidPort { port: cfg.port }
+    }
+    if cfg.port == X0XD_FORBIDDEN_PORT {
+        fail ThinkerError.ForbiddenX0xdPort
+    }
+    if cfg.allow_redirects {
+        fail ThinkerError.RedirectsForbidden
+    }
+    if cfg.model.trim().is_empty() {
+        fail ThinkerError.EmptyModel
+    }
+    if cfg.timeout_ms == 0 || cfg.timeout_ms > THINKER_TIMEOUT_MS {
+        fail ThinkerError.TimeoutTooLarge { ms: cfg.timeout_ms, max: THINKER_TIMEOUT_MS }
+    }
+    if cfg.max_tokens == 0 || cfg.max_tokens > THINKER_MAX_TOKENS {
+        fail ThinkerError.MaxTokensTooLarge { tokens: cfg.max_tokens, max: THINKER_MAX_TOKENS }
+    }
+    if cfg.owner != .Me {
+        fail ThinkerError.FriendOwnerRefused
+    }
+}
+
+priv fn format_host(host_ip: str) -> str {
+    if host_ip == "::1" { "[::1]" } else { host_ip.clone() }
+}
+
+pub fn thinker_models_url(cfg: ThinkerConfig) -> str fails { ThinkerError } {
+    cfg.validate()?
+    "http://${format_host(cfg.host_ip)}:${std.text.show(cfg.port.to_u64())}/v1/models"
+}
+
+pub fn thinker_chat_url(cfg: ThinkerConfig) -> str fails { ThinkerError } {
+    cfg.validate()?
+    "http://${format_host(cfg.host_ip)}:${std.text.show(cfg.port.to_u64())}/v1/chat/completions"
+}
+
+@derive(std.Json)
+priv struct ThinkerMsg {
+    role: str
+    content: str
+}
+
+@derive(std.Json)
+priv struct ThinkerRequest {
+    model: str
+    messages: Vec<ThinkerMsg>
+    max_tokens: u64
+    temperature: f64
+    stream: bool
+}
+
+/// Encode a tool-free OpenAI chat request carrying the explicit `--thinker-model`.
+pub fn encode_thinker_request(cfg: ThinkerConfig, prompt: str) -> str fails { ThinkerError } {
+    cfg.validate()?
+    let payload = ThinkerRequest {
+        model: cfg.model.trim().clone()
+        messages: [ThinkerMsg { role: "user", content: prompt.clone() }]
+        max_tokens: cfg.max_tokens
+        temperature: 0.2
+        stream: false
+    }
+    std.json.encode(payload)
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn matches_at_ci(s: str, pos: u64, needle: str) -> bool {
+    if pos + needle.len() > s.len() { return false }
+    let i: u64 = 0
+    while i < needle.len() {
+        if ascii_lower(s.byte(pos + i)) != ascii_lower(needle.byte(i)) { return false }
+        i = i + 1
+    }
+    true
+}
+
+/// Strip all `<think>...</think>` blocks case-insensitively with nesting depth
+/// tracking (including unclosed trailing `<think>`). Copies raw UTF-8 bytes so
+/// multi-byte characters stay intact.
+pub fn strip_think_blocks(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let depth: u64 = 0
+    while i < raw.len() {
+        if matches_at_ci(raw, i, "<think>") {
+            depth = depth + 1
+            i = i + 7
+        } else if depth > 0 && matches_at_ci(raw, i, "</think>") {
+            depth = depth - 1
+            i = i + 8
+        } else if depth > 0 {
+            i = i + 1
+        } else {
+            out.push_byte(raw.byte(i))
+            i = i + 1
+        }
+    }
+    let text = out.to_str() catch { std.Malformed { .. } => "" }
+    text.trim().clone()
+}
+
+/// Truncate `s` to at most `max_bytes` without splitting a multi-byte UTF-8 character.
+pub fn truncate_utf8_bytes(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let end = max_bytes
+    while end > 0 && (s.byte(end) & 0xC0) == 0x80 {
+        end = end - 1
+    }
+    let out = std.bytes.Bytes.with_capacity(end)
+    let i: u64 = 0
+    while i < end {
+        out.push_byte(s.byte(i))
+        i = i + 1
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+@derive(std.Json)
+priv struct ThinkerToolCall {
+    id: str = ""
+}
+
+@derive(std.Json)
+priv struct ThinkerChoiceMessage {
+    content: str = ""
+    reasoning_content: str = ""
+    tool_calls: Vec<ThinkerToolCall> = []
+}
+
+@derive(std.Json)
+priv struct ThinkerChoice {
+    message: ThinkerChoiceMessage
+}
+
+@derive(std.Json)
+priv struct ThinkerResponse {
+    choices: Vec<ThinkerChoice>
+}
+
+/// Decode a thinker `/v1/chat/completions` JSON response:
+/// - Rejects oversized raw JSON (`>64 KiB`).
+/// - Refuses any response carrying `tool_calls`.
+/// - Drops `reasoning_content` completely.
+/// - Strips `<think>...</think>` blocks from `content`.
+/// - Truncates the final reply UTF-8-safely to `4,096` bytes.
+pub fn decode_thinker_response(cfg: ThinkerConfig, raw_json: str) -> str fails { ThinkerError } {
+    cfg.validate()?
+    if raw_json.len() > MAX_RAW_RESPONSE_BYTES {
+        fail ThinkerError.ResponseTooLarge { len: raw_json.len(), max: MAX_RAW_RESPONSE_BYTES }
+    }
+    let parsed = std.json.decode<ThinkerResponse>(raw_json) catch {
+        std.json.Bad { .. } => fail ThinkerError.MalformedJson
+    }
+    if parsed.choices.is_empty() {
+        fail ThinkerError.EmptyChoices
+    }
+    let msg = parsed.choices[0].message
+    if !msg.tool_calls.is_empty() {
+        fail ThinkerError.ToolCallRefused
+    }
+    let cleaned = strip_think_blocks(msg.content)
+    if cleaned.is_empty() {
+        fail ThinkerError.EmptyContent
+    }
+    truncate_utf8_bytes(cleaned, THINKER_MAX_REPLY_BYTES)
+}
