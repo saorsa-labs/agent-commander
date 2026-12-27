@@ -1,0 +1,226 @@
+/// Reads the local x0x daemon. Only `GET`, only over loopback, and nothing here changes anything.
+namespace home.wire
+
+@derive(std.Json)
+pub struct Me {
+    pub agent_id: str
+    pub machine_id: str
+    pub machine_name: Option<str>
+    pub human_name: Option<str>
+    pub display_name: Option<str>
+    pub user_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct Machine {
+    pub machine_id: str
+    pub is_this_machine: bool = false
+    pub last_session_ms: Option<u64>
+    pub last_session_ok: Option<bool>
+}
+
+/// One of the owner's certified agents.
+@derive(std.Json)
+pub struct Rostered {
+    pub agent_id: str
+    pub machine_id: Option<str>
+    pub label: Option<str>
+    /// Given when it was set up as a coding agent; x0x's own agent on a machine has none.
+    pub journal_label: Option<str>
+    /// What it calls itself, as last heard.
+    pub self_name: Option<str>
+    pub revoked: bool = false
+}
+
+/// A coding agent or model set up on this machine.
+@derive(std.Json)
+pub struct Harness {
+    pub label: str
+    pub adapter: str = ""
+    pub sub_agent_id: str = ""
+}
+
+@derive(std.Json)
+pub struct Contact {
+    pub agent_id: str
+    pub trust_level: str = "unknown"
+    pub label: Option<str>
+}
+
+/// An agent heard on the network. The daemon has checked the owner; the name is what it calls itself.
+@derive(std.Json)
+pub struct Seen {
+    pub agent_id: str
+    pub machine_id: str = ""
+    pub last_seen: u64 = 0
+    pub self_name: Option<str>
+    pub user_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct Grantee { pub user: Option<str>, pub agent: Option<str> }
+
+/// A signed share, given or received.
+@derive(std.Json)
+pub struct Grant {
+    pub grant_id: str
+    pub owner: str = ""
+    pub grantee: Grantee
+    pub agents: Vec<str> = []
+    pub caps: Vec<std.json.Value> = []
+    pub expiry: u64 = 0
+    pub status: str = ""
+}
+
+@derive(std.Json)
+pub struct Group { pub group_id: str, pub name: str = "", pub member_count: u64 = 0 }
+
+/// A name for another person. The owner gave it only when `source` is `manual`; otherwise it came with
+/// that person's own card or share.
+@derive(std.Json)
+pub struct Petname { pub label: str, pub user_id: str, pub source: str = "" }
+
+/// A name for one agent or machine, such as `machine:studio.rowan`.
+@derive(std.Json)
+pub struct Pin { pub name: str, pub id: str }
+
+@derive(std.Json)
+struct Machines { machines: Vec<Machine> = [] }
+@derive(std.Json)
+struct Roster { agents: Vec<Rostered> = [] }
+@derive(std.Json)
+struct Harnesses { harnesses: Vec<Harness> = [] }
+@derive(std.Json)
+struct Contacts { contacts: Vec<Contact> = [] }
+@derive(std.Json)
+struct Discovered { agents: Vec<Seen> = [] }
+@derive(std.Json)
+struct Grants { grants: Vec<Grant> = [] }
+@derive(std.Json)
+struct Groups { groups: Vec<Group> = [] }
+@derive(std.Json)
+struct Names { owners: Vec<Petname> = [], pins: Vec<Pin> = [] }
+
+/// Everything the home shows, as the daemon said it.
+pub struct Raw {
+    pub me: Me
+    pub machines: Vec<Machine> = []
+    pub roster: Vec<Rostered> = []
+    pub harnesses: Vec<Harness> = []
+    pub contacts: Vec<Contact> = []
+    pub seen: Vec<Seen> = []
+    pub lent: Vec<Grant> = []
+    pub borrowed: Vec<Grant> = []
+    pub groups: Vec<Group> = []
+    pub petnames: Vec<Petname> = []
+    pub pins: Vec<Pin> = []
+    /// What could not be read, in plain words; empty when all of it was.
+    pub missing: Vec<str> = []
+}
+
+/// Why x0x could not be read.
+@derive(Eq, Show)
+pub enum Trouble {
+    /// There is no address file: it is not running, or was never installed.
+    Absent
+    /// The address file is there and nobody answers.
+    Silent
+    /// It answers and will not let this app in.
+    Refused
+    /// Nobody has set up an owner on this x0x yet.
+    NoOwner
+    /// This part of it is not running.
+    NotReady
+    /// It answered something this app cannot read.
+    Odd(str)
+}
+
+pub fn Trouble.say(t: Trouble) -> str {
+    match t {
+        .Absent => "x0x is not running on this machine. Start it with: x0x start"
+        .Silent => "x0x is not answering on this machine. It may still be starting."
+        .Refused => "x0x is running, but it refused this app's key."
+        .NoOwner => "x0x has no owner on this machine yet."
+        .NotReady => "x0x is not ready yet."
+        .Odd(what) => "x0x gave an answer to $what that this app cannot read."
+    }
+}
+
+/// `x0xd`'s address and key. The key goes into the request and nowhere else.
+pub struct Door { base: str, key: str }
+
+/// Finds the daemon that keeps its files in `dir`.
+pub fn find(dir: str) -> Door needs { std.sys.Fs } fails { Trouble } {
+    if dir.trim().is_empty() { fail Trouble.Absent }
+    let addr = try { std.sys.Fs.read_text(std.path.join(dir, "api.port"))? } catch { _ => fail Trouble.Absent }
+    let key = try { std.sys.Fs.read_text(std.path.join(dir, "api-token"))? } catch { _ => fail Trouble.Refused }
+    let trimmed = addr.trim()
+    let base = if trimmed.starts_with("http://") { trimmed } else { "http://$trimmed" }
+    if !x0x_base.daemon.is_loopback_base(base) { fail Trouble.Odd("where it is") }
+    if !x0x_base.daemon.is_valid_token(key.trim()) { fail Trouble.Refused }
+    Door { base, key: key.trim() }
+}
+
+/// Asks whoever listens there whether it is x0x, before it is given the key.
+priv fn meet(d: Door) needs { http.Client } fails { Trouble } {
+    let req = http.ClientRequest.get("${d.base}/health").with_timeout(x0x_base.daemon.default_limits())
+    let who = try { http.Client.execute(req)?.filter_status_ok()?.json<x0x_base.daemon.Health>()? } catch {
+        http.ClientError.Request { .. } => fail Trouble.Silent
+        _ => fail Trouble.Odd("whether it is x0x")
+    }
+    if !x0x_base.daemon.looks_like_x0xd_health(who) { fail Trouble.Odd("whether it is x0x") }
+}
+
+priv fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Trouble } {
+    let signed = try { http.ClientRequest.get("${d.base}$path").with_bearer(d.key)? } catch { _ => fail Trouble.Refused }
+    try { http.Client.execute((move signed).with_timeout(x0x_base.daemon.default_limits()))?.filter_status_ok()?.json<T>()? } catch {
+        http.ClientError.Request { .. } => fail Trouble.Silent
+        http.ClientError.Response { status, .. } => match status {
+            401 | 403 => fail Trouble.Refused
+            409 => fail Trouble.NoOwner
+            503 => fail Trouble.NotReady
+            _ => fail Trouble.Odd(path.clone())
+        }
+    }
+}
+
+/// Reads all of it. The profile must be there. A part that cannot be read is named in `missing`
+/// and stays as it was in `last`, so nothing looks gone because of one failed answer.
+pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Trouble } {
+    meet(d)?
+    let me = get<Me>(d, "/agent")?
+    let was = Raw { me: me.clone() }
+    if last is .Some(l) { if l.me.agent_id == me.agent_id { was = l.clone() } }
+    let before = was.seen.clone()
+    // Without an owner x0x may keep no shares at all, and then it says that it is not ready to answer.
+    let owned = me.user_id.is_some()
+    let raw = Raw { me: move me }
+    match try get<Machines>(d, "/owner/machines") { .Ok(x) => raw.machines = move x.machines, .Err(t) => if missed(mut raw, t, "your other machines") { raw.machines = move was.machines } }
+    match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
+    match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }
+    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, "people") { raw.contacts = move was.contacts } }
+    // Unfiltered, because the plain list forgets who an agent belongs to 15 minutes after it was heard.
+    match try get<Discovered>(d, "/agents/discovered?unfiltered=true") { .Ok(x) => raw.seen = move x.agents, .Err(t) => if missed(mut raw, t, "who is about") { raw.seen = move was.seen } }
+    match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what you share") { raw.lent = move was.lent } }
+    match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
+    match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
+    match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, "names") { raw.petnames = move was.petnames; raw.pins = move was.pins } }
+    remember(mut raw, before)
+    raw
+}
+
+/// x0x forgets whom it has heard when it restarts. Who your contacts' and your own agents belong to
+/// has not changed, so what was heard of them last stays until they are heard again.
+priv fn remember(mut raw: Raw, before: [Seen]) {
+    for s in before {
+        if raw.seen.any({ x => x.agent_id == s.agent_id }) { continue }
+        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) { raw.seen.push(s.clone()) }
+    }
+}
+
+/// Names a part that could not be read. An x0x with no owner yet has none of these, which is an answer.
+priv fn missed(mut raw: Raw, why: Trouble, what: str) -> bool {
+    if why is .NoOwner { return false }
+    raw.missing.push(what.clone())
+    true
+}

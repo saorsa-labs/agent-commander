@@ -43,8 +43,26 @@ blood build apps/agent_commander -o build/agent-commander
 ./build/agent-commander
 ```
 
+## The home screen
+
+![The home screen, with an invented home](docs/pictures/home.png)
+
+- **The near shore** is yours: each machine with its agents stacked on it. A dashed edge means it is not answering; it may still be running.
+- **The far bank** is the people you have marked as known or trusted, and anyone you have a share with. Strangers are counted, never drawn.
+- **On the water** are the shares in force (sandstone is yours, green is theirs) and your spaces, as islands.
+- **The page** on the right belongs to Fae. Tap anything, or type its name, and the page tells you about it. *In words* shows everything as lists.
+
+This version only reads. It cannot share, take back or send anything, and it does not talk with Fae yet: the page is a record written by plain rules, and says so.
+
+```bash
+./build/agent-commander --demo                          # an invented home; nothing is read
+./build/agent-commander --picture home.png --dark       # a picture, always of the invented home
+```
+
 **Workspace layout:**
-- `apps/agent_commander` — Native GPU (`1.6 MB`) **Spatial Obsidian** desktop app with 7 views (`Command` `⌘1`, `Harnesses` `⌘2`, `Models` `⌘3`, `Identity` `⌘4`, `Spaces` `⌘5`, `Approvals` `⌘6`, `Policy` `⌘7`), floating `⌘K` Command Palette, animated `400 ms` Stage approval lock, and live local discovery on startup.
+- `apps/agent_commander` — the desktop app. `shore.blood` is what the home screen knows and does, `shore_view.blood` draws it. `--classic` opens the earlier seven-view screen (`model.blood`, `view.blood`).
+- `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them. No drawing.
+- `packages/loch` — paints the loch, in daylight and at night.
 - `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
 - `packages/commander_core` — Provider- & hardware-agnostic endpoint/role registry, fail-closed forbid-before-permit policy/approval engine, and Stage-gate lock invariants.

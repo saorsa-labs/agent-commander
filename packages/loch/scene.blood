@@ -1,0 +1,219 @@
+/// Paints the loch: sky, five ridges, water with the hills in it, and a sand shore.
+/// Pure: the same `Scene` always gives the same pixels.
+namespace loch
+
+/// What to paint. Lengths are in points; `scale` is pixels per point.
+@derive(Copy, Eq)
+pub struct Scene {
+    pub w: f32
+    pub h: f32
+    pub scale: f32 = 2.0
+    /// 0 is dawn, 1 is moonlight.
+    pub dark: f32 = 0.0
+    /// The far waterline and the near one, from the top.
+    pub horizon: f32
+    pub shore: f32
+}
+
+/// Where the sun or moon stands, as a share of the width.
+pub const SUN_X: f32 = 0.42
+
+const RIDGES: u64 = 5
+
+pub fn Scene.px_w(s: Scene) -> u64 { std.f32.max(s.w * s.scale, 1.0).to_u64() }
+
+pub fn Scene.px_h(s: Scene) -> u64 { std.f32.max(s.h * s.scale, 1.0).to_u64() }
+
+@derive(Copy)
+struct Rgb { r: f32, g: f32, b: f32 }
+
+@inline
+priv fn rgb(r: f32, g: f32, b: f32) -> Rgb { Rgb { r, g, b } }
+
+@inline
+priv fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+
+@inline
+priv fn Rgb.add(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + b.r * t, g: a.g + b.g * t, b: a.b + b.b * t } }
+
+@inline
+priv fn Rgb.lift(a: Rgb, t: f32) -> Rgb { Rgb { r: a.r + t, g: a.g + t, b: a.b + t } }
+
+@inline
+priv fn step(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@overflow(wrap)
+@inline
+priv fn hash(x: i32, y: i32) -> f32 {
+    let h: u32 = x.cast_unsigned() * 0x9E3779B1u32 + y.cast_unsigned() * 0x85EBCA77u32
+    h = (h ^ (h >> 15u32)) * 0x2C1B3C6Du32
+    h = (h ^ (h >> 12u32)) * 0x297A2D39u32
+    h = h ^ (h >> 15u32)
+    (h >> 8u32).to_f32() * 0.000000059604645
+}
+
+@inline
+priv fn noise(x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let u = x - fx
+    let v = y - fy
+    u = u * u * (3.0 - 2.0 * u)
+    v = v * v * (3.0 - 2.0 * v)
+    let i = fx.to_i32()
+    let j = fy.to_i32()
+    let top = std.f32.lerp(hash(i, j), hash(i + 1, j), u)
+    let low = std.f32.lerp(hash(i, j + 1), hash(i + 1, j + 1), u)
+    std.f32.lerp(top, low, v)
+}
+
+/// A rough line: four octaves of one-dimensional noise, 0 to 1.
+priv fn rough(x: f32) -> f32 {
+    noise(x, 0.5) * 0.55 + noise(x * 2.1 + 7.0, 3.5) * 0.26 + noise(x * 4.3 + 3.0, 6.5) * 0.13 + noise(x * 9.7, 9.5) * 0.06
+}
+
+/// How far down the ridge `i` starts at `x`, in points.
+pub fn Scene.ridge(s: Scene, i: u64, x: f32) -> f32 {
+    let f = i.to_f32()
+    s.horizon * (1.0 - (0.56 - 0.11 * f) * (0.35 + 1.05 * rough(x * (0.0035 + 0.0012 * f) + f * 17.3)))
+}
+
+/// Where the water meets the sand at `x`, in points.
+pub fn Scene.edge(s: Scene, x: f32) -> f32 {
+    s.shore + (rough((x + 20.0) * 0.011) - 0.5) * 30.0 + (noise(x * 0.05, 1.5) - 0.5) * 5.0
+}
+
+/// The lines that depend only on the column, worked out once.
+struct Lines { ridges: Vec<f32>, edge: Vec<f32> }
+
+priv fn lines(s: Scene) -> Lines {
+    let w = s.px_w()
+    let out = Lines { ridges: Vec.with_capacity<f32>(w * RIDGES), edge: Vec.with_capacity<f32>(w) }
+    for px in 0..w {
+        let x = px.to_f32() / s.scale
+        for i in 0..RIDGES { out.ridges.push(s.ridge(i, x)) }
+        out.edge.push(s.edge(x))
+    }
+    out
+}
+
+/// Sky and hills at a point. `disc` hides the sun in a reflection.
+priv fn land(s: Scene, l: Lines, x: f32, y: f32, disc: f32) -> Rgb {
+    let d = s.dark
+    let hy = s.horizon
+    let v = std.f32.clamp(y / hy, 0.0, 1.0)
+    let c = rgb(0.945, 0.925, 0.888).mix(rgb(0.965, 0.902, 0.858), step(0.1, 0.85, v)).mix(rgb(0.055, 0.087, 0.098).mix(rgb(0.20, 0.29, 0.31), v), d)
+    let cloud = noise(x * 0.006, y * 0.035) * noise(x * 0.013, y * 0.06 + 9.0)
+    c = c.add(rgb(0.035, 0.02, 0.012).mix(rgb(0.05, 0.06, 0.062), d), step(0.2, 0.6, cloud))
+    let dx = x - s.w * SUN_X
+    let dy = y - hy * 0.40
+    let r = std.f32.hypot(dx, dy)
+    c = c.add(rgb(0.05, 0.03, 0.012).mix(rgb(0.12, 0.15, 0.15), d), std.f32.exp(-r / (hy * 0.62)))
+    c = c.mix(rgb(1.0, 0.985, 0.955).mix(rgb(0.93, 0.94, 0.90), d), step(hy * 0.105, hy * 0.095, r) * (0.9 + 0.1 * d) * disc)
+    if disc * d > 0.4 {
+        let gx = std.f32.floor(x / 9.0)
+        let gy = std.f32.floor(y / 9.0)
+        let k = hash(gx.to_i32(), gy.to_i32())
+        if k > 0.965 {
+            let ox = x / 9.0 - gx - 0.5 + (hash(gx.to_i32() + 3, gy.to_i32()) - 0.5) * 0.6
+            let oy = y / 9.0 - gy - 0.5 + (hash(gx.to_i32() + 8, gy.to_i32()) - 0.5) * 0.6
+            c = c.lift(step(0.16, 0.02, std.f32.hypot(ox, oy)) * (1.0 - v) * d * 0.6)
+        }
+    }
+    let col = std.f32.clamp(x * s.scale, 0.0, (l.edge.len() - 1).to_f32()).to_u64()
+    for i in 0..RIDGES {
+        let e = l.ridges[col * RIDGES + i]
+        if y > e - 0.7 {
+            let k = i.to_f32() / 4.0
+            let far = rgb(0.80, 0.845, 0.835).mix(rgb(0.19, 0.275, 0.295), d)
+            let near = rgb(0.30, 0.475, 0.47).mix(rgb(0.062, 0.098, 0.108), d)
+            let q = far.mix(near, std.f32.pow(k, 1.15))
+            let grain = 1.0 + 0.07 * (noise(x * 0.05 + i.to_f32() * 5.0, y * 0.12) - 0.5)
+            q = rgb(q.r * grain, q.g * grain, q.b * grain)
+            q = q.mix(rgb(0.945, 0.905, 0.87).mix(rgb(0.25, 0.34, 0.355), d), step(e, hy + 4.0, y) * (0.62 - 0.42 * k))
+            c = c.mix(q, step(e - 0.7, e + 0.7, y))
+        }
+    }
+    c
+}
+
+priv fn water(s: Scene, l: Lines, x: f32, y: f32, edge: f32) -> Rgb {
+    let d = s.dark
+    let hy = s.horizon
+    let far = std.f32.max((y - hy) / (s.shore - hy), 0.0)
+    let z = 1.0 / (far * 1.25 + 0.09)
+    let wx = (x - s.w * 0.5) * z * 0.0062
+    let wy = z * 2.4
+    let a = noise(wx * 1.4, wy * 5.5)
+    let b = noise(wx * 3.1, wy * 11.0)
+    let e = noise(wx * 7.0, wy * 23.0)
+    let swell = (a - 0.5) * 0.55 + (b - 0.5) * 0.32 + (e - 0.5) * 0.18
+    let near = std.f32.min(far, 1.0)
+    let qx = x + swell * 26.0 * (0.35 + far)
+    let qy = std.f32.clamp(hy - (y - hy) * 0.62 - swell * 46.0 * (0.12 + far), 2.0, hy - 1.0)
+    let deep = rgb(0.69, 0.81, 0.80).mix(rgb(0.075, 0.125, 0.138), d)
+    let shallow = rgb(0.80, 0.875, 0.855).mix(rgb(0.125, 0.195, 0.21), d)
+    let c = deep.mix(shallow, step(0.1, 1.0, far)).mix(land(s, l, qx, qy, 0.0), std.f32.lerp(0.46 + 0.16 * d, 0.38, near))
+    c = c.lift(swell * 0.10 * (1.0 - 0.35 * d))
+    let across = (x - s.w * SUN_X + swell * 30.0) / (18.0 + 95.0 * far)
+    let path = std.f32.exp(-across * across)
+    let glint = step(0.10, 0.34, swell + 0.10 * (1.0 - near))
+    c = c.add(rgb(0.55, 0.48, 0.40).mix(rgb(0.62, 0.70, 0.68), d), path * (glint * 0.55 + 0.07))
+    c = c.mix(rgb(0.945, 0.92, 0.89).mix(rgb(0.27, 0.36, 0.375), d), std.f32.exp(-(y - hy) / 13.0) * 0.7)
+    c = c.mix(rgb(0.87, 0.86, 0.80).mix(rgb(0.21, 0.27, 0.275), d), step(-58.0, -2.0, y - edge) * 0.62)
+    c
+}
+
+priv fn sand(s: Scene, x: f32, y: f32, edge: f32) -> Rgb {
+    let d = s.dark
+    let g = noise(x * 0.9, y * 0.9) * 0.5 + noise(x * 2.3, y * 2.3) * 0.5
+    let c = rgb(0.925, 0.888, 0.825).mix(rgb(0.175, 0.225, 0.232), d).lift((g - 0.5) * 0.045 + (noise(x * 0.012, y * 0.06) - 0.5) * 0.035)
+    let wet = rgb(0.90, 0.895, 0.88).mix(rgb(0.76, 0.80, 0.82), d)
+    c = rgb(c.r * wet.r, c.g * wet.g, c.b * wet.b).mix(c, step(2.0, 26.0, y - edge + 6.0))
+    c.mix(rgb(0.957, 0.935, 0.895).mix(rgb(0.135, 0.18, 0.19), d), step(s.shore + 20.0, std.f32.max(s.h, s.shore + 21.0), y) * 0.8)
+}
+
+priv fn pixel(s: Scene, l: Lines, x: f32, y: f32, col: u64) -> Rgb {
+    if y < s.horizon { return land(s, l, x, y, 1.0) }
+    let edge = l.edge[col]
+    let past = y - edge
+    let c = if past < -0.8 { water(s, l, x, y, edge) } else if past > 1.2 { sand(s, x, y, edge) } else {
+        water(s, l, x, y, edge).mix(sand(s, x, y, edge), step(-0.8, 1.2, past))
+    }
+    if past < -30.0 || past > 12.0 { return c }
+    let foam = (past + 1.5) / 1.9
+    c = c.add(rgb(0.17, 0.17, 0.17).mix(rgb(0.22, 0.25, 0.25), s.dark), std.f32.exp(-foam * foam) * (0.55 + 0.45 * noise(x * 0.09, 2.5)))
+    let second = (past + 15.0 + 5.0 * std.f32.sin(x * 0.013)) / 2.6
+    c.add(rgb(0.08, 0.08, 0.08).mix(rgb(0.07, 0.08, 0.08), s.dark), std.f32.exp(-second * second) * noise(x * 0.05, 4.5))
+}
+
+@inline
+priv fn byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// The whole picture as straight-alpha sRGB, four bytes a pixel, row by row. Rows are painted in parallel.
+pub fn paint(s: Scene) -> Vec<u8> needs { std.tasks.Tasks } {
+    let w = s.px_w()
+    let l = lines(s)
+    let out = Vec.filled<u8>(w * s.px_h() * 4, 255)
+    let band: u64 = 16
+    std.tasks.par_for_chunks_mut(mut out, w * 4 * band) { n, mut rows => paint_rows(s, l, n * band, w, mut rows) }
+    out
+}
+
+priv fn paint_rows(s: Scene, l: Lines, first: u64, w: u64, mut rows: [u8]) {
+    for row in 0..rows.len() / (w * 4) {
+        let py = first + row
+        let y = (py.to_f32() + 0.5) / s.scale
+        for px in 0..w {
+            // A little grain keeps the long gradients from showing bands.
+            let c = pixel(s, l, (px.to_f32() + 0.5) / s.scale, y, px).lift((hash(px.to_i32(), py.to_i32()) - 0.5) * 0.011)
+            let at = (row * w + px) * 4
+            rows[at] = byte(c.r)
+            rows[at + 1] = byte(c.g)
+            rows[at + 2] = byte(c.b)
+        }
+    }
+}

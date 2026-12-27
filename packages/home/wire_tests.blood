@@ -1,0 +1,89 @@
+namespace home.wire
+
+test "a reading keeps what it could read and names what it could not" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#)
+        http.ClientStubCtrl.on_get("/agent", 200, r#"{"ok":true,"agent_id":"aa","machine_id":"m0","user_id":"u1","machine_name":"Desk","extra":1}"#)
+        http.ClientStubCtrl.on_get("/owner/machines", 500, r#"{"ok":false}"#)
+        http.ClientStubCtrl.on_get("/owner/agents", 200, r#"{"agents":[{"agent_id":"cc","is_local":false,"label":null,"mode":"acp"}]}"#)
+        http.ClientStubCtrl.on_get("/owner/harnesses", 200, r#"{"harnesses":[]}"#)
+        http.ClientStubCtrl.on_get("/contacts", 200, r#"{"contacts":[{"added_at":1,"agent_id":"bb","label":null,"trust_level":"trusted"}]}"#)
+        http.ClientStubCtrl.on_get("/agents/discovered", 200, r#"{"agents":[]}"#)
+        http.ClientStubCtrl.on_get("/grants", 200, r#"{"grants":[{"grant_id":"g","owner":"u1","grantee":{"user":"u2"},"agents":["aa"],"caps":["dm",{"connect":{"ports":[22]}}],"not_before":1,"expiry":9,"status":"active"}]}"#)
+        http.ClientStubCtrl.on_get("/grants/received", 200, r#"{"grants":[]}"#)
+        http.ClientStubCtrl.on_get("/groups", 200, r#"{"groups":[{"group_id":"s","name":"ops","member_count":2,"created_at":1,"creator":"aa","description":""}]}"#)
+        http.ClientStubCtrl.on_get("/names", 200, r#"{"owners":[],"pins":[],"suggestions":[],"conflicts":[]}"#)
+        let raw = read(Door { base: "http://127.0.0.1:1", key: "t" }, .None)?
+        assert raw.me.machine_name == .Some("Desk") && raw.me.human_name.is_none()
+        assert raw.missing == ["your other machines"]
+        assert raw.lent.len() == 1 && raw.lent[0].caps.len() == 2 && raw.groups[0].member_count == 2
+        // What was read before stays when one answer fails.
+        let before = raw.clone()
+        before.missing = []
+        before.machines = [Machine { machine_id: "m1", last_session_ms: .None, last_session_ok: .None }]
+        let again = read(Door { base: "http://127.0.0.1:1", key: "t" }, .Some(before))?
+        assert again.machines.len() == 1 && again.missing == ["your other machines"]
+    }
+}
+
+test "a refused key is said to be refused" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#)
+        http.ClientStubCtrl.on_get("/agent", 401, "{}")
+        let why = try { let _ = read(Door { base: "http://127.0.0.1:1", key: "t" }, .None)?; "" } catch { t => t.say() }
+        assert why == "x0x is running, but it refused this app's key."
+    }
+}
+
+test "only a daemon on this machine is ever asked" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/api.port", "203.0.113.9:12700")?
+        std.sys.write_text("/api-token", "abcdef0123456789abcdef0123456789")?
+        let ok = try { let _ = find("/")?; true } catch { _ => false }
+        assert !ok
+        let absent = try { let _ = find("/none")?; "" } catch { t => t.say() }
+        assert absent.contains("x0x start")
+    }
+}
+
+test "whoever took x0x's old port is not given the key" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"hello":"there"}"#)
+        http.ClientStubCtrl.on_get("/agent", 200, r#"{"agent_id":"aa","machine_id":"m0"}"#)
+        let why = try { let _ = read(Door { base: "http://127.0.0.1:1", key: "t" }, .None)?; "" } catch { t => t.say() }
+        assert why.contains("whether it is x0x")
+    }
+}
+
+test "an x0x with no owner yet has nothing missing" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#)
+        http.ClientStubCtrl.on_get("/agent", 200, r#"{"agent_id":"aa","machine_id":"m0"}"#)
+        for path in ["/owner/machines", "/owner/agents", "/owner/harnesses", "/contacts", "/agents/discovered", "/grants", "/grants/received", "/groups", "/names"] {
+            http.ClientStubCtrl.on_get(path, 409, r#"{"ok":false}"#)
+        }
+        let raw = read(Door { base: "http://127.0.0.1:1", key: "t" }, .None)?
+        assert raw.missing.is_empty() && raw.machines.is_empty()
+        assert home.model.make(raw, 9).machines.len() == 1
+    }
+}
+
+test "after x0x restarts, an agent still belongs to whom it did" {
+    let now = home.demo.raw()
+    let before = now.seen.clone()
+    now.seen = []
+    remember(mut now, before)
+    let h = home.model.make(now, home.demo.NOW)
+    assert h.people.len() == 3 && h.shares.len() == 4
+}
+
+test "a failed answer about shares is named even when there is no owner" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#)
+        http.ClientStubCtrl.on_get("/agent", 200, r#"{"agent_id":"aa","machine_id":"m0"}"#)
+        http.ClientStubCtrl.on_get("/grants", 503, r#"{"ok":false}"#)
+        http.ClientStubCtrl.on_get("/grants/received", 500, r#"{"ok":false}"#)
+        let raw = read(Door { base: "http://127.0.0.1:1", key: "t" }, .None)?
+        assert !raw.missing.contains("what you share") && raw.missing.contains("what is shared with you")
+    }
+}

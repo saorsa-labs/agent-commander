@@ -1,0 +1,109 @@
+/// Says the home in plain sentences, notices what changed, and finds things by name.
+/// Nothing here is a model: every sentence comes from a rule.
+namespace home.words
+
+/// What a page is about.
+@derive(Eq, Show)
+pub enum Topic {
+    Fae
+    You
+    Machine(str)
+    Agent(str)
+    Person(str)
+    Share(str)
+    Space(str)
+}
+
+pub fn count(n: u64, one: str) -> str {
+    if n == 1 { "1 $one" } else if one == "person" { "$n people" } else { "$n ${one}s" }
+}
+
+/// `4 minutes`, `3 hours`, `2 days`.
+pub fn span(secs: u64) -> str {
+    if secs < 5400 { count(std.num.max(secs / 60, 1), "minute") } else if secs < 129_600 { count((secs + 1800) / 3600, "hour") } else { count((secs + 43_200) / 86_400, "day") }
+}
+
+/// How a machine is, honestly: silence does not mean that it stopped.
+pub fn machine_state(m: home.model.Machine) -> str {
+    if m.this { return "This is the machine you are on." }
+    match m.standing {
+        .Here => "It is answering."
+        .Quiet(secs) => "Not answering. Last heard ${span(secs)} ago. It may still be running."
+        .Unheard => "Not answering, and not heard since x0x started here. It may still be running."
+    }
+}
+
+pub fn person_state(p: home.model.Person) -> str {
+    match p.standing {
+        .Here => "here now"
+        .Quiet(secs) => "last here ${span(secs)} ago"
+        .Unheard => "not here"
+    }
+}
+
+/// `Rowan, here now.`, and a second sentence when you never gave the name.
+pub fn person_line(p: home.model.Person) -> str {
+    if p.yours { "${p.name}, ${person_state(p)}." } else { "${p.name}, ${person_state(p)}. You have not named them; this is what they call themselves." }
+}
+
+pub fn person_name(h: home.model.Home, id: str) -> str {
+    for p in h.people { if p.id == id { return p.name.clone() } }
+    home.model.short(id)
+}
+
+pub fn share_line(h: home.model.Home, s: home.model.Share) -> str {
+    let who = person_name(h, s.person)
+    if s.theirs { "$who lets you ${s.verb} ${s.name}. ${count(s.days, "day")} left." } else { "$who may ${s.verb} ${s.name}. ${count(s.days, "day")} left." }
+}
+
+pub fn space_line(s: home.model.Space) -> str {
+    if s.members <= 1 { "${s.name}: only you." } else { "${s.name}: ${count(s.members, "member")}." }
+}
+
+/// The first line of the record.
+pub fn opening(h: home.model.Home) -> str {
+    let out = "x0x read: ${count(h.machines.len(), "machine")} of yours, ${count(h.people.len(), "person")} you know, ${count(h.spaces.len(), "space")}."
+    if !h.shares.is_empty() { out.push(" ${count(h.shares.len(), "share")} in force.") }
+    out
+}
+
+/// What is different between two readings that hold the same parts, one sentence each.
+pub fn news(old: home.model.Home, new: home.model.Home) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in new.machines {
+        let .Some(i) = old.machines.find_index({ x => x.id == m.id }) else { out.push("${m.name} is one of your machines now."); continue }
+        if old.machines[i].standing.here() && !m.standing.here() { out.push("${old.machines[i].name} stopped answering. It may still be running.") }
+        if !old.machines[i].standing.here() && m.standing.here() { out.push("${m.name} answered.") }
+    }
+    for m in old.machines { if !new.machines.any({ x => x.id == m.id }) { out.push("${m.name} is no longer one of your machines.") } }
+    for s in new.shares {
+        if !old.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${person_name(new, s.person)} now lets you ${s.verb} ${s.name}." } else { "${person_name(new, s.person)} may ${s.verb} ${s.name} now." }) }
+    }
+    for s in old.shares {
+        if !new.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${s.name} is no longer shared with you." } else { "${person_name(old, s.person)}'s share of ${s.name} ended." }) }
+    }
+    if new.strangers > old.strangers { out.push("A share came from somebody this app cannot match to a person you know. It is not shown on the loch.") }
+    out
+}
+
+/// Everything whose name has `text` in it; names that start with it come first.
+pub fn find(h: home.model.Home, text: str) -> Vec<(str, Topic)> {
+    let want = text.trim().lower()
+    if want.is_empty() { return [] }
+    let starts: Vec<(str, Topic)> = []
+    let holds: Vec<(str, Topic)> = []
+    let all: Vec<(str, Topic)> = [("Fae", .Fae), ("You", .You)]
+    for m in h.machines {
+        all.push((m.name.clone(), .Machine(m.id.clone())))
+        for a in m.agents { all.push((a.name.clone(), .Agent(a.id.clone()))) }
+    }
+    for p in h.people { all.push((p.name.clone(), .Person(p.id.clone()))) }
+    for s in h.shares { if s.theirs { all.push((s.name.clone(), .Share(s.id.clone()))) } }
+    for s in h.spaces { all.push((s.name.clone(), .Space(s.id.clone()))) }
+    for x in all {
+        let name = x.0.lower()
+        if name.starts_with(want) { starts.push(x.clone()) } else if name.contains(want) { holds.push(x.clone()) }
+    }
+    starts.append_move(move holds)
+    starts
+}

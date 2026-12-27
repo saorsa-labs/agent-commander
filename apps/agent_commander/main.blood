@@ -1,28 +1,214 @@
-/// Agent Commander: native GPU desktop control plane for x0x harnesses.
+/// Agent Commander: your machines, agents, people and spaces on x0x, and Fae.
 namespace agent_commander
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    provide { ui.WindowHost } {
-        let s = agent_commander.model.demo()
-        let report = local_discovery.scanner.scan_now()
-        agent_commander.model.apply_discovery(mut s, report)
-        let snap = live_runtime.probe.inspect_daemon_now()
-        let path_env = std.sys.Env.var("PATH") ?? ""
-        let home = std.sys.Env.var("HOME") ?? ""
-        let fae_path = live_runtime.probe.locate_fae_bin(path_env, home)
-        agent_commander.model.apply_daemon_snapshot(mut s, snap, fae_path)
+/// What the reading task hands to the window.
+priv enum Reading {
+    Home(home.model.Home)
+    Trouble(str)
+}
 
-        let r = ui.app.Runner.open<ui.app.Main, agent_commander.model.Msg>()
-        defer r.close()
-        while r.next(
-            mut s,
-            { _, mut sh =>
-                sh.window(ui.app.MAIN, "Agent Commander", 1280.0, 800.0)
-                sh.every("tick", std.time.millis(100), .Tick)
-            },
-            { _, s, mut v => agent_commander.view.draw(s, mut v) },
-            { mut s, move msg, mut cmds => agent_commander.view.on(mut s, move msg, mut cmds) },
-        ) {}
+struct Options {
+    dir: str = ""
+    /// Show the invented home instead of this machine's.
+    demo: bool = false
+    /// Save one picture here and leave.
+    picture: str = ""
+    dark: bool = false
+    words: bool = false
+    open: str = ""
+    wide: f32 = 1280.0
+    tall: f32 = 800.0
+    classic: bool = false
+    help: bool = false
+}
+
+const HELP: str = "Agent Commander\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --open NAME\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --classic         the earlier screen, with its demonstration jobs\n"
+
+priv fn options() -> Options needs { std.sys.Env } {
+    let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        let next = std.sys.Env.arg(i + 1) ?? ""
+        match a {
+            "--demo" => out.demo = true
+            "--dark" => out.dark = true
+            "--words" => out.words = true
+            "--classic" => out.classic = true
+            "--help" => out.help = true
+            "--picture" if next.is_empty() || next.starts_with("--") => out.help = true
+            "--picture" => { out.picture = next; i += 1 }
+            "--open" => { out.open = next; i += 1 }
+            "--data-dir" => { out.dir = next; i += 1 }
+            "--size" => { if size_of(next) is .Some(at) { out.wide = at.0; out.tall = at.1 }; i += 1 }
+            _ => {}
+        }
+        i += 1
+    }
+    // A picture may be shown to others, so it is never of a real home.
+    if !out.picture.is_empty() { out.demo = true }
+    out
+}
+
+/// `480x860`, kept to what a window can sensibly be.
+priv fn size_of(text: str) -> Option<(f32, f32)> {
+    try {
+        let at = text.find("x")?
+        let w = std.num.parse_u64(text[..at])?
+        let h = std.num.parse_u64(text[at + 1..])?
+        .Some((std.num.clamp(w, 360, 4000).to_f32(), std.num.clamp(h, 480, 3000).to_f32()))
+    } catch { _ => .None }
+}
+
+priv fn unix_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+/// The time of day here, such as `09:12`.
+priv fn time_of_day() -> str needs { std.sys.Clock } {
+    try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%H:%M") } catch { _ => "--:--" }
+}
+
+priv fn read_once(dir: str, mut last: Option<home.wire.Raw>) -> Reading needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    try {
+        let raw = home.wire.read(home.wire.find(dir)?, last)?
+        let now = Reading.Home(home.model.make(raw, unix_now()))
+        last = .Some(move raw)
+        now
+    } catch { t => Reading.Trouble(t.say()) }
+}
+
+priv fn less_motion() -> bool needs { std.sys.Process } {
+    if std.os.target() != .MacOs { return false }
+    try {
+        let cmd = x0x_base.ant.build_command("/usr/bin/defaults", ["read", "com.apple.universalaccess", "reduceMotion"], [], 300_000_000u64, true)
+        std.sys.Process.run_status(cmd)?.stdout.starts_with("1")
+    } catch { _ => false }
+}
+
+/// Reads x0x every five seconds until it is cancelled.
+priv fn watch(dir: str, feed: std.sync.Channel<Reading>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
+    let last: Option<home.wire.Raw> = .None
+    loop {
+        let _ = feed.try_send(read_once(dir, mut last))
+        let done = try { std.tasks.sleep(std.time.millis(5000))?; false } catch { _ => true }
+        if done { break }
+    }
+}
+
+/// The loch as this window needs it now.
+priv fn water(size: ui.Size, scale: f32, dark: bool) -> loch.Scene {
+    loch.Scene { w: size.w, h: size.h, scale, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h) }
+}
+
+priv fn fae_bin() -> str needs { std.sys.Env, std.sys.Fs } { live_runtime.probe.locate_fae_bin(std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? "") }
+
+/// A reading comes every five seconds or so. Older than this is said to be old.
+const SLOW_SECS: u64 = 20
+
+/// Ticks before a picture is taken: time for the paint, the fonts and the first layout.
+const POSE: u64 = 8
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let opts = options()
+    if opts.help { let _ = try std.sys.Stdio.write_out(HELP); return 0 }
+    let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg) } {
+        if opts.classic { return classic() }
+        let s = agent_commander.shore.State { words: opts.words }
+        if opts.demo { pose(mut s, opts) } else { s.fae_here = !fae_bin().is_empty() }
+        let feed = std.sync.Channel.new<Reading>(8)
+        defer std.sync.Channel.release(move feed)
+        scope {
+            let reader = fork { if !opts.demo { watch(opts.dir, feed) } }
+            let r = ui.app.Runner.open<ui.app.Main, agent_commander.shore.Msg>()
+            defer r.close()
+            r.font(agent_commander.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
+            let painted: Option<loch.Scene> = .None
+            let wanted: Option<loch.Scene> = .None
+            let ticks: u64 = 0
+            let resting = false
+            let heard = unix_now()
+            let less = false
+            let front = false
+            while r.next(
+                mut s,
+                { s, mut sh =>
+                    sh.window(ui.app.MAIN, "Agent Commander", opts.wide, opts.tall)
+                    sh.every("tick", std.time.millis(if s.brisk { 150 } else { 1000 }), .Tick)
+                },
+                { _, s, mut v => agent_commander.shore_view.draw(s, mut v) },
+                { mut s, move msg, mut cmds =>
+                    if msg is .Tick {
+                        ticks += 1
+                        resting = true
+                        while feed.try_recv() is .Ok(got) {
+                            match move got {
+                                .Home(h) => { heard = unix_now(); s.take(move h, time_of_day()) }
+                                .Trouble(why) => s.fail(why, time_of_day())
+                            }
+                        }
+                        s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
+                    } else { agent_commander.shore.on(mut s, move msg, mut cmds) }
+                },
+            ) {
+                let .Some(win) = r.window(ui.app.MAIN) else { continue }
+                // The system's settings can only change while another window is in front.
+                if win.focused && !front && opts.picture.is_empty() {
+                    s.system_dark = x0x_base.palette.detect_system_dark()
+                    less = less_motion()
+                }
+                front = win.focused
+                s.still = less || !win.focused
+                let size = agent_commander.shore_view.loch_size(win.w, win.h)
+                let want = water(size, win.scale, s.dark())
+                if wanted != .Some(want) { wanted = .Some(want); resting = false }
+                // The old picture stretches while the window is being pulled, and is painted again when it rests.
+                let same_light = painted is .Some(p) && p.dark == want.dark
+                if painted != .Some(want) && (resting || !same_light) && size.w >= 1.0 && size.h >= 1.0 {
+                    let px = loch.paint(want)
+                    let id = s.loch
+                    let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, px, want.px_w(), want.px_h()) })
+                    s.loch = id
+                    painted = .Some(want)
+                    r.invalidate_all()
+                }
+                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty())
+                if !opts.picture.is_empty() && ticks >= POSE {
+                    let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
+                    break
+                }
+            }
+            std.tasks.Task.cancel(move reader)
+        }
         0
     }
+}
+
+/// Fills the window with the invented home.
+priv fn pose(mut s: agent_commander.shore.State, opts: Options) {
+    s.demo = true
+    s.take(home.demo.make(), "20:41")
+    s.note("20:58", "Wren stopped answering. It may still be running.")
+    s.theme = if opts.dark { .Dark } else { .Light }
+    if s.home is .Some(h) {
+        let got = home.words.find(h, opts.open)
+        if !got.is_empty() { s.topic = got[0].1.clone() }
+    }
+}
+
+/// The earlier screen. It goes when this one can do its work.
+priv fn classic() -> u8 needs { std.sys.Host, ui.WindowHost } {
+    let s = agent_commander.model.demo()
+    agent_commander.model.apply_discovery(mut s, local_discovery.scanner.scan_now())
+    agent_commander.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), fae_bin())
+    let r = ui.app.Runner.open<ui.app.Main, agent_commander.model.Msg>()
+    defer r.close()
+    while r.next(
+        mut s,
+        { _, mut sh =>
+            sh.window(ui.app.MAIN, "Agent Commander", 1280.0, 800.0)
+            sh.every("tick", std.time.millis(100), .Tick)
+        },
+        { _, s, mut v => agent_commander.view.draw(s, mut v) },
+        { mut s, move msg, mut cmds => agent_commander.view.on(mut s, move msg, mut cmds) },
+    ) {}
+    0
 }
