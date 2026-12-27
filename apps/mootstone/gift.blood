@@ -1,0 +1,101 @@
+/// Fae's language model, on her page: one line that offers to fetch it, and how that goes.
+namespace mootstone.gift
+
+/// Where the signed list of models is, and the keys it may be signed with. The keys are those in `models/keys`. While
+/// there are none, nothing is offered. Whoever builds this app for others puts their own here.
+const LISTS: Vec<str> = []
+const KEYS: Vec<mind.list.Key> = []
+
+/// `list` and `key` are the ones that you named when you started the app, or `""`. One on this machine is good enough
+/// then, for trials.
+pub fn source(list: str, key: str) -> mind.list.Source {
+    if list.is_empty() { return mind.list.Source { lists: LISTS.clone(), keys: KEYS.clone() } }
+    let at = key.split(":")
+    if at.len() != 2 { return mind.list.Source { lists: [], keys: [] } }
+    mind.list.Source { lists: [list.clone()], keys: [mind.list.Key { name: at[0].clone(), hex: at[1].clone() }], trial: list.starts_with("http://127.0.0.1:") }
+}
+
+/// Whether a list can be asked for at all.
+pub fn known(src: mind.list.Source) -> bool { !src.lists.is_empty() && !src.keys.is_empty() }
+
+/// Whether Fae could be given it now: she is here and has none.
+fn open(s: mootstone.shore.State) -> bool { s.mindless && (s.talk.life is .Asleep || s.talk.life is .Awake) && s.fae_off.is_empty() }
+
+/// Whether "What you can do" names it, and where it is done.
+pub fn offered(s: mootstone.shore.State) -> Option<home.words.Topic> {
+    if !open(s) || s.gift.going() { return .None }
+    .Some(if s.kept.no_gift && s.gift is .Quiet { got, .. } && got == 0 { .Can } else { .Fae })
+}
+
+/// In billions of bytes, to the nearest tenth.
+fn gb(n: u64) -> str { mind.fetch.gb(n + 50_000_000) }
+
+fn say(text: str) -> mootstone.shore.Block { .Say(text.clone()) }
+
+fn first(mut out: Vec<mootstone.shore.Block>, later: bool) {
+    out.push(say("Fae can learn to understand plain words. It takes about ${gb(mind.give.SIZE)} GB, and stays on this computer."))
+    let does: Vec<(str, mootstone.shore.Deed)> = [("Fetch it", .Gift(.Fetch))]
+    if later { does.push(("Not now", .NoGift)) }
+    out.push(.Press(move does))
+}
+
+/// The same line where you look for things to do, after you said "Not now".
+pub fn again(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) { if offered(s) is .Some(.Can) { first(mut out, false) } }
+
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    if s.stuck { out.push(say("What Fae needs to understand plain words is here, and did not start on this computer.")); return }
+    if s.gift is .Here { if !s.fae_mind && s.talk.life is .Asleep && !s.wake { out.push(say("Fae understands plain words when she wakes.")) }; return }
+    if !open(s) { return }
+    match s.gift {
+        .Quiet { got, size } => {
+            if got == 0 { if !s.kept.no_gift { first(mut out, true) }; return }
+            out.push(say(if size == 0 { "${gb(got)} GB of what Fae needs to understand plain words are here so far." } else { "${gb(got)} of ${gb(size)} GB of what Fae needs are here." }))
+            if size > 0 { out.push(.Bar(got.to_f32() / size.to_f32())) }
+            out.push(.Press([("Go on", .Gift(.Fetch))]))
+        }
+        .Fetching { got, size } => going(if size == 0 { "Asking for what Fae needs." } else { "Fetching what Fae needs: ${gb(got)} of ${gb(size)} GB." }, got, size, mut out)
+        .Waiting { got, size } => going("The server does not answer well. It is asked again in a moment.", got, size, mut out)
+        .Checking => going("Checking what is here.", 0, 0, mut out)
+        .Failed(why) => {
+            out.push(say(why.say()))
+            // More memory does not come from trying again.
+            if !(why is .Memory { .. }) { out.push(.Press([("Try again", .Gift(if why is .Refused { .Again } else { .Fetch }))])) }
+        }
+        .Here => {}
+    }
+}
+
+fn going(text: str, got: u64, size: u64, mut out: Vec<mootstone.shore.Block>) {
+    out.push(say(text))
+    if size > 0 { out.push(.Bar(got.to_f32() / size.to_f32())) }
+    out.push(.Press([("Pause", .Gift(.Pause))]))
+}
+
+pub fn press(mut s: mootstone.shore.State, ask: mind.give.Ask) {
+    s.asks.push(ask)
+    // Shown at once, because a server that says nothing can hold the work up for a while.
+    let (got, size) = match s.gift { .Quiet { got, size } => (got, size), .Fetching { got, size } => (got, size), .Waiting { got, size } => (got, size), _ => (0u64, 0u64) }
+    s.paused = ask is .Pause
+    if s.paused { s.gift = .Quiet { got, size }; return }
+    if !s.gift.going() { s.gift = .Fetching { got, size } }
+    s.go_to(.Fae)
+}
+
+/// Takes in how things stand. What was on its way when you pressed Pause does not count any more.
+pub fn hear(mut s: mootstone.shore.State, got: mind.give.Standing) {
+    if s.paused && got.going() { return }
+    s.paused = false
+    s.gift = got.clone()
+}
+
+/// How the invented home shows it.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    s.mindless = true
+    s.fae_mind = false
+    s.gift = match how {
+        "going" => .Fetching { got: 702_000_000, size: mind.give.SIZE }
+        "paused" => .Quiet { got: 702_000_000, size: mind.give.SIZE }
+        "failed" => .Failed(.Unreachable)
+        _ => .Quiet { got: 0, size: 0 }
+    }
+}

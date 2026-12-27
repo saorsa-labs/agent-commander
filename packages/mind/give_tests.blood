@@ -1,0 +1,107 @@
+/// The work in the background, with the same stand-ins as the downloader has.
+namespace mind.give
+
+/// Runs it with these presses, and says how things stood after each change.
+fn played(presses: [Ask]) -> Vec<Standing> needs { std.sys.Fs, http.Client, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let asks = std.sync.Channel.new<Ask>(8)
+    let tell = std.sync.Channel.new<Standing>(64)
+    for a in presses { let _ = asks.try_send(a) }
+    asks.close()
+    run(mind.fetch.source(), "/models", asks, tell)
+    let out: Vec<Standing> = []
+    while tell.try_recv() is .Ok(x) { out.push(x) }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move tell)
+    out
+}
+
+test "nothing is fetched before you ask, and what came earlier is told" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        assert played([]).is_empty() && played([.Pause]).is_empty() && http.ClientStubCtrl.requests().is_empty()
+        mind.fetch.begun("0123")
+        assert played([]) == [.Quiet { got: 4, size: 0 }] && http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "asked for, it comes and is put in its place" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        mind.fetch.publish(mind.fetch.model())
+        mind.fetch.all("a")
+        let got = played([.Fetch])
+        assert got[0] == .Fetching { got: 0, size: 0 } && got[got.len() - 1] == .Here && got.contains(.Fetching { got: 0, size: 16 }) && got.contains(.Checking)
+        assert mind.store.in_use("/models").1 == "fae-small@2"
+    }
+}
+
+/// Presses `first` with a server that breaks off, does `then` at the first wait, and says how things stood until it ended.
+/// Nothing is asserted in here: a worker that waits for a press would never end.
+fn broken_off(first: Ask, then: (std.sync.Channel<Ask>) -> ()) -> Vec<Standing> needs { std.sys.Fs, http.Client, http.ClientStubCtrl, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    mind.fetch.publish(mind.fetch.model())
+    mind.fetch.serve("https://a.test/m/0000", mind.fetch.ok("0123"))
+    let asks = std.sync.Channel.new<Ask>(8)
+    let tell = std.sync.Channel.new<Standing>(64)
+    let seen: Vec<Standing> = []
+    scope {
+        let t = fork { run(mind.fetch.source(), "/models", asks, tell) }
+        let _ = asks.send(first)
+        let waited = false
+        while std.sync.Channel.recv_timeout(tell, 10_000_000_000) is .Ok(x) {
+            let over = !x.going()
+            if x is .Waiting { .. } && !waited { waited = true; then(asks) }
+            seen.push(x)
+            if over { break }
+        }
+        asks.close()
+        let _ = t.join()
+    }
+    while tell.try_recv() is .Ok(x) { seen.push(x) }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move tell)
+    seen
+}
+
+test "a pause is heard while it waits for a server, which is not asked again" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        assert broken_off(.Fetch, { asks => let _ = asks.send(.Pause) }) == [.Fetching { got: 0, size: 0 }, .Fetching { got: 0, size: 16 }, .Waiting { got: 0, size: 16 }, .Quiet { got: 4, size: 16 }]
+        assert mind.fetch.asked("a") == 1
+    }
+}
+
+test "after a slow answer it goes on by itself, and says at once how much there is" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let seen = broken_off(.Fetch, { _ =>
+            http.ClientStubCtrl.clear_routes()
+            mind.fetch.publish(mind.fetch.model())
+            mind.fetch.all("a")
+        })
+        assert seen.contains(.Waiting { got: 0, size: 16 }) && seen.contains(.Fetching { got: 4, size: 16 }) && seen[seen.len() - 1] == .Here
+    }
+}
+
+test "a version that did not start here is taken only when you insist" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        mind.fetch.publish(mind.fetch.model())
+        mind.fetch.all("a")
+        let _ = try std.sys.Fs.make_dir_all("/models")
+        assert mind.store.write("/models", mind.store.Book { refused: ["fae-small@2"] })
+        let first = played([.Fetch])
+        assert first[first.len() - 1] == .Failed(.Refused)
+        let second = played([.Again])
+        assert second[second.len() - 1] == .Here
+    }
+}
+
+test "what you insisted on holds over a pause" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let _ = try std.sys.Fs.make_dir_all("/models")
+        assert mind.store.write("/models", mind.store.Book { refused: ["fae-small@2"] })
+        let seen = broken_off(.Again, { asks =>
+            http.ClientStubCtrl.clear_routes()
+            mind.fetch.publish(mind.fetch.model())
+            mind.fetch.all("a")
+            let _ = asks.send(.Pause)
+            let _ = asks.send(.Fetch)
+        })
+        assert seen.contains(.Quiet { got: 4, size: 16 }) && seen[seen.len() - 1] == .Here
+    }
+}

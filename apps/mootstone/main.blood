@@ -26,6 +26,11 @@ struct Options {
     fae: str = ""
     mind: str = ""
     runner: str = ""
+    /// Another signed list of models, and the key it is signed with.
+    mind_list: str = ""
+    mind_key: str = ""
+    /// How the invented home shows the model that Fae needs: `offer`, `going`, `paused` or `failed`.
+    gift: str = ""
     /// The invented Fae has a question.
     question: bool = false
     sight: mootstone.shore.Sight = .Loch
@@ -46,7 +51,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --link HOW,\n                    --models HOW, --gift HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -74,6 +79,9 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--fae" => { out.fae = next; i += 1 }
             "--mind" => { out.mind = next; i += 1 }
             "--runner" => { out.runner = next; i += 1 }
+            "--mind-list" => { out.mind_list = next; i += 1 }
+            "--mind-key" => { out.mind_key = next; i += 1 }
+            "--gift" => { out.gift = next; i += 1 }
             "--classic" => out.classic = true
             "--help" => out.help = true
             "--picture" if next.is_empty() || next.starts_with("--") => out.help = true
@@ -87,6 +95,7 @@ priv fn options() -> Options needs { std.sys.Env } {
     }
     // A picture may be shown to others, so it is never of a real home.
     if !out.picture.is_empty() { out.demo = true }
+    if out.mind_list.is_empty() != out.mind_key.is_empty() { out.help = true }
     out
 }
 
@@ -352,6 +361,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let voice = fae_client.voice.Voice.nobody()
         let place_of_mind = if opts.demo { mind.Place {} } else if opts.mind.is_empty() { mind.find(beside(), own, s.fae_folder) } else { mind.Place { runner: if opts.runner.is_empty() { std.path.join(beside(), mind.RUNNER) } else { opts.runner.clone() }, model: opts.mind.clone() } }
         let thinks = mind.Mind.none()
+        let source = mootstone.gift.source(opts.mind_list, opts.mind_key)
+        // A model has come, and Fae has not been woken with it yet.
+        let anew = false
         // Fae wakes because her model stopped, and not because you asked for her.
         let again = false
         // This run of her model has been counted as a good one.
@@ -376,6 +388,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move looks)
         let fresh = std.sync.Channel.new<upkeep.watch.Standing>(16)
         defer std.sync.Channel.release(move fresh)
+        let asks = std.sync.Channel.new<mind.give.Ask>(8)
+        defer std.sync.Channel.release(move asks)
+        let gifts = std.sync.Channel.new<mind.give.Standing>(64)
+        defer std.sync.Channel.release(move gifts)
         // Only the usual x0x is looked after. One in a folder you named is yours to run.
         let homes = x0x_base.places.homes()
         let usual = !opts.demo && opts.dir == x0x_base.places.data_dir(std.os.target(), homes.clone())
@@ -391,6 +407,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
         scope {
             let tender = fork { if usual { upkeep.x0x.tend(opts.dir, homes, path, own_env, tend, stands) } }
             let looker = fork { if place is .Some(h) { upkeep.watch.run(h, by_itself, looks, fresh) } }
+            let giver = fork { if !opts.demo && mootstone.gift.known(source) {
+                // Safe addresses only, unless you named a list on this machine.
+                let net = http.ClientReactorConfig { allow_http: source.trial, allow_private_ips: source.trial }
+                provide { http.Client.Reactor(net) } { mind.give.run(source, mind.models(own), asks, gifts) }
+            } }
             // How many readings in a row found no x0x.
             let gone: u64 = 0
             let well = false
@@ -448,6 +469,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         while news.try_recv() is .Ok(got) { mootstone.pages.hear(mut s, move got) }
                         // One that has just been started is given a moment.
                         while stands.try_recv() is .Ok(got) { if got is .Fine { gone = 0 }; s.x0x = move got }
+                        while gifts.try_recv() is .Ok(got) { if got is .Here { place_of_mind = mind.find(beside(), own, s.fae_folder); anew = place_of_mind.here() }; mootstone.gift.hear(mut s, got) }
                         while fresh.try_recv() is .Ok(got) { if got is .Quiet { unheard = false }; s.fresh = move got }
                         // What stands below the edge of the window has not been seen.
                         if newest && follow == 0 { mootstone.pages.look(mut s) }
@@ -479,6 +501,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     }
                     if loading && !thinks.given_up() { thinks.stop(); again = true }
                 }
+                if !opts.demo { s.mindless = place_of_mind.wants && mootstone.gift.known(source); s.stuck = place_of_mind.here() && thinks.given_up() }
                 if s.wake && thinks.stands is .Off {
                     if !again { thinks.rest() }
                     again = false
@@ -492,6 +515,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     let _ = voice.end(false)
                     voice = wake_fae(mut s, fae_path, thinks.stands)
                     if place_of_mind.given { s.fae_mind = true }
+                    if place_of_mind.here() { anew = false }
                     if !voice.here() { thinks.stop() }
                 }
                 if voice.here() {
@@ -503,15 +527,17 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         s.talk.lose(if s.sleep { "You let Fae sleep." } else { mootstone.shore.parting(complaint) })
                         s.hear()
                         thinks.stop()
-                    } else if s.fae_mind && thinks.stands is .Gone && !s.talk.busy() && !s.talk.asking() && !s.talk.approving() {
-                        // Another program could take its address, so she is never left with one that nobody answers.
+                    } else if (anew || (s.fae_mind && thinks.stands is .Gone)) && !s.talk.busy() && !s.talk.asking() && !s.talk.approving() {
+                        // Either she is to have the new one, or the old one has gone. Another program could take its
+                        // address, so she is never left with one that nobody answers.
                         let _ = voice.end(false)
                         voice = fae_client.voice.Voice.nobody()
-                        s.talk.lose("Fae's language model stopped, so she is waking again.")
+                        s.talk.lose(if anew { "Fae has what she needs and is waking again. After that you can write to her in plain words, such as \"remember that Ann prefers oolong\"." } else { "Fae's language model stopped, so she is waking again." })
                         s.hear()
                         thinks.stop()
                         s.wake = true
-                        again = true
+                        again = !anew
+                        anew = false
                     }
                 }
                 s.sleep = false
@@ -528,6 +554,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
+                for a in std.mem.take(mut s.asks) { if !s.asks.is_empty() || asks.try_send(a) is .Err(_) { s.asks.push(a) } }
                 for a in std.mem.take(mut s.tend) { if usual { let _ = tend.try_send(a) } }
                 for a in std.mem.take(mut s.look) {
                     if place is .Some(h) {
@@ -593,6 +620,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move reader)
             std.tasks.Task.cancel(move tender)
             std.tasks.Task.cancel(move looker)
+            std.tasks.Task.cancel(move giver)
             std.tasks.Task.cancel(move hand0)
             std.tasks.Task.cancel(move hand1)
             std.tasks.Task.cancel(move hand2)
@@ -638,6 +666,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     if !opts.link.is_empty() { mootstone.links.pose(mut s, opts.link) }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
+    if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }
     if opts.share {
         let thing = if s.topic is .Agent(id) { id.clone() } else { "" }
         let who = if s.topic is .Person(id) { id.clone() } else { "" }

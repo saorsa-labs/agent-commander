@@ -1,0 +1,110 @@
+namespace mootstone.gift
+
+
+const HEX: str = "00"
+
+fn says(s: mootstone.shore.State, text: str) -> bool {
+    for b in mootstone.shore.page(s) { if b is .Say(t) && t.contains(text) { return true } }
+    false
+}
+
+fn does(s: mootstone.shore.State, name: str) -> Option<mootstone.shore.Deed> {
+    for b in mootstone.shore.page(s) { if b is .Press(list) { for x in list { if x.0 == name { return .Some(x.1.clone()) } } } }
+    .None
+}
+
+/// Presses the button of that name. False when there is none.
+fn push(mut s: mootstone.shore.State, name: str) -> bool {
+    let .Some(d) = does(s, name) else { return false }
+    mootstone.pages.press(mut s, d)
+    true
+}
+
+fn asleep() -> mootstone.shore.State {
+    let s = mootstone.shore.State { demo: true }
+    s.take(home.demo.make(), "20:41")
+    s.talk.life = .Asleep
+    s.mindless = true
+    s
+}
+
+test "nothing is offered while there is no list, or nothing else is missing" {
+    assert !known(source("", "")) && known(source("https://x/models.json", "main:$HEX")) && !known(source("https://x/models.json", "main"))
+    assert source("http://127.0.0.1:1/x", "a:$HEX").trial && !source("https://x", "a:$HEX").trial
+    let s = asleep()
+    assert says(s, "can learn to understand plain words. It takes about 1.6 GB")
+    s.mindless = false
+    assert !says(s, "can learn") && offered(s).is_none()
+    s.mindless = true
+    s.talk.life = .Absent
+    assert !says(s, "can learn") && offered(s).is_none()
+    s.talk.life = .Asleep
+    s.fae_off = "Not from here."
+    assert !says(s, "can learn") && offered(s).is_none()
+}
+
+test "it is fetched when you ask, paused, and goes on" {
+    let s = asleep()
+    assert push(mut s, "Fetch it")
+    assert s.asks == [.Fetch] && does(s, "Fetch it").is_none() && says(s, "Asking for what Fae needs") && offered(s).is_none()
+    s.gift = .Fetching { got: 702_000_000, size: 1_561_318_368 }
+    assert says(s, "Fetching what Fae needs: 0.7 of 1.6 GB.") && mootstone.shore.page(s).any({ b => b is .Bar(x) && x > 0.44 && x < 0.46 })
+    assert push(mut s, "Pause")
+    assert s.asks == [.Fetch, .Pause] && says(s, "0.7 of 1.6 GB") && does(s, "Go on").is_some()
+    s.gift = .Quiet { got: 702_000_000, size: 0 }
+    assert says(s, "0.7 GB of what Fae needs") && !mootstone.shore.page(s).any({ b => b is .Bar(_) }) && does(s, "Go on").is_some()
+    s.gift = .Waiting { got: 1, size: 2 }
+    assert says(s, "asked again in a moment") && does(s, "Pause").is_some()
+}
+
+test "a failure says why, and offers only what can help" {
+    let s = asleep()
+    s.gift = .Failed(.Unreachable)
+    assert says(s, "did not answer well") && does(s, "Try again") == .Some(.Gift(.Fetch))
+    s.gift = .Failed(.Refused)
+    assert does(s, "Try again") == .Some(.Gift(.Again))
+    s.gift = .Failed(.Memory { need_gb: 8 })
+    assert says(s, "8 GB of memory") && does(s, "Try again").is_none()
+}
+
+test "after Not now it is only among the things you can do" {
+    let s = asleep()
+    assert offered(s) == .Some(.Fae)
+    assert push(mut s, "Not now")
+    assert s.keep && s.kept.no_gift && !says(s, "can learn") && offered(s) == .Some(.Can)
+    assert mootstone.can.find(s, "language model").any({ x => x.1 is .Can })
+    s.go_to(.Can)
+    assert says(s, "can learn") && does(s, "Not now").is_none()
+    assert push(mut s, "Fetch it")
+    assert s.topic is .Fae && says(s, "Asking for what Fae needs")
+}
+
+test "once it is here she needs no more of it" {
+    let s = asleep()
+    s.mindless = false
+    s.gift = .Here
+    assert says(s, "understands plain words when she wakes") && offered(s).is_none()
+    s.fae_mind = true
+    assert !says(s, "when she wakes")
+}
+
+test "what was on its way when you pressed Pause does not undo it" {
+    let s = asleep()
+    s.gift = .Fetching { got: 1_000_000_000, size: 1_561_318_368 }
+    assert push(mut s, "Pause")
+    hear(mut s, .Fetching { got: 1_005_000_000, size: 1_561_318_368 })
+    hear(mut s, .Waiting { got: 1_005_000_000, size: 1_561_318_368 })
+    assert does(s, "Go on").is_some()
+    hear(mut s, .Quiet { got: 1_005_000_000, size: 1_561_318_368 })
+    assert push(mut s, "Go on")
+    hear(mut s, .Fetching { got: 1_010_000_000, size: 1_561_318_368 })
+    assert does(s, "Pause").is_some()
+}
+
+test "one that does not start is said to be so" {
+    let s = asleep()
+    s.mindless = false
+    s.gift = .Here
+    s.stuck = true
+    assert says(s, "did not start on this computer") && !says(s, "when she wakes")
+}
