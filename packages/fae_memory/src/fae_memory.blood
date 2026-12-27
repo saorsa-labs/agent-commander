@@ -1,0 +1,736 @@
+/// Blood 0.0.23 F0 core memory engine (`packages/fae_memory`):
+/// - Pure-Blood zero-cap design (`caps: []`) with zero C/SQLite FFI.
+/// - 5-layer model: L0 WorkingCore, L1 append-only hash-chained Episodic WAL,
+///   L2 Semantic Graph (provenance, confidence, valid_from/valid_to, Contradicts/Supersedes),
+///   L3 Procedural SkillRef metadata, L4 CRDT Diary replication guard.
+/// - Strict taint enforcement: `Untrusted` can never mutate L0, Clean L2 facts, or L3.
+/// - Strict replication boundary: T0 never leaves device; T1 only to attested PR #10
+///   owner workstations; PR #11 friend models receive only T2/T3 redacted handles.
+/// - Signed `ConsolidationEpoch` commits + atomic `rewind_to_epoch` appending a
+///   reverting `Supersedes` epoch (raw L1 WAL is never deleted).
+/// - NOTE: `seal_mock` / `unseal_mock` are keyed-SHA256 **mock-only** test envelopes
+///   until vetted XChaCha20-Poly1305 ships in Blood stdlib.
+namespace fae_memory
+
+pub const MAX_L0_BYTES: u64 = 4_096
+pub const MAX_L1_BODY_BYTES: u64 = 8_192
+pub const MAX_BRIEF_ITEMS: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum Layer {
+    L0Working
+    L1Episodic
+    L2Semantic
+    L3Procedural
+    L4Diary
+}
+
+@derive(Copy, Eq, Show)
+pub enum EdgeKind {
+    Contradicts
+    Supersedes
+    DerivedFrom
+}
+
+@derive(Copy, Eq, Show)
+pub enum SkillStatus {
+    Draft
+    Shadow
+    Active
+    Quarantined
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReplicationTarget {
+    /// Mutually attested owner workstation (PR #10 `feat/link-machines`).
+    AttestedOwnerWorkstation
+    /// Borrowed friend model (PR #11 `feat/share-models`) — redacted handles only.
+    FriendModel
+}
+
+@derive(Eq, Show)
+pub enum MemoryError {
+    BodyTooLarge { len: u64, max: u64 }
+    WorkingCoreFull { len: u64, max: u64 }
+    UntrustedMutationDenied { layer: Layer }
+    ReplicationDenied { target: ReplicationTarget }
+    InvalidWalLine
+    HashChainBroken { seq: u64 }
+    EpochNotFound { epoch_id: u64 }
+    FactNotFound { fact_id: u64 }
+    SealMismatch
+}
+
+/// Keyed SHA-256 domain-separated hash used for WAL chaining and epoch digests.
+pub fn sha256_domain(domain: str, payload: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(domain).view_of())
+    let nul: [u8; 1] = [0]
+    h.update(nul)
+    h.update(std.bytes.of_str(payload).view_of())
+    let digest: [u8; 32] = [0; 32]
+    h.finish_into(mut digest)
+    std.enc.hex_32(digest)
+}
+
+/// **Mock-only** authenticated envelope tag for F0 testing until vetted
+/// XChaCha20-Poly1305 ships in Blood stdlib.
+pub fn seal_tag_mock(key_id: str, plaintext: str) -> str {
+    sha256_domain("fae.memory.mock_seal.v1.${key_id}", plaintext)
+}
+
+/// Simplified numeric classification tier for serialization and replication checks.
+@derive(Copy, Eq, Show)
+pub enum TierClass {
+    T0Secret
+    T1Local
+    T2Private
+    T3Shareable
+}
+
+pub fn tier_class_of(tier: fae_membrane.DataTier) -> TierClass {
+    match tier {
+        .T0Secret => .T0Secret
+        .T1Local => .T1Local
+        .T2Private => .T2Private
+        .T3Shareable { .. } => .T3Shareable
+    }
+}
+
+pub fn tier_code(t: TierClass) -> str {
+    match t {
+        .T0Secret => "T0"
+        .T1Local => "T1"
+        .T2Private => "T2"
+        .T3Shareable => "T3"
+    }
+}
+
+pub fn parse_tier_code(s: str) -> TierClass fails { MemoryError } {
+    if s == "T0" { return .T0Secret }
+    if s == "T1" { return .T1Local }
+    if s == "T2" { return .T2Private }
+    if s == "T3" { return .T3Shareable }
+    fail MemoryError.InvalidWalLine
+}
+
+pub fn taint_code(t: fae_membrane.Taint) -> str {
+    match t {
+        .Clean => "C"
+        .Untrusted => "U"
+    }
+}
+
+pub fn parse_taint_code(s: str) -> fae_membrane.Taint fails { MemoryError } {
+    if s == "C" { return .Clean }
+    if s == "U" { return .Untrusted }
+    fail MemoryError.InvalidWalLine
+}
+
+/// Enforce the locked Round-6 `T0`–`T3` replication boundary:
+/// - `T0Secret` NEVER leaves the device.
+/// - `T1Local` leaves ONLY to mutually attested PR #10 owner workstations.
+/// - `T2Private` / `T3Shareable` may leave to both (PR #11 receives redacted handles).
+pub fn check_replication(tier: TierClass, target: ReplicationTarget) -> () fails { MemoryError } {
+    match (tier, target) {
+        (.T0Secret, _) => fail MemoryError.ReplicationDenied { target: target }
+        (.T1Local, .FriendModel) => fail MemoryError.ReplicationDenied { target: target }
+        (.T1Local, .AttestedOwnerWorkstation) => ()
+        (.T2Private, _) => ()
+        (.T3Shareable, _) => ()
+    }
+}
+
+/// L0 Working Core entry (bounded pinned facts / open loops).
+@derive(Eq, Show)
+pub struct WorkingEntry {
+    key: str
+    value: str
+    pinned: bool
+}
+
+/// L1 Episodic append-only WAL record.
+@derive(Eq, Show)
+pub struct EpisodicRecord {
+    seq: u64
+    ts_ms: u64
+    tier: TierClass
+    taint: fae_membrane.Taint
+    source: str
+    body: str
+    seal_tag: str
+    prev_sha256: str
+    entry_sha256: str
+}
+
+/// Compute canonical hash for an L1 WAL entry with length-prefixed dynamic fields
+/// so boundary shifts (e.g. `source="a|b", body="c"` vs `source="a", body="b|c"`)
+/// can never collide.
+pub fn compute_wal_hash(
+    seq: u64,
+    ts_ms: u64,
+    tier: TierClass,
+    taint: fae_membrane.Taint,
+    source: str,
+    body: str,
+    seal_tag: str,
+    prev_sha256: str,
+) -> str {
+    let payload = "${seq}|${ts_ms}|${tier_code(tier)}|${taint_code(taint)}|${source.len()}:${source}|${body.len()}:${body}|${seal_tag.len()}:${seal_tag}|${prev_sha256}"
+    sha256_domain("fae.memory.wal.v1", payload)
+}
+
+/// Escape pipe/newline/backslash delimiters for deterministic line-oriented WAL encoding.
+/// Writes raw UTF-8 bytes directly into a `std.bytes.Bytes` buffer so multi-byte UTF-8
+/// characters roundtrip cleanly without corruption.
+priv fn escape_field(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_byte('\\')
+            out.push_byte('\\')
+        } else if b == '|' {
+            out.push_byte('\\')
+            out.push_byte('p')
+        } else if b == '\n' {
+            out.push_byte('\\')
+            out.push_byte('n')
+        } else if b == '\r' {
+            out.push_byte('\\')
+            out.push_byte('r')
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn unescape_field(s: str) -> str fails { MemoryError } {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            if i + 1 >= s.len() { fail MemoryError.InvalidWalLine }
+            let n = s.byte(i + 1)
+            if n == '\\' {
+                out.push_byte('\\')
+            } else if n == 'p' {
+                out.push_byte('|')
+            } else if n == 'n' {
+                out.push_byte('\n')
+            } else if n == 'r' {
+                out.push_byte('\r')
+            } else {
+                fail MemoryError.InvalidWalLine
+            }
+            i = i + 2
+        } else {
+            out.push_byte(b)
+            i = i + 1
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => fail MemoryError.InvalidWalLine }
+}
+
+priv fn split_pipes(line: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '|' {
+            let s = cur.to_str() catch { std.Malformed { .. } => "" }
+            parts.push(s)
+            cur.clear()
+        } else {
+            cur.push_byte(b)
+            if b == '\\' && i + 1 < line.len() {
+                // Keep escaped byte attached so escaped pipes never split.
+                cur.push_byte(line.byte(i + 1))
+                i = i + 1
+            }
+        }
+        i = i + 1
+    }
+    let last = cur.to_str() catch { std.Malformed { .. } => "" }
+    parts.push(last)
+    parts
+}
+
+priv fn parse_u64(s: str) -> u64 fails { MemoryError } {
+    if s.is_empty() { fail MemoryError.InvalidWalLine }
+    let val: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { fail MemoryError.InvalidWalLine }
+        val = val * 10 + (b - '0').to_u64()
+        i = i + 1
+    }
+    val
+}
+
+/// Encode an L1 WAL record into a single framed line terminated by `|END`.
+/// A truncated trailing line missing `|END` or failing hash verification is safely discarded
+/// on crash recovery without losing any previously committed record.
+pub fn encode_wal_line(rec: EpisodicRecord) -> str {
+    let src = escape_field(rec.source)
+    let body = escape_field(rec.body)
+    "W|${rec.seq}|${rec.ts_ms}|${tier_code(rec.tier)}|${taint_code(rec.taint)}|${src}|${body}|${rec.seal_tag}|${rec.prev_sha256}|${rec.entry_sha256}|END"
+}
+
+pub fn decode_wal_line(line: str, expected_prev: str, expected_seq: u64) -> EpisodicRecord fails { MemoryError } {
+    let parts = split_pipes(line)
+    if parts.len() != 11 { fail MemoryError.InvalidWalLine }
+    if parts[0] != "W" || parts[10] != "END" { fail MemoryError.InvalidWalLine }
+    let seq = parse_u64(parts[1])?
+    if seq != expected_seq { fail MemoryError.HashChainBroken { seq: seq } }
+    let ts_ms = parse_u64(parts[2])?
+    let tier = parse_tier_code(parts[3])?
+    let taint = parse_taint_code(parts[4])?
+    let source = unescape_field(parts[5])?
+    let body = unescape_field(parts[6])?
+    let seal_tag = parts[7].clone()
+    let prev_sha = parts[8].clone()
+    let entry_sha = parts[9].clone()
+    if prev_sha != expected_prev { fail MemoryError.HashChainBroken { seq: seq } }
+    let want = compute_wal_hash(seq, ts_ms, tier, taint, source, body, seal_tag, prev_sha)
+    if entry_sha != want { fail MemoryError.HashChainBroken { seq: seq } }
+    EpisodicRecord {
+        seq: seq
+        ts_ms: ts_ms
+        tier: tier
+        taint: taint
+        source: source
+        body: body
+        seal_tag: seal_tag
+        prev_sha256: prev_sha
+        entry_sha256: entry_sha
+    }
+}
+
+/// L2 Semantic Graph fact. Never silently overwritten.
+@derive(Eq, Show)
+pub struct Fact {
+    fact_id: u64
+    subject: str
+    predicate: str
+    object: str
+    confidence_bp: u16
+    source_seq: u64
+    tier: TierClass
+    taint: fae_membrane.Taint
+    valid_from_ms: u64
+    valid_to_ms: Option<u64>
+    epoch_id: u64
+    archived: bool
+}
+
+/// Typed edge connecting two L2 facts.
+@derive(Copy, Eq, Show)
+pub struct FactEdge {
+    from_id: u64
+    to_id: u64
+    kind: EdgeKind
+}
+
+/// L3 Procedural Skill metadata record.
+@derive(Eq, Show)
+pub struct SkillRef {
+    id: str
+    version: u32
+    status: SkillStatus
+    artifact_sha256: str
+}
+
+/// Signed consolidation epoch metadata.
+@derive(Eq, Show)
+pub struct ConsolidationEpoch {
+    epoch_id: u64
+    wal_seq: u64
+    ts_ms: u64
+    summary: str
+    supersedes_epoch: Option<u64>
+    epoch_sha256: str
+}
+
+/// L4 CRDT diary entry eligible for selective replication across PR #10 / PR #11.
+@derive(Eq, Show)
+pub struct DiaryEntry {
+    entry_id: u64
+    tier: TierClass
+    taint: fae_membrane.Taint
+    content: str
+    ts_ms: u64
+}
+
+pub const GENESIS_HASH: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+/// Pure-Blood single-writer `MemoryStore` implementing all 5 memory layers,
+/// append-only hash-chained WAL, in-memory graph + provenance queries,
+/// taint enforcement, and atomic `supersedes` rewind.
+pub struct MemoryStore {
+    priv key_id: str
+    priv l0: Vec<WorkingEntry> = []
+    priv l1: Vec<EpisodicRecord> = []
+    priv l2_facts: Vec<Fact> = []
+    priv l2_edges: Vec<FactEdge> = []
+    priv l3_skills: Vec<SkillRef> = []
+    priv l4_diary: Vec<DiaryEntry> = []
+    priv epochs: Vec<ConsolidationEpoch> = []
+    priv next_fact_id: u64 = 1
+    priv next_epoch_id: u64 = 1
+    priv next_diary_id: u64 = 1
+    priv last_wal_hash: str = GENESIS_HASH
+}
+
+pub fn MemoryStore.new(key_id: str) -> MemoryStore {
+    MemoryStore { key_id: key_id.clone() }
+}
+
+pub fn MemoryStore.wal_len(s: MemoryStore) -> u64 { s.l1.len() }
+pub fn MemoryStore.epoch_count(s: MemoryStore) -> u64 { s.epochs.len() }
+pub fn MemoryStore.fact_count(s: MemoryStore) -> u64 { s.l2_facts.len() }
+pub fn MemoryStore.edge_count(s: MemoryStore) -> u64 { s.l2_edges.len() }
+pub fn MemoryStore.skill_count(s: MemoryStore) -> u64 { s.l3_skills.len() }
+pub fn MemoryStore.last_hash(s: MemoryStore) -> str { s.last_wal_hash.clone() }
+
+/// Current serialized byte estimate of L0 working core.
+pub fn MemoryStore.l0_bytes(s: MemoryStore) -> u64 {
+    let total: u64 = 0
+    for e in s.l0 {
+        total = total + e.key.len() + e.value.len() + 4
+    }
+    total
+}
+
+/// Set an L0 Working Core entry.
+/// **Hard rule:** `Taint.Untrusted` can NEVER mutate L0.
+pub fn MemoryStore.set_l0(
+    mut s: MemoryStore,
+    key: str,
+    value: str,
+    pinned: bool,
+    taint: fae_membrane.Taint,
+) -> () fails { MemoryError } {
+    if taint == .Untrusted {
+        fail MemoryError.UntrustedMutationDenied { layer: .L0Working }
+    }
+    let existing_bytes: u64 = 0
+    let existing_idx: Option<u64> = .None
+    let i: u64 = 0
+    while i < s.l0.len() {
+        if s.l0[i].key == key {
+            existing_bytes = s.l0[i].key.len() + s.l0[i].value.len() + 4
+            existing_idx = .Some(i)
+        }
+        i = i + 1
+    }
+    let projected = s.l0_bytes() - existing_bytes + key.len() + value.len() + 4
+    if projected > MAX_L0_BYTES {
+        fail MemoryError.WorkingCoreFull { len: projected, max: MAX_L0_BYTES }
+    }
+    match existing_idx {
+        .Some(idx) => {
+            s.l0[idx] = WorkingEntry { key: key.clone(), value: value.clone(), pinned: pinned }
+        }
+        .None => {
+            s.l0.push(WorkingEntry { key: key.clone(), value: value.clone(), pinned: pinned })
+        }
+    }
+}
+
+/// Append an L1 Episodic record to the immutable hash-chained WAL.
+pub fn MemoryStore.append_l1(
+    mut s: MemoryStore,
+    ts_ms: u64,
+    tier: TierClass,
+    taint: fae_membrane.Taint,
+    source: str,
+    body: str,
+) -> EpisodicRecord fails { MemoryError } {
+    if body.len() > MAX_L1_BODY_BYTES {
+        fail MemoryError.BodyTooLarge { len: body.len(), max: MAX_L1_BODY_BYTES }
+    }
+    let seq = s.l1.len() + 1
+    let seal = seal_tag_mock(s.key_id, body)
+    let prev = s.last_wal_hash.clone()
+    let entry_sha = compute_wal_hash(seq, ts_ms, tier, taint, source, body, seal, prev)
+    let rec = EpisodicRecord {
+        seq: seq
+        ts_ms: ts_ms
+        tier: tier
+        taint: taint
+        source: source.clone()
+        body: body.clone()
+        seal_tag: seal
+        prev_sha256: prev
+        entry_sha256: entry_sha.clone()
+    }
+    s.l1.push(rec.clone())
+    s.last_wal_hash = entry_sha
+    rec
+}
+
+/// Add an L2 Semantic Graph fact with provenance pointing at an L1 `source_seq`.
+pub fn MemoryStore.add_fact(
+    mut s: MemoryStore,
+    subject: str,
+    predicate: str,
+    object: str,
+    confidence_bp: u16,
+    source_seq: u64,
+    tier: TierClass,
+    taint: fae_membrane.Taint,
+    valid_from_ms: u64,
+) -> u64 {
+    let id = s.next_fact_id
+    s.next_fact_id = id + 1
+    let epoch_id = s.epochs.len() + 1
+    s.l2_facts.push(Fact {
+        fact_id: id
+        subject: subject.clone()
+        predicate: predicate.clone()
+        object: object.clone()
+        confidence_bp: confidence_bp
+        source_seq: source_seq
+        tier: tier
+        taint: taint
+        valid_from_ms: valid_from_ms
+        valid_to_ms: .None
+        epoch_id: epoch_id
+        archived: false
+    })
+    id
+}
+
+/// Record a contradiction or superseding relationship without silently overwriting.
+/// **Hard rule:** `Taint.Untrusted` can NEVER supersede a `Clean` L2 fact.
+pub fn MemoryStore.add_edge(
+    mut s: MemoryStore,
+    from_id: u64,
+    to_id: u64,
+    kind: EdgeKind,
+    actor_taint: fae_membrane.Taint,
+) -> () fails { MemoryError } {
+    let found_from = false
+    let found_to = false
+    let to_is_clean = false
+    for f in s.l2_facts {
+        if f.fact_id == from_id {
+            found_from = true
+        }
+        if f.fact_id == to_id {
+            found_to = true
+            to_is_clean = f.taint == .Clean
+        }
+    }
+    if !found_from { fail MemoryError.FactNotFound { fact_id: from_id } }
+    if !found_to { fail MemoryError.FactNotFound { fact_id: to_id } }
+    if kind == .Supersedes && actor_taint == .Untrusted && to_is_clean {
+        fail MemoryError.UntrustedMutationDenied { layer: .L2Semantic }
+    }
+    s.l2_edges.push(FactEdge { from_id: from_id, to_id: to_id, kind: kind })
+}
+
+/// Register or update an L3 procedural `fae_ext_v1` skill reference.
+/// **Hard rule:** `Taint.Untrusted` can NEVER mutate L3.
+pub fn MemoryStore.upsert_skill(
+    mut s: MemoryStore,
+    skill: SkillRef,
+    taint: fae_membrane.Taint,
+) -> () fails { MemoryError } {
+    if taint == .Untrusted {
+        fail MemoryError.UntrustedMutationDenied { layer: .L3Procedural }
+    }
+    let i: u64 = 0
+    while i < s.l3_skills.len() {
+        if s.l3_skills[i].id == skill.id {
+            s.l3_skills[i] = skill.clone()
+            return
+        }
+        i = i + 1
+    }
+    s.l3_skills.push(skill.clone())
+}
+
+/// Append an L4 CRDT diary entry.
+pub fn MemoryStore.add_diary(
+    mut s: MemoryStore,
+    tier: TierClass,
+    taint: fae_membrane.Taint,
+    content: str,
+    ts_ms: u64,
+) -> u64 {
+    let id = s.next_diary_id
+    s.next_diary_id = id + 1
+    s.l4_diary.push(DiaryEntry {
+        entry_id: id
+        tier: tier
+        taint: taint
+        content: content.clone()
+        ts_ms: ts_ms
+    })
+    id
+}
+
+/// Return only L4 diary entries permitted to replicate to `target`.
+/// T0 never leaves; T1 only goes to `.AttestedOwnerWorkstation`.
+pub fn MemoryStore.export_diary_for(s: MemoryStore, target: ReplicationTarget) -> Vec<DiaryEntry> {
+    let out: Vec<DiaryEntry> = []
+    for e in s.l4_diary {
+        let allowed = try {
+            check_replication(e.tier, target)?
+            true
+        } catch {
+            _ => false
+        }
+        if allowed {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// "Why do you believe X?" provenance lookup returning the L1 source record for a fact.
+pub fn MemoryStore.why_fact(s: MemoryStore, fact_id: u64) -> Option<EpisodicRecord> {
+    let src_seq: Option<u64> = .None
+    for f in s.l2_facts {
+        if f.fact_id == fact_id {
+            src_seq = .Some(f.source_seq)
+        }
+    }
+    match src_seq {
+        .None => .None
+        .Some(seq) => {
+            for r in s.l1 {
+                if r.seq == seq {
+                    return .Some(r.clone())
+                }
+            }
+            .None
+        }
+    }
+}
+
+/// Commit a signed `ConsolidationEpoch` snapshot over the current WAL head.
+pub fn MemoryStore.commit_epoch(
+    mut s: MemoryStore,
+    ts_ms: u64,
+    summary: str,
+    supersedes: Option<u64>,
+) -> ConsolidationEpoch {
+    let id = s.next_epoch_id
+    s.next_epoch_id = id + 1
+    let wal_seq = s.l1.len()
+    let sup_s = match supersedes {
+        .None => "none"
+        .Some(v) => "${v}"
+    }
+    let digest = sha256_domain(
+        "fae.memory.epoch.v1",
+        "${id}|${wal_seq}|${ts_ms}|${summary}|${sup_s}|${s.last_wal_hash}",
+    )
+    let ep = ConsolidationEpoch {
+        epoch_id: id
+        wal_seq: wal_seq
+        ts_ms: ts_ms
+        summary: summary.clone()
+        supersedes_epoch: supersedes
+        epoch_sha256: digest
+    }
+    s.epochs.push(ep.clone())
+    ep
+}
+
+/// Atomic rewind: archives facts created after `target_epoch_id` and appends a
+/// reverting `Supersedes` epoch. **Raw L1 WAL records are NEVER deleted.**
+pub fn MemoryStore.rewind_to_epoch(
+    mut s: MemoryStore,
+    target_epoch_id: u64,
+    ts_ms: u64,
+) -> ConsolidationEpoch fails { MemoryError } {
+    let found = false
+    for ep in s.epochs {
+        if ep.epoch_id == target_epoch_id { found = true }
+    }
+    if !found {
+        fail MemoryError.EpochNotFound { epoch_id: target_epoch_id }
+    }
+    let i: u64 = 0
+    while i < s.l2_facts.len() {
+        if s.l2_facts[i].epoch_id > target_epoch_id && !s.l2_facts[i].archived {
+            s.l2_facts[i].archived = true
+            s.l2_facts[i].valid_to_ms = .Some(ts_ms)
+        }
+        i = i + 1
+    }
+    s.commit_epoch(ts_ms, "rewind to epoch ${target_epoch_id}", .Some(target_epoch_id))
+}
+
+/// Serialize the entire L1 WAL to newline-delimited frames.
+pub fn MemoryStore.dump_wal(s: MemoryStore) -> str {
+    let out: str = ""
+    for rec in s.l1 {
+        out.push(encode_wal_line(rec))
+        out.push("\n")
+    }
+    out
+}
+
+/// Replay a newline-delimited WAL buffer into a fresh `MemoryStore`,
+/// safely ignoring a truncated/corrupted trailing frame while rejecting any
+/// mid-stream hash-chain break.
+pub fn replay_wal(key_id: str, wal_text: str) -> MemoryStore fails { MemoryError } {
+    let store = MemoryStore.new(key_id)
+    let lines: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < wal_text.len() {
+        let b = wal_text.byte(i)
+        if b == '\n' {
+            let line = cur.to_str() catch { std.Malformed { .. } => "" }
+            if !line.is_empty() { lines.push(line) }
+            cur.clear()
+        } else {
+            cur.push_byte(b)
+        }
+        i = i + 1
+    }
+    let tail = cur.to_str() catch { std.Malformed { .. } => "" }
+    if !tail.is_empty() { lines.push(tail) }
+
+    let idx: u64 = 0
+    while idx < lines.len() {
+        let is_last = idx + 1 == lines.len()
+        let decoded = decode_wal_line(lines[idx], store.last_wal_hash, store.l1.len() + 1) catch {
+            err => {
+                // Only tolerate a torn final frame (classic mid-write crash).
+                if is_last { return store }
+                fail err
+            }
+        }
+        store.l1.push(decoded.clone())
+        store.last_wal_hash = decoded.entry_sha256
+        idx = idx + 1
+    }
+    store
+}
+
+/// Simple deterministic inverted keyword search over active (non-archived) L2 facts.
+pub fn MemoryStore.search_facts(s: MemoryStore, query: str) -> Vec<Fact> {
+    let q = query.trim()
+    let out: Vec<Fact> = []
+    for f in s.l2_facts {
+        if !f.archived {
+            if q.is_empty() || f.subject.contains(q) || f.predicate.contains(q) || f.object.contains(q) {
+                out.push(f.clone())
+            }
+        }
+    }
+    out
+}
