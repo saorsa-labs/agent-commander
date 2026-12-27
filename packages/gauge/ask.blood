@@ -1,0 +1,175 @@
+/// Asks a model at an address on this computer. A model on another machine of yours, or one that a friend lends you, has
+/// such an address too: `x0x-lend` gives it one, and then the way there is part of the time.
+namespace gauge.ask
+
+@derive(Eq, Show)
+pub enum Trouble {
+    /// It is not `http://127.0.0.1:` with a port.
+    Elsewhere
+    /// Nobody listens there, or not any longer.
+    Silent
+    /// It wants a key, and this has none to give.
+    Key
+    /// It did not take the question, with this number.
+    Refused(u16)
+    /// What came back was no answer.
+    Odd
+    /// It has no model, or none of this name.
+    NoModel
+    /// It has several, and one has to be named.
+    Which(Vec<str>)
+    /// Three answers in a row took longer than a minute.
+    Slow
+    Stopped
+}
+
+pub fn Trouble.say(t: Trouble) -> str {
+    match t {
+        .Elsewhere => "The address has to look like http://127.0.0.1:8080. A model on another machine gets one from x0x-lend."
+        .Silent => "Nothing answers there."
+        .Key => "It asks for a key. This program gives none."
+        .Refused(n) => "It did not take a question ($n). It may be set to read less text at once than the longest question has, which is about 3,000 tokens."
+        .Odd => "What came back is not an answer from a language model."
+        .NoModel => "There is no such model."
+        .Which(names) => "There are several models. Name one with --model: ${std.text.join(names, ", ")}"
+        .Slow => "Three answers in a row took longer than a minute. It is too slow here."
+        .Stopped => "Stopped."
+    }
+}
+
+@derive(Eq, Show)
+pub enum Step {
+    /// So many of all questions are done.
+    Done { n: u64, of: u64 }
+    Marked { task: u64, mark: gauge.marks.Mark, said: str }
+}
+
+const MINUTE: u64 = 60_000
+/// Room for a model that thinks before it speaks.
+const MOST_TOKENS: u64 = 2_048
+const MOST_BYTES: u64 = 1 << 20
+/// Each time is the middle one of so many.
+pub const TIMES: u64 = 3
+const PATIENCE: u64 = 3
+
+@derive(std.Json)
+struct Message { role: str, content: str }
+@derive(std.Json)
+struct Question { model: str, messages: Vec<Message>, temperature: u64, seed: u64, max_tokens: u64, stream: bool }
+@derive(std.Json)
+struct Reply { choices: Vec<Choice> }
+@derive(std.Json)
+struct Choice { finish_reason: Option<str>, message: Said }
+@derive(std.Json)
+struct Said { content: Option<str> }
+@derive(std.Json)
+struct Models { data: Vec<Model> }
+@derive(std.Json)
+struct Model { id: str }
+
+/// The address without its end, when it is on this computer.
+pub fn door(at: str) -> str fails { Trouble } {
+    let a = at.trim()
+    if a.ends_with("/") { a = "${a[0..a.len() - 1]}" }
+    if a.ends_with("/v1") { a = "${a[0..a.len() - 3]}" }
+    if !a.starts_with("http://127.0.0.1:") { fail Trouble.Elsewhere }
+    let port = try { std.num.parse_u64(a["http://127.0.0.1:".len()..a.len()])? } catch { _ => 0 }
+    if port == 0 || port > 65_535 || a != "http://127.0.0.1:$port" { fail Trouble.Elsewhere }
+    a
+}
+
+/// The name of the model to ask for: `wanted`, or the only one that is there.
+pub fn name(door: str, wanted: str) -> str needs { http.Client } fails { Trouble } {
+    let back = send(http.ClientRequest.get("$door/v1/models"))?
+    let got = try { back.json<Models>()? } catch { _ => fail Trouble.Odd }
+    let names: Vec<str> = []
+    for m in got.data { names.push(m.id.clone()) }
+    if !wanted.is_empty() { return if names.contains(wanted) { wanted.clone() } else { fail Trouble.NoModel } }
+    if names.is_empty() { fail Trouble.NoModel }
+    if names.len() > 1 {
+        let shown: Vec<str> = []
+        for n in names { if shown.len() < 20 { shown.push(x0x_base.text.clean(n, 80)) } }
+        fail Trouble.Which(shown)
+    }
+    names[0].clone()
+}
+
+/// `Slow` when there was no answer after a minute.
+fn send(move r: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Trouble } {
+    let limits = http.ClientTimeout { connect_ms: 3_000, headers_ms: MINUTE, total_ms: MINUTE, idle_ms: MINUTE }
+    let got = try { http.Client.execute((move r).with_timeout(limits).with_max_response_bytes(MOST_BYTES))? } catch {
+        http.ClientError.Request { kind: .Timeout { phase }, .. } => fail if phase == .Connect { Trouble.Silent } else { Trouble.Slow }
+        http.ClientError.Request { .. } => fail Trouble.Silent
+        _ => fail Trouble.Odd
+    }
+    match got.status {
+        200 => got
+        401 | 403 => fail Trouble.Key
+        404 => fail Trouble.NoModel
+        _ => fail Trouble.Refused(got.status)
+    }
+}
+
+/// What it says, and whether it came to its end. Nothing when it took too long.
+fn ask(door: str, model: str, what: str) -> Option<(str, bool)> needs { http.Client } fails { Trouble } {
+    let q = Question { model: model.clone(), messages: [Message { role: "system", content: gauge.tasks.RULES.clone() }, Message { role: "user", content: what.clone() }], temperature: 0, seed: 1, max_tokens: MOST_TOKENS, stream: false }
+    let back = match try send(http.ClientRequest.post("$door/v1/chat/completions").with_json(q)) {
+        .Ok(r) => r
+        .Err(t) => if t == .Slow { return .None } else { fail t }
+    }
+    let got = try { back.json<Reply>()? } catch { _ => fail Trouble.Odd }
+    if got.choices.len() != 1 { fail Trouble.Odd }
+    let ended = (got.choices[0].finish_reason ?? "stop") == "stop"
+    .Some(((got.choices[0].message.content ?? "").clone(), ended))
+}
+
+/// Puts every question to the model, one after the other. `on` hears how far it is, and says whether to go on.
+pub fn measure(door: str, model: str, set: u64, on: Step -> bool) -> gauge.score.Score needs { http.Client, std.sys.Clock } fails { Trouble } {
+    let tasks = gauge.tasks.all(set)
+    let of = 1 + 3 * TIMES + tasks.len()
+    let done: u64 = 0
+    let late: u64 = 0
+    // Another start every time, so that a second run finds nothing that the server still has in mind.
+    let n = std.sys.Clock.now() / 1_000_000 % 1_000_000
+    let first = clock(door, model, .Short, n)? ?? 0
+    if first == MINUTE { late = 1 }
+    done += 1
+    let middle: Vec<u64> = []
+    for c in [gauge.tasks.Clock.Short, gauge.tasks.Clock.Long, gauge.tasks.Clock.Writing] {
+        let took: Vec<u64> = []
+        for i in 0..TIMES {
+            if !on(.Done { n: done, of }) { fail Trouble.Stopped }
+            let ms = clock(door, model, c, n + 1 + i)?
+            took.push(ms ?? 0)
+            late = if ms == .Some(MINUTE) { late + 1 } else { 0 }
+            if late == PATIENCE { fail Trouble.Slow }
+            done += 1
+        }
+        took.sort()
+        middle.push(took[TIMES / 2])
+    }
+    let marks: Vec<gauge.marks.Mark> = []
+    for i in 0..tasks.len() {
+        if !on(.Done { n: done, of }) { fail Trouble.Stopped }
+        let (said, mark) = match ask(door, model, tasks[i].ask)? {
+            .Some((said, ended)) => { late = 0; (said.clone(), if ended { gauge.marks.mark(tasks[i], said) } else { gauge.marks.Mark.Unfinished }) }
+            .None => { late += 1; ("", gauge.marks.Mark.Late) }
+        }
+        if late == PATIENCE { fail Trouble.Slow }
+        let _ = on(.Marked { task: i, mark: mark.clone(), said })
+        marks.push(mark)
+        done += 1
+    }
+    let _ = on(.Done { n: done, of })
+    gauge.score.Score { format: gauge.score.FORMAT.clone(), set, model: x0x_base.text.clean(model, 120), speed: gauge.score.Speed { first, short: middle[0], long: middle[1], writing: middle[2] }, marks }
+}
+
+/// How long it takes to answer, in milliseconds. When it takes longer than a minute, a minute. Nothing when it did not
+/// write all the numbers, or did not stop there.
+fn clock(door: str, model: str, c: gauge.tasks.Clock, n: u64) -> Option<u64> needs { http.Client, std.sys.Clock } fails { Trouble } {
+    let since = std.sys.Clock.now()
+    let got = match ask(door, model, gauge.tasks.timed(c, n))? { .Some(x) => x, .None => return .Some(MINUTE) }
+    let ms = (std.sys.Clock.now() - since) / 1_000_000
+    let (said, ended) = got
+    if c == .Writing && !(ended && said.contains("58 59 60")) { .None } else { .Some(if ms == 0 { 1 } else { ms }) }
+}

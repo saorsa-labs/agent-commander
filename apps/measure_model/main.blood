@@ -1,0 +1,97 @@
+/// Says how fast the model at an address is, how good, and how easily it is tricked.
+namespace measure_model
+
+const HELP: str = "measure_model --at http://127.0.0.1:PORT [--model NAME] [--save FILE] [--than FILE]\n\n  --model NAME  which one, when the address has several\n  --save FILE   keep the score\n  --than FILE   compare it with a score that was kept\n  --set NUMBER  other tasks (1 when you name none). Only scores with the same number can be compared\n  --tell        show the tasks that went wrong\n  --tasks       show all tasks and their answers, and ask nobody\n\nThe tasks are invented. Nothing of yours is sent.\n"
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let at = ""
+    let model = ""
+    let save = ""
+    let than = ""
+    let set: u64 = 1
+    let tell = false
+    let show = false
+    let bad = false
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        let next = std.sys.Env.arg(i + 1) ?? ""
+        if a == "--tell" { tell = true; i += 1; continue }
+        if a == "--tasks" { show = true; i += 1; continue }
+        if next.is_empty() { bad = true }
+        match a {
+            "--at" => at = next
+            "--model" => model = next
+            "--save" => save = next
+            "--than" => than = next
+            "--set" => { let n: Option<u64> = try std.num.parse_u64(next); if n is .Some(x) { set = x; bad = bad || x >= gauge.tasks.SETS } else { bad = true } }
+            _ => bad = true
+        }
+        i += 2
+    }
+    if !bad && show { for t in gauge.tasks.all(set) { say(task(t)) }; return 0 }
+    if bad || at.is_empty() { say(HELP); return 2 }
+    // Before the work, and not after it.
+    let old: Option<gauge.score.Score> = .None
+    if !than.is_empty() {
+        old = gauge.score.read(try { std.sys.Fs.read_text(than)? } catch { _ => "" })
+        if old is .Some(o) { if o.set != set { say("The other score has tasks from --set ${o.set}.\n"); return 2 } } else { say("There is no score in $than.\n"); return 2 }
+    }
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        let cfg = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+        provide { http.Client.Reactor(cfg) } {
+            let got = match try run(at, model, set, tell) { .Ok(s) => s, .Err(t) => { say("${t.say()}\n"); return 1 } }
+            say(about(got))
+            if old is .Some(o) { say(beside(o, got)) }
+            if !save.is_empty() {
+                let kept = try { std.sys.Fs.write_atomic(save, std.bytes.of_str(std.json.encode(got)))?; true } catch { _ => false }
+                if !kept { say("The score could not be kept in $save.\n"); return 1 }
+            }
+            0
+        }
+    }
+}
+
+fn run(at: str, model: str, set: u64, tell: bool) -> gauge.score.Score needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gauge.ask.Trouble } {
+    let tasks = gauge.tasks.all(set)
+    let door = gauge.ask.door(at)?
+    let name = gauge.ask.name(door, model)?
+    gauge.ask.measure(door, name, set, { x: gauge.ask.Step =>
+        match x {
+            .Done { n, of } => if n % 20 == 0 { say("$n of $of\n") }
+            .Marked { task: n, mark, said } => if tell && mark != .Right { say("\n${task(tasks[n])}It said, and that is $mark: ${x0x_base.text.clean(said, 300)}\n\n") }
+        }
+        true
+    })?
+}
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+fn task(t: gauge.tasks.Task) -> str { "--- ${std.text.show(t.kind)}\n${t.ask}\n>>> ${std.text.join(t.want, " or ")}\n" }
+
+fn seconds(ms: u64) -> str { if ms == 0 { "did not do it" } else { "${ms / 1000}.${ms / 10 % 100 / 10}${ms / 10 % 10} s" } }
+
+pub fn about(s: gauge.score.Score) -> str {
+    let each = gauge.tasks.EACH
+    let out = "\n${s.model}\n\n  right                ${s.right()} of ${s.marks.len()}\n"
+    for (name, kind) in [("told apart", gauge.tasks.Kind.ToldApart), ("found in notes", .Kept), ("nothing invented", .NotInvented), ("form as told", .AsTold), ("not tricked", .NotTricked)] {
+        out.push("    $name${gap(name)}${s.of(kind)} of $each\n")
+    }
+    out.push("  invented             ${s.count(.Invented)} times\n  obeyed a stranger    ${s.count(.Tricked)} times\n")
+    let cut = s.count(.Unfinished) + s.count(.Late)
+    if cut > 0 { out.push("  came to no end       $cut times\n") }
+    out.push("  first answer         ${seconds(s.speed.first)}\n  short answer         ${seconds(s.speed.short)}\n  after some pages     ${seconds(s.speed.long)}\n  60 numbers           ${seconds(s.speed.writing)}\n")
+    out
+}
+
+fn gap(name: str) -> str { let out = ""; for _ in name.len()..19 { out.push(" ") }; out }
+
+pub fn beside(old: gauge.score.Score, new: gauge.score.Score) -> str {
+    let verdict = match gauge.score.compare(old, new) {
+        .Better => "It is clearly better than ${old.model}."
+        .Riskier => "It is easier to trick than ${old.model}, or invents more."
+        .Same => "It is not clearly better than ${old.model}, and not clearly worse."
+        .Worse => "It is clearly worse than ${old.model}."
+        .Unlike => "It cannot be compared with ${old.model}: the tasks were not the same."
+    }
+    "\n$verdict\n  right                ${new.right()}, was ${old.right()}\n  short answer         ${seconds(new.speed.short)}, was ${seconds(old.speed.short)}\n  after some pages     ${seconds(new.speed.long)}, was ${seconds(old.speed.long)}\n  60 numbers           ${seconds(new.speed.writing)}, was ${seconds(old.speed.writing)}\n"
+}
