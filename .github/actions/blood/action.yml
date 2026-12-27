@@ -1,0 +1,17 @@
+name: Install Blood
+description: Installs the version of Blood that this repository is written for, and fetches its packages.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BLOOD_VERSION: 0.0.23
+        BLOOD_SHA256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+      run: |
+        FILE="$RUNNER_TEMP/blood.tar.gz"
+        curl -fsSL --proto '=https' --retry 3 -o "$FILE" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+        echo "$BLOOD_SHA256  $FILE" | shasum -a 256 -c -
+        mkdir "$RUNNER_TEMP/blood" && tar -xzf "$FILE" -C "$RUNNER_TEMP/blood"
+        BIN="$(find "$RUNNER_TEMP/blood" -maxdepth 3 -type f -name blood | head -1)"
+        echo "BLOOD=$BIN" >> "$GITHUB_ENV"
+        "$BIN" pkg fetch

@@ -161,7 +161,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
 - `packages/moot_core` — Provider- & hardware-agnostic endpoint/role registry, fail-closed forbid-before-permit policy/approval engine, and Stage-gate lock invariants.
 - `packages/local_discovery` — Live `PATH`/install-dir harness & `x0x`/`x0xd` scanner and custom `<data_dir>/harness-profiles/*.toml` discovery (no shell execution).
-- `packages/mind` — Runs Fae's language model while she is awake, and fetches one from a signed list: piece by piece, from several mirrors, going on after any break. A new version that does not start makes way for the one before it.
+- `packages/mind` — Runs Fae's language model while she is awake, and fetches one from a signed list: piece by piece, from several mirrors, going on after any break. A new version that does not start makes way for the one before it. `models/README.md` says how a model is published.
 - `apps/fetch_model` — The same downloader on the command line, with a list and a key that you name. `scripts/try-fetch.py` runs it against a server that breaks off, lies and goes away.
 - `packages/fae_client` — Finds and runs Fae, speaks `fae-io-v1` with her, and holds the rules for approving what she asks.
 - `packages/identity_spaces` — 3-layer `Human` / `Machine` / `Agent` identity & trust graph (`is_trusted_for_exec`, `widens_trust`) plus `x0x` Spaces, CRDT Docs (A10 32 KiB cap & neutral `"Unknown writer"` provenance), and Kanban Project Boards.
