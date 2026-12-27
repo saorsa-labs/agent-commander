@@ -80,7 +80,22 @@ pub fn Share.is_fae(s: Share) -> bool { s.theirs && s.name.lower() == "fae" && !
 @derive(Eq)
 pub struct Space { pub id: str, pub name: str, pub members: u64 }
 
+/// What the network knows of whose this machine is. Your machines trust each other once each has said it.
+@derive(Copy, Eq, Show)
+pub enum Link {
+    /// This x0x does not say, because it is too old.
+    Unsaid
+    /// It has no owner yet.
+    NoOwner
+    /// It has one, and tells nobody.
+    Quiet
+    Told
+}
+
 pub struct Home {
+    pub link: Link = .Unsaid
+    /// Your own id, the same on each of your machines.
+    pub owner: str = ""
     pub me: str = ""
     pub me_id: str = ""
     pub machines: Vec<Machine> = []
@@ -138,7 +153,8 @@ priv fn owner_of(raw: home.wire.Raw, agent: str) -> Option<str> {
 
 /// Turns a reading into the home. `now` is Unix time in seconds.
 pub fn make(raw: home.wire.Raw, now: u64) -> Home {
-    let h = Home { me: tidy(raw.me.human_name) ?? tidy(raw.me.display_name) ?? "You", me_id: raw.me.agent_id.clone(), missing: raw.missing.clone() }
+    let h = Home { me: tidy(raw.me.human_name) ?? tidy(raw.me.display_name) ?? "You", me_id: raw.me.agent_id.clone(), missing: raw.missing.clone(), owner: raw.me.user_id.clone() ?? "" }
+    h.link = match raw.me.user_identity_consented { .None => .Unsaid, .Some(told) => if h.owner.is_empty() { .NoOwner } else if told { .Told } else { .Quiet } }
     h.machines = machines(raw, now)
     for s in raw.seen { if !s.machine_id.is_empty() { h.where.push((s.agent_id.clone(), s.machine_id.clone())) } }
     people(mut h, raw, now)

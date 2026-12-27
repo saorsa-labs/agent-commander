@@ -1,0 +1,41 @@
+/// Tests of the scripts. None is run here.
+namespace upkeep.steps
+
+fn made(step: Step, has_key: bool) -> str { try { lines(step, "/Users/fern/my bin/x0x", "/Users/fern", .MacOs, has_key)? } catch { e => "failed: ${e.why}" } }
+
+test "a step takes itself away first, and restarts x0x only when what came before it worked" {
+    for step in [Step.First, .Another, .Commands] {
+        let all = made(step, false).lines()
+        assert all[0] == "#!/bin/bash"
+        assert all[2] == "rm -f -- \"$$0\""
+        assert all[3] == "X0X='/Users/fern/my bin/x0x'"
+        assert all[all.len() - 2].starts_with("\"$$X0X\" restart || {")
+        for l in all { if l.contains("user-id create") || l.contains("sudo") { assert l.ends_with("exit 1; }") } }
+    }
+}
+
+test "the words are taken off the screen, and only new ones are ever shown" {
+    assert made(.First, false).contains("create --phrase") && made(.First, false).contains("[3J")
+    assert made(.Another, false).contains("create --recover") && !made(.Another, false).contains("--phrase")
+}
+
+test "an owner that is there already is never made again" {
+    for step in [Step.First, .Another] {
+        let text = made(step, true)
+        assert !text.contains("user-id") && text.contains("restart")
+    }
+}
+
+test "commands are switched on in a new file, and never in one that is there" {
+    let text = made(.Commands, true)
+    assert text.contains("FILE='/usr/local/etc/x0x/exec-acl.toml'") && text.contains("[ -e \"$$FILE\" ] || [ -L \"$$FILE\" ]") && text.contains("set -C")
+    assert text.contains("LOG='/Users/fern/Library/Logs/x0x/exec.log'")
+}
+
+test "a path that could end its quotes makes no script" {
+    for bad in ["/a'b/x0x", "/a\"b/x0x", "/a\\b/x0x", "/a\nb/x0x", "x0x", ""] {
+        assert (try lines(.First, bad, "/Users/fern", .MacOs, false)).is_err()
+        assert (try lines(.Commands, "/bin/x0x", bad, .MacOs, false)).is_err()
+    }
+    assert (try lines(.Commands, "/bin/x0x", "/home/fern", .Windows, false)).is_err()
+}

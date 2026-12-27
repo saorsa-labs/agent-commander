@@ -1,0 +1,141 @@
+/// Your own machines, and how they come to trust each other. Each has the same owner, and each has said so to the
+/// network. Then x0x introduces them by itself, and one can run on another what that other's list allows.
+namespace mootstone.links
+
+fn say(text: str) -> mootstone.shore.Block { .Say(text.clone()) }
+
+/// What linking means. It stands on the card above the button, because it cannot be undone.
+pub const WARNING: str = "x0x tells its whole network, strangers too, that this machine belongs to your id. Your name is not sent, but anyone there can see which machines have the same owner. That is how your machines find and trust each other. It goes on after a restart. You can stop it whenever you like, but what was said cannot be taken back."
+
+/// The part of this machine's page about your other machines. It shows one next step.
+pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    if h.link is .Unsaid { return }
+    out.push(.Head("Your other machines"))
+    match h.link {
+        .Unsaid => {}
+        .NoOwner => {
+            if !step(s, false, mut out) {
+                out.push(say("x0x does not know yet whose machine this is. It tells your machines by 24 words that only you have. They are made, or asked for, in a terminal, so MootStone never sees them."))
+                out.push(.Press([("This is my first machine", .Plan(.First)), ("I have the words already", .Plan(.Another))]))
+            }
+        }
+        .Quiet => {
+            out.push(say(if s.kept.not_now { "This machine is not linked to your others." } else { "This machine is not linked to your others, so they cannot run anything here, nor this one there. Each of them has to be linked once." }))
+            if s.linking.is_none() { out.push(.Press([("Link this machine", .Link)])) }
+        }
+        .Told => {
+            let others = h.machines.filter({ m => !m.this })
+            if others.is_empty() {
+                out.push(say("This machine is linked. No other of yours has been heard yet. Open MootStone on the other one, on its own page, and link it there too."))
+                out.push(say("It needs the same owner. When it asks, choose “I have the words already”."))
+            } else {
+                out.push(say("This machine is linked. These are on its list. One that does not answer may be off, or linked no longer."))
+                for m in others { out.push(.One { name: m.name.clone(), line: home.words.machine_state(m), topic: .Machine(m.id.clone()), tick: "", on: false, wants: false }) }
+            }
+            out.push(.Press([("Unlink this machine", .Unlink)]))
+            out.push(.Small("Unlinking ends commands between this machine and your others, and stops telling the network. It does not shut out a lost machine, which still has your key. For that, open a terminal and type: x0x owner lose-device"))
+        }
+    }
+    if !h.owner.is_empty() { out.push(.Small("Your owner id begins with ${home.model.short(h.owner)}, on each of your machines.")) }
+    let told = h.link is .Told
+    for p in s.slips {
+        if !(p.sort is .Link) { continue }
+        if p.open() { out.push(say("Asking x0x.")) } else if p.stage is .Refused(why) && p.said.is_empty() { out.push(say(why)) } else if !(p.stage is .Done) && (p.key == "link") != told { out.push(say(p.said)) }
+    }
+}
+
+/// Asks x0x to say whose this machine is, or to say it no longer. What came of an earlier try is put away.
+pub fn ask(mut s: mootstone.shore.State, yes: bool) {
+    if s.slips.any({ x => x.sort is .Link && x.open() }) { return }
+    s.slips.retain({ x => !(x.sort is .Link) })
+    let n = mootstone.pages.slip(mut s, .Link, if yes { "Link this machine" } else { "Unlink this machine" }, if yes { "link" } else { "unlink" })
+    mootstone.pages.put(mut s, n, .Link(n, yes))
+}
+
+/// What became of linking, or of ending it, in words.
+pub fn became(linked: bool, o: home.wire.Outcome) -> str {
+    match (linked, o) {
+        (true, .Done { .. }) => "You linked this machine. Your others hear of it within a minute, if they are linked too."
+        (false, .Done { .. }) => "You unlinked this machine. It and your others no longer run commands for each other."
+        (true, .Refused(why)) => "It was not linked. $why"
+        (false, .Refused(why)) => "x0x did not finish it. $why This page says whether the machine is still linked."
+        (true, .Unknown) => "x0x did not answer. The network may have been told: look here again in a moment."
+        (false, .Unknown) => "x0x did not answer. Treat this machine as still linked until this page says otherwise."
+    }
+}
+
+/// Said on another machine's page while this one is not linked, because a command would then get no answer.
+pub fn first(h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    if !(h.link is .Quiet) { return }
+    out.push(say("The machine you are on is not linked, so a command from here may get no answer."))
+    out.push(.Row("Link this machine first", .Machine(h.machines[0].id.clone())))
+}
+
+/// One quiet line on Fae's page, until you link this machine or say not now.
+pub fn hint(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(h) = s.home else { return }
+    if h.link is .Quiet && h.machines.len() > 1 && !s.kept.not_now { out.push(.Row("This machine is not linked to your others", .Machine(h.machines[0].id.clone()))) }
+}
+
+/// Commands are switched off here: how to switch them on.
+pub fn switch(s: mootstone.shore.State, g: home.act.Gate, mut out: Vec<mootstone.shore.Block>) {
+    if step(s, true, mut out) { return }
+    out.push(say("x0x runs no commands on this machine until you switch that on. The setting belongs to the whole computer, so it asks for the computer's password. After that, only what you allow here can be run."))
+    // The place is x0x's own word. A script is only written for the one that is known.
+    let failed = s.errand is .Failed(k, _) && k is .Commands
+    if !failed && g.file == upkeep.steps.setting(std.os.target()) { out.push(.Press([("Switch commands on", .Plan(.Commands)), ("Look again", .ReadGate)])); return }
+    out.push(say("To do it by hand, put these two lines into this file, then restart x0x."))
+    out.push(.Code("[exec]\nenabled = true"))
+    out.push(.Small(g.file.clone()))
+    out.push(.Press([("Look again", .ReadGate)]))
+}
+
+/// A step for the terminal that was asked for: every line of it, and the button that opens it. True when that is
+/// all there is to say now.
+fn step(s: mootstone.shore.State, commands: bool, mut out: Vec<mootstone.shore.Block>) -> bool {
+    if s.errand.step() is .Some(k) { if (k is .Commands) != commands { return false } }
+    let mac = std.os.target() == .MacOs
+    match s.errand {
+        .None => false
+        .Making(_) => { out.push(say("One moment.")); true }
+        .Failed(_, why) => { out.push(say(why)); false }
+        .Opened(x) => {
+            out.push(say(if mac { "It is open in Terminal. Go on there. This page changes by itself when it is done." } else { "It is ready. Open a terminal and type this. This page changes by itself when it is done." }))
+            if !mac { out.push(.Code("bash '${x.path}'")) }
+            out.push(.Press([("Start over", .NoStep)]))
+            true
+        }
+        .Shown(x) => {
+            let opens = if mac { "This opens a terminal" } else { "This is done in a terminal" }
+            out.push(say(if x.has_key { "x0x has your owner key already. $opens that only restarts x0x, so that x0x reads it." } else { match x.step {
+                .First => "$opens, where x0x shows you 24 words. Have paper ready, and stop sharing your screen first. Whoever has the words can act as you, and without them you cannot add another machine. Do this on one machine only: on every other, choose “I have the words already”."
+                .Another => "$opens, where x0x asks for the 24 words that you wrote down on your first machine."
+                .Commands => "$opens, which asks for this computer's password."
+            } }))
+            out.push(say("x0x restarts at the end, so your agents are away for some seconds. This is all that is run:"))
+            out.push(.Code(x.text.clone()))
+            out.push(.Press([(if mac { "Open Terminal" } else { "Make it ready" }, .TakeStep), ("Not now", .NoStep)]))
+            true
+        }
+    }
+}
+
+/// A step that was opened is put away once x0x shows what it was for.
+pub fn settle(mut s: mootstone.shore.State) {
+    let .Opened(x) = s.errand else { return }
+    let done = match x.step { .Commands => if s.gate is .Some(g) { g.on } else { false }, _ => if s.home is .Some(h) { !(h.link is .NoOwner) } else { false } }
+    if done { s.errand = .None }
+}
+
+/// How the invented home shows each state.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    let .Some(h) = std.mem.take(mut s.home) else { return }
+    h.link = match how { "none" | "step" => .NoOwner, "told" | "switch" => .Told, _ => .Quiet }
+    if h.link is .NoOwner { h.owner = "" }
+    let this = h.machines[0].id.clone()
+    s.home = .Some(move h)
+    s.go_to(.Machine(this))
+    s.gate = .Some(home.act.Gate { on: how != "switch", file: upkeep.steps.setting(std.os.target()), list: [] })
+    if how == "step" { if (try upkeep.steps.lines(.First, "/Users/fern/.local/bin/x0x", "/Users/fern", .MacOs, false)) is .Ok(text) { s.errand = .Shown(upkeep.steps.Script { step: .First, path: "/", text }) } }
+    if how == "card" { s.linking = .Some(s.now_ms); s.now_ms += 1000 }
+}

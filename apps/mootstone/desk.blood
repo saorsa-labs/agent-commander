@@ -17,6 +17,12 @@ pub enum Job {
     Gate
     Allow(u64, Vec<str>)
     Disallow(u64, str)
+    /// Tells the network whose this machine is, or no longer.
+    Link(u64, bool)
+    /// Makes the script of a step ready, to be shown.
+    Plan(upkeep.steps.Step)
+    /// Opens it in a terminal, exactly as it was shown.
+    Open(upkeep.steps.Script)
     Net
     /// Asks for a picture for this thing.
     Face(str, Vec<(str, str)>)
@@ -32,6 +38,10 @@ pub enum News {
     Kept(u64, str)
     Gate(home.act.Gate)
     NoGate(str)
+    Plan(upkeep.steps.Script)
+    /// No script, or it was not opened, and why.
+    NoPlan(str)
+    Opened
     Net(home.net.Raw)
     NoNet(str)
     /// For what, and the name of its file; that is empty when none was chosen.
@@ -54,7 +64,7 @@ pub enum Stage {
 
 /// What a receipt is for.
 @derive(Copy, Eq, Show)
-pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule }
+pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule, Link }
 
 /// A receipt: one thing you did, and what became of it.
 pub struct Slip {
@@ -85,10 +95,19 @@ pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) 
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
 pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) => 2, _ => 0 } }
 
+/// What a job may need to know of this app's surroundings.
+pub struct Around { pub homes: x0x_base.places.Homes, pub path: str, pub env: Vec<(str, str)> }
+
 /// `dir` is x0x's folder and `own` is this app's.
-pub fn work(dir: str, own: str, move job: Job) -> News needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
     if job is .Face(key, env) { return try { News.Face(key.clone(), mootstone.faces.pick(own, key, env)?) } catch { x => News.NoFace(x.why) } }
     if job is .Forget(file) { mootstone.faces.forget(own, file); return .Kept(0, "") }
+    if job is .Plan(step) {
+        // The program x0x only knows the usual folder, so the step would be taken for another x0x than this one.
+        if dir != x0x_base.places.data_dir(std.os.target(), around.homes.clone()) { return .NoPlan("This window reads an x0x in another folder, so this has to be done by hand.") }
+        return try { News.Plan(upkeep.steps.ready(step, own, around.homes, around.path)?) } catch { x => News.NoPlan(x.why) }
+    }
+    if job is .Open(script) { return try { upkeep.steps.open(script, around.env.clone())?; News.Opened } catch { x => News.NoPlan(x.why) } }
     let d = try { home.wire.find(dir)? } catch { t => return undone(move job, t.say()) }
     match move job {
         .Give(n, o) => .Came(n, home.wire.give(d, o))
@@ -103,6 +122,8 @@ pub fn work(dir: str, own: str, move job: Job) -> News needs { std.sys.Fs, std.s
         .Gate => try { News.Gate(home.act.gate(d)?) } catch { t => News.NoGate(t.say()) }
         .Allow(n, argv) => .Came(n, home.act.allow(d, argv))
         .Disallow(n, id) => .Came(n, home.act.disallow(d, id))
+        .Link(n, yes) => .Came(n, if yes { home.act.link(d) } else { home.act.unlink(d) })
+        .Plan(_) | .Open(_) => .NoPlan("")
         .Face(_, _) => .NoFace("")
         .Forget(_) => .Kept(0, "")
         .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
@@ -112,10 +133,11 @@ pub fn work(dir: str, own: str, move job: Job) -> News needs { std.sys.Fs, std.s
 /// x0x could not even be asked, so nothing was done.
 priv fn undone(move job: Job, why: str) -> News {
     match move job {
-        .Give(n, _) | .TakeBack(n, _) | .Send(n, _) | .Run(n, _, _) | .LetIn(n, _, _) | .TurnAway(n, _, _) | .Allow(n, _) | .Disallow(n, _) => .Came(n, .Refused(why.clone()))
+        .Give(n, _) | .TakeBack(n, _) | .Send(n, _) | .Run(n, _, _) | .LetIn(n, _, _) | .TurnAway(n, _, _) | .Allow(n, _) | .Disallow(n, _) | .Link(n, _) => .Came(n, .Refused(why.clone()))
         .Look(n, _) => .Ran(n, .Running)
         .Stop(n, _, _) => .Kept(n, why.clone())
         .Gate => .NoGate(why.clone())
+        .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
         .Forget(_) => .Kept(0, "")
@@ -137,6 +159,8 @@ pub struct Kept {
     pub pictures: Map<str, str> = Map.new<str, str>()
     /// New versions of this app are only looked for when you ask.
     pub by_hand: bool = false
+    /// You do not want to be reminded that this machine is not linked.
+    pub not_now: bool = false
 }
 
 const PAST_MAX: u64 = 200

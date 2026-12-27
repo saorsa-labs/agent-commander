@@ -194,8 +194,24 @@ pub fn go(mut s: mootstone.shore.State) {
 /// Whether a card that has stood since `since` can be agreed to.
 pub fn ripe(s: mootstone.shore.State, since: u64) -> bool { s.front && s.now_ms >= since + mootstone.shore.DWELL_MS }
 
+/// The window came to the front, perhaps by a press on an open card. The card has to stand again before it counts.
+pub fn again(mut s: mootstone.shore.State) {
+    let now = s.now_ms
+    if s.linking.is_some() { s.linking = .Some(now) }
+    if std.mem.take(mut s.many) is .Some(m) { m.since = now; s.many = .Some(move m) }
+    if std.mem.take(mut s.offering) is .Some(o) { o.since = now; s.offering = .Some(move o) }
+}
+
 /// The answer to the card that is open.
 pub fn agree(mut s: mootstone.shore.State, yes: bool) {
+    if s.linking is .Some(since) {
+        if yes && !ripe(s, since) { return }
+        s.linking = .None
+        s.kept.not_now = !yes
+        s.keep = true
+        if yes { mootstone.links.ask(mut s, true) }
+        return
+    }
     if s.many.clone() is .Some(m) {
         if yes && !ripe(s, m.since) { return }
         s.many = .None
@@ -269,6 +285,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
             put(mut s, n, .TakeBack(n, id))
         }
         .Offer(person, thing) => {
+            s.linking = .None
             s.offering = .Some(mootstone.shore.Offering { terms: home.deed.Terms { person: person.clone(), thing: thing.clone(), message: true }, fixed_who: !person.is_empty(), fixed_what: !thing.is_empty(), since: s.now_ms })
             offered(mut s)
         }
@@ -298,6 +315,18 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         .Allow(line) => { if asking(s, .Rule, line) { return }; if home.act.split(line) is .Ok(argv) { let n = slip(mut s, .Rule, "Allow $line", line); put(mut s, n, .Allow(n, argv)) } }
         .Disallow(id) => { if asking(s, .Rule, id) { return }; let n = slip(mut s, .Rule, "No longer allow it", id); put(mut s, n, .Disallow(n, id)) }
         .ReadGate => s.jobs.push(.Gate)
+        .Link => { s.offering = .None; s.many = .None; s.linking = .Some(s.now_ms) }
+        // Narrowing is done at once.
+        .Unlink => { s.kept.not_now = true; s.keep = true; mootstone.links.ask(mut s, false) }
+        .Plan(step) => {
+            if s.errand is .Making(_) { return }
+            if s.demo { s.errand = .Failed(step, "This home is invented, so nothing is opened."); return }
+            s.errand = .Making(step)
+            s.jobs.push(.Plan(step))
+        }
+        // The one on the page, whatever comes later.
+        .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
+        .NoStep => s.errand = .None
         .Picture(key) => {
             // One file window at a time.
             if !s.choosing.is_empty() { return }
@@ -322,8 +351,12 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .Started(n, id) => { if s.slips.find_index({ x => x.n == n }) is .Some(i) { s.slips[i].stage = .Running(id.clone()); s.jobs.push(.Look(n, id)) } }
         .Ran(n, r) => ran(mut s, n, r)
         .Kept(_, why) => if !why.is_empty() { s.notice = "It was not stopped. $why" }
-        .Gate(g) => { s.gate = .Some(g); s.gate_why = "" }
+        .Gate(g) => { s.gate = .Some(g); s.gate_why = ""; mootstone.links.settle(mut s) }
         .NoGate(why) => s.gate_why = why
+        // Not the one that was asked for, or no longer.
+        .Plan(x) => { if s.errand is .Making(step) && step == x.step { s.errand = .Shown(x) } }
+        .NoPlan(why) => { if s.errand.step() is .Some(step) { s.errand = .Failed(step, why) } }
+        .Opened => {}
         .Face(key, file) => {
             s.choosing = ""
             if file.is_empty() { return }
@@ -365,6 +398,7 @@ fn came(mut s: mootstone.shore.State, n: u64, o: home.wire.Outcome) {
             s.note(at, line)
         }
         .Rule => s.jobs.push(.Gate)
+        .Link => { let line = mootstone.links.became(key == "link", o); s.slips[i].said = line.clone(); s.note(at, line) }
         .Caller => if o is .Done { .. } { s.callers.retain({ c => c.id != key }) }
         .Command => s.slips[i].said = match o { .Refused(why) => why.clone(), _ => "" }
         .Letter => {}
@@ -691,7 +725,8 @@ fn machine(s: mootstone.shore.State, h: home.model.Home, m: home.model.Machine, 
         for a in m.agents { out.push(.One { name: a.name.clone(), line: who_may(h, a.id), topic: .Agent(a.id.clone()), tick: "", on: false, wants: false }) }
     } else if !m.this { out.push(.Say("x0x has not said which agents are on it.")) }
     held(s, h, mut out, "Shared")
-    if m.this { gate(s, mut out) } else if !m.own.is_empty() {
+    if m.this { mootstone.links.fill(s, h, mut out); gate(s, mut out) } else if !m.own.is_empty() {
+        mootstone.links.first(h, mut out)
         out.push(.Head("Commands"))
         let worked: Vec<str> = []
         let refused: Vec<str> = []
@@ -716,10 +751,7 @@ fn gate(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     if !s.gate_why.is_empty() { out.push(.Say("The list could not be read. ${s.gate_why}")); out.push(.Press([("Try again", .ReadGate)])); return }
     let .Some(g) = s.gate else { out.push(.Say("Reading the list.")); return }
     if !g.on {
-        out.push(.Say("Running commands from your other machines is switched off on this one. To switch it on, put these two lines into this file, then restart x0x."))
-        out.push(.Code("[exec]\nenabled = true"))
-        out.push(.Small(g.file.clone()))
-        out.push(.Press([("Try again", .ReadGate)]))
+        mootstone.links.switch(s, g, mut out)
         return
     }
     if g.list.is_empty() {

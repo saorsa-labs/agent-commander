@@ -76,13 +76,25 @@ Press the name *MootStone*, or its mark, to see how both stand.
 | an agent of yours | ask it something, share it, take it back |
 | several agents or machines | ask or run the same on all of them, after one more yes that names them |
 | another machine of yours | run one command that is on its own list |
-| this machine | choose which commands your other machines may run here |
+| this machine | link it to your others, and choose which commands they may run here |
 | anything | give it a picture of your own, which stays on this machine |
 
 - **Sharing** waits for your yes on a card that says exactly what is allowed, to whom and for how long. **Taking back** is one press, and says who still has to hear of it.
 - **Nothing is claimed that x0x has not said.** When no answer comes, the page says that nobody knows.
 - **What is kept** in the app's own folder is when you last read each talk, and your pictures. No message, command or output is written down there.
-- **Not here yet:** writing in a space, voice, video and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more. Between two machines of yours, x0x runs commands once both of them announce you as their owner.
+- **Not here yet:** writing in a space, voice, video and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
+
+### Linking your own machines
+
+![This machine's page, asking whether to link it](docs/pictures/link.png)
+
+Your machines can run commands for each other once each of them is linked. Open MootStone on every one and press the machine you are on. Its page shows the next step, and only that:
+
+1. **An owner.** x0x knows your machines by 24 words. On the first machine x0x makes them, and on the others you type them in. That happens in a terminal, so MootStone never sees the words.
+2. **Linking.** After your yes, x0x tells its whole network that this machine belongs to your id. That is public, and what was said cannot be taken back, so the card says so first. Your name is not sent. x0x 0.69 or newer then introduces your machines to each other.
+3. **Commands.** x0x runs none until you switch that on, once for each machine, with that computer's password. After that, only the commands you allowed there can be run.
+
+A step in a terminal is a short script. You see every line of it before it is opened, and it takes itself away when it starts. *Unlink* ends commands between that machine and your others at once. It does not shut out a machine that you lost: `x0x owner lose-device` does.
 
 ### Talking with Fae
 

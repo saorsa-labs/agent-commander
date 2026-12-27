@@ -32,10 +32,12 @@ struct Options {
     share: bool = false
     /// The page about this app is open.
     about: bool = false
+    /// How this machine stands with your others: `none`, `quiet`, `card`, or `step`.
+    link: str = ""
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --about,\n                    --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --about, --link HOW,\n                    --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -49,6 +51,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--question" => out.question = true
             "--share" => out.share = true
             "--about" => out.about = true
+            "--link" => { out.link = next; i += 1 }
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -142,12 +145,12 @@ priv fn watch(dir: str, feed: std.sync.Channel<Reading>) needs { std.sys.Fs, std
 }
 
 /// Does what it is asked, one thing after another, until it is cancelled.
-priv fn hand(dir: str, own: str, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
         // Looks at a running command are a moment apart.
         if job is .Look(_, _) { if try { std.tasks.sleep(std.time.millis(400))?; false } catch { _ => true } { return } }
-        let _ = news.send(mootstone.desk.work(dir, own, move job))
+        let _ = news.send(mootstone.desk.work(dir, own, around, move job))
     }
 }
 
@@ -337,6 +340,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let own_env: Vec<(str, str)> = []
         for k in upkeep.x0x.NEEDS { if std.sys.Env.var(k) is .Some(x) { own_env.push((k.clone(), x)) } }
         let path = std.sys.Env.var("PATH") ?? ""
+        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone() }
         let by_itself = !s.kept.by_hand
         // You asked for no more looking, and the worker has not said yet that it heard.
         let unheard = false
@@ -346,9 +350,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
             // How many readings in a row found no x0x.
             let gone: u64 = 0
             let well = false
-            let hand0 = fork { hand(opts.dir, own, desk0, news) }
-            let hand1 = fork { hand(opts.dir, own, desk1, news) }
-            let hand2 = fork { hand(opts.dir, own, desk2, news) }
+            let hand0 = fork { hand(opts.dir, own, around, desk0, news) }
+            let hand1 = fork { hand(opts.dir, own, around, desk1, news) }
+            let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, feed) } }
             let r = ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>()
@@ -388,8 +392,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                                 .Trouble(why) => {
                                     s.fail(why.say(), time_of_day())
                                     gone = if why is .Absent || why is .Silent { gone + 1 } else { 0 }
-                                    // One answer that does not come may only be late.
-                                    if usual && (why is .Absent || gone > 1) && mootstone.about.x0x_well(s) && s.tend.is_empty() { s.tend.push(.Look) }
+                                    // One answer that does not come may only be late, and x0x may only be restarting.
+                                    if usual && ((why is .Absent && s.home.is_none()) || gone > 1) && mootstone.about.x0x_well(s) && s.tend.is_empty() { s.tend.push(.Look) }
                                 }
                                 .Said(talks, callers) => mootstone.pages.listen(mut s, move talks, move callers)
                             }
@@ -412,6 +416,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     s.system_dark = x0x_base.palette.detect_system_dark()
                     less = less_motion()
                 }
+                if win.focused && !front { mootstone.pages.again(mut s) }
                 front = win.focused
                 s.front = win.focused || !opts.picture.is_empty()
                 if s.wake {
@@ -492,7 +497,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.offering.is_some() || s.many.is_some() || s.slips.any({ x => x.open() })
+                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.offering.is_some() || s.many.is_some() || s.linking.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -548,6 +553,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
         if opts.open.is_empty() { s.go_to(.Each(opts.kind)) }
         if opts.kind is .Agents { s.ticked = ["a-kestrel", "a-claude"] }
     }
+    if !opts.link.is_empty() { mootstone.links.pose(mut s, opts.link) }
     if opts.share {
         let thing = if s.topic is .Agent(id) { id.clone() } else { "" }
         let who = if s.topic is .Person(id) { id.clone() } else { "" }
