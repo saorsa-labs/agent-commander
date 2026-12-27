@@ -1,0 +1,257 @@
+namespace fae_gate.tests
+
+const PEER_HEX: str = "0000000000000000000000000000000000000000000000000000000000000001"
+
+priv fn dm_action(body: str) -> fae_gate.Action fails { fae_membrane.MembraneError } {
+    let comp = fae_membrane.Compartment.parse("dm")?
+    let peer = fae_membrane.AgentId.parse(PEER_HEX)?
+    let label = fae_membrane.Label {
+        tier: fae_membrane.DataTier.T3Shareable { allowed_hex: [PEER_HEX] }
+        compartment: comp.clone()
+    }
+    fae_gate.Action.SendDm {
+        to: peer
+        body: body.clone()
+        label: label
+        from_compartment: comp
+    }
+}
+
+test "all 40 cells of Origin x Effect x Taint matrix are verified" {
+    let peer = fae_membrane.AgentId.parse(PEER_HEX)?
+    let origins = [
+        fae_gate.Origin.OwnerTyped
+        fae_gate.Origin.OwnerSpeech
+        fae_gate.Origin.Model
+        fae_gate.Origin.Peer { agent: peer }
+        fae_gate.Origin.Partner
+    ]
+    let effects = [
+        fae_gate.Effect.Read
+        fae_gate.Effect.Prepare
+        fae_gate.Effect.Draft
+        fae_gate.Effect.IrreversibleCommit
+    ]
+    for origin in origins {
+        for effect in effects {
+            let clean = fae_gate.authorise_matrix(origin, effect, .Clean)
+            let untrusted = fae_gate.authorise_matrix(origin, effect, .Untrusted)
+            assert clean == untrusted
+            match (origin, effect) {
+                (.OwnerTyped, .IrreversibleCommit) => assert clean == .NeedsCapsule
+                (.Model, .IrreversibleCommit) => assert clean == .NeedsCapsule
+                (.OwnerSpeech, .IrreversibleCommit) => assert clean == .Deny { reason: .SpeechCannotCommit }
+                (.Peer { .. }, _) => assert clean == .Deny { reason: .PeerOriginDenied }
+                (.Partner, _) => assert clean == .Deny { reason: .PartnerOriginDenied }
+                _ => assert clean == .Allow
+            }
+        }
+    }
+}
+
+test "happy path propose -> approve -> authorise -> single-use claim" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let g = fae_gate.Gate.new(now)
+    let p = g.propose(.OwnerTyped, .Clean, dm_action("hello")?, now)?
+    let cap = g.approve(p.ask_id, .OwnerTyped, p.shown_sha256, now)?
+    assert g.issued_count() == 1
+    let auth = g.authorise(move cap, now)?
+    assert g.issued_count() == 0
+    assert g.audit_count() == 1
+    assert g.pending_count() == 0
+    auth.claim()?
+    assert auth.is_claimed()
+
+    let second = try {
+        auth.claim()?
+        false
+    } catch {
+        fae_gate.GateError.ActionAlreadyClaimed => true
+        _ => false
+    }
+    assert second
+}
+
+test "speech, model, peer, and partner cannot approve and consume pending entry" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let peer = fae_membrane.AgentId.parse(PEER_HEX)?
+    let bad_approvers = [
+        fae_gate.Origin.OwnerSpeech
+        fae_gate.Origin.Model
+        fae_gate.Origin.Peer { agent: peer }
+        fae_gate.Origin.Partner
+    ]
+    for approver in bad_approvers {
+        let g = fae_gate.Gate.new(now)
+        let p = g.propose(.OwnerTyped, .Clean, dm_action("hi")?, now)?
+        let denied = try {
+            let _ = g.approve(p.ask_id, approver, p.shown_sha256, now)?
+            false
+        } catch {
+            _ => true
+        }
+        assert denied
+        assert g.pending_count() == 0
+    }
+}
+
+test "expired unconsumed nonces are pruned automatically without caller intervention" {
+    let t0 = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let g = fae_gate.Gate.new(t0)
+    let i: u64 = 0
+    while i < 256 {
+        let p = g.propose(.OwnerTyped, .Clean, dm_action("hi")?, t0)?
+        let _ = g.approve(p.ask_id, .OwnerTyped, p.shown_sha256, t0)?
+        i = i + 1
+    }
+    assert g.issued_count() == 256
+
+    // Advance past capsule TTL (60_000 ms) without calling authorise; slots must reopen.
+    let t1 = fae_gate.ClockReading { wall_ms: 70_000, mono_ms: 70_000 }
+    let p_after = g.propose(.OwnerTyped, .Clean, dm_action("fresh")?, t1)?
+    let cap_after = g.approve(p_after.ask_id, .OwnerTyped, p_after.shown_sha256, t1)?
+    let _ = g.authorise(move cap_after, t1)?
+    assert g.issued_count() == 0
+    assert g.audit_count() == 1
+}
+
+test "injected failing AuditSink blocks authorise, decline audits, rollback refused" {
+    let now = fae_gate.ClockReading { wall_ms: 5_000, mono_ms: 500 }
+    let g = fae_gate.Gate.open(now, move fae_gate.AuditSink.failing("disk full"))
+    let p = g.propose(.OwnerTyped, .Untrusted, dm_action("hi")?, now)?
+    assert p.shown.contains("TAINTED")
+    let cap = g.approve(p.ask_id, .OwnerTyped, p.shown_sha256, now)?
+    let audit_err = try {
+        let _ = g.authorise(move cap, now)?
+        false
+    } catch {
+        fae_gate.GateError.AuditFailed { .. } => true
+        _ => false
+    }
+    assert audit_err
+
+    // Clock rollback refused.
+    let earlier = fae_gate.ClockReading { wall_ms: 4_000, mono_ms: 500 }
+    let rollback = try {
+        let _ = g.propose(.OwnerTyped, .Clean, dm_action("hi")?, earlier)?
+        false
+    } catch {
+        fae_gate.GateError.ClockRollback => true
+        _ => false
+    }
+    assert rollback
+
+    // Decline writes an audit record when sink is healthy.
+    let g2 = fae_gate.Gate.new(now)
+    let p2 = g2.propose(.OwnerTyped, .Clean, dm_action("hi")?, now)?
+    g2.decline(p2.ask_id)?
+    assert g2.pending_count() == 0
+    assert g2.audit_count() == 1
+}
+
+test "clock rollback during approve burns pending entry so it cannot be retried" {
+    let t0 = fae_gate.ClockReading { wall_ms: 5_000, mono_ms: 500 }
+    let t_back = fae_gate.ClockReading { wall_ms: 4_999, mono_ms: 500 }
+    let t_later = fae_gate.ClockReading { wall_ms: 5_001, mono_ms: 501 }
+    let g = fae_gate.Gate.new(t0)
+    let p = g.propose(.OwnerTyped, .Clean, dm_action("hi")?, t0)?
+
+    let rollback = try {
+        let _ = g.approve(p.ask_id, .OwnerTyped, p.shown_sha256, t_back)?
+        false
+    } catch {
+        fae_gate.GateError.ClockRollback => true
+        _ => false
+    }
+    assert rollback
+    assert g.pending_count() == 0
+
+    let retry = try {
+        let _ = g.approve(p.ask_id, .OwnerTyped, p.shown_sha256, t_later)?
+        false
+    } catch {
+        fae_gate.GateError.PendingNotFound => true
+        _ => false
+    }
+    assert retry
+}
+
+test "shown hash mismatch burns pending entry" {
+    let now = fae_gate.ClockReading { wall_ms: 5_000, mono_ms: 500 }
+    let g = fae_gate.Gate.new(now)
+    let p = g.propose(.OwnerTyped, .Clean, dm_action("hi")?, now)?
+    let mismatch = try {
+        let _ = g.approve(p.ask_id, .OwnerTyped, "0".repeat(64), now)?
+        false
+    } catch {
+        fae_gate.GateError.ShownHashMismatch => true
+        _ => false
+    }
+    assert mismatch
+    assert g.pending_count() == 0
+}
+
+test "capsule expiry is rejected" {
+    let t0 = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let t_exp = fae_gate.ClockReading { wall_ms: 70_000, mono_ms: 70_000 }
+    let g = fae_gate.Gate.new(t0)
+    let p = g.propose(.OwnerTyped, .Clean, dm_action("hi")?, t0)?
+    let cap = g.approve(p.ask_id, .OwnerTyped, p.shown_sha256, t0)?
+    let expired = try {
+        let _ = g.authorise(move cap, t_exp)?
+        false
+    } catch {
+        fae_gate.GateError.CapsuleExpired => true
+        _ => false
+    }
+    assert expired
+    assert g.issued_count() == 0
+    assert g.audit_count() == 0
+}
+
+test "consumed and pruned capsule nonces are rejected (same-capsule replay prevented by move)" {
+    // MockCapsule is non-Copy and Gate.authorise takes `move capsule: MockCapsule`,
+    // so passing the exact same MockCapsule value twice is rejected at compile time.
+    // Exercise the runtime UnknownOrReplayedNonce check via both real paths below.
+    let t0 = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let t_exp = fae_gate.ClockReading { wall_ms: 70_000, mono_ms: 70_000 }
+
+    // (a) Already-consumed logical_id ("fae-ask-1") presented again from another gate.
+    let g1 = fae_gate.Gate.new(t0)
+    let p1 = g1.propose(.OwnerTyped, .Clean, dm_action("hi")?, t0)?
+    let cap1 = g1.approve(p1.ask_id, .OwnerTyped, p1.shown_sha256, t0)?
+    let _ = g1.authorise(move cap1, t0)?
+    assert g1.issued_count() == 0
+    assert g1.audit_count() == 1
+
+    let g_other = fae_gate.Gate.new(t0)
+    let p_dup = g_other.propose(.OwnerTyped, .Clean, dm_action("hi")?, t0)?
+    let cap_dup = g_other.approve(p_dup.ask_id, .OwnerTyped, p_dup.shown_sha256, t0)?
+    assert cap_dup.logical_id() == "fae-ask-1"
+    let replayed = try {
+        let _ = g1.authorise(move cap_dup, t0)?
+        false
+    } catch {
+        fae_gate.GateError.UnknownOrReplayedNonce => true
+        _ => false
+    }
+    assert replayed
+    assert g1.issued_count() == 0
+    assert g1.audit_count() == 1
+
+    // (b) Expired nonce pruned when a later approve advances the clock past TTL.
+    let g2 = fae_gate.Gate.new(t0)
+    let p_a = g2.propose(.OwnerTyped, .Clean, dm_action("hi")?, t0)?
+    let cap_a = g2.approve(p_a.ask_id, .OwnerTyped, p_a.shown_sha256, t0)?
+    let p_b = g2.propose(.OwnerTyped, .Clean, dm_action("later")?, t_exp)?
+    let _ = g2.approve(p_b.ask_id, .OwnerTyped, p_b.shown_sha256, t_exp)?
+    let pruned = try {
+        let _ = g2.authorise(move cap_a, t_exp)?
+        false
+    } catch {
+        fae_gate.GateError.UnknownOrReplayedNonce => true
+        _ => false
+    }
+    assert pruned
+    assert g2.audit_count() == 0
+}

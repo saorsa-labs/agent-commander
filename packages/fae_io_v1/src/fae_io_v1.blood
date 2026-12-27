@@ -1,0 +1,245 @@
+/// Exact Blood 0.0.22 port of `fae-io-v1` (`crates/fae-io-v1/src/lib.rs`):
+/// text-first NDJSON wire protocol with reserved speech extension points.
+namespace fae_io_v1
+
+pub const PROTOCOL_VERSION: u16 = 1
+pub const MAX_LINE_BYTES: u64 = 32_768
+pub const MAX_TEXT_BYTES: u64 = 4_096
+pub const MAX_ASK_ID_BYTES: u64 = 64
+
+@derive(Copy, Eq, Show)
+pub enum Via {
+    Typed
+    Speech
+}
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    Ready
+    Thinking
+    Listening
+    Speaking
+    Stopped
+}
+
+@derive(Copy, Eq, Show)
+pub enum Choice {
+    Approve
+    Decline
+    Pick { index: u8 }
+}
+
+@derive(Eq, Show)
+pub enum IoError {
+    TextTooLong { len: u64, max: u64 }
+    AskIdInvalid
+    InvalidSha256Hex
+    LineTooLong { max: u64 }
+    InvalidUtf8
+    InvalidJson
+}
+
+/// Inbound frame from a client/UI to Fae.
+/// `Pasted` is intentionally a separate variant (never a `Via`) so `Decide` can never carry it.
+@derive(Eq, Show)
+pub enum Input {
+    Hello { version: u16 }
+    Say { via: Via, text: str }
+    Pasted { text: str }
+    Decide { ask_id: str, via: Via, choice: Choice, shown_sha256: str }
+    Stop
+}
+
+/// Outbound frame from Fae to a client/UI.
+@derive(Eq, Show)
+pub enum Output {
+    Status { state: State }
+    Reply { text: str }
+    Ask { ask_id: str, shown: str, shown_sha256: str }
+    Retract { ask_id: str }
+}
+
+/// Domain-separated SHA-256 hex digest of `shown` matching `crates/fae-io-v1`:
+/// `SHA-256("fae.io.v1.shown\0" || shown)`.
+pub fn shown_sha256(shown: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str("fae.io.v1.shown").view_of())
+    let nul: [u8; 1] = [0]
+    h.update(nul)
+    h.update(std.bytes.of_str(shown).view_of())
+    let digest: [u8; 32] = [0; 32]
+    h.finish_into(mut digest)
+    std.enc.hex_32(digest)
+}
+
+priv fn is_lower_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+/// True iff `s` is exactly 64 lowercase hexadecimal ASCII characters.
+pub fn is_valid_sha256_hex(s: str) -> bool {
+    if s.len() != 64 { return false }
+    let i: u64 = 0
+    while i < 64 {
+        if !is_lower_hex_byte(s.byte(i)) { return false }
+        i = i + 1
+    }
+    true
+}
+
+/// Constant-time equality comparison for two 64-byte SHA-256 lowercase hex strings.
+/// Returns `false` if either input is not valid 64-char lowercase hex.
+pub fn ct_eq_sha256_hex(a: str, b: str) -> bool {
+    if !is_valid_sha256_hex(a) || !is_valid_sha256_hex(b) { return false }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < 64 {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i = i + 1
+    }
+    diff == 0
+}
+
+pub fn validate_text(text: str) -> () fails { IoError } {
+    if text.len() > MAX_TEXT_BYTES {
+        fail IoError.TextTooLong { len: text.len(), max: MAX_TEXT_BYTES }
+    }
+}
+
+pub fn validate_ask_id(ask_id: str) -> () fails { IoError } {
+    if ask_id.is_empty() || ask_id.len() > MAX_ASK_ID_BYTES {
+        fail IoError.AskIdInvalid
+    }
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+priv enum RawInput {
+    Hello { version: u16 }
+    Say { via: str, text: str }
+    Pasted { text: str }
+    Decide { ask_id: str, via: str, choice: str, shown_sha256: str }
+    Stop
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+priv enum RawInputPick {
+    Decide { ask_id: str, via: str, choice: RawPickChoice, shown_sha256: str }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RawPickChoice {
+    pick: u8
+}
+
+priv fn decode_via(name: str) -> Via fails { IoError } {
+    match name {
+        "typed" => Via.Typed
+        "speech" => Via.Speech
+        _ => fail IoError.InvalidJson
+    }
+}
+
+/// Parse a single JSONL `Input` frame, enforcing `MAX_LINE_BYTES`, `MAX_TEXT_BYTES`,
+/// `MAX_ASK_ID_BYTES`, strict lowercase hex `shown_sha256`, and `deny_unknown_fields`.
+/// Note: `Partner` is never accepted on the wire.
+pub fn parse_input_line(line: str) -> Input fails { IoError } {
+    if line.len() > MAX_LINE_BYTES {
+        fail IoError.LineTooLong { max: MAX_LINE_BYTES }
+    }
+    let decoded = try {
+        std.json.decode<RawInput>(line)?
+    } catch {
+        std.json.Bad { .. } => {
+            let pick_frame = std.json.decode<RawInputPick>(line) catch {
+                std.json.Bad { .. } => fail IoError.InvalidJson
+            }
+            match move pick_frame {
+                .Decide { ask_id, via, choice, shown_sha256 } => {
+                    validate_ask_id(ask_id)?
+                    let v = decode_via(via)?
+                    if !is_valid_sha256_hex(shown_sha256) { fail IoError.InvalidSha256Hex }
+                    return Input.Decide {
+                        ask_id: move ask_id
+                        via: v
+                        choice: Choice.Pick { index: choice.pick }
+                        shown_sha256: move shown_sha256
+                    }
+                }
+            }
+        }
+    }
+    match move decoded {
+        .Hello { version } => Input.Hello { version: version }
+        .Say { via, text } => {
+            let v = decode_via(via)?
+            validate_text(text)?
+            Input.Say { via: v, text: move text }
+        }
+        .Pasted { text } => {
+            validate_text(text)?
+            Input.Pasted { text: move text }
+        }
+        .Decide { ask_id, via, choice, shown_sha256 } => {
+            validate_ask_id(ask_id)?
+            let v = decode_via(via)?
+            let c = match choice {
+                "approve" => Choice.Approve
+                "decline" => Choice.Decline
+                _ => fail IoError.InvalidJson
+            }
+            if !is_valid_sha256_hex(shown_sha256) { fail IoError.InvalidSha256Hex }
+            Input.Decide {
+                ask_id: move ask_id
+                via: v
+                choice: c
+                shown_sha256: move shown_sha256
+            }
+        }
+        .Stop => Input.Stop
+    }
+}
+
+priv fn push_json_str(mut out: str, s: str) {
+    out.push(std.json.encode(s))
+}
+
+priv fn state_name(s: State) -> str {
+    match s {
+        .Ready => "ready"
+        .Thinking => "thinking"
+        .Listening => "listening"
+        .Speaking => "speaking"
+        .Stopped => "stopped"
+    }
+}
+
+pub fn encode_output_line(out: Output) -> str {
+    match out {
+        .Status { state } => "{\"type\":\"status\",\"state\":\"${state_name(state)}\"}"
+        .Reply { text } => {
+            let buf = r#"{"type":"reply","text":"#
+            push_json_str(mut buf, text)
+            buf.push("}")
+            buf
+        }
+        .Ask { ask_id, shown, shown_sha256 } => {
+            let buf = r#"{"type":"ask","ask_id":"#
+            push_json_str(mut buf, ask_id)
+            buf.push(r#","shown":"#)
+            push_json_str(mut buf, shown)
+            buf.push(r#","shown_sha256":"#)
+            push_json_str(mut buf, shown_sha256)
+            buf.push("}")
+            buf
+        }
+        .Retract { ask_id } => {
+            let buf = r#"{"type":"retract","ask_id":"#
+            push_json_str(mut buf, ask_id)
+            buf.push("}")
+            buf
+        }
+    }
+}

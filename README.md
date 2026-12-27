@@ -93,6 +93,8 @@ blood build apps/mootstone -o build/mootstone
 
 **Workspace layout:**
 - `apps/mootstone` — the desktop app. `shore.blood` is what the home screen knows and does, `pages.blood` what each page says and its buttons do, `desk.blood` the work that x0x is asked for, and the files with `view` in their name draw it. `--classic` opens the earlier seven-view screen (`model.blood`, `view.blood`).
+- `apps/fae_cli` — Blood `0.0.23` headless Fae CLI (`--jsonl` stdio server speaking `fae-io-v1`, `caps: [.Stdio]`). Currently mock-only until full security parity (scanner disguises, vetted Ed25519, persistent audit/replay, CSPRNG `ask_id`, `fae_vault`) lands; Rust `fae-cli` remains the default via `FAE_BIN` until then.
+- `packages/fae_io_v1`, `fae_membrane`, `fae_gate`, `fae_inference`, `fae_butler`, `fae_ext_v1`, `fae_x0x`, `fae_x0x_http`, `fae_inference_sidecar`, `fae_hex` — Blood-native Fae core, zero-cap security kernel (`caps: []`), closed 6-route loopback `x0xd` HTTP client (`caps: [.Net]`), `llama-server` / future `llama.blood` sidecar boundary, `fae_ext_v1` self-rewriting extension staging/rollback contract, and `anomalyco/hex` STT hotkey contract (`Option`/`Alt` global, `Control+Option`/`Ctrl+Alt` direct to Fae as `Via::Speech`).
 - `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them (`wire`, `model`, `words`), messages and commands (`act`, `letters`), sharing (`deed`) and the network (`net`). No drawing.
 - `packages/loch` — paints the loch, in daylight and at night.
 - `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).

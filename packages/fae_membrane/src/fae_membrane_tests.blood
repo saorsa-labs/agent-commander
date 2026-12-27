@@ -1,0 +1,98 @@
+namespace fae_membrane.tests
+
+const PEER_A: str = "0000000000000000000000000000000000000000000000000000000000000001"
+const PEER_B: str = "0000000000000000000000000000000000000000000000000000000000000002"
+
+test "taint join is sticky" {
+    assert fae_membrane.Taint.join(.Clean, .Clean) == .Clean
+    assert fae_membrane.Taint.join(.Clean, .Untrusted) == .Untrusted
+    assert fae_membrane.Taint.join(.Untrusted, .Clean) == .Untrusted
+    assert fae_membrane.Taint.join(.Untrusted, .Untrusted) == .Untrusted
+}
+
+test "agent_id and compartment validation" {
+    let id = fae_membrane.AgentId.parse(PEER_A)?
+    assert id.as_str() == PEER_A
+    let bad_id = try {
+        let _ = fae_membrane.AgentId.parse("not-hex")?
+        false
+    } catch {
+        fae_membrane.MembraneError.InvalidAgentId => true
+        _ => false
+    }
+    assert bad_id
+
+    let comp = fae_membrane.Compartment.parse("dm.v1")?
+    assert comp.as_str() == "dm.v1"
+    let bad_comp = try {
+        let _ = fae_membrane.Compartment.parse("-x")?
+        false
+    } catch {
+        fae_membrane.MembraneError.InvalidCompartment => true
+        _ => false
+    }
+    assert bad_comp
+}
+
+test "escape_for_display escapes backslash, controls, invisible, and preserves unicode and quotes" {
+    let raw = "café \u{1F600} \"hi\"\nthere\\n\u{00AD}\u{2028}\u{200E}\u{2060}\u{E0041}\u{FE0F}\u{E000}!"
+    assert fae_membrane.escape_for_display(raw) == "café \u{1F600} \"hi\"\\nthere\\\\n\\u{ad}\\u{2028}\\u{200e}\\u{2060}\\u{e0041}\\u{fe0f}\\u{e000}!"
+    assert fae_membrane.escape_for_display("\n") != fae_membrane.escape_for_display("\\n")
+    assert fae_membrane.contains_secret_pattern("token sk-1234567890abcdef")
+    assert fae_membrane.contains_secret_pattern("-----BEGIN RSA PRIVATE KEY-----")
+    assert fae_membrane.contains_secret_pattern("my password is hunter2-correct-horse")
+    assert fae_membrane.contains_secret_pattern("github_pat_123456789012345678901234")
+    assert fae_membrane.contains_secret_pattern("s\u{200b}k-1234567890abcdef")
+    assert !fae_membrane.contains_secret_pattern("hello friend")
+    assert !fae_membrane.contains_secret_pattern("a risk-free, task-based plan with ask-1")
+}
+
+test "check_egress allows matching T3 recipient and denies all others" {
+    let comp = fae_membrane.Compartment.parse("dm")?
+    let other_comp = fae_membrane.Compartment.parse("notes")?
+    let peer_a = fae_membrane.AgentId.parse(PEER_A)?
+    let peer_b = fae_membrane.AgentId.parse(PEER_B)?
+
+    let ok_label = fae_membrane.Label {
+        tier: fae_membrane.DataTier.T3Shareable { allowed_hex: [PEER_A] }
+        compartment: comp.clone()
+    }
+    fae_membrane.check_egress(ok_label, comp.clone(), peer_a.clone(), "hello")?
+
+    let denied_recipient = try {
+        fae_membrane.check_egress(ok_label, comp.clone(), peer_b, "hello")?
+        false
+    } catch {
+        fae_membrane.MembraneError.EgressDenied { .. } => true
+        _ => false
+    }
+    assert denied_recipient
+
+    let denied_comp = try {
+        fae_membrane.check_egress(ok_label, other_comp, peer_a.clone(), "hello")?
+        false
+    } catch {
+        fae_membrane.MembraneError.EgressDenied { .. } => true
+        _ => false
+    }
+    assert denied_comp
+
+    let denied_secret = try {
+        fae_membrane.check_egress(ok_label, comp.clone(), peer_a.clone(), "my ghp_secret1234567890")?
+        false
+    } catch {
+        fae_membrane.MembraneError.SecretDetected => true
+        _ => false
+    }
+    assert denied_secret
+
+    let t0_label = fae_membrane.Label { tier: fae_membrane.DataTier.T0Secret, compartment: comp.clone() }
+    let denied_t0 = try {
+        fae_membrane.check_egress(t0_label, comp, peer_a, "hello")?
+        false
+    } catch {
+        fae_membrane.MembraneError.EgressDenied { .. } => true
+        _ => false
+    }
+    assert denied_t0
+}

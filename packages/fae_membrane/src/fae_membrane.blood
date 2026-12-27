@@ -1,0 +1,264 @@
+/// Blood 0.0.22 port of core `fae-membrane` primitives:
+/// `AgentId`, `Compartment`, `DataTier`, `Label`, `Taint`, `OwnerText`/`UntrustedText`,
+/// control-char escaping, secret pattern screening, and `check_egress`.
+namespace fae_membrane
+
+@derive(Copy, Eq, Show)
+pub enum Taint {
+    Clean
+    Untrusted
+}
+
+/// Sticky taint join: `Untrusted` can never become `Clean`.
+pub fn Taint.join(a: Taint, b: Taint) -> Taint {
+    match (a, b) {
+        (.Clean, .Clean) => .Clean
+        (.Untrusted, _) => .Untrusted
+        (_, .Untrusted) => .Untrusted
+    }
+}
+
+@derive(Eq, Show)
+pub enum MembraneError {
+    InvalidAgentId
+    InvalidCompartment
+    EmptyRecipientSet
+    EgressDenied { reason: str }
+    SecretDetected
+}
+
+/// 64 lowercase hexadecimal x0x agent identifier.
+@derive(Eq, Show)
+pub struct AgentId {
+    priv hex: str
+}
+
+priv fn is_lower_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+pub fn AgentId.parse(s: str) -> AgentId fails { MembraneError } {
+    if s.len() != 64 { fail MembraneError.InvalidAgentId }
+    let i: u64 = 0
+    while i < 64 {
+        if !is_lower_hex(s.byte(i)) { fail MembraneError.InvalidAgentId }
+        i = i + 1
+    }
+    AgentId { hex: s.clone() }
+}
+
+pub fn AgentId.as_str(a: AgentId) -> str { a.hex.clone() }
+
+@derive(Eq, Show)
+pub struct Compartment {
+    priv slug: str
+}
+
+priv fn is_slug_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+priv fn is_slug_byte(b: u8) -> bool {
+    is_slug_start(b) || b == '-' || b == '_' || b == '.'
+}
+
+pub fn Compartment.parse(s: str) -> Compartment fails { MembraneError } {
+    if s.is_empty() || s.len() > 64 { fail MembraneError.InvalidCompartment }
+    if !is_slug_start(s.byte(0)) { fail MembraneError.InvalidCompartment }
+    let i: u64 = 1
+    while i < s.len() {
+        if !is_slug_byte(s.byte(i)) { fail MembraneError.InvalidCompartment }
+        i = i + 1
+    }
+    Compartment { slug: s.clone() }
+}
+
+pub fn Compartment.as_str(c: Compartment) -> str { c.slug.clone() }
+
+/// Data classification tier controlling where content may egress.
+@derive(Eq, Show)
+pub enum DataTier {
+    /// Never leaves the local vault.
+    T0Secret
+    /// Local device only; never sent to peers.
+    T1Local
+    /// Compartment-bound internal note.
+    T2Private
+    /// Shareable only with the explicit non-empty recipient set.
+    T3Shareable { allowed_hex: Vec<str> }
+}
+
+@derive(Eq, Show)
+pub struct Label {
+    tier: DataTier
+    compartment: Compartment
+}
+
+/// Text typed directly by the owner. Distinct type from `UntrustedText` so
+/// downstream gates/butler can refuse promoting untrusted text into proposals.
+@derive(Eq, Show)
+pub struct OwnerText {
+    priv raw: str
+}
+
+pub fn OwnerText.new(raw: str) -> OwnerText { OwnerText { raw: raw.clone() } }
+pub fn OwnerText.as_str(t: OwnerText) -> str { t.raw.clone() }
+
+/// Text arriving from pasted input, peers, models, or external tools.
+@derive(Eq, Show)
+pub struct UntrustedText {
+    priv raw: str
+}
+
+pub fn UntrustedText.new(raw: str) -> UntrustedText { UntrustedText { raw: raw.clone() } }
+pub fn UntrustedText.to_escaped_display(t: UntrustedText) -> str { escape_for_display(t.raw) }
+
+priv fn push_hex_u32(mut out: str, v: u32) {
+    let digits: str = "0123456789abcdef"
+    if v == 0 {
+        out.push("0")
+        return
+    }
+    let rev: Vec<u8> = []
+    let n = v
+    while n > 0 {
+        rev.push(digits.byte((n % 16).to_u64()))
+        n = n / 16
+    }
+    let tmp = std.bytes.Bytes.new()
+    let i = rev.len()
+    while i > 0 {
+        i = i - 1
+        tmp.push_byte(rev[i])
+    }
+    let s = tmp.to_str() catch { std.Malformed { .. } => "0" }
+    out.push(s)
+}
+
+priv fn push_utf8_scalar(mut out: str, c: u32) {
+    let tmp = std.bytes.Bytes.new()
+    if c < 0x80 {
+        tmp.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        tmp.push_byte((0xC0 | (c >> 6)).to_u8())
+        tmp.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        tmp.push_byte((0xE0 | (c >> 12)).to_u8())
+        tmp.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        tmp.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        tmp.push_byte((0xF0 | (c >> 18)).to_u8())
+        tmp.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        tmp.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        tmp.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+    let s = tmp.to_str() catch { std.Malformed { .. } => "?" }
+    out.push(s)
+}
+
+/// Exact port of `is_invisible_format_char` from `crates/fae-membrane/src/taint.rs`.
+pub fn is_invisible_format_char(c: u32) -> bool {
+    c == 0x00AD
+        || c == 0x034F
+        || (c >= 0x0600 && c <= 0x0605)
+        || c == 0x061C
+        || c == 0x06DD
+        || c == 0x070F
+        || (c >= 0x0890 && c <= 0x0891)
+        || c == 0x08E2
+        || (c >= 0x115F && c <= 0x1160)
+        || (c >= 0x17B4 && c <= 0x17B5)
+        || (c >= 0x180B && c <= 0x180F)
+        || (c >= 0x200B && c <= 0x200F)
+        || (c >= 0x202A && c <= 0x202E)
+        || (c >= 0x2060 && c <= 0x206F)
+        || c == 0x3164
+        || (c >= 0xFE00 && c <= 0xFE0F)
+        || c == 0xFEFF
+        || c == 0xFFA0
+        || (c >= 0xFFF0 && c <= 0xFFFB)
+        || c == 0x110BD
+        || c == 0x110CD
+        || (c >= 0x13430 && c <= 0x1343F)
+        || (c >= 0x1BCA0 && c <= 0x1BCA3)
+        || (c >= 0x1D173 && c <= 0x1D17A)
+        || (c >= 0xE0000 && c <= 0xE0FFF)
+}
+
+/// Exact port of `is_dangerous_display_char` from `crates/fae-membrane/src/taint.rs`.
+pub fn is_dangerous_display_char(c: u32) -> bool {
+    let is_ctrl = c < 32 || (c >= 0x7F && c <= 0x9F)
+    is_ctrl
+        || c == 0x2028
+        || c == 0x2029
+        || is_invisible_format_char(c)
+        || (c >= 0xE000 && c <= 0xF8FF)
+        || (c >= 0xFDD0 && c <= 0xFDEF)
+        || (c >= 0x40000 && c <= 0xDFFFF)
+        || (c >= 0xE1000 && c <= 0xEFFFF)
+        || (c >= 0xF0000 && c <= 0xFFFFD)
+        || (c >= 0x100000 && c <= 0x10FFFD)
+        || (c & 0xFFFF) >= 0xFFFE
+}
+
+/// Escape dangerous/invisible/control characters in lowercase hex and backslashes
+/// while preserving normal printable Unicode (accented letters, emoji) and plain quotes verbatim.
+pub fn escape_for_display(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == 10 {
+            out.push("\\n")
+        } else if c == 13 {
+            out.push("\\r")
+        } else if c == 9 {
+            out.push("\\t")
+        } else if c == 92 {
+            out.push("\\\\")
+        } else if is_dangerous_display_char(c) {
+            out.push("\\u{")
+            push_hex_u32(mut out, c)
+            out.push("}")
+        } else {
+            push_utf8_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// Screen `body` using the 14-rule linear-time scanner in `scanner.blood`.
+pub fn contains_secret_pattern(body: str) -> bool {
+    scan_secrets(body).should_block_remote_egress()
+}
+
+/// Fail-closed egress check before any irreversible external send.
+pub fn check_egress(
+    label: Label,
+    from_compartment: Compartment,
+    recipient: AgentId,
+    body: str,
+) -> () fails { MembraneError } {
+    if contains_secret_pattern(body) {
+        fail MembraneError.SecretDetected
+    }
+    if label.compartment.as_str() != from_compartment.as_str() {
+        fail MembraneError.EgressDenied { reason: "compartment mismatch" }
+    }
+    match label.tier {
+        .T0Secret => fail MembraneError.EgressDenied { reason: "T0 secret cannot egress" }
+        .T1Local => fail MembraneError.EgressDenied { reason: "T1 local cannot egress" }
+        .T2Private => fail MembraneError.EgressDenied { reason: "T2 private cannot egress" }
+        .T3Shareable { allowed_hex } => {
+            if allowed_hex.is_empty() {
+                fail MembraneError.EmptyRecipientSet
+            }
+            let target = recipient.as_str()
+            let allowed = false
+            for entry in allowed_hex {
+                if entry == target { allowed = true }
+            }
+            if !allowed {
+                fail MembraneError.EgressDenied { reason: "recipient not in allowlist" }
+            }
+        }
+    }
+}

@@ -1,0 +1,66 @@
+/// `anomalyco/hex` local STT dictation integration contract for Fae.
+/// Supports detecting a system-installed Hex first, falling back to a bundled copy,
+/// and routing the Fae-specific global hotkey directly into `fae_io_v1.Input.Say`
+/// with `Via.Speech` (never `OwnerTyped`, never clobbering the clipboard).
+namespace fae_hex
+
+@derive(Copy, Eq, Show)
+pub enum Platform {
+    MacOs
+    Windows
+    Linux
+}
+
+@derive(Eq, Show)
+pub struct HotkeyConfig {
+    /// Global dictation into whichever app has focus (Hex default).
+    global_dictate: str
+    /// Direct dictation into Fae regardless of active window.
+    fae_direct: str
+}
+
+pub fn default_hotkeys(platform: Platform) -> HotkeyConfig {
+    match platform {
+        .MacOs => HotkeyConfig { global_dictate: "Option", fae_direct: "Command+Option" }
+        .Windows => HotkeyConfig { global_dictate: "Alt", fae_direct: "Alt+Win" }
+        .Linux => HotkeyConfig { global_dictate: "Alt", fae_direct: "Alt+Super" }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum HexSource {
+    SystemInstalled
+    BundledFallback
+    NotFound
+}
+
+/// Prefer an already-installed system Hex; otherwise use Fae's bundled copy.
+pub fn resolve_hex_source(system_installed: bool, bundled_available: bool) -> HexSource {
+    if system_installed {
+        .SystemInstalled
+    } else if bundled_available {
+        .BundledFallback
+    } else {
+        .NotFound
+    }
+}
+
+@derive(Eq, Show)
+pub enum HexError {
+    EmptyTranscript
+    TextTooLong { len: u64, max: u64 }
+}
+
+/// Convert a Hex STT transcript into a `fae-io-v1` input frame.
+/// Always tagged `Via.Speech` so spoken input can trigger commands/questions
+/// while `fae_gate` strictly denies `Via.Speech` / `OwnerSpeech` on irreversible commits.
+pub fn transcript_to_fae_input(transcript: str) -> fae_io_v1.Input fails { HexError } {
+    if transcript.len() > fae_io_v1.MAX_TEXT_BYTES {
+        fail HexError.TextTooLong { len: transcript.len(), max: fae_io_v1.MAX_TEXT_BYTES }
+    }
+    let trimmed = transcript.trim()
+    if trimmed.is_empty() {
+        fail HexError.EmptyTranscript
+    }
+    fae_io_v1.Input.Say { via: .Speech, text: trimmed.clone() }
+}

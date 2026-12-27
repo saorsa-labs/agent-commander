@@ -1,0 +1,182 @@
+/// Closed-route, loopback-only `x0xd` client contract matching Rust `crates/fae-x0x/src/types.rs`.
+/// Zero-network contract + mock harness; owner bearer token validates visible ASCII and redacts `Show`.
+namespace fae_x0x
+
+pub const MAX_SSE_BACKFILL: u64 = 500
+pub const MAX_TOKEN_BYTES: u64 = 512
+
+@derive(Eq, Show)
+pub enum X0xError {
+    InvalidBaseUrl { reason: str }
+    RouteForbidden
+    InvalidLogicalId
+    InvalidBackfill
+    InvalidToken
+}
+
+/// Redacted owner token wrapper so credentials never leak into logs or replies.
+pub struct OwnerToken {
+    priv value: str
+}
+
+impl std.Show for OwnerToken {
+    fn show(_t: OwnerToken, mut out: str) { out.push("<redacted>") }
+}
+
+pub fn OwnerToken.new(value: str) -> OwnerToken fails { X0xError } {
+    if value.is_empty() || value.len() > MAX_TOKEN_BYTES {
+        fail X0xError.InvalidToken
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        // Visible ASCII only: forbids whitespace, CRLF, and control chars (prevents header injection).
+        if b < 0x21 || b > 0x7E {
+            fail X0xError.InvalidToken
+        }
+        i = i + 1
+    }
+    OwnerToken { value: value.clone() }
+}
+
+pub fn OwnerToken.display_redacted(_t: OwnerToken) -> str { "<redacted>" }
+pub fn OwnerToken.header_value(t: OwnerToken) -> str { "Bearer ${t.value}" }
+
+/// Loopback-only x0xd endpoint config (rejects hostnames, non-loopback IPs, port 0, redirects).
+@derive(Eq, Show)
+pub struct X0xConfig {
+    host_ip: str
+    port: u16
+    allow_redirects: bool
+    use_proxy_env: bool
+}
+
+pub fn is_loopback_ip(host: str) -> bool {
+    host == "127.0.0.1" || host == "::1"
+}
+
+pub fn X0xConfig.validate(cfg: X0xConfig) -> () fails { X0xError } {
+    if !is_loopback_ip(cfg.host_ip) {
+        fail X0xError.InvalidBaseUrl { reason: "x0xd host must be IP literal 127.0.0.1 or ::1" }
+    }
+    if cfg.port == 0 {
+        fail X0xError.InvalidBaseUrl { reason: "x0xd port must be non-zero" }
+    }
+    if cfg.allow_redirects {
+        fail X0xError.InvalidBaseUrl { reason: "redirects are forbidden" }
+    }
+    if cfg.use_proxy_env {
+        fail X0xError.InvalidBaseUrl { reason: "proxy environment variables must be disabled" }
+    }
+}
+
+/// Exact 6-route closed allowlist matching `crates/fae-x0x/src/types.rs`.
+/// Never allows `/exec`, `/acl`, `/shutdown`, or `/rider`.
+@derive(Eq, Show)
+pub enum Route {
+    Health
+    Status
+    Agent
+    DirectEvents { backfill: Option<u64> }
+    DirectReceipt { logical_id: str, to: fae_membrane.AgentId }
+    DirectSend
+}
+
+priv fn is_valid_logical_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 || id.contains("..") { return false }
+    let i: u64 = 0
+    while i < id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '.' || b == '_' || b == ':' || b == '-'
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn is_lower_hex_64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    let i: u64 = 0
+    while i < 64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn is_valid_backfill_digits(s: str) -> bool {
+    if s.is_empty() || s.len() > 4 { return false }
+    let val: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+        val = val * 10 + (b - '0').to_u64()
+        i = i + 1
+    }
+    val <= MAX_SSE_BACKFILL
+}
+
+pub fn Route.method(r: Route) -> str {
+    match r {
+        .DirectSend => "POST"
+        _ => "GET"
+    }
+}
+
+pub fn Route.path(r: Route) -> str fails { X0xError } {
+    match r {
+        .Health => "/health"
+        .Status => "/status"
+        .Agent => "/agent"
+        .DirectEvents { backfill } => match backfill {
+            .Some(n) => {
+                if n > MAX_SSE_BACKFILL { fail X0xError.InvalidBackfill }
+                "/direct/events?backfill=${std.text.show(n)}"
+            }
+            .None => "/direct/events"
+        }
+        .DirectReceipt { logical_id, to } => {
+            if !is_valid_logical_id(logical_id) { fail X0xError.InvalidLogicalId }
+            "/direct/receipts/${logical_id}?agent_id=${to.as_str()}"
+        }
+        .DirectSend => "/direct/send"
+    }
+}
+
+/// Strictly validates a raw `(method, path)` against the closed 6-route allowlist.
+/// Rejects path traversal (`..`, extra `/`), extra query parameters, CRLF, and out-of-range backfill.
+pub fn is_allowed_raw_path(method: str, path: str) -> bool {
+    if method == "GET" && (path == "/health" || path == "/status" || path == "/agent" || path == "/direct/events") {
+        return true
+    }
+    if method == "POST" && path == "/direct/send" {
+        return true
+    }
+    if method == "GET" && path.starts_with("/direct/events?backfill=") {
+        let tail = path.replace("/direct/events?backfill=", "")
+        if path.len() != 24 + tail.len() { return false }
+        return is_valid_backfill_digits(tail)
+    }
+    if method == "GET" && path.starts_with("/direct/receipts/") {
+        let q = "?agent_id="
+        let q_idx = path.find(q) catch { _ => return false }
+        if q_idx <= 17 { return false }
+        let rest_len = path.len() - q_idx - q.len()
+        if rest_len != 64 { return false }
+        // Verify segments via split (avoids UTF-8 slice traps and guarantees single segment).
+        let parts = path.split("?agent_id=")
+        if parts.len() != 2 { return false }
+        let prefix_part = parts[0]
+        let agent_part = parts[1]
+        if !is_lower_hex_64(agent_part) { return false }
+        let segs = prefix_part.split("/")
+        // Exact shape: ["", "direct", "receipts", "<logical_id>"]
+        if segs.len() != 4 { return false }
+        if segs[0] != "" || segs[1] != "direct" || segs[2] != "receipts" { return false }
+        return is_valid_logical_id(segs[3])
+    }
+    false
+}

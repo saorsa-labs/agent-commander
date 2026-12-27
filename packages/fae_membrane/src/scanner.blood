@@ -1,0 +1,543 @@
+/// Linear-time 14-rule secret scanner: 14 rules, without the disguise handling
+/// from `crates/fae-membrane/src/scanner.rs` (includes fullwidth ASCII narrowing,
+/// Unicode whitespace collapsing, and hidden-character stripping only; NOT at Rust
+/// parity and blocks any real outbound send — see `blood/README.md` gap 1).
+/// Returns static rule labels and severity only — never matched secret text.
+namespace fae_membrane
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Normal
+    SensitiveInline
+    LikelyCredential
+    HighlySensitive
+}
+
+pub fn Severity.rank(s: Severity) -> u64 {
+    match s {
+        .Normal => 0
+        .SensitiveInline => 1
+        .LikelyCredential => 2
+        .HighlySensitive => 3
+    }
+}
+
+pub fn Severity.max(a: Severity, b: Severity) -> Severity {
+    if a.rank() >= b.rank() { a } else { b }
+}
+
+@derive(Eq, Show)
+pub struct ScanResult {
+    severity: Severity
+    labels: Vec<str>
+}
+
+pub fn ScanResult.contains_sensitive_content(r: ScanResult) -> bool {
+    r.severity != .Normal
+}
+
+pub fn ScanResult.should_block_delegation(r: ScanResult) -> bool {
+    r.severity.rank() >= Severity.SensitiveInline.rank()
+}
+
+priv fn has_label(labels: Vec<str>, target: str) -> bool {
+    for lbl in labels {
+        if lbl == target { return true }
+    }
+    false
+}
+
+pub fn ScanResult.should_block_remote_egress(r: ScanResult) -> bool {
+    r.severity.rank() >= Severity.LikelyCredential.rank()
+        || has_label(r.labels, "one_time_code")
+        || has_label(r.labels, "credential_phrase")
+}
+
+priv fn push_rule(mut sev: Severity, mut labels: Vec<str>, rule_sev: Severity, label: str) {
+    sev = Severity.max(sev, rule_sev)
+    if !has_label(labels, label) {
+        labels.push(label.clone())
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b)
+}
+
+priv fn is_upper_alnum(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || is_ascii_digit(b)
+}
+
+priv fn is_word_b(b: u8) -> bool {
+    is_ascii_alnum(b) || b == '_'
+}
+
+priv fn is_lower_hex_b(b: u8) -> bool {
+    is_ascii_digit(b) || (b >= 'a' && b <= 'f')
+}
+
+priv fn is_space_b(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_token_b(b: u8) -> bool {
+    is_ascii_alnum(b) || b == '+' || b == '/' || b == '=' || b == '_' || b == '-'
+}
+
+priv fn is_b64_b(b: u8) -> bool {
+    is_ascii_alnum(b) || b == '+' || b == '/' || b == '='
+}
+
+priv fn is_assign_prefix_delim(b: u8) -> bool {
+    is_space_b(b) || b == '"' || b == '\'' || b == '{' || b == '[' || b == ','
+        || b == ';' || b == '(' || b == '?' || b == '&' || b == ':' || b == '/' || b == '<'
+}
+
+priv fn is_assign_val_stop(b: u8) -> bool {
+    is_space_b(b) || b == ',' || b == ';' || b == '}' || b == '"' || b == '\''
+        || b == ')' || b == '&' || b == '<' || b == '>'
+}
+
+/// Match all 25 Unicode `White_Space` code points (parity with Rust `char::is_whitespace()`).
+priv fn is_unicode_whitespace(c: u32) -> bool {
+    (c >= 0x0009 && c <= 0x000D)
+        || c == 0x0020
+        || c == 0x0085
+        || c == 0x00A0
+        || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200A)
+        || c == 0x2028
+        || c == 0x2029
+        || c == 0x202F
+        || c == 0x205F
+        || c == 0x3000
+}
+
+/// Normalize fullwidth ASCII, collapse Unicode whitespace runs to a single ASCII space,
+/// and strip hidden/invisible/dangerous non-whitespace chars so tokens split by soft
+/// Normalize fullwidth ASCII, strip ANSI CSI escapes, collapse Unicode whitespace runs to a single
+/// ASCII space, and either drop invisibles (`hidden_as_space=false`) or turn them into a single
+/// space (`hidden_as_space=true`) so both joined and space-separated secrets are caught.
+priv fn scan_view(body: str, hidden_as_space: bool) -> str {
+    let out = ""
+    let last_space = false
+    let saw_esc = false
+    let in_csi = false
+    for c in body.chars() {
+        if saw_esc {
+            saw_esc = false
+            if c == 91 {
+                in_csi = true
+                continue
+            }
+        }
+        if in_csi {
+            if c >= 0x40 && c <= 0x7E {
+                in_csi = false
+            }
+            continue
+        }
+        if c == 0x1B {
+            saw_esc = true
+            continue
+        }
+        let is_blank_hidden = c == 0x2800 || c == 0xFFFC || c == 0x16FE4 || c == 0x1D159
+        let is_ws = is_unicode_whitespace(c)
+        if is_blank_hidden || (is_dangerous_display_char(c) && !is_ws) {
+            if hidden_as_space && !last_space {
+                out.push(" ")
+                last_space = true
+            }
+        } else if is_ws {
+            if !last_space {
+                out.push(" ")
+                last_space = true
+            }
+        } else if c >= 0xFF01 && c <= 0xFF5E {
+            push_utf8_scalar(mut out, c - 0xFEE0)
+            last_space = false
+        } else {
+            push_utf8_scalar(mut out, c)
+            last_space = false
+        }
+    }
+    out
+}
+
+priv fn lower_ascii_str(s: str) -> str {
+    let tmp = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        tmp.push_byte(ascii_lower_byte(s.byte(i)))
+        i = i + 1
+    }
+    tmp.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn matches_at_lower(hay: str, idx: u64, needle: str) -> bool {
+    let n = needle.len()
+    if idx + n > hay.len() { return false }
+    let i: u64 = 0
+    while i < n {
+        if hay.byte(idx + i) != needle.byte(i) { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn has_word_phrase(lower: str, phrase: str) -> bool {
+    let plen = phrase.len()
+    let hlen = lower.len()
+    let pos: u64 = 0
+    while pos + plen <= hlen {
+        let idx = lower.find_from(phrase, pos) catch { _ => return false }
+        let left_ok = if idx == 0 { true } else { !is_word_b(lower.byte(idx - 1)) }
+        let right_idx = idx + plen
+        let right_ok = if right_idx >= hlen { true } else { !is_word_b(lower.byte(right_idx)) }
+        if left_ok && right_ok { return true }
+        pos = idx + 1
+    }
+    false
+}
+
+priv fn has_private_key_block(lower: str) -> bool {
+    let prefixes = [
+        "-----begin private key-----"
+        "-----begin private key block-----"
+        "-----begin rsa private key-----"
+        "-----begin rsa private key block-----"
+        "-----begin dsa private key-----"
+        "-----begin dsa private key block-----"
+        "-----begin ec private key-----"
+        "-----begin ec private key block-----"
+        "-----begin openssh private key-----"
+        "-----begin openssh private key block-----"
+        "-----begin encrypted private key-----"
+        "-----begin encrypted private key block-----"
+        "-----begin pgp private key-----"
+        "-----begin pgp private key block-----"
+    ]
+    for p in prefixes {
+        if lower.contains(p) { return true }
+    }
+    false
+}
+
+priv fn has_url_credentials(text: str) -> bool {
+    let hlen = text.len()
+    let pos: u64 = 0
+    while pos + 3 <= hlen {
+        let idx = text.find_from("://", pos) catch { _ => return false }
+        let i = idx + 3
+        let user_len: u64 = 0
+        while i < hlen && text.byte(i) != '/' && !is_space_b(text.byte(i)) && text.byte(i) != ':' && text.byte(i) != '@' {
+            user_len = user_len + 1
+            i = i + 1
+        }
+        if user_len > 0 && i < hlen && text.byte(i) == ':' {
+            i = i + 1
+            let pass_len: u64 = 0
+            while i < hlen && text.byte(i) != '/' && !is_space_b(text.byte(i)) && text.byte(i) != '@' {
+                pass_len = pass_len + 1
+                i = i + 1
+            }
+            if pass_len > 0 && i < hlen && text.byte(i) == '@' { return true }
+        }
+        pos = idx + 3
+    }
+    false
+}
+
+priv fn has_assignment_value(lower: str, key: str) -> bool {
+    let klen = key.len()
+    let hlen = lower.len()
+    let pos: u64 = 0
+    while pos + klen <= hlen {
+        let idx = lower.find_from(key, pos) catch { _ => return false }
+        let i = idx + klen
+        // Optional closing quote right after key
+        if i < hlen && (lower.byte(i) == '"' || lower.byte(i) == '\'') { i = i + 1 }
+        while i < hlen && is_space_b(lower.byte(i)) { i = i + 1 }
+        let sep_ok = false
+        if i < hlen && (lower.byte(i) == '=' || lower.byte(i) == ':') {
+            sep_ok = true
+            i = i + 1
+        } else if matches_at_lower(lower, i, "is") {
+            let after_is = i + 2
+            if after_is < hlen && is_space_b(lower.byte(after_is)) {
+                sep_ok = true
+                i = after_is
+            }
+        }
+        if sep_ok {
+            let left_ok = if idx == 0 {
+                true
+            } else {
+                let prev = lower.byte(idx - 1)
+                is_assign_prefix_delim(prev) || prev == '_' || prev == '-'
+            }
+            if left_ok {
+                while i < hlen && is_space_b(lower.byte(i)) { i = i + 1 }
+                if i < hlen && (lower.byte(i) == '"' || lower.byte(i) == '\'') { i = i + 1 }
+                if i < hlen && !is_assign_val_stop(lower.byte(i)) { return true }
+            }
+        }
+        pos = idx + 1
+    }
+    false
+}
+
+priv fn has_prefixed_key(text: str, prefix: str, min_tail: u64, allow_dash: bool, allow_underscore: bool) -> bool {
+    let plen = prefix.len()
+    let hlen = text.len()
+    let pos: u64 = 0
+    while pos + plen <= hlen {
+        let idx = text.find_from(prefix, pos) catch { _ => return false }
+        let left_ok = if idx == 0 { true } else { !is_word_b(text.byte(idx - 1)) }
+        if left_ok {
+            let i = idx + plen
+            let tail: u64 = 0
+            while i < hlen {
+                let b = text.byte(i)
+                let ok = is_ascii_alnum(b) || (allow_dash && b == '-') || (allow_underscore && b == '_')
+                if ok {
+                    tail = tail + 1
+                    i = i + 1
+                } else {
+                    break
+                }
+            }
+            let right_ok = if i >= hlen { true } else { !is_word_b(text.byte(i)) }
+            if tail >= min_tail && right_ok { return true }
+        }
+        pos = idx + 1
+    }
+    false
+}
+
+priv fn has_aws_access_key(text: str) -> bool {
+    let hlen = text.len()
+    let i: u64 = 0
+    while i + 20 <= hlen {
+        let b0 = text.byte(i)
+        let b1 = text.byte(i + 1)
+        let b2 = text.byte(i + 2)
+        let b3 = text.byte(i + 3)
+        if b0 == 'A' && (b1 == 'K' || b1 == 'S') && b2 == 'I' && b3 == 'A' {
+            let left_ok = if i == 0 { true } else { !is_word_b(text.byte(i - 1)) }
+            let right_ok = if i + 20 >= hlen { true } else { !is_word_b(text.byte(i + 20)) }
+            if left_ok && right_ok {
+                let ok = true
+                let j: u64 = 4
+                while j < 20 {
+                    if !is_upper_alnum(text.byte(i + j)) { ok = false }
+                    j = j + 1
+                }
+                if ok { return true }
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn has_ssh_key(lower: str) -> bool {
+    let prefixes = ["ssh-rsa", "ssh-ed25519", "ssh-ecdsa"]
+    let hlen = lower.len()
+    for p in prefixes {
+        let plen = p.len()
+        let pos: u64 = 0
+        while pos + plen <= hlen {
+            let idx = lower.find_from(p, pos) catch { _ => break }
+            let left_ok = if idx == 0 { true } else { !is_word_b(lower.byte(idx - 1)) }
+            let i = idx + plen
+            if left_ok && i < hlen && is_space_b(lower.byte(i)) {
+                while i < hlen && is_space_b(lower.byte(i)) { i = i + 1 }
+                let key_len: u64 = 0
+                while i < hlen && is_b64_b(lower.byte(i)) {
+                    key_len = key_len + 1
+                    i = i + 1
+                }
+                if key_len >= 20 { return true }
+            }
+            pos = idx + 1
+        }
+    }
+    false
+}
+
+priv fn is_benign_hex_run(text: str, start: u64, len: u64) -> bool {
+    if len != 40 && len != 64 { return false }
+    let i: u64 = 0
+    while i < len {
+        if !is_lower_hex_b(text.byte(start + i)) { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn has_opaque_token(text: str) -> bool {
+    let hlen = text.len()
+    let i: u64 = 0
+    while i < hlen {
+        while i < hlen && !is_token_b(text.byte(i)) {
+            i = i + 1
+        }
+        let start = i
+        while i < hlen && is_token_b(text.byte(i)) {
+            i = i + 1
+        }
+        let end = i
+        while start < end && !is_word_b(text.byte(start)) {
+            start = start + 1
+        }
+        while end > start && !is_word_b(text.byte(end - 1)) {
+            end = end - 1
+        }
+        let len = end - start
+        if len >= 40 && !is_benign_hex_run(text, start, len) {
+            return true
+        }
+    }
+    false
+}
+
+/// Scan `body` across all 14 linear-time secret detection rules using both
+/// joined (invisibles dropped) and spaced (invisibles -> space) views.
+pub fn scan_secrets(body: str) -> ScanResult {
+    let sev = Severity.Normal
+    let labels: Vec<str> = []
+    let joined = scan_view(body, false)
+    scan_single_view(joined, mut sev, mut labels)
+    let spaced = scan_view(body, true)
+    if spaced != joined {
+        scan_single_view(spaced, mut sev, mut labels)
+    }
+    ScanResult { severity: sev, labels: move labels }
+}
+
+priv fn scan_single_view(view: str, mut sev: Severity, mut labels: Vec<str>) {
+    let lower = lower_ascii_str(view)
+
+    // 1. private_key_block
+    if has_private_key_block(lower) {
+        push_rule(mut sev, mut labels, .HighlySensitive, "private_key_block")
+    }
+
+    // 2. seed_phrase
+    if has_word_phrase(lower, "seed phrase")
+        || has_word_phrase(lower, "recovery phrase")
+        || has_word_phrase(lower, "mnemonic phrase")
+        || has_word_phrase(lower, "wallet seed") {
+        push_rule(mut sev, mut labels, .HighlySensitive, "seed_phrase")
+    }
+
+    // 3. password_assignment
+    let pw_keys = ["password", "passphrase", "passwd", "pin", "private_key", "private-key", "private key", "privatekey"]
+    let pw_hit = false
+    for k in pw_keys {
+        if has_assignment_value(lower, k) { pw_hit = true }
+    }
+    if pw_hit {
+        push_rule(mut sev, mut labels, .HighlySensitive, "password_assignment")
+    }
+
+    // 4. api_key_assignment
+    let api_keys = [
+        "api_key", "api-key", "api key", "apikey",
+        "access_token", "access-token", "access token", "accesstoken",
+        "auth_token", "auth-token", "auth token", "authtoken",
+        "bearer_token", "bearer-token", "bearer token", "bearertoken",
+        "secret_key", "secret-key", "secret key", "secretkey",
+        "client_secret", "client-secret", "client secret", "clientsecret"
+    ]
+    let api_hit = false
+    for k in api_keys {
+        if has_assignment_value(lower, k) { api_hit = true }
+    }
+    if api_hit {
+        push_rule(mut sev, mut labels, .LikelyCredential, "api_key_assignment")
+    }
+
+    // 5. url_credentials
+    if has_url_credentials(view) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "url_credentials")
+    }
+
+    // 6. openai_key
+    if has_prefixed_key(lower, "sk-", 12, true, true)
+        || has_prefixed_key(lower, "sk_live_", 12, false, false) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "openai_key")
+    }
+
+    // 7. github_token
+    if has_prefixed_key(lower, "ghp_", 16, false, false)
+        || has_prefixed_key(lower, "gho_", 16, false, false)
+        || has_prefixed_key(lower, "ghu_", 16, false, false)
+        || has_prefixed_key(lower, "ghs_", 16, false, false)
+        || has_prefixed_key(lower, "ghr_", 16, false, false)
+        || has_prefixed_key(lower, "github_pat_", 22, false, true) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "github_token")
+    }
+
+    // 8. slack_token
+    if has_prefixed_key(lower, "xoxb-", 10, true, false)
+        || has_prefixed_key(lower, "xoxa-", 10, true, false)
+        || has_prefixed_key(lower, "xoxp-", 10, true, false)
+        || has_prefixed_key(lower, "xoxr-", 10, true, false)
+        || has_prefixed_key(lower, "xoxs-", 10, true, false) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "slack_token")
+    }
+
+    // 9. google_key
+    if has_prefixed_key(lower, "aiza", 20, true, true) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "google_key")
+    }
+
+    // 10. aws_access_key (case-sensitive)
+    if has_aws_access_key(view) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "aws_access_key")
+    }
+
+    // 11. ssh_key
+    if has_ssh_key(lower) {
+        push_rule(mut sev, mut labels, .HighlySensitive, "ssh_key")
+    }
+
+    // 12. one_time_code
+    if has_word_phrase(lower, "one-time code")
+        || has_word_phrase(lower, "one time code")
+        || has_word_phrase(lower, "verification code")
+        || has_word_phrase(lower, "otp")
+        || has_word_phrase(lower, "2fa code")
+        || has_word_phrase(lower, "totp")
+        || has_word_phrase(lower, "mfa code") {
+        push_rule(mut sev, mut labels, .SensitiveInline, "one_time_code")
+    }
+
+    // 13. credential_phrase
+    if has_word_phrase(lower, "login token")
+        || has_word_phrase(lower, "session token")
+        || has_word_phrase(lower, "cookie value")
+        || has_word_phrase(lower, "backup code")
+        || has_word_phrase(lower, "recovery code") {
+        push_rule(mut sev, mut labels, .SensitiveInline, "credential_phrase")
+    }
+
+    // 14. long_opaque_token (excludes benign 40-hex SHAs & 64-hex AgentIds)
+    if has_opaque_token(view) {
+        push_rule(mut sev, mut labels, .LikelyCredential, "long_opaque_token")
+    }
+}
