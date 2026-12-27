@@ -56,12 +56,13 @@ fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Person) -
 }
 
 pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
+    if s.topic is .App { return .Nobody("This page is about the app itself.") }
     let .Some(h) = s.home else { return .Fae }
     if s.topic is .Fae { return .Fae }
     let name = if mootstone.shore.title(s) is .Some(t) { t.0.clone() } else { "" }
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
-        .Fae => .Fae
+        .Fae | .App => .Fae
         .You => .Nobody("This is you.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
         .Space(_) => .Nobody("Writing in a space is not here yet.")
@@ -253,6 +254,12 @@ fn asking(s: mootstone.shore.State, sort: mootstone.desk.Sort, key: str) -> bool
 
 pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
     match move d {
+        .X0x(ask) => s.tend.push(ask)
+        .Version(ask) => {
+            if ask is .ByItself(yes) { s.kept.by_hand = !yes; s.keep = true }
+            s.look.push(ask)
+        }
+        .Renew => s.renew = true
         .TakeBack(id) => {
             // Narrowing is done at once. A second press while it runs does nothing.
             if s.slips.any({ x => x.sort is .TakeBack && x.key == id && (x.open() || x.stage is .Done) }) { return }
@@ -581,10 +588,11 @@ const NOT_YET: str = "Voice, video and screen sharing are not here yet."
 
 pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
     match s.topic {
-        .Fae => {}
+        .Fae | .App => {}
         .You => {
             out.push(.Say("${h.me}, on ${h.machines[0].name}. Everything that is yours is under Yours."))
             held(s, h, mut out, "Others can reach these")
+            out.push(.Row("About MootStone", .App))
             out.push(.Small("Your agent id: ${h.me_id}"))
         }
         .Each(k) => list(s, h, k, mut out)

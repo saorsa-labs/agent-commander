@@ -1,0 +1,50 @@
+namespace upkeep.tests
+
+fn v(text: str) -> upkeep.version.Version { upkeep.version.parse(text) ?? upkeep.version.Version { major: 0, minor: 0, patch: 0 } }
+
+test "a version is read strictly and written back" {
+    for t in ["0.1.0", "0.1.0-pre.4", "12.999.0-pre.998"] { assert v(t).say() == t }
+    for t in ["", "1", "1.2", "1.2.3.4", "v1.2.3", "01.2.3", "1.2.3-", "1.2.3-rc.1", "1.2.3-pre.", "1.2.3-pre.999", "1.1000.0", "1.2.3-pre.1-pre.2", " 1.2.3", "1.2.x"] { assert upkeep.version.parse(t).is_none() }
+}
+
+test "versions grow, and a finished one is never followed by an early one" {
+    let order = ["0.1.0-pre.3", "0.1.0-pre.4", "0.1.0-pre.998", "0.1.0", "0.1.1-pre.1", "0.1.1", "0.2.0-pre.1", "1.0.0"]
+    for i in 1..order.len() { assert v(order[i]).seq() > v(order[i - 1]).seq() }
+    assert upkeep.version.follows(v("0.1.0-pre.3"), v("0.1.0-pre.4"))
+    assert upkeep.version.follows(v("0.1.0-pre.3"), v("0.1.0"))
+    assert !upkeep.version.follows(v("0.1.0"), v("0.1.1-pre.1"))
+    assert !upkeep.version.follows(v("0.1.0-pre.3"), v("0.1.0-pre.3"))
+    assert !upkeep.version.follows(v("0.1.0-pre.3"), v("0.1.0-pre.2"))
+}
+
+const SUM: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+fn release(version: str, draft: bool, url: str) -> str {
+    let name = "MootStone-$version-macos-arm64.tar.gz"
+    let at = if url.is_empty() { "${upkeep.offer.FILES}v$version/$name" } else { url.clone() }
+    "{\"tag_name\":\"v$version\",\"draft\":$draft,\"prerelease\":true,\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"size\":3},{\"name\":\"$name\",\"browser_download_url\":\"$at\",\"size\":99,\"digest\":\"sha256:$SUM\",\"uploader\":{\"id\":1}}]}"
+}
+
+test "the newest version that fits is picked, and one from another address is not" {
+    let list = "[${release("0.1.0-pre.4", false, "")},${release("0.1.0-pre.6", true, "")},${release("0.1.0-pre.5", false, "")},${release("0.1.0-pre.7", false, "https://example.org/MootStone.tar.gz")},{\"tag_name\":\"nightly\"}]"
+    let got = upkeep.offer.pick(list, v("0.1.0-pre.3"), "macos-arm64")?
+    assert got is .Some(o) && o.version == v("0.1.0-pre.5") && o.sha256 == SUM && o.size == 99
+    assert upkeep.offer.pick(list, v("0.1.0-pre.5"), "macos-arm64")?.is_none()
+    assert upkeep.offer.pick(list, v("0.1.0"), "macos-arm64")?.is_none()
+    assert upkeep.offer.pick(list, v("0.1.0-pre.3"), "")?.is_none()
+}
+
+test "only a demand that names this app, Apple and one developer is followed" {
+    let real = "identifier \"com.saorsalabs.mootstone\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345"
+    assert upkeep.seal.demand_in("designated => $real\n")? == real
+    for bad in ["", "# designated => cdhash H\"3a68\"", "designated => cdhash H\"3a68\"", "designated => $real or anchor apple", "designated => ${real.replace("mootstone", "other")}", "designated => identifier \"com.saorsalabs.mootstone\" and anchor apple generic and true"] {
+        assert (try upkeep.seal.demand_in(bad)).is_err()
+    }
+}
+
+test "the version inside an app is read from one place only" {
+    let line = "<key>MootStoneVersion</key>\n    <string>0.1.0-pre.4</string>"
+    assert upkeep.seal.version_in("<dict>$line</dict>") == .Some(v("0.1.0-pre.4"))
+    assert upkeep.seal.version_in("<dict>$line$line</dict>").is_none()
+    assert upkeep.seal.version_in("<dict></dict>").is_none()
+}

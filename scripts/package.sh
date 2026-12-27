@@ -59,8 +59,10 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${VERSION}</string>
+    <string>${VERSION%%-*}</string>
     <key>CFBundleVersion</key>
+    <string>${VERSION%%-*}</string>
+    <key>MootStoneVersion</key>
     <string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>${MIN_MACOS}</string>

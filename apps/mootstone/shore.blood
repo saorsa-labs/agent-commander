@@ -71,6 +71,12 @@ pub enum Deed {
     /// Chooses a picture for this thing, or goes back to the drawing.
     Picture(str)
     NoPicture(str)
+    /// Something to do about the x0x of this machine.
+    X0x(upkeep.x0x.Ask)
+    /// Something to do about new versions of this app.
+    Version(upkeep.watch.Ask)
+    /// Closes this app and opens the new version.
+    Renew
 }
 
 @derive(Copy, Eq, Show)
@@ -238,6 +244,14 @@ pub struct State {
     /// The window should load the pictures again.
     pub repaint: bool = false
     pub art: mootstone.figure.Art = mootstone.figure.Art {}
+    /// How the x0x of this machine stands, and new versions of this app.
+    pub x0x: upkeep.x0x.Standing = .Unknown
+    pub fresh: upkeep.watch.Standing = .Quiet
+    /// What was asked about them. The window hands it on.
+    pub tend: Vec<upkeep.x0x.Ask> = []
+    pub look: Vec<upkeep.watch.Ask> = []
+    /// You asked for the new version. The window closes once nothing is on its way.
+    pub renew: bool = false
 }
 
 pub fn State.dark(s: State) -> bool { x0x_base.palette.resolve_pref(s.theme, s.system_dark) is .Dark }
@@ -563,9 +577,10 @@ priv fn mood(s: State) -> str {
 /// The page's title and what stands beside it, or `.None` when its subject has gone.
 pub fn title(s: State) -> Option<(str, str)> {
     if s.topic is .Fae { return .Some(("Fae", mood(s))) }
+    if s.topic is .App { return .Some(("MootStone", "version ${mootstone.about.VERSION}")) }
     let .Some(h) = s.home else { return .None }
     match s.topic {
-        .Fae => .None
+        .Fae | .App => .None
         .You => .Some((h.me.clone(), "you"))
         .Machine(id) => {
             let .Some(m) = h.machines.find({ m => m.id == id }) else { return .None }
@@ -599,7 +614,8 @@ pub fn title(s: State) -> Option<(str, str)> {
 /// The page, top to bottom.
 pub fn page(s: State) -> Vec<Block> {
     let out: Vec<Block> = []
-    if s.topic is .Fae { fae(s, mut out); return out }
+    if s.topic is .Fae { fae(s, mut out); mootstone.about.news(s, mut out); return out }
+    if s.topic is .App { mootstone.about.fill(s, mut out); return out }
     if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
     out
 }
@@ -623,7 +639,7 @@ priv fn fae(s: State, mut out: Vec<Block>) {
         mootstone.pages.callers(s, mut out)
         if h.strangers > 0 { out.push(.Say("${home.words.count(h.strangers, "share")} came from somebody this app cannot match to a person you know. They are only counted here.")) }
         if h.barred > 0 { out.push(.Say("${home.words.count(h.barred, "share")} of yours can still be used by somebody you blocked. Take it back with: x0x grant list, then x0x grant revoke.")) }
-    } else { out.push(.Say(if s.trouble.is_empty() { "Reading x0x." } else { s.trouble.clone() })) }
+    } else if mootstone.about.x0x_well(s) { out.push(.Say(mootstone.about.waiting(s))) }
     for f in s.record {
         out.push(match f.who {
             .Record => .Fact(f.at.clone(), f.text.clone())
@@ -665,7 +681,7 @@ priv fn state(s: State, mut out: Vec<Block>) {
             return
         }
     }
-    out.push(.Say("Tap anything on the loch, or type a name to find it. Press a person's house to write to them, and anything of yours to share it."))
+    if s.home.is_some() { out.push(.Say("Tap anything on the loch, or type a name to find it. Press a person's house to write to them, and anything of yours to share it.")) }
 }
 
 /// The same home as lists, for reading and for a screen reader.

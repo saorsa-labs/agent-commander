@@ -1,0 +1,91 @@
+/// Tests of what the app says about itself and about the x0x it runs on.
+namespace mootstone.about
+
+fn posed() -> mootstone.shore.State {
+    let s = mootstone.shore.State { theme: .Light }
+    s.take(home.demo.make(), "20:41")
+    s
+}
+
+fn text(list: [mootstone.shore.Block]) -> str {
+    let out = ""
+    for b in list { match b { .Say(t) | .Small(t) | .Head(t) => { out.push(t); out.push("\n") }, _ => {} } }
+    out
+}
+
+fn buttons(list: [mootstone.shore.Block]) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in list { if b is .Press(all) { for x in all { out.push(x.0.clone()) } } }
+    out
+}
+
+fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, .Do(move d), mut cmds)
+}
+
+test "the version of the app is one that its updates can be compared with" {
+    let v = upkeep.version.parse(VERSION)
+    assert v is .Some(x) && x.say() == VERSION
+}
+
+test "a machine without x0x is told what is being fetched, and can stop it" {
+    let s = mootstone.shore.State { x0x: .Fetching(23_400_000) }
+    let list = mootstone.shore.page(s)
+    assert text(list).contains("23 of about 60 MB") && text(list).contains("makes an identity")
+    assert buttons(list) == ["Stop"]
+    press(mut s, .X0x(.Stop))
+    assert s.tend == [upkeep.x0x.Ask.Stop]
+    // An x0x that is here already is only started when you say so.
+    s.x0x = .Stopped("/usr/local/bin/x0x")
+    assert buttons(mootstone.shore.page(s)) == ["Start x0x"]
+    s.x0x = .Failed("x0x could not be fetched.")
+    assert buttons(mootstone.shore.page(s)) == ["Try again"]
+}
+
+test "nothing is said of x0x while all is well, nor in the invented home" {
+    let s = posed()
+    s.x0x = .Fine
+    assert said(s) == 0
+    s.x0x = .Unknown
+    assert said(s) == 0
+}
+
+test "a version that is ready is offered on Fae's page, and one that failed only on its own" {
+    let s = posed()
+    s.fresh = .Ready("0.2.0")
+    assert buttons(mootstone.shore.page(s)).contains("Restart now")
+    press(mut s, .Renew)
+    assert s.renew && said(s) == 1
+    s.fresh = .GaveUp("0.2.0", "It did not start properly.")
+    assert said(s) == 0
+    s.go_to(.App)
+    assert mootstone.shore.title(s) == .Some(("MootStone", "version $VERSION"))
+    let list = mootstone.shore.page(s)
+    assert text(list).contains("It did not start properly.") && buttons(list).contains("Try it again")
+    press(mut s, .Version(.Again))
+    assert s.look == [upkeep.watch.Ask.Again]
+}
+
+test "looking once a day can be turned off, and stays off" {
+    let s = posed()
+    s.go_to(.App)
+    press(mut s, .Version(.ByItself(false)))
+    assert s.kept.by_hand && s.keep && buttons(mootstone.shore.page(s)) == ["Look now", "Look once a day"]
+    press(mut s, .Version(.ByItself(true)))
+    assert !s.kept.by_hand
+}
+
+test "a copy that cannot replace itself says why, and offers nothing" {
+    let s = posed()
+    s.fresh = .Fixed("This copy runs outside of an app, so it does not replace itself.")
+    s.go_to(.App)
+    assert buttons(mootstone.shore.page(s)).is_empty() && text(mootstone.shore.page(s)).contains("outside of an app")
+}
+
+test "the page about the app stays open when x0x is read again, and takes no writing" {
+    let s = posed()
+    s.go_to(.App)
+    s.take(home.demo.make(), "20:42")
+    assert s.topic is .App && s.to() is .Nobody(_)
+}

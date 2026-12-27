@@ -1,0 +1,63 @@
+/// Tells a real MootStone from anything else, by Apple's signature on it.
+///
+/// An update has to meet the very requirement that the running app's own signature states: the same app, made by
+/// the same developer. It also has to have been checked by Apple. So no key of our own is needed, and a copy that
+/// somebody built for themselves, which carries no such signature, never replaces itself.
+namespace upkeep.seal
+
+const APP_ID: str = "com.saorsalabs.mootstone"
+
+@derive(Eq, Show)
+pub struct Refused {
+    pub why: str
+    /// Nothing was learnt of the app itself, so another try is worth it.
+    pub luck: bool = false
+}
+
+const CODESIGN: str = "/usr/bin/codesign"
+
+fn ask(args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { Refused } {
+    let cmd = std.sys.Command { program: CODESIGN, args: args.clone(), cwd: "", env: .Some(["PATH=/usr/bin:/bin", "LANG=C"]), stdout: .Capture, stderr: .Capture, timeout_ns: 60_000_000_000 }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Refused { why: "The program that checks signatures could not be started.", luck: true } }
+    if out.timed_out { fail Refused { why: "Checking the signature took too long.", luck: true } }
+    out
+}
+
+/// What the signature of the app at `bundle` asks of its successors.
+pub fn demand(bundle: str) -> str needs { std.sys.Process } fails { Refused } {
+    let out = ask(["-d", "-r-", bundle.clone()])?
+    demand_in(out.stdout)?
+}
+
+/// Only a demand that names this app, Apple and one developer will do. One without them would let others in.
+pub fn demand_in(told: str) -> str fails { Refused } {
+    for line in told.lines() {
+        if !line.starts_with("designated => ") { continue }
+        let d = line["designated => ".len()..]
+        if d.starts_with("identifier \"$APP_ID\" and anchor apple generic and ") && d.contains("certificate leaf[subject.OU] = ") && !d.contains(" or ") && !d.contains("!") { return "$d" }
+    }
+    fail Refused { why: "This copy was not signed by the makers of MootStone, so it does not replace itself." }
+}
+
+/// Whether what is at `bundle` meets the demand, whole and unchanged.
+pub fn check(bundle: str, demand: str) needs { std.sys.Process } fails { Refused } {
+    let out = ask(["--verify", "--deep", "--strict", "-R=$demand and notarized", bundle.clone()])?
+    if !(out.status is .Code(0)) { fail Refused { why: "The new version does not carry the signature of MootStone, so it was thrown away." } }
+}
+
+/// The version written inside the app at `bundle`. The signature covers it.
+pub fn version_of(bundle: str) -> Option<upkeep.version.Version> needs { std.sys.Fs } {
+    try {
+        let b = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(bundle, "Contents/Info.plist"), 65_536)?
+        version_in(b.to_str()?)
+    } catch { _ => .None }
+}
+
+pub fn version_in(plist: str) -> Option<upkeep.version.Version> {
+    let parts = plist.split("<key>MootStoneVersion</key>")
+    if parts.len() != 2 { return .None }
+    let rest = parts[1].trim_start()
+    if !rest.starts_with("<string>") { return .None }
+    let end = try { rest.find("</string>")? } catch { _ => return .None }
+    upkeep.version.parse(rest["<string>".len()..end])
+}

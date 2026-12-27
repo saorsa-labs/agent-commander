@@ -1,0 +1,205 @@
+/// A pretend machine: files in memory, and a pretend `codesign` that takes the word in `Contents/seal`.
+namespace upkeep.renewal
+
+const LIVE: str = "/apps/MootStone.app"
+const REAL: str = "identifier \"com.saorsalabs.mootstone\" and anchor apple generic and certificate leaf[subject.OU] = ABCDE12345"
+
+/// Starts nothing: a program that is to go on by itself fails to start.
+priv layer Signs: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let at = cmd.args[cmd.args.len() - 1]
+        let word = std.sys.Fs.read_text(std.path.join(at, "Contents/seal")) ?? ""
+        if cmd.program != "/usr/bin/codesign" { fail std.sys.io(.NotFound, cmd.program) }
+        if cmd.args[0] == "-d" { return std.sys.Output { status: .Code(0), stdout: if word == "ours" { "designated => $REAL\n" } else { "# designated => cdhash H\"00\"\n" }, stderr: "" } }
+        let good = cmd.args[0] == "--verify" && cmd.args.contains("-R=$REAL and notarized") && word == "ours"
+        std.sys.Output { status: .Code(if good { 0 } else { 3 }), stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "$LIVE/Contents/MacOS/mootstone" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+fn v(text: str) -> upkeep.version.Version { upkeep.version.parse(text) ?? upkeep.version.Version { major: 0, minor: 0, patch: 0 } }
+
+fn plist(version: str) -> str { "<dict><key>MootStoneVersion</key><string>$version</string></dict>" }
+
+/// An archive that holds an app that says it is `version`.
+fn packed(version: str, seal: str) -> Vec<u8> {
+    let files = [("Contents/Info.plist", plist(version)), ("Contents/seal", seal.clone()), ("Contents/MacOS/mootstone", "program $version")]
+    let items: Vec<(x0x_base.archive.ArchiveEntry, Vec<u8>)> = []
+    for f in files { items.push((x0x_base.archive.ArchiveEntry { path: "MootStone.app/${f.0}", kind: .RegularFile, mode: 0o755u32, size: f.1.len() }, std.bytes.of_str(f.1))) }
+    x0x_base.archive.build_ustar_gzip(items)
+}
+
+fn offered(version: str, file: [u8]) -> upkeep.offer.Offer { upkeep.offer.Offer { version: v(version), url: "", size: file.len(), sha256: std.enc.hex_32(std.crypto.sha256(file)) } }
+
+fn installed() -> Home needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Failed } {
+    std.sys.Fs.make_dir_all("$LIVE/Contents/MacOS")?
+    std.sys.Fs.make_dir_all("/home/update")?
+    std.sys.write_text("$LIVE/Contents/Info.plist", plist("0.1.0-pre.4"))?
+    std.sys.write_text("$LIVE/Contents/seal", "ours")?
+    std.sys.write_text("$LIVE/Contents/MacOS/mootstone", "program 0.1.0-pre.4")?
+    at("/home/update", "$LIVE/Contents/MacOS/mootstone", v("0.1.0-pre.4"), .MacOs)?
+}
+
+fn running() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$LIVE/Contents/MacOS/mootstone") ?? "" }
+
+/// What lies beside the app.
+fn beside() -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("/apps") ?? []).len() - 1 }
+
+test "only a newer, whole and sealed MootStone is laid down" {
+    provide { std.sys.MemFs, Signs } {
+        let h = installed()?
+        let demand = upkeep.seal.demand(LIVE)?
+        let good = packed("0.1.0-pre.5", "ours")
+        // Not whole.
+        assert (try lay(h, upkeep.offer.Offer { sha256: "00", ..offered("0.1.0-pre.5", good.view_of()) }, demand, good.view_of(), "a")).is_err()
+        // Another's seal.
+        let strange = packed("0.1.0-pre.5", "theirs")
+        assert (try lay(h, offered("0.1.0-pre.5", strange.view_of()), demand, strange.view_of(), "b")) is .Err(e) && e.why.contains("signature")
+        // An older one, sealed by us, that is offered as a newer one.
+        let old = packed("0.1.0-pre.2", "ours")
+        assert (try lay(h, offered("0.1.0-pre.5", old.view_of()), demand, old.view_of(), "c")) is .Err(e) && e.why.contains("another version")
+        assert (try lay(h, offered("0.1.0-pre.2", old.view_of()), demand, old.view_of(), "d")).is_err()
+        assert beside() == 0
+        let r = lay(h, offered("0.1.0-pre.5", good.view_of()), demand, good.view_of(), "e")?
+        assert r.version == "0.1.0-pre.5" && beside() == 1 && running() == "program 0.1.0-pre.4"
+    }
+}
+
+/// Lays 0.1.0-pre.5 down and remembers it, as `upkeep.watch` does.
+fn readied(h: Home) needs { std.sys.Fs, std.sys.Process } fails { Failed, upkeep.seal.Refused } {
+    let file = packed("0.1.0-pre.5", "ours")
+    keep(h.dir, Memo { ready: .Some(lay(h, offered("0.1.0-pre.5", file.view_of()), upkeep.seal.demand(LIVE)?, file.view_of(), "n")?) })
+}
+
+/// Where the version that is ready lies.
+fn lies(h: Home) -> str needs { std.sys.Fs } { if memo(h.dir).ready is .Some(r) { r.path.clone() } else { "" } }
+
+test "a version that does not start gives way to the old one, and is not tried again by itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = installed()?
+        readied(h)?
+        assert begin(h, [], 1_000) is .Open(why) && why.contains("0.1.0-pre.5")
+        assert running() == "program 0.1.0-pre.4"
+        assert memo(h.dir).ready.is_none() && memo(h.dir).gave_up == "0.1.0-pre.5"
+        assert !barred(h, v("0.1.0-pre.5")).is_empty()
+        assert barred(h, v("0.1.0-pre.6")).is_empty()
+        assert begin(h, [], 1_001) == .Open("")
+        // Told once, and the window that is told is this one.
+        assert mend(h, [], 1_002) is .Open(_)
+        assert mend(h, [], 1_003) == .Open("")
+        // Until you ask for it.
+        forgive(h)
+        assert barred(h, v("0.1.0-pre.5")).is_empty() && memo(h.dir).gave_up.is_empty()
+    }
+}
+
+test "what was changed while it lay ready is not put in place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = installed()?
+        readied(h)?
+        let there = lies(h)
+        std.sys.write_text(std.path.join(there, "Contents/seal"), "theirs")?
+        assert begin(h, [], 1_000) is .Open(why) && why.contains("signature")
+        assert running() == "program 0.1.0-pre.4" && beside() == 0
+    }
+}
+
+test "an app that is already another version is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = installed()?
+        readied(h)?
+        std.sys.write_text("$LIVE/Contents/Info.plist", plist("0.1.0-pre.6"))?
+        std.sys.write_text("$LIVE/Contents/MacOS/mootstone", "program 0.1.0-pre.6")?
+        assert begin(h, [], 1_000) is .Open(why) && why.contains("open it again")
+        assert running() == "program 0.1.0-pre.6"
+    }
+}
+
+/// The new version is in place and has not said yet that it is well.
+fn swapped() -> Home needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Failed, upkeep.seal.Refused } {
+    let h = installed()?
+    readied(h)?
+    if memo(h.dir).ready is .Some(r) { let _ = swap(h, r, 1_000)? }
+    Home { now: v("0.1.0-pre.5"), ..h }
+}
+
+test "a new version that is well stays, and the old one is cleared away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let new = swapped()?
+        assert running() == "program 0.1.0-pre.5" && beside() == 1
+        assert mend(new, [], 1_005) == .Open("")
+        assert well(new, 1_006)
+        assert !well(new, 1_007)
+        tidy(new)
+        assert beside() == 0 && running() == "program 0.1.0-pre.5"
+        assert mend(new, [], 9_000) == .Open("")
+    }
+}
+
+test "a new version that never said it was well is taken back at the next start" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let new = swapped()?
+        assert mend(new, [], 2_000) is .Open(why) && why.contains("is back")
+        assert running() == "program 0.1.0-pre.4"
+    }
+}
+
+test "an app that cannot be replaced says why" {
+    provide { std.sys.MemFs, Signs } {
+        let _ = installed()?
+        let now = v("0.1.0-pre.4")
+        assert (try at("/home/update", "/Volumes/MootStone/MootStone.app/Contents/MacOS/mootstone", now, .MacOs)) is .Err(e) && e.why.contains("Applications")
+        assert (try at("/home/update", "/private/var/folders/x/AppTranslocation/1/d/MootStone.app/Contents/MacOS/mootstone", now, .MacOs)) is .Err(e) && e.why.contains("Applications")
+        assert (try at("/home/update", "/work/mootstone", now, .MacOs)).is_err()
+        std.sys.write_text("$LIVE/Contents/seal", "none")?
+        assert (try upkeep.seal.demand(LIVE)).is_err()
+    }
+}
+
+test "while another window changes the version, this one keeps its hands off" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = installed()?
+        readied(h)?
+        let lock = x0x_base.upgrade.acquire_upgrade_lock("/home/update/lock")?
+        let busy = match move hold(h) { .None => true, .Some(l) => { x0x_base.upgrade.release_upgrade_lock(move l); false } }
+        let (opened, mended) = (begin(h, [], 1_000), mend(h, [], 1_000))
+        tidy(h)
+        drop(h)
+        x0x_base.upgrade.release_upgrade_lock(move lock)
+        assert busy && opened == .Open("") && mended == .Open("")
+        assert memo(h.dir).ready.is_some() && memo(h.dir).gave_up.is_empty() && beside() == 1
+    }
+}
+
+test "a version that failed leaves it to the one before to say so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let new = swapped()?
+        // It could not start the older one here, so it says so itself, and the older one is told of it as well.
+        assert mend(new, [], 2_000) is .Open(_)
+        assert mend(Home { now: v("0.1.0-pre.4"), ..new.clone() }, [], 2_001) is .Open(why) && why.contains("is back")
+        assert mend(Home { now: v("0.1.0-pre.4"), ..new.clone() }, [], 2_002) == .Open("")
+    }
+}
+
+test "a version that is in place is not said to have failed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let old = installed()?
+        keep(old.dir, Memo { gave_up: "0.1.0-pre.5", why: "It did not start properly." })
+        assert failed(old) == .Some(("0.1.0-pre.5", "It did not start properly."))
+        // The new one reads the same note before its window is drawn.
+        assert failed(Home { now: v("0.1.0-pre.5"), ..old.clone() }).is_none()
+    }
+}
+
+test "when a restart comes to nothing, the next window says why, once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = installed()?
+        leave_word(h, "Checking the signature took too long.")
+        assert mend(h, [], 1_000) == .Open("Checking the signature took too long.")
+        assert mend(h, [], 1_001) == .Open("")
+    }
+}
