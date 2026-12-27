@@ -60,6 +60,16 @@ blood build apps/mootstone -o build/mootstone
 
 *Yours* shows every machine and agent of yours, also those that nobody else can reach. *Network* shows who this machine is connected with, and how far away they are.
 
+### The Fae
+
+![The Fae together on their island](docs/pictures/fae.png)
+
+When a friend's Fae is a member of a space of yours, she leaves her house and flies to an island of her own on the loch, and so does yours while you do not need her. That is the Fae: all of them, together. A small light stays at each house, and still opens a talk with its Fae. Press the island to see who is there, and for what. Ask your own Fae something and she comes back to you.
+
+Ask her about a space, from its page or by its name, and she flies to its island, stays while she works on it, and flies back to you.
+
+x0x says who is a member of a space, and that is all this shows. What the Fae say to each other there cannot be read here yet. `./build/mootstone --gather` shows it with an invented home.
+
 ### x0x, and new versions
 
 - **x0x** is what MootStone runs on. On a machine that never had it, MootStone fetches the version it knows from the makers' releases, checks it against a checksum it was built with and against their signature, and starts it. It says so while it does, and you can stop it. An x0x that is there and does not run is only started when you press the button. x0x keeps itself up to date.

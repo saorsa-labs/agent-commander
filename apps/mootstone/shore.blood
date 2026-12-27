@@ -210,6 +210,9 @@ pub struct State {
     pub turns: u64 = 0
     /// Counts every line, the record's too.
     pub lines: u64 = 0
+    /// When you and she last said something to each other. She stays with you for a while after it.
+    pub talked: u64 = 0
+    pub trip: Option<Trip> = .None
     /// How tall the log was when last drawn.
     pub log_h: f32 = 0.0
     pub theme: x0x_base.palette.ThemePref = .System
@@ -404,13 +407,39 @@ pub fn State.fail(mut s: State, why: str, at: str) {
 
 pub fn State.note(mut s: State, at: str, text: str) { s.add(Fact { at: at.clone(), text: text.clone() }) }
 
-fn State.say(mut s: State, who: Who, text: str) { s.add(Fact { text: text.clone(), who }) }
+fn State.say(mut s: State, who: Who, text: str) { s.talked = s.now_ms; s.add(Fact { text: text.clone(), who }) }
 
 priv fn State.add(mut s: State, move f: Fact) {
     s.lines += 1
     if !(f.who is .Record) { s.turns += 1 }
     s.record.push(move f)
     if s.record.len() > RECORD_MAX { let _ = try s.record.remove(0) }
+}
+
+/// How long she stays with you once you have spoken.
+const STAYS_MS: u64 = 20_000
+
+/// A question you asked her about one space. She goes there with it.
+pub struct Trip { pub space: str, pub since: u64 }
+
+/// The shortest time she is out, so that you can see where she went also when the answer comes at once.
+const TRIP_MS: u64 = 5_000
+
+/// Where your Fae is: `.None` with you, `""` on the island with the others, otherwise the space that she works on.
+/// She is always with you while she sleeps or waits for your answer.
+pub fn State.out(s: State) -> Option<str> {
+    let .Some(h) = s.home else { return .None }
+    if !s.talk.awake() || s.talk.asking() { return .None }
+    if s.trip is .Some(t) && (s.talk.busy() || s.now_ms < t.since + TRIP_MS) && h.spaces.any({ x => x.id == t.space }) { return .Some(t.space.clone()) }
+    if s.talk.busy() || (s.talked > 0 && s.now_ms < s.talked + STAYS_MS) || h.gathered().is_empty() { .None } else { .Some("") }
+}
+
+/// Sends her to the space that `text` is about: the one whose page is open, or the only one it names.
+priv fn State.set_out(mut s: State, text: str) {
+    s.trip = .None
+    let .Some(h) = s.home else { return }
+    let to = if s.topic is .Space(id) { id.clone() } else { home.words.space_in(h, text) }
+    if !to.is_empty() { s.trip = .Some(Trip { space: to, since: s.now_ms }) }
 }
 
 /// Something other than the record is on this page.
@@ -545,6 +574,7 @@ priv fn ask_about(mut s: State, what: str) {
     let full = if text.starts_with("/") { text.clone() } else { "(About $what) $text" }
     s.notice = s.talk.ask(full, s.draft.is_pasted())
     if !s.notice.is_empty() { return }
+    s.set_out(text)
     s.say(.You, tidy(text))
     s.clear()
     invented(mut s)
@@ -556,6 +586,7 @@ priv fn send(mut s: State, label: str, text: str, pasted: bool) -> bool {
     s.found = .None
     s.notice = s.talk.ask(text, pasted)
     if !s.notice.is_empty() { return false }
+    s.set_out(text)
     s.say(.You, tidy(label))
     invented(mut s)
     true
@@ -611,13 +642,18 @@ pub enum Block {
     Find(str)
 }
 
+pub fn space_name(s: State, id: str) -> str {
+    let .Some(h) = s.home else { return "" }
+    if h.spaces.find({ x => x.id == id }) is .Some(x) { x.name.clone() } else { "" }
+}
+
 /// How Fae is, in a word or two.
 priv fn mood(s: State) -> str {
     match s.talk.life {
         .Absent => "not on this machine"
         .Other => "another program of that name is here"
         .Asleep => if s.wake { "waking" } else { "asleep" }
-        .Awake => if s.talk.asking() { "waiting for your answer" } else if s.talk.busy() { "thinking" } else { "awake" }
+        .Awake => if s.talk.asking() { "waiting for your answer" } else if s.out() is .Some(id) { if id.is_empty() { "with the others" } else { "in ${space_name(s, id)}" } } else if s.talk.busy() { "thinking" } else { "awake" }
     }
 }
 
@@ -653,6 +689,10 @@ pub fn title(s: State) -> Option<(str, str)> {
             .Some((x.name.clone(), "a space"))
         }
         .Each(k) => .Some((k.name(), home.words.count(k.count(h), if k is .Spaces { "space" } else if k is .People { "person" } else if k is .Agents { "agent" } else { "machine" })))
+        .Together => {
+            let n = h.gathered().len()
+            if n == 0 { .None } else { .Some(("The Fae", "${if s.out() == .Some("") { n + 1 } else { n }} here")) }
+        }
         .FaeOf(id) => {
             let .Some(p) = h.people.find({ p => p.id == id }) else { return .None }
             .Some(("${p.name}'s Fae", if mootstone.pages.their_fae(h, id).is_some() { "shared with you" } else { "not introduced to you" }))
@@ -747,6 +787,7 @@ pub fn ledger(s: State) -> Vec<Block> {
     out.push(.Head("People"))
     if h.people.is_empty() { out.push(.Say("Nobody yet. Somebody appears here when you mark them as known in x0x, or share something with them.")) }
     for p in h.people { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
+    if !h.gathered().is_empty() { out.push(.Row("The Fae are together: ${home.words.whose_fae(h, h.gathered())}.", .Together)) }
     out.push(.Head("Spaces"))
     if h.spaces.is_empty() { out.push(.Say("None yet.")) }
     for x in h.spaces { out.push(.Row(home.words.space_line(x), .Space(x.id.clone()))) }

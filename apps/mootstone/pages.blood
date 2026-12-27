@@ -67,6 +67,7 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
         .You => .Nobody("This is you.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
         .Space(_) => .Nobody("Writing in a space is not here yet.")
+        .Together => .Nobody("Open one of them to write to her.")
         .Person(id) => {
             let .Some(p) = h.people.find({ p => p.id == id }) else { return .Nobody("") }
             let a = address(s, h, p)
@@ -713,6 +714,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
                     out.push(.Press([("Ask $name", .Write(id.clone(), "Do you have a Fae? If you share her with me, I can ask her things when you are away."))]))
                 }
             }
+            if h.spaces.any({ x => x.faes.contains(id) }) { out.push(.Row("She is with the Fae", .Together)) }
             out.push(.Row("Back to $name", .Person(id.clone())))
         }
         .Share(id) => {
@@ -731,9 +733,21 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             // x0x's id of a share is also the key to a model behind it, so that one is not shown.
             out.push(.Small(if x.caps.contains("model") { "Offer id: ${home.lend.offer_of(id)}" } else { "Share id: $id" }))
         }
+        .Together => {
+            for x in h.spaces {
+                if x.faes.is_empty() { continue }
+                out.push(.Head(x.name.clone()))
+                out.push(.Say("${home.words.whose_fae(h, x.faes)} ${if x.faes.len() == 1 { "is" } else { "are" }} in this space."))
+                out.push(.Row("Open ${x.name}", .Space(x.id.clone())))
+            }
+            out.push(.Head("Who is here"))
+            for id in h.gathered() { out.push(.Row("${home.words.person_name(h, id)}'s Fae", .FaeOf(id.clone()))) }
+            if s.out() == .Some("") { out.push(.Row("Your Fae", .Fae)) }
+        }
         .Space(id) => {
             let .Some(x) = h.spaces.find({ x => x.id == id }) else { return }
             out.push(.Say(home.words.space_line(x)))
+            if !x.faes.is_empty() { out.push(.Row("${home.words.whose_fae(h, x.faes)} ${if x.faes.len() == 1 { "is" } else { "are" }} here", .Together)) }
             out.push(.Say("Reading and writing in a space is not here yet."))
             out.push(.Small("Space id: $id"))
         }

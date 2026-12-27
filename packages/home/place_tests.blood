@@ -75,3 +75,26 @@ test "names, machines and what stands on them never overlap" {
         }
     }
 }
+
+test "the Fae have an island of their own, clear of everything else, when there is water for it" {
+    let h = home.demo.gathered()
+    assert h.gathered().len() == 3
+    for w in [375.0f32, 520.0, 735.0, 1100.0, 1700.0] {
+        for t in [320.0f32, 560.0, 800.0, 1200.0] {
+            let p = place(h, w, t)
+            assert inside(p, w) && apart(p)
+            let .Some((x, y)) = p.moot else { assert p.spaces.any({ s => !h.spaces[s.at].faes.is_empty() }) || t < 800.0; continue }
+            assert y > p.horizon && y + MOOT_H <= p.shore && x - MOOT_ISLE_W / 2.0 >= 0.0
+            assert !p.spaces.any({ s => !h.spaces[s.at].faes.is_empty() })
+            for s in p.shares { assert std.f32.abs(s.x - x) >= (STONE_W + MOOT_ISLE_W) / 2.0 || s.y >= y + MOOT_H || s.y + STONE_H <= y }
+            for s in p.spaces { assert std.f32.abs(s.x - x) >= (ISLE_W + MOOT_ISLE_W) / 2.0 || s.y >= y + MOOT_H || s.y + ISLE_H <= y }
+            for n in 1..7 { for i in 0..n { assert std.f32.abs(perch(n, i).0) <= 92.0 && perch(n, i).1 <= 44.0 } }
+        }
+    }
+    assert place(home.demo.with_fae(), 735.0, 800.0).moot.is_none()
+}
+
+test "a flight starts at home, ends on the island, and rises on its way" {
+    let (a, b) = ((100.0f32, 140.0f32), (360.0f32, 300.0f32))
+    assert flight(a, b, 0.0) == a && flight(a, b, 1.0) == b && flight(a, b, 0.2).1 < a.1
+}

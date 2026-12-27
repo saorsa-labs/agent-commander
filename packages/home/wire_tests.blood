@@ -87,3 +87,19 @@ test "a failed answer about shares is named even when there is no owner" {
         assert !raw.missing.contains("what you share") && raw.missing.contains("what is shared with you")
     }
 }
+
+test "who is in a space is asked only while somebody lends you something" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#)
+        http.ClientStubCtrl.on_get("/agent", 200, r#"{"agent_id":"aa","machine_id":"m0"}"#)
+        http.ClientStubCtrl.on_get("/groups", 200, r#"{"groups":[{"group_id":"s1","member_count":2},{"group_id":"s2","member_count":1},{"group_id":"../x","member_count":9},{"group_id":"s3","member_count":3}]}"#)
+        http.ClientStubCtrl.on_get("/groups/s1/members", 200, r#"{"ok":true,"group_id":"s1","member_count":2,"members":[{"agent_id":"bb","role":"member","state":"active","joined_at":1},{"agent_id":"cc","state":"banned"}]}"#)
+        http.ClientStubCtrl.on_get("/groups/s3/members", 403, "{}")
+        let door = Door { base: "http://127.0.0.1:1", key: "t" }
+        assert read(door, .None)?.inside.is_empty() && !http.ClientStubCtrl.requests().any({ r => r.url.ends_with("/members") })
+        http.ClientStubCtrl.on_get("/grants/received", 200, r#"{"grants":[{"grant_id":"g","grantee":{}}]}"#)
+        let raw = read(door, .None)?
+        assert raw.inside.len() == 1 && raw.inside[0].group_id == "s1" && raw.inside[0].members.len() == 2 && raw.inside[0].members[1].state == "banned"
+        assert http.ClientStubCtrl.requests().filter({ r => r.url.ends_with("/members") }).len() == 2
+    }
+}

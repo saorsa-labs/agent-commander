@@ -334,3 +334,51 @@ test "a click on each thing on the loch opens that thing" {
         assert s.topic == m.2
     }
 }
+
+test "your Fae goes to the others while she is awake and you do not need her" {
+    let s = State { demo: true }
+    s.take(home.demo.gathered(), "20:41")
+    assert s.out().is_none()
+    s.now_ms = 100_000
+    pretend(mut s, false)
+    // You have just spoken with her.
+    assert s.out().is_none()
+    s.now_ms += STAYS_MS
+    assert s.out() == .Some("")
+    s.take(home.demo.apart(), "20:42")
+    assert s.out().is_none()
+    let q = State { demo: true }
+    q.take(home.demo.gathered(), "20:41")
+    pretend(mut q, true)
+    q.now_ms = 100_000
+    assert q.out().is_none()
+}
+
+test "the page of the Fae says who is there and for what, and goes when they part" {
+    let s = State { demo: true }
+    s.take(home.demo.gathered(), "20:41")
+    s.go_to(.Together)
+    assert title(s) == .Some(("The Fae", "3 here"))
+    let all = page(s)
+    assert all.contains(.Say("Isla's, Rowan's and Tam's Fae are in this space.")) && all.contains(.Row("Rowan's Fae", .FaeOf("u-rowan")))
+    s.take(home.demo.apart(), "20:42")
+    assert s.topic is .Fae && !s.notice.is_empty()
+}
+
+test "asked about a space, your Fae goes there and comes back" {
+    let s = State { demo: true }
+    s.take(home.demo.with_fae(), "20:41")
+    pretend(mut s, false)
+    s.now_ms = 100_000
+    assert send(mut s, "What is new in the harbour?", "What is new in the harbour?", false) && s.out() == .Some("s-harbour") && title(s) == .Some(("Fae", "in Harbour"))
+    s.now_ms += TRIP_MS
+    assert s.out().is_none()
+    // From the page of a space it need not be named.
+    s.go_to(.Space("s-lantern"))
+    s.draft.text = "Who is here?"
+    ask_about(mut s, "Lantern")
+    assert s.out() == .Some("s-lantern")
+    // The next question is about something else.
+    s.go_to(.Fae)
+    assert send(mut s, "What needs me?", "/brief", false) && s.out().is_none()
+}

@@ -16,6 +16,8 @@ pub enum Topic {
     Each(Kind)
     /// Another person's Fae, whether or not we know her.
     FaeOf(str)
+    /// The Fae who came together, on an island of their own.
+    Together
     /// What you can do here, in a few lines.
     Can
     /// The models that run on this machine, or how to come by one.
@@ -38,10 +40,10 @@ pub fn Kind.name(k: Kind) -> str {
 pub fn Kind.holds(k: Kind, t: Topic) -> bool {
     match k {
         .All => true
-        .People => t is .Person(_) || t is .FaeOf(_) || t is .You
+        .People => t is .Person(_) || t is .FaeOf(_) || t is .Together || t is .You
         .Agents => t is .Agent(_) || t is .Share(_)
         .Machines => t is .Machine(_) || t is .Share(_)
-        .Spaces => t is .Space(_)
+        .Spaces => t is .Space(_) || t is .Together
     }
 }
 
@@ -102,12 +104,49 @@ pub fn space_line(s: home.model.Space) -> str {
     if s.members <= 1 { "${s.name}: only you." } else { "${s.name}: ${count(s.members, "member")}." }
 }
 
+/// `Isla's and Rowan's Fae`.
+pub fn whose_fae(h: home.model.Home, people: [str]) -> str {
+    let names: Vec<str> = []
+    for p in people { names.push("${person_name(h, p)}'s") }
+    "${home.model.join(names)} Fae"
+}
+
+/// `Harbour`, or `2 projects`: what the Fae came together for.
+pub fn cause(h: home.model.Home) -> str {
+    let for_what = h.spaces.filter({ s => !s.faes.is_empty() })
+    if for_what.len() == 1 { for_what[0].name.clone() } else { count(for_what.len(), "project") }
+}
+
+/// The id of the only space that `text` names, as whole words, or `""`. A name of one or two letters is too likely
+/// to be something else.
+pub fn space_in(h: home.model.Home, text: str) -> str {
+    let said = plain(text)
+    let out = ""
+    for s in h.spaces {
+        let name = plain(s.name)
+        if name.trim().len() < 3 || !said.contains(name) { continue }
+        if !out.is_empty() { return "" }
+        out = s.id.clone()
+    }
+    out
+}
+
+/// In small letters, with one space for all that is neither a letter nor a digit, and one at each end.
+priv fn plain(text: str) -> str {
+    let out = " "
+    for c in std.text.chars(text.lower()) { if std.text.is_alphanumeric(c) { out.push_char(c) } else if !out.ends_with(" ") { out.push(" ") } }
+    if !out.ends_with(" ") { out.push(" ") }
+    out
+}
+
 /// The first line of the record.
 pub fn opening(h: home.model.Home) -> str {
     let out = "x0x read: ${count(h.machines.len(), "machine")} of yours, ${count(h.people.len(), "person")} you know, ${count(h.spaces.len(), "space")}."
     if !h.shares.is_empty() { out.push(" ${count(h.shares.len(), "share")} in force.") }
     out
 }
+
+priv fn has_fae(h: home.model.Home, person: str) -> bool { h.shares.any({ x => x.person == person && x.is_fae() }) }
 
 /// What is different between two readings that hold the same parts, one sentence each.
 pub fn news(old: home.model.Home, new: home.model.Home) -> Vec<str> {
@@ -123,6 +162,14 @@ pub fn news(old: home.model.Home, new: home.model.Home) -> Vec<str> {
     }
     for s in old.shares {
         if !new.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${s.name} is no longer shared with you." } else { "${person_name(old, s.person)}'s share of ${s.name} ended." }) }
+    }
+    for s in new.spaces {
+        let before = if old.spaces.find({ x => x.id == s.id }) is .Some(x) { x.faes.clone() } else { [] }
+        // A share that starts or ends tells us of a Fae, or no longer does. She has not moved because of it.
+        let came = s.faes.filter({ p => !before.contains(p) && has_fae(old, p) })
+        if !came.is_empty() { out.push("${whose_fae(new, came)} joined ${s.name}.") }
+        let left = before.filter({ p => !s.faes.contains(p) && has_fae(new, p) })
+        if !left.is_empty() { out.push("${whose_fae(old, left)} left ${s.name}.") }
     }
     if new.strangers > old.strangers { out.push("A share came from somebody this app cannot match to a person you know. It is not shown on the loch.") }
     out
@@ -141,6 +188,7 @@ pub fn find(h: home.model.Home, text: str) -> Vec<(str, Topic)> {
     }
     for p in h.people { all.push((p.name.clone(), .Person(p.id.clone()))) }
     for s in h.shares { if s.theirs { all.push((s.name.clone(), .Share(s.id.clone()))) } }
+    if !h.gathered().is_empty() { all.push(("The Fae", .Together)) }
     for s in h.spaces { all.push((s.name.clone(), .Space(s.id.clone()))) }
     for x in all {
         let name = x.0.lower()

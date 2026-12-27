@@ -78,7 +78,13 @@ pub fn Share.door(s: Share) -> str { if s.agents.len() == 1 && s.caps.contains("
 pub fn Share.is_fae(s: Share) -> bool { s.theirs && s.name.lower() == "fae" && !s.door().is_empty() }
 
 @derive(Eq)
-pub struct Space { pub id: str, pub name: str, pub members: u64 }
+pub struct Space {
+    pub id: str
+    pub name: str
+    pub members: u64
+    /// The people whose Fae is a member of it.
+    pub faes: Vec<str> = []
+}
 
 /// What the network knows of whose this machine is. Your machines trust each other once each has said it.
 @derive(Copy, Eq, Show)
@@ -111,6 +117,13 @@ pub struct Home {
     pub where: Vec<(str, str)> = []
     /// People who have written to you. They are drawn before others when there is not room for everybody.
     pub wrote: Vec<str> = []
+}
+
+/// The people whose Fae is with yours in a space. Together they are the Fae.
+pub fn Home.gathered(h: Home) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in h.people { if h.spaces.any({ s => s.faes.contains(p.id) }) { out.push(p.id.clone()) } }
+    out
 }
 
 const NAME_MAX: u64 = 40
@@ -160,7 +173,11 @@ pub fn make(raw: home.wire.Raw, now: u64) -> Home {
     people(mut h, raw, now)
     for g in raw.groups {
         let name = tidy(.Some(g.name)) ?? "Space ${short(g.group_id)}"
-        h.spaces.push(Space { id: g.group_id.clone(), name, members: g.member_count })
+        let faes: Vec<str> = []
+        if raw.inside.find({ x => x.group_id == g.group_id }) is .Some(x) {
+            for s in h.shares { if s.is_fae() && x.members.any({ m => m.state == "active" && m.agent_id == s.door() }) { add(mut faes, s.person) } }
+        }
+        h.spaces.push(Space { id: g.group_id.clone(), name, members: g.member_count, faes })
     }
     h.spaces.sort_by({ a, b => if a.members != b.members { b.members.cmp(a.members) } else if a.name != b.name { a.name.cmp(b.name) } else { a.id.cmp(b.id) } })
     h

@@ -78,6 +78,14 @@ pub struct Grant {
 @derive(std.Json)
 pub struct Group { pub group_id: str, pub name: str = "", pub member_count: u64 = 0 }
 
+/// An agent in a space. One that was thrown out is still listed, with that as its `state`.
+@derive(std.Json)
+pub struct Member { pub agent_id: str, pub state: str = "" }
+
+/// Who is in one space.
+@derive(std.Json)
+pub struct Inside { pub group_id: str = "", pub members: Vec<Member> = [] }
+
 /// A name for another person. The owner gave it only when `source` is `manual`; otherwise it came with
 /// that person's own card or share.
 @derive(std.Json)
@@ -115,6 +123,8 @@ pub struct Raw {
     pub lent: Vec<Grant> = []
     pub borrowed: Vec<Grant> = []
     pub groups: Vec<Group> = []
+    /// Who is in them. Asked only while somebody lends you something, because only then can their Fae be in one.
+    pub inside: Vec<Inside> = []
     pub petnames: Vec<Petname> = []
     pub pins: Vec<Pin> = []
     /// What could not be read, in plain words; empty when all of it was.
@@ -207,9 +217,28 @@ pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Tro
     match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what you share") { raw.lent = move was.lent } }
     match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
     match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
+    if !raw.borrowed.is_empty() { inside(mut raw, d, was.inside) }
     match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, "names") { raw.petnames = move was.petnames; raw.pins = move was.pins } }
     remember(mut raw, before)
     raw
+}
+
+/// How many spaces are looked into at each reading.
+const MOST_INSIDE: u64 = 24
+
+/// Who is in each space. One that x0x does not tell about is left out, and one that it did not answer for now stays
+/// as it was.
+priv fn inside(mut raw: Raw, d: Door, was: [Inside]) needs { http.Client } {
+    let asked: u64 = 0
+    for g in raw.groups.clone() {
+        if asked == MOST_INSIDE { return }
+        if g.member_count < 2 || !std.bytes.of_str(g.group_id).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' }) { continue }
+        asked += 1
+        match try get<Inside>(d, "/groups/${g.group_id}/members") {
+            .Ok(x) => raw.inside.push(Inside { group_id: g.group_id.clone(), members: x.members.clone() })
+            .Err(t) => if !(t is .Refused) { for x in was { if x.group_id == g.group_id { raw.inside.push(x.clone()) } } }
+        }
+    }
 }
 
 /// x0x forgets whom it has heard when it restarts. Who your contacts' and your own agents belong to

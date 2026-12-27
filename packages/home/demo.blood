@@ -49,6 +49,26 @@ pub fn with_fae() -> home.model.Home {
     home.model.make(r, NOW)
 }
 
+/// The same, where Isla, Rowan and Tam have each shared a Fae, and all of them are in Harbour with yours.
+pub fn gathered() -> home.model.Home {
+    let r = raw()
+    let there: Vec<home.wire.Member> = [home.wire.Member { agent_id: "a-desktop", state: "active" }]
+    for (who, machine) in [("isla", "m-isla"), ("rowan", "m-heron"), ("tam", "m-osprey")] {
+        r.borrowed.push(grant("g-$who", "u-$who", "u-fern", "a-$who-fae", "dm", 60))
+        r.seen.push(seen("a-$who-fae", machine, 20, "Fae", "u-$who"))
+        there.push(home.wire.Member { agent_id: "a-$who-fae", state: "active" })
+    }
+    r.inside = [home.wire.Inside { group_id: "s-harbour", members: there }]
+    home.model.make(r, NOW)
+}
+
+/// The same people and Fae, before they came together.
+pub fn apart() -> home.model.Home {
+    let h = gathered()
+    for i in 0..h.spaces.len() { h.spaces[i].faes = [] }
+    h
+}
+
 priv fn model(id: str, owner: str, to: str, agent: str) -> home.wire.Grant {
     let cap = try { std.json.Value.parse(r#"{"connect":{"ports":[28000]}}"#)? } catch { _ => std.json.Value.Null }
     home.wire.Grant { caps: [move cap], ..grant(id, owner, to, agent, "", 30) }
