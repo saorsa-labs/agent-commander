@@ -1,0 +1,94 @@
+namespace fae_proactive_bridge.tests
+
+test "prepare_outbound enforces T0-T3 boundary and redacts with keyed handles" {
+    let t0_ws = try {
+        let _ = fae_proactive_bridge.prepare_outbound(.T0Secret, .AttestedOwnerWorkstation, "s1", "secret note")?
+        false
+    } catch {
+        fae_proactive_bridge.BridgeError.ReplicationDenied { .. } => true
+        _ => false
+    }
+    assert t0_ws
+
+    let t1_ok = fae_proactive_bridge.prepare_outbound(.T1Local, .AttestedOwnerWorkstation, "s1", "my calendar note") catch {
+        _ => { assert false; return }
+    }
+    assert t1_ok.body == "my calendar note"
+    assert t1_ok.redacted_handle is .None
+
+    let t1_denied = try {
+        let _ = fae_proactive_bridge.prepare_outbound(.T1Local, .FriendModel, "s1", "my calendar note")?
+        false
+    } catch {
+        fae_proactive_bridge.BridgeError.ReplicationDenied { .. } => true
+        _ => false
+    }
+    assert t1_denied
+
+    let t2_a = fae_proactive_bridge.prepare_outbound(.T2Private, .FriendModel, "session-a", "project alpha summary") catch {
+        _ => { assert false; return }
+    }
+    let t2_a2 = fae_proactive_bridge.prepare_outbound(.T2Private, .FriendModel, "session-a", "project alpha summary") catch {
+        _ => { assert false; return }
+    }
+    let t2_b = fae_proactive_bridge.prepare_outbound(.T2Private, .FriendModel, "session-b", "project alpha summary") catch {
+        _ => { assert false; return }
+    }
+    assert t2_a.body.starts_with("[redacted:h_")
+    assert !t2_a.body.contains("project alpha")
+    assert t2_a.redacted_handle == t2_a2.redacted_handle
+    assert t2_a.redacted_handle != t2_b.redacted_handle
+
+    let leak = try {
+        let _ = fae_proactive_bridge.prepare_outbound(.T3Shareable, .FriendModel, "s1", "token=sk-1234567890abcdefghijklmnop")?
+        false
+    } catch {
+        fae_proactive_bridge.BridgeError.SecretDetected => true
+        _ => false
+    }
+    assert leak
+}
+
+test "active_loch_cue prioritizes friend halo, dream tide, routine ripple, twin dot, idle" {
+    assert fae_proactive_bridge.active_loch_cue(.Some(1), 2, 3, 4) == .FriendModelHalo { redacted_handles: 4 }
+    assert fae_proactive_bridge.active_loch_cue(.Some(7), 2, 3, 0) == .DreamTide { epoch_id: 7 }
+    assert fae_proactive_bridge.active_loch_cue(.None, 2, 3, 0) == .RoutineRipple { pending_count: 2 }
+    assert fae_proactive_bridge.active_loch_cue(.None, 0, 3, 0) == .DeviceSyncTwinDot { peer_count: 3 }
+    assert fae_proactive_bridge.active_loch_cue(.None, 0, 0, 0) == .Idle
+}
+
+test "brief_card_rows escapes untrusted title and timeline + skill drawer render cleanly" {
+    let store = fae_memory.MemoryStore.new("k1")
+    let _ = store.append_l1(10, .T1Local, .Clean, "owner", "tea at 4") catch { _ => { assert false; return } }
+    let sched = fae_scheduler.Scheduler.with_caps(3, 10_000, 1_000)
+    let ready = fae_scheduler.PowerState { mains: true, battery_pct: 100, thermal_throttled: false, idle: true }
+    let cands: Vec<fae_dream.DreamCandidate> = [
+        fae_dream.DreamCandidate { kind: .ChangedBelief, title: "Tea\n4pm", source_seq: 1, confidence_bp: 9500, taint: .Untrusted, coalesce_key: "pref.tea" },
+    ]
+    let brief = fae_dream.run_dream(mut store, mut sched, ready, cands, 100, "nightly", 20) catch {
+        _ => { assert false; return }
+    }
+    let rows = fae_proactive_bridge.brief_card_rows(brief)
+    assert rows.len() == 1
+    assert rows[0].badge == "BELIEF"
+    assert rows[0].confidence_pct == 95
+    assert rows[0].taint_label == "untrusted"
+    assert rows[0].title != "Tea\n4pm"
+
+    let sum = fae_proactive_bridge.build_timeline_summary(store, sched)
+    assert sum.wal_records == 1
+    assert sum.epochs == 1
+
+    let reg = fae_skills.SkillRegistry.new()
+    let b = fae_skills.SkillBundle { id: "chess", version: 2, title: "Chess", caps: ["ui"], artifact_sha256: "1111111111111111111111111111111111111111111111111111111111111111" }
+    let _ = reg.stage_draft(b) catch { _ => { assert false; return } }
+    match reg.get("chess") {
+        .Some(rec) => {
+            let row = fae_proactive_bridge.skill_drawer_row(rec)
+            assert row.status_badge == "DRAFT"
+            assert row.version == 2
+            assert row.ema_pct == 100
+        }
+        .None => assert false
+    }
+}
