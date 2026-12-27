@@ -1,0 +1,301 @@
+/// Two clients of this package ring, answer, talk and hang up, each through its own pretended x0x on loopback.
+namespace calls.pretend
+
+/// What the window will do for a person: carry out the wishes, and tell what became of them.
+struct Person {
+    e: x0x_base.daemon.Endpoint
+    s: calls.call.State = calls.call.start()
+    news: Option<calls.line.Line> = .None
+    sound: Option<calls.line.Line> = .None
+    n: u64 = 0
+    mic: bool = false
+    quiet: bool = false
+    rings: bool = false
+    seq: u32 = 0
+    due: u64 = 0
+    jitter: calls.jitter.Jitter = calls.jitter.Jitter.new()
+    heard: Vec<u32> = []
+    lost: u64 = 0
+    /// Every new line of the bar, without the time.
+    bar: Vec<str> = []
+    mics: u64 = 0
+    attached: u64 = 0
+    refused: Vec<calls.call.No> = []
+}
+
+fn keep(mut at: Option<calls.line.Line>, move l: calls.line.Line) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let old = move at
+    at = .Some(move l)
+    if (move old) is .Some(x) { x.close() }
+}
+
+fn Person.does(mut p: Person, e: calls.call.Event) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let todo: Vec<calls.call.Event> = [e.clone()]
+    while todo.try_remove(0) is .Some(e) {
+        let (s, wishes) = calls.call.step(move p.s, e, ms())
+        p.s = move s
+        for w in wishes {
+            match w {
+                .Ring { n, agent } => todo.push(.Rang { n, got: try calls.wire.ring(p.e, agent) })
+                .Accept { id } => todo.push(.Accepted { id: id.clone(), got: try calls.wire.accept(p.e, id) })
+                .Reject { id } => { let _ = try calls.wire.reject(p.e, id) }
+                .HangUp { id } => { let _ = try calls.wire.hang_up(p.e, id) }
+                .Attach { n, id } => {
+                    p.attached += 1
+                    match try calls.line.sound(p.e, id) {
+                        // Never two sockets at once: the wish to close the old one came first.
+                        .Ok(l) => { assert p.sound.is_none(); keep(mut p.sound, move l); p.n = n; todo.push(.Opened { n }) }
+                        .Err(why) => { p.refused.push(why); todo.push(.NotOpened { n, why }) }
+                    }
+                }
+                .Detach { .. } => if p.sound.take() is .Some(l) { l.close() }
+                .OpenMicrophone { muted } => { p.mic = true; p.quiet = muted; p.mics += 1 }
+                .CloseMicrophone => p.mic = false
+                .Mute(on) => p.quiet = on
+                .StartRinging => p.rings = true
+                .StopRinging => p.rings = false
+            }
+        }
+    }
+    assert !p.mic || p.sound.is_some()
+    if p.s.mine is .Some(m) {
+        let line = calls.words.say(m, "Rowan", ms())
+        let line = if line.contains(":") && line.len() < 6 { "time" } else { line }
+        if said(p) != line { p.bar.push(line) }
+    }
+}
+
+fn Person.leaves(move p: Person) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Person { news, sound, .. } = move p
+    if (move news) is .Some(l) { l.close() }
+    if (move sound) is .Some(l) { l.close() }
+}
+
+/// A few milliseconds of life.
+fn Person.lives(mut p: Person) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let events: Vec<calls.call.Event> = [.Tick]
+    if p.news is .None {
+        if (try calls.line.news(p.e)) is .Ok(l) {
+            keep(mut p.news, move l)
+            if (try calls.wire.list(p.e)) is .Ok(all) { events.push(.Found(all)) }
+        }
+    }
+    if p.news.take() is .Some(l) {
+        let open = true
+        loop {
+            match l.next(std.sys.Clock.now() + 1_000_000) {
+                .Text(t) => if calls.wire.news(t) is .Call(c) { events.push(.Told(c)) }
+                .Closed(_) => { open = false; break }
+                .Nothing => break
+                .Frame(_) => {}
+            }
+        }
+        if open { keep(mut p.news, move l) } else { l.close() }
+    }
+    let now = ms()
+    if p.sound.take() is .Some(l) {
+        let open = true
+        loop {
+            match l.next(std.sys.Clock.now() + 1_000_000) {
+                .Frame(raw) => if calls.frame.decode(raw) is .Some(f) { p.jitter.put(move f, now) }
+                .Closed(code) => { p.does(.Closed { n: p.n, code }); open = false; break }
+                .Nothing => break
+                .Text(_) => {}
+            }
+        }
+        if open {
+            // Ten milliseconds instead of twenty, so that the test takes half the time.
+            if now >= p.due {
+                p.due = now + 10
+                if p.mic {
+                    let f = calls.frame.Frame { seq: p.seq, at_ms: p.seq.to_u64() * 20, muted: p.quiet, opus: [0xf8, 0xff, 0xfe] }
+                    if calls.frame.encode(f) is .Some(raw) { let _ = l.send(raw, std.sys.Clock.now() + 100_000_000) }
+                    p.seq += 1
+                }
+                match p.jitter.pull(now, false) {
+                    .Packet(f) => { p.heard.push(f.seq); events.push(.Heard { muted: f.muted }) }
+                    .Lost => p.lost += 1
+                    .Silence => {}
+                }
+            }
+            keep(mut p.sound, move l)
+        } else { l.close() }
+    }
+    for e in events { p.does(e) }
+}
+
+struct Two { fern: Person, rowan: Person }
+
+/// Both live until it is so, or the time is up.
+fn Two.until(mut t: Two, so: (Two) -> bool, for_ms: u64 = 5_000) -> bool needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let end = ms() + for_ms
+    while ms() < end { if so(t) { return true }; t.fern.lives(); t.rowan.lives() }
+    so(t)
+}
+
+enum Scene { Talk, Muted, Trouble, Busy, Withdrawn, NoVoice, Gate, Elsewhere, Missed, Declined, Broken, Shut }
+
+fn said(p: Person) -> str { if p.bar.is_empty() { "" } else { p.bar[p.bar.len() - 1].clone() } }
+fn talks(p: Person) -> bool { calls.call.may_listen(p.s) && p.mic && p.heard.len() > 0 }
+fn over(p: Person) -> Option<calls.call.Why> { if p.s.mine is .Some(m) { m.over } else { .None } }
+
+fn play(scene: Scene, mut t: Two, orders: std.sync.Shared<std.sync.Mutex<Orders>>) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    // Both have news before anything happens.
+    assert t.until({ t => t.fern.news.is_some() && t.rowan.news.is_some() })
+    if scene is .Gate {
+        assert calls.wire.sound(t.fern.e) == .Can
+        t.fern.does(.Call { agent: ROWAN })
+        assert over(t.fern) == .Some(.No(.Refused(.Untrusted))) && t.fern.attached == 0
+        std.sync.Shared.with_mutex(orders, { mut o => o.voice = 404 })
+        assert calls.wire.sound(t.fern.e) == .Cannot
+        std.sync.Shared.with_mutex(orders, { mut o => o.voice = 200; o.version = "0.70.9" })
+        assert calls.wire.sound(t.fern.e) == .Cannot
+        return
+    }
+    if scene is .NoVoice { assert calls.wire.sound(t.fern.e) == .Cannot }
+    t.fern.does(.Call { agent: ROWAN })
+    assert t.until({ t => t.rowan.rings })
+    assert t.fern.bar == ["Ringing Rowan"] && !t.fern.mic && !t.rowan.mic
+    let id = t.rowan.s.callers[0].id.clone()
+    if scene is .Missed {
+        assert t.until({ t => over(t.fern).is_some() && !t.rowan.rings })
+        assert over(t.fern) == .Some(.X0x(.Missed)) && said(t.fern) == "No answer" && t.fern.mics == 0
+        return
+    }
+    // So that the click is not too early.
+    let since = ms()
+    assert t.until({ _ => ms() > since + 450 })
+    if scene is .Declined {
+        t.rowan.does(.Decline { id })
+        assert t.until({ t => over(t.fern).is_some() }) && said(t.fern) == "Declined" && !t.rowan.rings
+        return
+    }
+    if scene is .Elsewhere {
+        // Another program of Rowan's answers. This window must neither listen nor go on ringing.
+        assert (try calls.wire.accept(t.rowan.e, id)).is_ok()
+        t.rowan.does(.Answer { id: id.clone() })
+        assert over(t.rowan) == .Some(.TooLate)
+        assert t.until({ t => t.fern.mic && !t.rowan.rings }) && t.rowan.mics == 0 && t.rowan.attached == 0
+        t.rowan.s = calls.call.start()
+        t.rowan.does(.Found(calls.wire.list(t.rowan.e) ?? []))
+        assert t.rowan.s.others.len() == 1 && t.rowan.mics == 0
+        t.rowan.does(.HangUpOther { id })
+        assert t.until({ t => over(t.fern).is_some() }) && !t.fern.mic
+        return
+    }
+    t.rowan.does(.Answer { id: id.clone() })
+    if scene is .Shut {
+        // Trust was withdrawn between the answer and the socket.
+        assert over(t.rowan) == .Some(.No(.Refused(.Revoked))) && t.until({ t => over(t.fern).is_some() }) && t.fern.mics <= 1 && !t.fern.mic && t.rowan.mics == 0
+        return
+    }
+    if scene is .NoVoice {
+        assert over(t.rowan) == .Some(.No(.NoSound)) && t.until({ t => over(t.fern).is_some() }) && t.fern.mics == 0 && t.rowan.mics == 0
+        return
+    }
+    assert t.until({ t => talks(t.fern) && talks(t.rowan) })
+    match scene {
+        .Trouble => {
+            assert t.until({ t => t.fern.heard.len() >= 150 && t.rowan.heard.len() >= 150 })
+            for p in [t.fern.heard.clone(), t.rowan.heard.clone()] { for i in 1..p.len() { assert p[i] > p[i - 1] } }
+            assert t.fern.lost > 5 && t.rowan.lost > 5
+        }
+        .Muted => {
+            t.rowan.does(.Mute(true))
+            assert t.until({ t => said(t.fern) == "Rowan is muted" }) && t.rowan.mic
+            t.rowan.does(.Mute(false))
+            assert t.until({ t => said(t.fern) == "time" })
+        }
+        // x0x breaks the socket, and still holds the old one when it is asked anew.
+        .Busy | .Broken => {
+            let had = t.fern.heard.len()
+            std.sync.Shared.with_mutex(orders, { mut o => o.letting_go_ms = if scene is .Busy { 700 } else { 60_000 }; o.close = [1011, 0] })
+            assert t.until({ t => !t.fern.mic })
+            assert !t.fern.mic && over(t.fern).is_none() && said(t.fern) == "Connecting again"
+            if scene is .Broken {
+                // It gives up in the end, and does not leave the other side alone in the call.
+                let _ = t.until({ t => over(t.fern).is_some() }, 12_000)
+                assert over(t.fern) == .Some(.No(.Busy)) && t.fern.attached == 6 && t.until({ t => !t.rowan.mic && over(t.rowan).is_some() })
+                return
+            }
+            assert t.until({ t => t.fern.mic && t.fern.heard.len() > had + 20 })
+            assert t.fern.mics == 2 && t.fern.refused.len() >= 1 && t.fern.refused.all({ r => r is .Busy })
+        }
+        .Withdrawn => {
+            std.sync.Shared.with_mutex(orders, { mut o => o.close = [1008, 0] })
+            assert t.until({ t => over(t.fern).is_some() && over(t.rowan).is_some() })
+            assert over(t.fern) == .Some(.Withdrawn) && over(t.rowan) == .Some(.X0x(.TheyHungUp)) && !t.fern.mic && !t.rowan.mic
+            let now = ms()
+            assert t.until({ _ => ms() > now + 600 }) && t.fern.attached == 1
+            return
+        }
+        _ => assert t.until({ t => t.fern.heard.len() >= 50 && t.rowan.heard.len() >= 50 })
+    }
+    t.fern.does(.HangUp)
+    assert !t.fern.mic && t.until({ t => over(t.rowan).is_some() && !t.rowan.mic })
+    assert over(t.rowan) == .Some(.X0x(.TheyHungUp)) && over(t.fern) == .Some(.You)
+    if scene is .Talk {
+        assert t.fern.bar == ["Ringing Rowan", "Connecting", "time", "Call ended"] && t.rowan.bar == ["Connecting", "time", "Call ended"]
+    }
+}
+
+/// Raises both x0x, lets the scene play, and gives what they saw.
+fn stage(scene: Scene, move orders: Orders) -> Vec<str> needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
+    let shared = std.sync.Shared.new_mutex<Orders>(move orders)
+    defer std.sync.Shared.release_mutex(move shared)
+    let theirs = std.sync.Shared.share(shared)
+    defer std.sync.Shared.release_mutex(move theirs)
+    let doors: [i32; 2] = [0, 0]
+    let people: Vec<x0x_base.daemon.Endpoint> = []
+    for side in 0..2 {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        people.push(x0x_base.daemon.Endpoint { base: "http://127.0.0.1:${std.sys.Net.local_port(fd) ?? 0}", token: KEYS[side].clone() })
+        doors[side] = std.os.into_raw(move fd)
+    }
+    scope {
+        let both = fork { serve(doors, theirs) }
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            let t = Two { fern: Person { e: people[0].clone() }, rowan: Person { e: people[1].clone() } }
+            play(scene, mut t, shared)
+            let Two { fern, rowan } = move t
+            fern.leaves()
+            rowan.leaves()
+        }
+        std.sync.Shared.with_mutex(shared, { mut o => o.stop = true })
+        both.join()
+    }
+    for d in doors { std.sys.Net.close_quiet(std.os.from_raw(d)) }
+    let saw = std.sync.Shared.with_mutex(shared, { mut o => std.mem.take(mut o.saw) })
+    // The key goes to whoever has shown to be x0x, in the header and nowhere else.
+    for s in saw { assert !s.contains("pretend-key") && !s.contains("token") && !s.contains("ORIGIN") && (!s.contains("NO KEY") || s.ends_with("GET /health NO KEY")) }
+    saw
+}
+
+test "two ring, answer, talk, mute and hang up" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        let saw = stage(.Talk, move Orders {})?
+        assert saw.any({ s => s.contains("/media?type=audio") }) && saw.contains("0 POST /calls")
+        let _ = stage(.Muted, move Orders {})?
+    }
+}
+
+test "a call that never opens: declined, missed, not trusted, without voice, answered elsewhere" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        let _ = stage(.Declined, move Orders {})?
+        let _ = stage(.Missed, move Orders { rings_ms: 300 })?
+        let _ = stage(.Gate, move Orders { gate: ["untrusted", ""] })?
+        let _ = stage(.NoVoice, move Orders { voice: 501 })?
+        let _ = stage(.Shut, move Orders { media_gate: ["", "revoked"] })?
+        let _ = stage(.Elsewhere, move Orders {})?
+    }
+}
+
+test "a call in trouble: lost and doubled frames, a socket that breaks, and one that x0x takes away" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        let _ = stage(.Trouble, move Orders { trouble: 7 })?
+        let _ = stage(.Busy, move Orders {})?
+        let _ = stage(.Broken, move Orders {})?
+        let _ = stage(.Withdrawn, move Orders {})?
+    }
+}
