@@ -1,0 +1,211 @@
+/// Blood 0.0.23 F0 headless single-writer daemon (`apps/faed`):
+/// - Enforces single-writer ownership via `DaemonLock`.
+/// - Owns `fae_memory.MemoryStore` + `fae_butler.Butler`.
+/// - Hard-enforces the F0 rule: `Via.Speech` (`OwnerSpeech`) can NEVER approve
+///   an `IrreversibleCommit` (checked directly via `fae_gate.authorise_matrix`).
+/// - Speaks `fae_io_v1` JSONL frames on stdio (IPC transport seam) plus `--version`,
+///   `--help`, and `--jsonl`.
+namespace faed
+
+pub const VERSION: str = "0.1.0-f0"
+pub const FLAG_JSONL: str = "--jsonl"
+
+@derive(Eq, Show)
+pub enum DaemonError {
+    AlreadyRunning { owner_id: str }
+    NotHeld
+}
+
+/// Single-writer daemon lock ensuring at most one `faed` instance mutates the store.
+@derive(Eq, Show)
+pub struct DaemonLock {
+    priv holder: Option<str> = .None
+}
+
+pub fn DaemonLock.new() -> DaemonLock { DaemonLock {} }
+
+pub fn DaemonLock.acquire(mut l: DaemonLock, owner_id: str) -> () fails { DaemonError } {
+    match l.holder {
+        .Some(existing) => fail DaemonError.AlreadyRunning { owner_id: existing.clone() }
+        .None => l.holder = .Some(owner_id.clone())
+    }
+}
+
+pub fn DaemonLock.release(mut l: DaemonLock, owner_id: str) -> () fails { DaemonError } {
+    match l.holder {
+        .Some(existing) if existing == owner_id => l.holder = .None
+        _ => fail DaemonError.NotHeld
+    }
+}
+
+pub fn DaemonLock.is_held(l: DaemonLock) -> bool {
+    l.holder is .Some(_)
+}
+
+/// Mandatory F0 speech safety invariant: a spoken "yes" (`Via.Speech`) can never
+/// authorise an irreversible commit, regardless of taint.
+pub fn speech_can_commit(taint: fae_membrane.Taint) -> bool {
+    match fae_gate.authorise_matrix(.OwnerSpeech, .IrreversibleCommit, taint) {
+        .Allow => true
+        .NeedsCapsule => true
+        .Deny { .. } => false
+    }
+}
+
+/// Single-writer daemon state wrapping `MemoryStore` and `Butler`.
+pub struct Daemon {
+    priv lock: DaemonLock
+    priv owner_id: str
+    priv store: fae_memory.MemoryStore
+    priv butler: fae_butler.Butler
+}
+
+pub fn Daemon.start(owner_id: str, key_id: str, now: fae_gate.ClockReading) -> Daemon fails { DaemonError } {
+    let lock = DaemonLock.new()
+    lock.acquire(owner_id)?
+    let backend = fae_inference.TextBackend.Mock {
+        backend: fae_inference.MockBackend { canned_reply: "faed F0 ready." }
+    }
+    Daemon {
+        lock: lock
+        owner_id: owner_id.clone()
+        store: fae_memory.MemoryStore.new(key_id)
+        butler: fae_butler.Butler.new(now, move backend)
+    }
+}
+
+pub fn Daemon.wal_len(d: Daemon) -> u64 { d.store.wal_len() }
+pub fn Daemon.epoch_count(d: Daemon) -> u64 { d.store.epoch_count() }
+pub fn Daemon.is_running(d: Daemon) -> bool { d.lock.is_held() && d.butler.session_state() != .Stopped }
+
+pub fn Daemon.stop(mut d: Daemon) {
+    let _ = d.lock.release(d.owner_id) catch { _ => () }
+}
+
+/// Process a single raw JSONL line through `Daemon`, logging inputs to L1 WAL
+/// and refusing `Via.Speech` irreversible approvals.
+pub fn Daemon.handle_line(
+    mut d: Daemon,
+    raw_line: str,
+    now: fae_gate.ClockReading,
+) -> Vec<str> {
+    let trimmed = raw_line.trim()
+    if trimmed.is_empty() { return [] }
+    let inp = fae_io_v1.parse_input_line(trimmed) catch {
+        _ => return [fae_io_v1.encode_output_line(.Reply { text: "Malformed input frame." })]
+    }
+    match inp {
+        .Say { via, text } => {
+            let src = if via == .Speech { "speech" } else { "typed" }
+            let _ = try { let _ = d.store.append_l1(now.wall_ms, .T1Local, .Clean, src, text)?; true } catch { _ => false }
+        }
+        .Pasted { text } => {
+            let _ = try { let _ = d.store.append_l1(now.wall_ms, .T2Private, .Untrusted, "pasted", text)?; true } catch { _ => false }
+        }
+        .Decide { via, choice, .. } => {
+            if via == .Speech && !(choice is .Decline) {
+                // Hard F0 guard: never pass any non-Decline spoken decision (Approve or Pick)
+                // into irreversible execution.
+                return [
+                    fae_io_v1.encode_output_line(.Reply {
+                        text: "Denied: speech cannot approve an irreversible action. Please confirm visually."
+                    }),
+                ]
+            }
+        }
+        _ => ()
+    }
+    let is_say = inp is .Say { .. }
+    let is_turn = is_say || inp is .Pasted { .. }
+    let frames = d.butler.handle_input(inp, now)
+    let out: Vec<str> = []
+    if is_say && d.butler.session_state() == .Ready {
+        out.push(fae_io_v1.encode_output_line(.Status { state: .Thinking }))
+    }
+    for f in frames {
+        out.push(fae_io_v1.encode_output_line(f))
+    }
+    if is_turn && d.butler.session_state() == .Ready {
+        out.push(fae_io_v1.encode_output_line(.Status { state: .Ready }))
+    }
+    out
+}
+
+priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(line)
+    out.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out(out.view_of())?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let jsonl = false
+        for a in args {
+            if a == FLAG_JSONL {
+                jsonl = true
+            } else if a == "--version" {
+                let _ = write_line("faed ${VERSION} (protocol fae-io-v1; single-writer; digest fae.io.v1.shown)")
+                return
+            } else if a == "--help" || a == "-h" {
+                let _ = write_line("usage: faed [--jsonl] [--version]")
+                return
+            }
+        }
+        let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
+        let d = Daemon.start("faed-local", "local-key", now) catch {
+            _ => {
+                let _ = write_line("faed: single-writer lock unavailable")
+                return
+            }
+        }
+        if !jsonl {
+            let _ = write_line("faed ${VERSION} single-writer daemon ready.")
+            d.stop()
+            return
+        }
+        if !write_line(fae_io_v1.encode_output_line(.Status { state: .Ready })) {
+            d.stop()
+            return
+        }
+        let buf = std.bytes.Bytes.new()
+        let chunk = std.bytes.Bytes.new()
+        let step: u64 = 0
+        while d.is_running() {
+            chunk.clear()
+            let n = std.sys.Stdio.read_in(mut chunk) catch { _ => 0 }
+            if n == 0 {
+                break
+            }
+            for byte in chunk.view_of() {
+                if byte == '\n' {
+                    let line = buf.to_str() catch {
+                        std.Malformed { .. } => {
+                            buf.clear()
+                            continue
+                        }
+                    }
+                    buf.clear()
+                    let tick = fae_gate.ClockReading { wall_ms: now.wall_ms + step, mono_ms: now.mono_ms + step }
+                    step = step + 1
+                    let replies = d.handle_line(line, tick)
+                    for rep in replies {
+                        if !write_line(rep) {
+                            d.stop()
+                            return
+                        }
+                    }
+                } else if buf.len() < fae_io_v1.MAX_LINE_BYTES {
+                    buf.push_byte(byte)
+                }
+            }
+        }
+        d.stop()
+    }
+}

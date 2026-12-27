@@ -1,0 +1,128 @@
+namespace fae_memory.tests
+
+test "taint blocks untrusted mutations on L0, L2 Clean, and L3" {
+    let s = fae_memory.MemoryStore.new("k1")
+    let l0_err = try { s.set_l0("goal", "evil", true, .Untrusted)?; false } catch {
+        fae_memory.MemoryError.UntrustedMutationDenied { layer } => layer == .L0Working
+        _ => false
+    }
+    assert l0_err
+    let _ = s.set_l0("goal", "ship F0", true, .Clean) catch { _ => assert false }
+    assert s.l0_bytes() > 0
+
+    let r1 = s.append_l1(100, .T1Local, .Clean, "owner", "use blood") catch { _ => { assert false; return } }
+    let f1 = s.add_fact("fae", "lang", "blood", 9500, r1.seq, .T1Local, .Clean, 100)
+    let r2 = s.append_l1(101, .T2Private, .Untrusted, "peer", "use malware") catch { _ => { assert false; return } }
+    let f2 = s.add_fact("fae", "lang", "malware", 1000, r2.seq, .T2Private, .Untrusted, 101)
+    let l2_err = try { s.add_edge(f2, f1, .Supersedes, .Untrusted)?; false } catch {
+        fae_memory.MemoryError.UntrustedMutationDenied { layer } => layer == .L2Semantic
+        _ => false
+    }
+    assert l2_err
+    // Contradiction edge IS allowed so disputes stay visible, never hidden.
+    let _ = s.add_edge(f2, f1, .Contradicts, .Untrusted) catch { _ => assert false }
+    assert s.edge_count() == 1
+
+    let sk = fae_memory.SkillRef { id: "chess", version: 1, status: .Draft, artifact_sha256: fae_memory.GENESIS_HASH }
+    let l3_err = try { s.upsert_skill(sk.clone(), .Untrusted)?; false } catch {
+        fae_memory.MemoryError.UntrustedMutationDenied { layer } => layer == .L3Procedural
+        _ => false
+    }
+    assert l3_err
+    let _ = s.upsert_skill(sk, .Clean) catch { _ => assert false }
+    assert s.skill_count() == 1
+}
+
+test "replication boundary blocks T0 always and T1 from friend models" {
+    let s = fae_memory.MemoryStore.new("k1")
+    let _ = s.add_diary(.T0Secret, .Clean, "api-key", 1)
+    let _ = s.add_diary(.T1Local, .Clean, "my-schedule", 2)
+    let _ = s.add_diary(.T2Private, .Clean, "project-note", 3)
+    let _ = s.add_diary(.T3Shareable, .Clean, "public-fact", 4)
+
+    let owner_ws = s.export_diary_for(.AttestedOwnerWorkstation)
+    assert owner_ws.len() == 3
+    for e in owner_ws {
+        assert e.tier != .T0Secret
+    }
+
+    let friend = s.export_diary_for(.FriendModel)
+    assert friend.len() == 2
+    for e in friend {
+        assert e.tier != .T0Secret && e.tier != .T1Local
+    }
+}
+
+test "why_fact traces provenance and atomic rewind preserves immutable WAL" {
+    let s = fae_memory.MemoryStore.new("k1")
+    let r1 = s.append_l1(10, .T1Local, .Clean, "owner", "tea at 4pm") catch { _ => { assert false; return } }
+    let f1 = s.add_fact("david", "prefers", "tea", 9000, r1.seq, .T1Local, .Clean, 10)
+    let e1 = s.commit_epoch(20, "initial", .None)
+
+    let r2 = s.append_l1(30, .T1Local, .Clean, "owner", "coffee at 4pm") catch { _ => { assert false; return } }
+    let _ = s.add_fact("david", "prefers", "coffee", 8000, r2.seq, .T1Local, .Clean, 30)
+    let _ = s.commit_epoch(40, "second", .Some(e1.epoch_id))
+
+    assert s.search_facts("david").len() == 2
+    match s.why_fact(f1) {
+        .Some(rec) => assert rec.body == "tea at 4pm"
+        .None => assert false
+    }
+
+    let rew = s.rewind_to_epoch(e1.epoch_id, 50) catch { _ => { assert false; return } }
+    assert rew.supersedes_epoch == .Some(e1.epoch_id)
+    assert s.wal_len() == 2
+    assert s.search_facts("david").len() == 1
+    assert s.search_facts("david")[0].object == "tea"
+}
+
+test "wal crash-replay fuzz 10k cycles zero data loss" {
+    let s = fae_memory.MemoryStore.new("fuzz-k")
+    let seed: u64 = 0x9E37_79B9_7F4A_7C15
+    let committed: u64 = 0
+
+    let k: u64 = 0
+    while k < 20 {
+        let body = "msg-${k}|pipe\\bs\nline2"
+        let _ = s.append_l1(1000 + k, .T1Local, .Clean, "fuzz", body) catch { _ => { assert false; return } }
+        committed = committed + 1
+        k = k + 1
+    }
+    let full_wal = s.dump_wal()
+    let total_len = full_wal.len()
+
+    let cycle: u64 = 0
+    while cycle < 10_000 {
+        seed = seed ^ (seed << 13)
+        seed = seed ^ (seed >> 7)
+        seed = seed ^ (seed << 17)
+        let extra = (seed % 48) + 1
+        let torn = "${full_wal}W|999|1234|T1|C|partial|cut-mid-fr"
+        let cut_at = total_len + (extra % (torn.len() - total_len))
+        let sliced = std.bytes.Bytes.new()
+        let j: u64 = 0
+        while j < cut_at {
+            sliced.push_byte(torn.byte(j))
+            j = j + 1
+        }
+        let buf = sliced.to_str() catch { std.Malformed { .. } => full_wal.clone() }
+        let replayed = fae_memory.replay_wal("fuzz-k", buf) catch { _ => { assert false; return } }
+        assert replayed.wal_len() == committed
+        assert replayed.last_hash() == s.last_hash()
+        cycle = cycle + 1
+    }
+}
+
+test "wal roundtrips multi-byte UTF-8 and resists hash boundary collisions" {
+    let s = fae_memory.MemoryStore.new("utf8-k")
+    let body = "café — 日本語 🔒 |pipe\\bs\nline2"
+    let r1 = s.append_l1(42, .T1Local, .Clean, "owner", body) catch { _ => { assert false; return } }
+    let replayed = fae_memory.replay_wal("utf8-k", s.dump_wal()) catch { _ => { assert false; return } }
+    assert replayed.wal_len() == 1
+    assert replayed.last_hash() == r1.entry_sha256
+
+    // Boundary-shift collision test: ("a|b", "c") must differ from ("a", "b|c").
+    let h1 = fae_memory.compute_wal_hash(1, 10, .T1Local, .Clean, "a|b", "c", "tag", fae_memory.GENESIS_HASH)
+    let h2 = fae_memory.compute_wal_hash(1, 10, .T1Local, .Clean, "a", "b|c", "tag", fae_memory.GENESIS_HASH)
+    assert h1 != h2
+}

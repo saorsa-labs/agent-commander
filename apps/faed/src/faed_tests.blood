@@ -1,0 +1,46 @@
+namespace faed.tests
+
+test "single-writer lock rejects second holder" {
+    let lock = faed.DaemonLock.new()
+    assert !lock.is_held()
+    let _ = lock.acquire("pid-1") catch { _ => assert false }
+    assert lock.is_held()
+    let dup = try { lock.acquire("pid-2")?; false } catch {
+        faed.DaemonError.AlreadyRunning { owner_id } => owner_id == "pid-1"
+        _ => false
+    }
+    assert dup
+    let _ = lock.release("pid-1") catch { _ => assert false }
+    assert !lock.is_held()
+}
+
+test "speech can never commit irreversible actions" {
+    assert !faed.speech_can_commit(.Clean)
+    assert !faed.speech_can_commit(.Untrusted)
+
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
+    let d = faed.Daemon.start("pid-1", "k1", now) catch { _ => { assert false; return } }
+    let digest = fae_io_v1.shown_sha256("send message")
+    let frame = "{\"type\":\"decide\",\"ask_id\":\"ask-1\",\"via\":\"speech\",\"choice\":\"approve\",\"shown_sha256\":\"${digest}\"}"
+    let replies = d.handle_line(frame, now)
+    assert replies.len() == 1
+    assert replies[0].contains("Denied: speech cannot approve")
+
+    let pick_frame = "{\"type\":\"decide\",\"ask_id\":\"ask-2\",\"via\":\"speech\",\"choice\":{\"pick\":0},\"shown_sha256\":\"${digest}\"}"
+    let pick_replies = d.handle_line(pick_frame, now)
+    assert pick_replies.len() == 1
+    assert pick_replies[0].contains("Denied: speech cannot approve")
+    d.stop()
+}
+
+test "say and pasted log into L1 WAL" {
+    let now = fae_gate.ClockReading { wall_ms: 2_000, mono_ms: 2 }
+    let d = faed.Daemon.start("pid-1", "k1", now) catch { _ => { assert false; return } }
+    let _ = d.handle_line(r#"{"type":"hello","version":1}"#, now)
+    let s1 = d.handle_line(r#"{"type":"say","via":"typed","text":"hello fae"}"#, now)
+    assert s1.len() == 3
+    let p1 = d.handle_line(r#"{"type":"pasted","text":"external paste"}"#, now)
+    assert p1.len() >= 2
+    assert d.wal_len() == 2
+    d.stop()
+}
