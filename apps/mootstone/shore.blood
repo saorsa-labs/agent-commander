@@ -339,6 +339,7 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.found = .None
     s.close_cards()
     s.errand = .None
+    s.lends.wanted = false
     s.seek = ""
     s.held = []
     s.notice = ""
@@ -441,12 +442,15 @@ pub fn parting(complaint: str) -> str {
     if last.is_empty() { "Fae stopped." } else { "Fae stopped. The last thing she reported: $last" }
 }
 
-/// Things on the loch whose name matches what is being typed to Fae, so that finding never waits for her.
+/// Things on the loch, and things to do, that match what is being typed to Fae, so that finding never waits for her.
 pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
     let want = s.draft.text.trim()
-    if !s.talk.awake() || want.len() < 2 || want.starts_with("/") { return [] }
+    if want.len() < 2 || want.starts_with("/") { return [] }
     let .Some(h) = s.home else { return [] }
     let got = home.words.find(h, want)
+    let ways = mootstone.can.find(s, want)
+    if !ways.is_empty() { got.truncate(3) }
+    for x in ways { if !got.any({ y => y.1 == x.1 }) { got.push(x.clone()) } }
     got.truncate(4)
     got
 }
@@ -492,7 +496,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
         .Back => {
             if s.card_open() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
-                let up: home.words.Topic = if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
+                let up: home.words.Topic = if s.topic is .App || s.topic is .Models { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
             } else if s.words { s.words = false } else { s.sight = .Loch }
@@ -560,6 +564,7 @@ priv fn go(mut s: State) {
     let want = s.draft.text.trim()
     if want.is_empty() { return }
     let got = if s.home is .Some(h) { home.words.find(h, want) } else { [] }
+    if got.is_empty() { got = mootstone.can.find(s, want) }
     s.clear()
     if got.len() == 1 || (got.len() > 1 && got[0].0.lower() == want.lower() && got[1].0.lower() != want.lower()) {
         s.go_to(got[0].1.clone())
@@ -618,9 +623,11 @@ priv fn mood(s: State) -> str {
 pub fn title(s: State) -> Option<(str, str)> {
     if s.topic is .Fae { return .Some(("Fae", mood(s))) }
     if s.topic is .App { return .Some(("MootStone", "version ${mootstone.about.VERSION}")) }
+    if s.topic is .Can { return .Some(("What you can do", "")) }
     let .Some(h) = s.home else { return .None }
     match s.topic {
-        .Fae | .App => .None
+        .Fae | .App | .Can => .None
+        .Models => .Some(("Models", "on ${h.machines[0].name}"))
         .You => .Some((h.me.clone(), "you"))
         .Machine(id) => {
             let .Some(m) = h.machines.find({ m => m.id == id }) else { return .None }
@@ -656,6 +663,7 @@ pub fn page(s: State) -> Vec<Block> {
     let out: Vec<Block> = []
     if s.topic is .Fae { fae(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }
+    if s.topic is .Can { mootstone.can.fill(s, mut out); return out }
     if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
     out
 }
@@ -689,7 +697,7 @@ priv fn fae(s: State, mut out: Vec<Block>) {
         })
     }
     if s.found is .Some(got) {
-        out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} here with \"${s.searched}\" in the name:" }))
+        out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} for \"${s.searched}\":" }))
         for x in got { out.push(.Row(x.0.clone(), x.1.clone())) }
         return
     }
@@ -718,10 +726,9 @@ priv fn state(s: State, mut out: Vec<Block>) {
             if s.spoken() { return }
             out.push(.Say("Fae is awake. Ask her with the buttons below, or type to her. She asks you before she sends or saves anything."))
             out.push(.Say("She understands plain words once she has a language model of her own on this machine. Until then she takes commands, such as /remember and what to remember."))
-            return
         }
     }
-    if s.home.is_some() { out.push(.Say("Tap anything on the loch, or type a name to find it. Press a person's house to write to them, and anything of yours to share it.")) }
+    if s.home.is_some() { out.push(.Row("What you can do", .Can)) }
 }
 
 /// The same home as lists, for reading and for a screen reader.

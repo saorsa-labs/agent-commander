@@ -66,9 +66,13 @@ blood build apps/mootstone -o build/mootstone
 - **New versions of MootStone** are looked for on GitHub once a day, unless you turn that off. One is only taken when it carries the signature that the running app asks for, has been checked by Apple, and says itself that it is newer. It is put in place the next time you open the app, or at once when you press *Restart now*. If it does not draw its window within a minute, the old one comes back.
 - A copy that you built yourself has no such signature, so it never replaces itself.
 
-Press the name *MootStone*, or its mark, to see how both stand.
+Press the name *MootStone*, or its mark, then *Versions and x0x*, to see how both stand.
 
 ### What you can do
+
+Press the name *MootStone*, or its mark, for the short list. Typing what you want, such as *lend* or *run a command*, finds the same lines, also while Fae sleeps.
+
+![What you can do](docs/pictures/can.png)
 
 | Press | And you can |
 | --- | --- |
@@ -103,7 +107,9 @@ A step in a terminal is a short script. You see every line of it before it is op
 
 A model that runs on your computer, in Ollama, LM Studio, llama.cpp or any other server that speaks as OpenAI's does, can think for a friend's agent too. There is no server in between, no account and no key to pass on.
 
-1. **You** open the machine that the model runs on, press the model, and choose who may use it, for how long, and how many requests a day. One that MootStone does not find by itself is found once you type its address on that page.
+Nothing about this is shown until a model runs on your machine. *Run a model here*, on the list, leads to the first one, and takes the address of one that MootStone does not find by itself.
+
+1. **You** open the machine that the model runs on, press the model, and choose who may use it, for how long, and how many requests a day.
 2. **Your friend** sees it on the loch, asks your computer what it is, and says yes to a card that names the risks. They get an agent of their own that thinks with your model.
 3. **Either of you** can end it with one press. *Take it back* cuts them off at once.
 

@@ -57,12 +57,13 @@ pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Perso
 
 pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     if s.topic is .App { return .Nobody("This page is about the app itself.") }
+    if s.topic is .Models { return if s.lends.book is .Some(b) && !b.here { .Nobody("There is nothing to look for.") } else { .Address } }
     let .Some(h) = s.home else { return .Fae }
-    if s.topic is .Fae { return .Fae }
+    if s.topic is .Fae || s.topic is .Can { return .Fae }
     let name = if mootstone.shore.title(s) is .Some(t) { t.0.clone() } else { "" }
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
-        .Fae | .App => .Fae
+        .Fae | .App | .Can | .Models => .Fae
         .You => .Nobody("This is you.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
         .Space(_) => .Nobody("Writing in a space is not here yet.")
@@ -87,7 +88,7 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
         .Agent(id) => if home.letters.door(h, id) is .Some(d) { .Agent(d) } else { .Nobody("x0x has not told us where this agent can be reached.") }
         .Machine(id) => {
             let .Some(m) = h.machines.find({ m => m.id == id }) else { return .Nobody("") }
-            if m.this { if s.gate is .Some(g) && !g.on { if s.lends.book is .Some(b) && b.here { .Address } else { .Nobody("Commands are switched off on this machine.") } } else { .Here } } else if m.own.is_empty() { .Nobody("x0x has not told us where this machine can be reached.") } else { .Machine(m.name.clone(), m.own.clone()) }
+            if m.this { if s.gate is .Some(g) && !g.on { .Nobody("Commands are switched off on this machine.") } else { .Here } } else if m.own.is_empty() { .Nobody("x0x has not told us where this machine can be reached.") } else { .Machine(m.name.clone(), m.own.clone()) }
         }
     }
 }
@@ -102,7 +103,7 @@ pub fn box(s: mootstone.shore.State) -> (str, str) {
         .Agent(d) => ("Ask ${d.name}, or give it a task", "Ask")
         .Machine(name, _) => ("Run one command on $name", "Run")
         .Here => ("A command to allow here", "Allow")
-        .Address => ("The address of a model here", "Look")
+        .Address => ("The address of a model you have", "Look")
         .Several(k) => if k is .Agents { ("Ask the ticked agents", "Ask") } else { ("Run on the ticked machines", "Run") }
         .Nobody(why) => (why, "")
     }
@@ -178,7 +179,6 @@ pub fn go(mut s: mootstone.shore.State) {
             .Err(why) => s.notice = why
         }
         .Address => mootstone.lends.add(mut s, text)
-        .Here if mootstone.lends.is_address(text) && s.lends.book is .Some(b) && b.here => mootstone.lends.add(mut s, text)
         .Here => match home.act.split(text) {
             .Ok(argv) => { let n = slip(mut s, .Rule, "Allow $text", text); put(mut s, n, .Allow(n, argv)); s.clear() }
             .Err(why) => s.notice = why
@@ -336,7 +336,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         }
         // The one on the page, whatever comes later.
         .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
-        .NoStep => s.errand = .None
+        .NoStep => { s.errand = .None; s.lends.wanted = false }
         .Picture(key) => {
             // One file window at a time.
             if !s.choosing.is_empty() { return }
@@ -375,6 +375,7 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
             s.repaint = true
             s.keep = true
         }
+        .NoSite(why) => s.notice = why
         .NoFace(why) => { s.choosing = ""; s.notice = why }
         .Lent(b) => mootstone.lends.hear(mut s, move b)
         .Told(n, got) => mootstone.lends.told(mut s, n, move got)
@@ -505,7 +506,7 @@ pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
     let .Some(h) = s.home else { return out }
     let key = match s.topic {
         .You => { out.push(("Share something", .Offer("", ""))); "you" }
-        .Person(id) => { out.push(("Share something", .Offer(id.clone(), ""))); if s.lends.book is .Some(b) { if b.here { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) } }; id.clone() }
+        .Person(id) => { out.push(("Share something", .Offer(id.clone(), ""))); if mootstone.lends.any(s) { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) }; id.clone() }
         .Agent(id) => { out.push(("Share", .Offer("", id.clone()))); id.clone() }
         .Machine(id) => {
             if h.machines.find({ m => m.id == id }) is .Some(m) { if !m.own.is_empty() { out.push(("Share", .Offer("", m.own.clone()))) } }
@@ -643,11 +644,12 @@ const NOT_YET: str = "Voice, video and screen sharing are not here yet."
 
 pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
     match s.topic {
-        .Fae | .App => {}
+        .Fae | .App | .Can => {}
+        .Models => mootstone.lends.own(s, h, mut out)
         .You => {
             out.push(.Say("${h.me}, on ${h.machines[0].name}. Everything that is yours is under Yours."))
             held(s, h, mut out, "Others can reach these")
-            out.push(.Row("About MootStone", .App))
+            out.push(.Row("What you can do", .Can))
             out.push(.Small("Your agent id: ${h.me_id}"))
         }
         .Each(k) => list(s, h, k, mut out)
@@ -742,7 +744,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
 pub fn harmless() -> str { if std.os.target() == .MacOs { "/bin/hostname" } else { "hostname" } }
 
 fn machine(s: mootstone.shore.State, h: home.model.Home, m: home.model.Machine, mut out: Vec<mootstone.shore.Block>) {
-    out.push(.Say(home.words.machine_state(m)))
+    if !m.this { out.push(.Say(home.words.machine_state(m))) }
     if s.net is .Some(n) { if !m.this { if home.net.reach(n, m.id) is .Some(line) { out.push(.Say(line)) } } }
     if !m.agents.is_empty() {
         out.push(.Head("On it"))

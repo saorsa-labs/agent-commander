@@ -35,8 +35,8 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
 priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.topic is .Each(k) { return k.holds(t) }
     if s.topic is .FaeOf(id) { return t == s.topic || (t is .Person(p) && p == id) }
-    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .You || (s.topic is .Person(p) && p == id) }
-    if s.topic is .Fae || s.topic is .App || s.topic is .You || t == s.topic { return true }
+    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || (s.topic is .Person(p) && p == id) }
+    if s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || t == s.topic { return true }
     for x in h.shares {
         let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
         let host = h.machines.find({ m => mootstone.shore.about_machine(m, x) })
@@ -713,7 +713,7 @@ priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     let p = s.palette()
     let chip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.bg)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
     let found = mootstone.shore.matches(s)
-    if found.is_empty() && !s.draft.text.is_empty() { return }
+    if found.is_empty() && !(s.draft.text.is_empty() && s.topic is .Fae && s.talk.awake()) { return }
     v.row("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
         if found.is_empty() {
             for i in 0..mootstone.shore.QUICK.len() { v.col_at("q", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", mootstone.shore.QUICK[i].0, .Hug, .Fixed(32.0), chip, .Quick(i)) } }
@@ -759,7 +759,7 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
         let (hint, does) = mootstone.pages.box(s)
         let dock = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(if s.to_fae { p.heather } else { p.line_ui })), radius: 20.0, pad: ui.Insets { left: 18.0, top: 6.0, right: 7.0, bottom: 6.0 } })
         v.col("dock", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 20.0 } }) { mut v =>
-            if to is .Fae && s.talk.awake() && !s.talk.asking() { chips(s, mut v) }
+            if to is .Fae && !s.talk.asking() { chips(s, mut v) }
             if to is .Several(_) && s.many.is_none() { v.text_box("plan", mootstone.pages.plan(s), .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR), pad: ui.Insets { bottom: 8.0 } })) }
             if !s.notice.is_empty() { v.text_box("notice", s.notice, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { bottom: 8.0 } })) }
             v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -821,8 +821,8 @@ priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
             if (!s.words || !(s.sight is .Loch)) && size.w >= NAMED && (!short || size.w >= 620.0) {
                 // The mark in its own colours, on the plate it has on mootstone.com.
                 v.row("about", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    v.on_click(.Open(.App))
-                    v.describe(if s.topic is .App { ui.SELECTED } else { 0u8 }, "MootStone. Opens the page about this app.")
+                    v.on_click(.Open(.Can))
+                    v.describe(if s.topic is .Can || s.topic is .App { ui.SELECTED } else { 0u8 }, "MootStone. Opens what you can do.")
                     v.stack("plate", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(ink(p.crest_plate)), border_w: 1.0, border: .Some(ink(p.crest_plate_border)), radius: 7.0 }) }) { mut v =>
                         v.canvas_static("m", ui.Size { w: 28.0, h: 28.0 }) { mut c => mootstone.mark.draw(mut c, 14.0, 4.0, 20.0, mootstone.mark.BRAND) }
                     }
