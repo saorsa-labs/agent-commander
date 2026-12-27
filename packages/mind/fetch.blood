@@ -47,6 +47,12 @@ pub enum Done {
 @derive(Copy)
 pub struct Room { pub free: Option<u64> = .None, pub memory: Option<u64> = .None }
 
+fn Room.fits(r: Room, m: mind.list.Model) -> bool { if r.memory is .Some(have) { have + GB / 2 >= m.min_memory_gb * GB } else { true } }
+
+/// Another version than the one in use.
+@derive(Eq, Show)
+pub struct Update { pub folder: str, pub size: u64 }
+
 /// What stays free on the disk.
 const SPARE: u64 = 1_000_000_000
 const GB: u64 = 1_073_741_824
@@ -73,13 +79,13 @@ pub fn bring(src: mind.list.Source, id: str, dir: str, room: () -> Room, now: u6
     if found.is_empty() { fail Failed.NoModel }
     let m = found[0].clone()
     let folder = mind.store.folder_of(m)
+    // Parts of other versions are of no use any more.
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => [] } { if e.name.ends_with(".part") && e.name != "$folder.part" { let _ = try std.sys.Fs.remove(std.path.join(dir, e.name)) } }
     if book.using is .Some(u) && u.folder == folder && u.size == m.size && mind.store.whole(dir, u) && (!again || right(mind.store.path(dir, u), m, tell)?) { return .Same(folder) }
     if book.refused.contains(folder) && !again { fail Failed.Refused }
     let part = std.path.join(dir, "$folder.part")
-    // Parts of other versions are of no use any more.
-    for e in try { std.sys.Fs.list(dir)? } catch { _ => [] } { if e.name.ends_with(".part") && e.name != "$folder.part" { let _ = try std.sys.Fs.remove(std.path.join(dir, e.name)) } }
     let has = room()
-    if has.memory is .Some(have) && have + GB / 2 < m.min_memory_gb * GB { fail Failed.Memory { need_gb: m.min_memory_gb } }
+    if !has.fits(m) { fail Failed.Memory { need_gb: m.min_memory_gb } }
     let one = mind.store.One { folder: folder.clone(), file: m.file.clone(), size: m.size }
     let there = mind.store.path(dir, one)
     let kept = book.before is .Some(x) && x.folder == folder
@@ -93,6 +99,21 @@ pub fn bring(src: mind.list.Source, id: str, dir: str, room: () -> Room, now: u6
     fill(m, part, src.trial, has.free, wait, tell)?
     if !mind.store.install(dir, part, m) { fail Failed.Write }
     .New(folder)
+}
+
+/// Whether the list names another version of `id` than the one in use, which may also be an older one that the
+/// publisher went back to. Reads only the list. One that did not start here, or needs more memory than there is, does
+/// not count.
+pub fn update(src: mind.list.Source, id: str, dir: str, room: () -> Room, now: u64, go_on: () -> bool) -> Option<Update> needs { std.sys.Fs, http.Client } fails { Failed } {
+    let book = mind.store.read(dir)
+    let .Some(u) = book.using else { return .None }
+    let list = listed(src, book.seen, now, go_on)?
+    if !mind.store.saw(dir, list.key, list.sequence) { fail Failed.Write }
+    let found = list.models.filter({ x => x.id == id })
+    if found.is_empty() { return .None }
+    let folder = mind.store.folder_of(found[0])
+    if folder == u.folder || book.refused.contains(folder) || !room().fits(found[0]) { return .None }
+    .Some(Update { folder, size: found[0].size })
 }
 
 /// The first list that can be had and believed.

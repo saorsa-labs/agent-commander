@@ -18,6 +18,8 @@ pub enum Standing {
     Failed(mind.fetch.Failed)
     /// It is in its place, and is used when Fae wakes next.
     Here
+    /// Whether there is another version than the one in use. Says nothing of the rest.
+    Update(Option<mind.fetch.Update>)
 }
 
 @derive(Copy, Eq, Show)
@@ -26,6 +28,8 @@ pub enum Ask {
     /// Also a version that did not start here before.
     Again
     Pause
+    /// Whether there is another version. Not while one is being fetched.
+    Look
 }
 
 pub fn Standing.going(s: Standing) -> bool { s is .Fetching { .. } || s is .Checking || s is .Waiting { .. } }
@@ -41,9 +45,11 @@ pub fn begun(dir: str) -> u64 needs { std.sys.Fs } {
     0
 }
 
+fn unix() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
 /// Whether to go on. What you pressed last counts.
 fn goes(asks: std.sync.Channel<Ask>, mut paused: bool) -> bool needs { std.tasks.Tasks } {
-    while asks.try_recv() is .Ok(a) { paused = a is .Pause }
+    while asks.try_recv() is .Ok(a) { if a is .Pause { paused = true } else if !(a is .Look) { paused = false } }
     !paused && !std.tasks.scope_cancelled()
 }
 
@@ -54,14 +60,20 @@ pub fn run(src: mind.list.Source, dir: str, asks: std.sync.Channel<Ask>, tell: s
     // Holds until it ends otherwise than by a pause.
     let again = false
     loop {
-        match try asks.recv() { .Ok(.Fetch) => {}, .Ok(.Again) => again = true, .Ok(.Pause) => continue, .Err(_) => return }
+        match try asks.recv() { .Ok(.Fetch) => {}, .Ok(.Again) => again = true, .Ok(.Pause) => continue, .Err(_) => return
+            .Ok(.Look) => {
+                // Without a network, or a list that can be believed, there is nothing new to say.
+                let r = try mind.fetch.update(src, ID, dir, || -> mind.fetch.Room { mind.room.look(dir) }, unix(), || -> bool { !std.tasks.scope_cancelled() })
+                if r is .Ok(x) { let _ = tell.send(.Update(x.clone())) }
+                continue
+            }
+        }
         let got: u64 = 0
         let size: u64 = 0
         let told: u64 = 0
         let paused = false
         let _ = tell.send(.Fetching { got, size })
-        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
-        let r = try mind.fetch.bring(src, ID, dir, || -> mind.fetch.Room { mind.room.look(dir) }, now, again, { secs: u64 =>
+        let r = try mind.fetch.bring(src, ID, dir, || -> mind.fetch.Room { mind.room.look(dir) }, unix(), again, { secs: u64 =>
             // In small steps, so that what you press is not kept waiting. It ends this round, and is read at the
             // start of the next.
             let left = secs * 5
