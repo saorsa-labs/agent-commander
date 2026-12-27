@@ -1,0 +1,332 @@
+/// Models that are lent and borrowed over x0x. The program `x0x-lend` does the work, and keeps what you lend open
+/// while this app is closed. This starts it, and reads its answers. Names in them can come from anybody.
+namespace home.lend
+
+@derive(Eq, Show, std.Json)
+pub struct Server { pub url: str, pub models: Vec<str> = [] }
+@derive(Eq, Show, std.Json)
+pub struct Limits { pub requests: Option<u64> }
+@derive(Eq, Show, std.Json)
+pub struct Day { pub requests: u64 = 0 }
+
+/// A model of yours that somebody may use.
+@derive(Eq, Show, std.Json)
+pub struct Loan {
+    pub id: str
+    /// The offer that their machine sees. See `offer_of`.
+    pub offer: Option<str>
+    pub model: str
+    /// The x0x agent that may use it.
+    pub agent: str
+    /// In Unix seconds.
+    pub ends: u64
+    pub limits: Limits
+    pub today: Day
+    pub open: bool = false
+    pub problem: Option<str>
+}
+
+/// A model that somebody offers you. What it is, only they can say.
+@derive(Eq, Show, std.Json)
+pub struct Offer { pub id: str, pub lender: str, pub ends: u64 }
+
+/// What the lender says about an offer.
+@derive(Eq, Show, std.Json)
+pub struct Terms { pub offer: Offer, pub model: str, pub limits: Limits }
+
+/// A model that you use, on somebody else's computer.
+@derive(Eq, Show, std.Json)
+pub struct Borrowed { pub name: str, pub offer: str, pub model: str, pub lender: str, pub ends: u64, pub problem: Option<str> }
+
+/// Whether x0x may open ways between this machine and other people's.
+@derive(Eq, Show)
+pub struct Ways { pub on: bool, pub file: str }
+
+/// All of it, as it was last read.
+@derive(Eq)
+pub struct Book {
+    /// The program is here.
+    pub here: bool = false
+    /// It runs, so what you lend can be used.
+    pub runs: bool = false
+    pub ways: Option<Ways> = .None
+    pub servers: Vec<Server> = []
+    /// Addresses you gave where no model answers.
+    pub silent: Vec<str> = []
+    pub loans: Vec<Loan> = []
+    pub paused: bool = false
+    /// Friends may use your models while this computer runs on its battery.
+    pub battery: bool = false
+    pub offers: Vec<Offer> = []
+    pub borrowed: Vec<Borrowed> = []
+    /// Your agents that answer with a borrowed model: their names, and what they use.
+    pub agents: Vec<(str, str)> = []
+}
+
+/// Something to do about them.
+@derive(Eq, Show)
+pub enum Ask {
+    Lend { server: str, model: str, to: str, days: u64, requests: u64 }
+    End(str)
+    Pause(bool)
+    Battery(bool)
+    /// Borrows it, and makes an agent that answers with it. Both get this name.
+    Take { offer: str, model: str, name: str }
+    /// Gives it back. The agents that answer with it go first.
+    Leave(str)
+    Make { name: str, loan: str }
+    /// Removes an agent whose model has gone.
+    Remove(str)
+}
+
+/// How the program is started.
+pub struct Tool {
+    /// Where it is, or `""`.
+    pub path: str
+    /// x0x's folder, and x0x's own program.
+    pub dir: str
+    pub x0x: str
+    pub env: Vec<(str, str)>
+    /// Addresses of model servers that you gave, besides the usual ones.
+    pub servers: Vec<str> = []
+}
+
+const ASK_NS: u64 = 150_000_000_000
+
+/// The program beside this app, where it was packaged.
+pub fn beside(folder: str) -> str needs { std.sys.Fs } {
+    if folder.is_empty() { return "" }
+    let p = std.path.join(folder, "x0x-lend")
+    if std.sys.Fs.exists(p) ?? false { p } else { "" }
+}
+
+@derive(std.Json)
+struct Wrong { error: Option<str> }
+
+/// Its answer, or why there is none.
+fn ask(t: Tool, move args: Vec<str>) -> std.Result<str, str> needs { std.sys.Process } {
+    let all: Vec<str> = ["--x0x", t.dir.clone()]
+    all.append_move(move args)
+    let out = try { std.sys.Process.run_status(x0x_base.ant.build_command(t.path, move all, t.env, ASK_NS, true))? } catch { _ => return .Err("The program that lends models could not be started.") }
+    if out.status is .Code(0) { return .Ok(out.stdout.clone()) }
+    let why = try { std.json.decode<Wrong>(out.stdout)?.error ?? "" } catch { _ => "" }
+    .Err(if why.is_empty() { "The program that lends models did not say why." } else { sentence(why) })
+}
+
+/// The program's reason as a sentence of its own.
+pub fn sentence(why: str) -> str {
+    let text = x0x_base.text.clean_capped(why, 400).trim()
+    if text.is_empty() { return "" }
+    let b = std.bytes.of_str(text)[0]
+    let small = b >= 'a' && b <= 'z' && !text.starts_with("x0x")
+    let full = if small { "${text[..1].upper()}${text[1..]}" } else { "$text" }
+    if full.ends_with(".") || full.ends_with("?") { full } else { "$full." }
+}
+
+@derive(std.Json)
+struct Servers { servers: Vec<Server> = [] }
+@derive(std.Json)
+struct Loans { loans: Vec<Loan> = [], paused: bool = false, battery: bool = false }
+@derive(std.Json)
+struct Offers { offers: Vec<Offer> = [], borrowed: Vec<Borrowed> = [], agents: Map<str, str> = Map.new<str, str>() }
+@derive(std.Json)
+struct Acl { enabled: bool = false, loaded_from: str = "" }
+@derive(std.Json)
+struct Connect { acl_summary: Acl = Acl {} }
+
+/// Reads everything. A part that cannot be read is empty.
+pub fn read(t: Tool) -> Book needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+    let out = Book { here: !t.path.is_empty() }
+    if !out.here { return out }
+    try {
+        let c = home.wire.get<Connect>(home.wire.find(t.dir)?, "/diagnostics/connect")?
+        out.ways = .Some(Ways { on: c.acl_summary.enabled, file: x0x_base.text.clean_capped(c.acl_summary.loaded_from, 400) })
+    } catch { _ => {} }
+    if ask(t, ["models"]) is .Ok(text) { try { out.servers = std.json.decode<Servers>(text)?.servers } catch { _ => {} } }
+    for url in t.servers {
+        if out.servers.any({ x => x.url == url }) { continue }
+        let more: Vec<Server> = []
+        if ask(t, ["models", "--server", url.clone()]) is .Ok(text) { try { more = std.json.decode<Servers>(text)?.servers } catch { _ => {} } }
+        more.retain({ x => !x.models.is_empty() })
+        if more.is_empty() { out.silent.push(url.clone()) } else { out.servers.append_move(move more) }
+    }
+    if ask(t, ["loans"]) is .Ok(text) {
+        try {
+            let l = std.json.decode<Loans>(text)?
+            out.loans = l.loans.clone()
+            out.paused = l.paused
+            out.battery = l.battery
+            out.runs = true
+        } catch { _ => {} }
+    }
+    if ask(t, ["offers"]) is .Ok(text) {
+        try {
+            let o = std.json.decode<Offers>(text)?
+            out.offers = o.offers.clone()
+            out.borrowed = o.borrowed.clone()
+            for (name, loan) in o.agents.entries() { out.agents.push((name.clone(), loan.clone())) }
+            out.agents.sort_by({ a, b => a.0.cmp(b.0) })
+        } catch { _ => {} }
+    }
+    out
+}
+
+/// Asks the lender what an offer is.
+pub fn look(t: Tool, offer: str) -> std.Result<Terms, str> needs { std.sys.Process } {
+    if !plain(offer) { return .Err("There is no such offer.") }
+    match ask(t, ["look", offer.clone()]) {
+        .Ok(text) => try { .Ok(std.json.decode<Terms>(text)?) } catch { _ => .Err("The answer could not be understood.") }
+        .Err(why) => .Err(why.clone())
+    }
+}
+
+/// The address of a model server as it is kept, or why it cannot be one. Only a model on this machine can be lent.
+pub fn address(text: str) -> std.Result<str, str> {
+    let bad = "That is not an address on this machine. It looks like http://127.0.0.1:8080/v1"
+    let rest = ""
+    let host = ""
+    for (start, name) in [("http://127.0.0.1:", "127.0.0.1"), ("http://localhost:", "127.0.0.1"), ("http://[::1]:", "[::1]")] {
+        if text.trim().starts_with(start) { rest = "${text.trim()[start.len()..]}"; host = "$name" }
+    }
+    while rest.ends_with("/") { rest = "${rest[..rest.len() - 1]}" }
+    if rest.is_empty() { return .Err(bad) }
+    // Everything after the port is a plain path, so nothing in it can name another machine.
+    let (port, path) = (0u64, false)
+    for b in std.bytes.of_str(rest) {
+        if b == '/' { path = true }
+        let digit = b >= '0' && b <= '9'
+        if !path { if !digit { return .Err(bad) }; port += 1 } else if !(digit || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '/' || b == '-' || b == '_' || b == '.') { return .Err(bad) }
+    }
+    if port == 0 || port > 5 { return .Err(bad) }
+    .Ok("http://$host:$rest${if path { "" } else { "/v1" }}")
+}
+
+/// Safe as a word of its own on a command line.
+fn plain(word: str) -> bool { !word.is_empty() && !word.starts_with("-") }
+
+const GONE: str = "It is no longer there."
+const NO_X0X: str = "MootStone cannot find the program x0x on this machine."
+
+pub fn act(t: Tool, a: Ask) -> home.wire.Outcome needs { std.sys.Process, std.tasks.Tasks } {
+    if t.path.is_empty() { return .Refused("The program that lends models is not part of this copy of MootStone.") }
+    match a {
+        .Lend { server, model, to, days, requests } => {
+            if !plain(server) || !plain(model) || !plain(to) { return .Refused("Something was not chosen.") }
+            if runs(t) is .Err(why) { return .Refused("The program that lends models did not start. $why") }
+            let done = tell(t, ["lend", "--server", server.clone(), "--model", model.clone(), "--to", to.clone(), "--days", "$days", "--requests", "$requests"])
+            if done is .Refused(_) { rest(t) }
+            done
+        }
+        .End(id) => {
+            if !plain(id) { return .Refused(GONE.clone()) }
+            let done = tell(t, ["unlend", id.clone()])
+            if done is .Done { .. } { rest(t) }
+            done
+        }
+        .Pause(yes) => tell(t, [if yes { "pause" } else { "resume" }])
+        .Battery(yes) => tell(t, ["battery", if yes { "yes" } else { "no" }])
+        .Take { offer, model, name } => {
+            if !plain(offer) || !plain(model) || !plain(name) { return .Refused(GONE.clone()) }
+            if t.x0x.is_empty() { return .Refused(NO_X0X.clone()) }
+            if tell(t, ["take", offer.clone(), "--model", model.clone(), "--as", name.clone()]) is .Refused(why) { return .Refused(why.clone()) }
+            match make(t, name, name) { .Refused(why) => .Refused("You have the model, but no agent was made for it. $why"), x => x }
+        }
+        .Leave(name) => {
+            if !plain(name) { return .Refused(GONE.clone()) }
+            // The model goes back whatever becomes of its agents. One that stays says so on its own page.
+            let kept = ""
+            match ask(t, ["offers"]) {
+                .Err(why) => kept = why.clone()
+                .Ok(text) => {
+                    let all = try { std.json.decode<Offers>(text)?.agents } catch { _ => Map.new<str, str>() }
+                    for (agent, loan) in all.entries() { if loan == name { if remove(t, agent) is .Refused(why) { kept = why.clone() } } }
+                }
+            }
+            let done = tell(t, ["leave", name.clone()])
+            if done is .Done { .. } && !kept.is_empty() { return .Refused("You gave it back, but its agent may still be here: see the agent's own page. $kept") }
+            done
+        }
+        .Remove(name) => remove(t, name)
+        .Make { name, loan } => make(t, name, loan)
+    }
+}
+
+fn make(t: Tool, name: str, loan: str) -> home.wire.Outcome needs { std.sys.Process } {
+    if !plain(name) || !plain(loan) { return .Refused(GONE.clone()) }
+    if t.x0x.is_empty() { return .Refused(NO_X0X.clone()) }
+    tell(t, ["agent", "make", name.clone(), "--loan", loan.clone(), "--x0x-program", t.x0x.clone()])
+}
+
+fn remove(t: Tool, name: str) -> home.wire.Outcome needs { std.sys.Process } {
+    if !plain(name) { return .Refused(GONE.clone()) }
+    if t.x0x.is_empty() { return .Refused(NO_X0X.clone()) }
+    tell(t, ["agent", "remove", name.clone(), "--x0x-program", t.x0x.clone()])
+}
+
+fn tell(t: Tool, move args: Vec<str>) -> home.wire.Outcome needs { std.sys.Process } {
+    match ask(t, move args) { .Ok(_) => .Done { waiting: 0 }, .Err(why) => .Refused(why.clone()) }
+}
+
+/// With nothing lent, nothing has to run.
+pub fn rest(t: Tool) needs { std.sys.Process } {
+    if ask(t, ["loans"]) is .Ok(text) { if (try { std.json.decode<Loans>(text)?.loans.is_empty() } catch { _ => false }) { let _ = ask(t, ["background", "off"]) } }
+}
+
+/// Has the program run from now on, also after a restart of this computer. Comes back once it answers.
+pub fn runs(t: Tool) -> std.Result<(), str> needs { std.sys.Process, std.tasks.Tasks } {
+    if ask(t, ["loans"]) is .Ok(_) { return .Ok(()) }
+    if ask(t, ["background", "on"]) is .Err(why) { return .Err(why.clone()) }
+    let last = ""
+    for _ in 0..40 {
+        match ask(t, ["loans"]) { .Ok(_) => return .Ok(()), .Err(why) => last = why.clone() }
+        if try { std.tasks.sleep(std.time.millis(250))?; false } catch { _ => true } { break }
+    }
+    .Err(last)
+}
+
+/// What the program calls an offer. x0x's own id of the share is also the key to the model, so it is not used.
+pub fn offer_of(share: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str("offer $share").view_of())
+    let digest: [u8; 32] = [0; 32]
+    h.finish_into(mut digest)
+    std.enc.hex_str(digest[..4])
+}
+
+/// A model's name without the folders and the ending that its server may put around it.
+pub fn nice(model: str) -> str {
+    let last = ""
+    for part in model.trim().split("/") { if !part.is_empty() { last = "$part" } }
+    let short = if last.lower().ends_with(".gguf") { last[..last.len() - 5] } else { last }
+    // A large one comes in parts, and is called by its first.
+    let one = try { short[..short.find("-00001-of-")?] } catch { _ => short }
+    x0x_base.text.clean_capped(one, 60)
+}
+
+/// A short name for an agent, from the model it answers with, that is not taken yet.
+pub fn agent_name(model: str, taken: [str]) -> str {
+    let word = ""
+    for b in std.bytes.of_str(nice(model).lower()) {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { word.push_byte(b) } else if !word.is_empty() { break }
+        if word.len() >= 20 { break }
+    }
+    if word.is_empty() { word = "friend" }
+    let name = word.clone()
+    let n: u64 = 2
+    while taken.any({ t => t.lower() == name }) { name = "$word-$n"; n += 1 }
+    name
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// `27 January`, for a time in Unix seconds, `offset` seconds from UTC.
+pub fn day(secs: u64, offset: i64) -> str {
+    // Days since 1 March of the year 0, so that a leap day comes last.
+    let z = (secs.to_i64() + offset) / 86_400 + 719_468
+    let of_era = z % 146_097
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let month = (5 * of_year + 2) / 153
+    let date = of_year - (153 * month + 2) / 5 + 1
+    "$date ${MONTHS[((month + 2) % 12).to_u64()]}"
+}

@@ -76,6 +76,8 @@ pub enum Deed {
     Plan(upkeep.steps.Step)
     TakeStep
     NoStep
+    /// Something about models that are lent.
+    Model(mootstone.lends.Wish)
     /// Chooses a picture for this thing, or goes back to the drawing.
     Picture(str)
     NoPicture(str)
@@ -92,7 +94,16 @@ pub enum May { Message, Call }
 
 /// One choice on the sharing card.
 @derive(Eq, Show)
-pub enum Choice { Who(str), What(str), Can(May), Days(u64) }
+pub enum Choice {
+    Who(str)
+    What(str)
+    Can(May)
+    Days(u64)
+    /// A model, by its server and its name.
+    Model(str, str)
+    /// Requests for one day.
+    Daily(u64)
+}
 
 /// The sharing card, while it is open.
 pub struct Offering {
@@ -128,6 +139,8 @@ pub enum To {
     Machine(str, str)
     /// A command that may be run here from your other machines.
     Here
+    /// Nobody: it is the address of a model server on this machine.
+    Address
     /// The ticked ones.
     Several(home.words.Kind)
     /// Nobody, and why.
@@ -240,6 +253,8 @@ pub struct State {
     pub gate_why: str = ""
     /// The card about linking this machine is open, since then.
     pub linking: Option<u64> = .None
+    /// Models that are lent, and the card about one.
+    pub lends: mootstone.lends.Shelf = mootstone.lends.Shelf {}
     /// A step for the terminal that you asked for.
     pub errand: upkeep.steps.Errand = .None
     pub net: Option<home.net.Net> = .None
@@ -292,7 +307,7 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     s.read_at = at.clone()
     s.home = .Some(move now)
     mootstone.links.settle(mut s)
-    if s.errand is .Opened(x) && x.step is .Commands { s.jobs.push(.Gate) }
+    if s.errand is .Opened(x) { if x.step is .Commands { s.jobs.push(.Gate) }; if x.step is .Ways { mootstone.lends.read(mut s) } }
     if s.topic != .Fae && title(s).is_none() {
         s.go_to(.Fae)
         // You did not turn the page, so Enter must not send what you once typed to Fae.
@@ -301,6 +316,7 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     }
     s.hold()
     mootstone.pages.offered(mut s)
+    mootstone.lends.settle(mut s)
     mootstone.pages.wrote(mut s)
 }
 
@@ -321,9 +337,7 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.topic = move t
     s.to_fae = false
     s.found = .None
-    s.offering = .None
-    s.many = .None
-    s.linking = .None
+    s.close_cards()
     s.errand = .None
     s.seek = ""
     s.held = []
@@ -332,6 +346,16 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.hold()
     if s.topic is .Machine(_) && mootstone.pages.at_home(s) { s.jobs.push(.Gate) }
 }
+
+/// Only one card stands above the box.
+pub fn State.close_cards(mut s: State) {
+    s.offering = .None
+    s.many = .None
+    s.linking = .None
+    s.lends.card = .None
+}
+
+pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() }
 
 /// Whose the box's text is. A person's stays theirs, whichever x0x agent of theirs it would go to.
 fn State.whose(s: State) -> To {
@@ -467,7 +491,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
         .Back => {
-            if s.linking.is_some() { s.linking = .None } else if s.offering.is_some() { s.offering = .None } else if s.many.is_some() { s.many = .None } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+            if s.card_open() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
                 let up: home.words.Topic = if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)

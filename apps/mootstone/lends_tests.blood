@@ -1,0 +1,247 @@
+/// Tests of lending and borrowing models. Nothing here reaches x0x or starts a program.
+namespace mootstone.lends
+
+fn posed(how: str) -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    pose(mut s, how)
+    s.jobs = []
+    s
+}
+
+fn can(s: mootstone.shore.State, d: mootstone.shore.Deed) -> bool {
+    for b in mootstone.shore.page(s) { if b is .Press(all) { if all.any({ x => x.1 == d }) { return true } } }
+    false
+}
+
+fn says_so(s: mootstone.shore.State, part: str) -> bool {
+    for b in mootstone.shore.page(s) {
+        if b is .Say(t) { if t.contains(part) { return true } }
+        if b is .Held(t, _, _, done) { if t.contains(part) || done.contains(part) { return true } }
+    }
+    false
+}
+
+fn one(s: mootstone.shore.State) -> Option<home.lend.Ask> {
+    if s.jobs.len() == 1 && s.jobs[0] is .Model(_, a) { return .Some(a.clone()) }
+    .None
+}
+
+fn coder() -> mootstone.shore.Deed { .Model(.Lend { to: "", server: "http://127.0.0.1:1234/v1", model: "osprey-coder-30b" }) }
+
+test "a model can be lent once x0x opens ways, and not before" {
+    let shut = posed("ways")
+    assert can(shut, .Plan(.Ways)) && !can(shut, coder())
+    let open = posed("here")
+    assert can(open, coder()) && !can(open, .Plan(.Ways))
+    // From somebody's page you are taken to what is missing.
+    shut.go_to(.Person("u-rowan"))
+    mootstone.pages.press(mut shut, .Model(.Lend { to: "u-rowan", server: "", model: "" }))
+    assert shut.lends.card.is_none() && mootstone.pages.at_home(shut) && !shut.notice.is_empty()
+}
+
+test "a file that is not the usual one is never written, only shown" {
+    let s = posed("ways")
+    if std.mem.take(mut s.lends.book) is .Some(b) { b.ways = .Some(home.lend.Ways { on: false, file: "/somewhere/else.toml" }); s.lends.book = .Some(move b) }
+    assert !can(s, .Plan(.Ways)) && says_so(s, "by hand")
+}
+
+test "nothing is lent without a yes to a card that has stood still in front of you" {
+    let s = posed("here")
+    mootstone.pages.press(mut s, coder())
+    s.now_ms += 1000
+    // Nobody is chosen yet.
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty() && s.lends.card.is_some()
+    mootstone.pages.choose(mut s, .Who("u-rowan"))
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty()
+    s.now_ms += mootstone.shore.DWELL_MS
+    s.front = false
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty()
+    s.front = true
+    mootstone.pages.agree(mut s, true)
+    assert one(s) == .Some(.Lend { server: "http://127.0.0.1:1234/v1", model: "osprey-coder-30b", to: "a-rowan", days: 30, requests: 200 })
+    assert s.lends.card.is_none()
+}
+
+test "the card says what lending means, and a no ends it" {
+    let s = posed("card")
+    let text = says(s).ok() ?? ""
+    for part in ["osprey-coder-30b to Rowan until 14 February", "200 requests a day", "You could read what Rowan sends", "Stop whenever you like"] { assert text.contains(part) }
+    mootstone.pages.choose(mut s, .Daily(50))
+    assert (says(s).ok() ?? "").contains("50 requests a day")
+    mootstone.pages.agree(mut s, false)
+    assert s.lends.card.is_none() && s.jobs.is_empty()
+}
+
+test "a lent model is taken back by the program that lends it" {
+    let s = posed("lent")
+    assert says_so(s, "Rowan may use your model osprey-coder-30b until 14 February. 12 of 200 requests used today.")
+    mootstone.pages.press(mut s, .TakeBack("g7"))
+    mootstone.pages.press(mut s, .TakeBack("g7"))
+    assert one(s) == .Some(.End("loan"))
+    assert says_so(s, "Taking it back.")
+    mootstone.pages.hear(mut s, .Came(s.slips[0].n, .Refused("It is no longer there.")))
+    assert says_so(s, "It is no longer there.")
+}
+
+test "a share of something else is still taken back by x0x" {
+    let s = posed("lent")
+    mootstone.pages.press(mut s, .TakeBack("g1"))
+    assert s.jobs.len() == 1 && s.jobs[0] is .TakeBack(_, _)
+}
+
+test "an offer is asked about first, and the answer opens a card only where you still look" {
+    let s = posed("offer")
+    let id = home.lend.offer_of("g8")
+    assert can(s, .Model(.See(id.clone())))
+    mootstone.pages.press(mut s, .Model(.See(id.clone())))
+    mootstone.pages.press(mut s, .Model(.See(id.clone())))
+    assert s.jobs.len() == 1 && s.lends.card.is_none()
+    let n = s.slips[0].n
+    let terms = home.lend.Terms { offer: home.lend.Offer { id: id.clone(), lender: "a-rowan", ends: home.demo.NOW + 86_400 }, model: "lantern-70b", limits: home.lend.Limits { requests: .None } }
+    let away = posed("offer")
+    away.slips.push(mootstone.desk.Slip { n, sort: .Model, about: .Share("g8"), what: "", key: id.clone() })
+    away.go_to(.Fae)
+    mootstone.pages.hear(mut away, .Told(n, .Ok(terms.clone())))
+    assert away.lends.card.is_none()
+    let silent = posed("offer")
+    silent.slips.push(mootstone.desk.Slip { n, sort: .Model, about: .Share("g8"), what: "", key: id.clone() })
+    mootstone.pages.hear(mut silent, .Told(n, .Err("The lender does not answer.")))
+    assert silent.lends.card.is_none() && says_so(silent, "The lender does not answer.") && can(silent, .Model(.See(id.clone())))
+    mootstone.pages.hear(mut s, .Told(n, .Ok(terms)))
+    assert s.lends.card.is_some()
+}
+
+test "the borrowing card names every risk, and a yes makes the agent it names" {
+    let s = posed("take")
+    let text = says(s).ok() ?? ""
+    for part in ["Rowan lends you lantern-70b until 14 February, up to 200 requests a day", "Rowan can read everything you send, and shape the answers", "Never send passwords", "Rowan's messages will reach you", "called lantern"] { assert text.contains(part) }
+    mootstone.pages.agree(mut s, true)
+    assert one(s) == .Some(.Take { offer: home.lend.offer_of("g8"), model: "lantern-70b", name: "lantern" })
+}
+
+test "the page of an agent that thinks with a borrowed model says who can write to it" {
+    let s = posed("mine")
+    assert can(s, .Model(.Leave("lantern")))
+    s.go_to(.Agent("a-lantern"))
+    assert says_so(s, "Only you and your own agents can write to it") && says_so(s, "Rowan can read everything you send") && !says_so(s, "It runs lent-")
+    mootstone.pages.press(mut s, .Model(.Leave("lantern")))
+    assert one(s) == .Some(.Leave("lantern"))
+}
+
+test "a model that was taken back can still be given back, though its share has gone" {
+    let s = posed("mine")
+    if std.mem.take(mut s.home) is .Some(h) { h.shares.retain({ x => x.id != "g8" }); s.home = .Some(move h) }
+    let here = if s.home is .Some(h) { h.machines[0].id.clone() } else { "" }
+    s.go_to(.Machine(here))
+    assert can(s, .Model(.Leave("lantern")))
+}
+
+test "a copy without the program says nothing of models" {
+    let s = posed("here")
+    s.lends.book = .Some(home.lend.Book {})
+    assert !can(s, coder()) && !says_so(s, "model")
+    s.go_to(.Person("u-rowan"))
+    assert !mootstone.pages.deeds(s).any({ d => d.0 == "Lend a model" })
+}
+
+test "this app remembers that something is lent, and looks after it at the next start" {
+    let s = posed("lent")
+    let b = if s.lends.book is .Some(b) { b.clone() } else { home.lend.Book {} }
+    hear(mut s, b.clone())
+    assert s.kept.lends && s.keep
+    // The program did not answer, which says nothing about the loans.
+    let quiet = home.lend.Book { here: true }
+    hear(mut s, quiet)
+    assert s.kept.lends && can(s, .Model(.Look))
+    let later = mootstone.shore.State {}
+    later.take(home.demo.make(), "20:41")
+    assert due(later)
+    read(mut later)
+    assert later.jobs.len() == 1 && !due(later)
+}
+
+test "only one card is open at a time" {
+    let s = posed("card")
+    mootstone.pages.press(mut s, .Offer("u-rowan", ""))
+    assert s.lends.card.is_none() && s.offering.is_some()
+    mootstone.pages.press(mut s, .Model(.Lend { to: "u-rowan", server: "", model: "" }))
+    assert s.lends.card.is_some() && s.offering.is_none()
+}
+
+test "a model at another address is looked for when you type where it is" {
+    let s = posed("here")
+    assert s.to() is .Here
+    s.gate = .Some(home.act.Gate { on: false, file: "", list: [] })
+    assert s.to() is .Address
+    s.draft.edit("http://192.0.2.1:8080/v1", .Pasted)
+    mootstone.pages.go(mut s)
+    assert s.jobs.is_empty() && s.notice.contains("not an address on this machine")
+    s.gate = .Some(home.act.Gate { on: true, file: "", list: [] })
+    s.draft.edit(" http://localhost:9999/ ", .Pasted)
+    mootstone.pages.go(mut s)
+    assert s.kept.servers == ["http://127.0.0.1:9999/v1"] && s.keep && s.draft.text.is_empty()
+    assert s.jobs.len() == 1 && s.jobs[0] is .Lent(_, all) && all.len() == 1
+    let b = if s.lends.book is .Some(b) { b.clone() } else { home.lend.Book {} }
+    b.silent = ["http://127.0.0.1:9999/v1"]
+    hear(mut s, move b)
+    assert s.notice.is_empty() && can(s, .Model(.Forget("http://127.0.0.1:9999/v1")))
+    mootstone.pages.press(mut s, .Model(.Forget("http://127.0.0.1:9999/v1")))
+    assert s.kept.servers.is_empty() && !can(s, .Model(.Forget("http://127.0.0.1:9999/v1")))
+}
+
+test "without an owner there is no agent, so the page says that before anything is asked" {
+    let s = posed("offer")
+    if std.mem.take(mut s.home) is .Some(h) { h.link = .NoOwner; s.home = .Some(move h) }
+    assert says_so(s, "whose machine this is") && !can(s, .Model(.See(home.lend.offer_of("g8"))))
+}
+
+test "a card that comes to mean another agent of the same person has to stand again" {
+    let s = posed("card")
+    assert ready(s) && (says(s).ok() ?? "").contains("their agent a-rowan.")
+    // Rowan writes from another agent, so that one would get the model now.
+    if std.mem.take(mut s.home) is .Some(h) {
+        if h.people.find_index({ p => p.id == "u-rowan" }) is .Some(i) { h.people[i].agents.push("b-rowan") }
+        s.home = .Some(move h)
+    }
+    s.talks.push(home.letters.Talk { agent: "b-rowan", newest: 9, lines: [home.act.Line { id: 9, mine: false, to: "", text: "hello", at_ms: s.unix_ms, state: "" }] })
+    mootstone.pages.agree(mut s, true)
+    assert s.jobs.is_empty() && s.lends.card.is_some()
+    s.now_ms += mootstone.shore.DWELL_MS
+    mootstone.pages.agree(mut s, true)
+    assert one(s) is .Some(.Lend { to, .. }) && to == "b-rowan"
+}
+
+test "an agent whose model has gone can be removed on its own page" {
+    let s = posed("mine")
+    if std.mem.take(mut s.lends.book) is .Some(b) { b.borrowed = []; s.lends.book = .Some(move b) }
+    s.go_to(.Agent("a-lantern"))
+    assert can(s, .Model(.Remove("lantern")))
+    mootstone.pages.press(mut s, .Model(.Remove("lantern")))
+    assert one(s) == .Some(.Remove("lantern"))
+}
+
+test "a refused end leaves its button, and a refused loan says why on the person's page" {
+    let s = posed("lent")
+    let .Some(b) = s.lends.book else { return assert false }
+    mootstone.pages.press(mut s, .Model(.End(b.loans[0].id.clone())))
+    s.slips[s.slips.len() - 1].stage = .Refused("x0x is restarting.")
+    let any = false
+    for p in mootstone.shore.page(s) { if p is .Held(_, _, _, done) { if done.is_empty() { any = true } } }
+    assert any && says_so(s, "x0x is restarting.")
+
+    let t = posed("card")
+    mootstone.pages.agree(mut t, true)
+    t.slips[t.slips.len() - 1].stage = .Refused("No model answers there.")
+    assert says_so(t, "No model answers there.")
+}
+
+test "the id that is also the key to a model is not shown" {
+    let s = posed("offer")
+    let small = ""
+    for b in mootstone.shore.page(s) { if b is .Small(t) { small.push("$t\n") } }
+    assert small.contains("Offer id: ${home.lend.offer_of("g8")}") && !small.contains("Share id")
+}

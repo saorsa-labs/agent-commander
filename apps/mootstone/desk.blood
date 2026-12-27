@@ -23,6 +23,12 @@ pub enum Job {
     Plan(upkeep.steps.Step)
     /// Opens it in a terminal, exactly as it was shown.
     Open(upkeep.steps.Script)
+    /// Reads what is lent and borrowed. True when something was lent when this app last looked. The addresses of
+    /// model servers that you gave go with it.
+    Lent(bool, Vec<str>)
+    /// Asks a lender what an offer is.
+    See(u64, str)
+    Model(u64, home.lend.Ask)
     Net
     /// Asks for a picture for this thing.
     Face(str, Vec<(str, str)>)
@@ -42,6 +48,8 @@ pub enum News {
     /// No script, or it was not opened, and why.
     NoPlan(str)
     Opened
+    Lent(home.lend.Book)
+    Told(u64, std.Result<home.lend.Terms, str>)
     Net(home.net.Raw)
     NoNet(str)
     /// For what, and the name of its file; that is empty when none was chosen.
@@ -64,7 +72,7 @@ pub enum Stage {
 
 /// What a receipt is for.
 @derive(Copy, Eq, Show)
-pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule, Link }
+pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule, Link, Model }
 
 /// A receipt: one thing you did, and what became of it.
 pub struct Slip {
@@ -91,12 +99,18 @@ pub struct Slip {
 
 pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) }
 
-/// Which of the three hands does a job. A command, or an open file window, must not hold up a message.
+/// Which of the four hands does a job. A command, a lender, or an open file window, must not hold up a message.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) => 2, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
-pub struct Around { pub homes: x0x_base.places.Homes, pub path: str, pub env: Vec<(str, str)> }
+pub struct Around {
+    pub homes: x0x_base.places.Homes
+    pub path: str
+    pub env: Vec<(str, str)>
+    /// The program that lends models, or `""`.
+    pub lend: str = ""
+}
 
 /// `dir` is x0x's folder and `own` is this app's.
 pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
@@ -108,6 +122,20 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         return try { News.Plan(upkeep.steps.ready(step, own, around.homes, around.path)?) } catch { x => News.NoPlan(x.why) }
     }
     if job is .Open(script) { return try { upkeep.steps.open(script, around.env.clone())?; News.Opened } catch { x => News.NoPlan(x.why) } }
+    if job is .Lent(_, _) || job is .See(_, _) || job is .Model(_, _) {
+        let x0x = if around.lend.is_empty() { "" } else { match upkeep.x0x.look(std.os.target(), around.homes, around.path) { .Stopped(p) => p.clone(), _ => "" } }
+        let t = home.lend.Tool { path: around.lend.clone(), dir: dir.clone(), x0x, env: around.env.clone(), servers: if job is .Lent(_, all) { all.clone() } else { [] } }
+        return match job {
+            .See(n, id) => .Told(n, home.lend.look(t, id))
+            .Model(n, a) => .Came(n, home.lend.act(t, a))
+            .Lent(before, _) => {
+                let b = home.lend.read(t)
+                if before && b.here && !b.runs { if home.lend.runs(t) is .Ok(_) { b = home.lend.read(t) } } else if before && b.runs && b.loans.is_empty() { home.lend.rest(t) }
+                .Lent(b)
+            }
+            _ => .Kept(0, "")
+        }
+    }
     let d = try { home.wire.find(dir)? } catch { t => return undone(move job, t.say()) }
     match move job {
         .Give(n, o) => .Came(n, home.wire.give(d, o))
@@ -124,6 +152,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Disallow(n, id) => .Came(n, home.act.disallow(d, id))
         .Link(n, yes) => .Came(n, if yes { home.act.link(d) } else { home.act.unlink(d) })
         .Plan(_) | .Open(_) => .NoPlan("")
+        .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
         .Forget(_) => .Kept(0, "")
         .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
@@ -140,7 +169,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
-        .Forget(_) => .Kept(0, "")
+        .Forget(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
 
@@ -161,6 +190,10 @@ pub struct Kept {
     pub by_hand: bool = false
     /// You do not want to be reminded that this machine is not linked.
     pub not_now: bool = false
+    /// You lend a model, so the program for that has to run.
+    pub lends: bool = false
+    /// Addresses of model servers on this machine that you gave.
+    pub servers: Vec<str> = []
 }
 
 const PAST_MAX: u64 = 200

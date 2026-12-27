@@ -65,7 +65,7 @@ pub struct Share {
     pub days: u64
     /// The agents it covers.
     pub agents: Vec<str> = []
-    /// What it allows, by x0x's own names, such as `dm`.
+    /// What it allows, by x0x's own names, such as `dm`. A model that is lent is `model`.
     pub caps: Vec<str> = []
 }
 
@@ -271,9 +271,10 @@ priv fn people(mut h: Home, raw: home.wire.Raw, now: u64) {
         if !in_force(g, now) || g.owner == mine || is_barred(raw, g.owner) || g.agents.any({ a => is_blocked(raw, a) }) { continue }
         // Anyone can send a signed share. Only one from somebody you know puts them on the bank.
         let known = h.people.any({ p => p.id == g.owner }) || raw.petnames.any({ p => p.user_id == g.owner && p.source == "manual" })
-        if !known { h.strangers += 1; continue }
-        let _ = find_or_add(mut h, g.owner)
-        h.shares.push(share(g, g.owner, true, borrowed_name(raw, g), now))
+        let who = if known { g.owner.clone() } else { lender(h, g) }
+        if who.is_empty() { h.strangers += 1; continue }
+        let _ = find_or_add(mut h, who)
+        h.shares.push(share(g, who, true, borrowed_name(raw, g), now))
     }
     for i in 0..h.people.len() {
         let id = h.people[i].id.clone()
@@ -293,6 +294,14 @@ priv fn people(mut h: Home, raw: home.wire.Raw, now: u64) {
     h.people.sort_by({ a, b => if a.name.lower() != b.name.lower() { a.name.lower().cmp(b.name.lower()) } else { a.id.cmp(b.id) } })
 }
 
+/// Somebody you know who lends a model, but has not told the network who they are. A model is reached only through
+/// the one agent that the share names, so when you know that agent, it is theirs whoever signed.
+priv fn lender(h: Home, g: home.wire.Grant) -> str {
+    if g.agents.len() != 1 || names(g.caps) != ["model"] { return "" }
+    for p in h.people { if p.agents.contains(g.agents[0]) { return p.id.clone() } }
+    ""
+}
+
 priv fn share(g: home.wire.Grant, person: str, theirs: bool, move name: str, now: u64) -> Share {
     Share { id: g.grant_id.clone(), person: person.clone(), theirs, name, may: may(g.caps), verb: verb(g.caps), days: days(g.expiry, now), agents: g.agents.clone(), caps: names(g.caps) }
 }
@@ -303,10 +312,20 @@ priv fn days(expiry: u64, now: u64) -> u64 { if expiry <= now { 0 } else { (expi
 priv fn names(caps: [std.json.Value]) -> Vec<str> {
     let out: Vec<str> = []
     for c in caps {
-        let name = match c { .Str { value } => value.clone(), .Object { keys, .. } => if keys.len() == 1 { keys[0].clone() } else { "" }, _ => "" }
+        let name = match c { .Str { value } => value.clone(), .Object { keys, .. } => if keys.len() != 1 { "" } else if is_model(c) { "model" } else { keys[0].clone() }, _ => "" }
         add(mut out, name)
     }
     out
+}
+
+/// The program that lends models uses these ports, one for each loan.
+const MODEL_PORTS: (u64, u64) = (28_000, 28_999)
+
+priv fn is_model(cap: std.json.Value) -> bool {
+    try {
+        let .List { items } = cap.get("connect")?.get("ports")? else { return false }
+        items.len() == 1 && items[0].as_u64() is .Some(port) && port >= MODEL_PORTS.0 && port <= MODEL_PORTS.1
+    } catch { _ => false }
 }
 
 /// What a share allows, in a few words. Something this app does not know is said to be there.
@@ -329,6 +348,7 @@ priv fn plain(cap: str, long: bool) -> str {
         "dm" => ("message", "message")
         "call" => ("call", "call")
         "exec" => ("commands", "run commands on")
+        "model" => ("a model", "use a model on")
         "connect" => ("a service", "reach a service on")
         "data" => ("some data", "use some data of")
         "group_invite" => ("spaces", "ask into spaces")

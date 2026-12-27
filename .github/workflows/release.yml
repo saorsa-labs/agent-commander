@@ -47,6 +47,14 @@ jobs:
           (cd fixtures/toy-hello && "$BLOOD" build toy_hello.main -o "$OUT/toy.hello")
           (cd fixtures/hostile-probe && "$BLOOD" build hostile_probe.main -o "$OUT/hostile.probe")
       - run: '"$BLOOD" test'
+      # From its own repository, at the version that is named in the script.
+      - name: Build the program that lends models
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          LEND="$(scripts/lend.sh)"
+          echo "LEND=$LEND" >> "$GITHUB_ENV"
       - run: scripts/package.sh
       # A plain upload drops the executable bit.
       - run: COPYFILE_DISABLE=1 tar --format=ustar -C dist -czf dist/unsigned.tar.gz MootStone.app
