@@ -65,7 +65,7 @@ MootStone itself only reads x0x. It cannot share or take back yet. What it notic
 
 - **Waking her the first time is up to you**, because it makes her private folder and its key. After that she wakes with the app, and *Let her sleep* stops her.
 - **What she says is shown as she said it.** The buttons over the box need no language model. Plain words need one, set up as Fae's own README describes.
-- **She asks before she sends or saves.** The question shows her exact words, checked against her checksum. *Approve* works only while the window is in front, the question has been on screen for 400 ms, and its end has been seen. Enter in the box never approves. A question that waits for almost two minutes is declined.
+- **She asks before she sends or saves.** The question shows her exact words, checked against her checksum. *Approve* works only while the window is in front, the end of the question has been seen, and 400 ms have passed since. Enter in the box never approves. A question that waits for almost two minutes is declined.
 - **Pasted text cannot make her act.** She may look things up with it, and that is all.
 - **Names are found without her.** While you type, matching things on the loch appear above the box.
 

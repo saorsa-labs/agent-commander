@@ -264,8 +264,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         s.talk.lose(if s.sleep { "You let Fae sleep." } else { mootstone.shore.parting(complaint) })
                         s.hear()
                     }
-                    s.sleep = false
                 }
+                s.sleep = false
                 let pending = false
                 let _ = r.with_window(ui.app.MAIN, { mut w => pending = w.has_pending_submit() })
                 let seen = drawn(mut r, rev, follow > 0)
@@ -302,7 +302,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
             std.tasks.Task.cancel(move reader)
         }
-        // The window has closed. An approved message may still be on its way.
+        // The window has closed. An approval pressed just before may still wait here, and an approved message may
+        // still be on its way.
+        for line in std.mem.take(mut s.talk.outbox) { let _ = voice.tell(line) }
         let _ = voice.end(s.talk.approving())
         0
     }

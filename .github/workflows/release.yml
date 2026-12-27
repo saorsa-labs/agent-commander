@@ -1,0 +1,98 @@
+name: Release
+
+# Push a tag such as v0.1.0-pre.1 to test, build, sign and draft a release for Macs with Apple silicon.
+# Someone looks at the draft and publishes it.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_VERSION: 0.0.23
+  BLOOD_SHA256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+
+jobs:
+  # Uses no secrets, because it compiles third-party packages.
+  build:
+    name: Test and build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the tag
+        run: |
+          source apps/mootstone/bundle/app.env
+          [[ "$GITHUB_REF_NAME" == "v$VERSION" || "$GITHUB_REF_NAME" == "v$VERSION-"* ]] || { echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION"; exit 1; }
+      - name: Install Blood
+        run: |
+          FILE="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 -o "$FILE" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          echo "$BLOOD_SHA256  $FILE" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood" && tar -xzf "$FILE" -C "$RUNNER_TEMP/blood"
+          BIN="$(find "$RUNNER_TEMP/blood" -maxdepth 3 -type f -name blood | head -1)"
+          echo "BLOOD=$BIN" >> "$GITHUB_ENV"
+      - run: '"$BLOOD" pkg fetch'
+      - run: '"$BLOOD" check'
+      - run: '"$BLOOD" test'
+      - run: scripts/package.sh
+      # A plain upload drops the executable bit.
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -C dist -czf dist/unsigned.tar.gz MootStone.app
+      - uses: actions/upload-artifact@v5
+        with:
+          name: unsigned
+          path: dist/unsigned.tar.gz
+          if-no-files-found: error
+
+  sign:
+    name: Sign, notarize and draft
+    needs: build
+    runs-on: macos-15
+    environment: release
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: unsigned
+          path: dist
+      - run: tar -C dist -xzf dist/unsigned.tar.gz
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          echo "$MACOS_CERTIFICATE" | base64 --decode -o "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychain -d user -s "$KEYCHAIN"
+      - name: Sign, notarize and staple
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARIZATION_APPLE_ID: ${{ secrets.MACOS_NOTARIZATION_APPLE_ID }}
+          MACOS_NOTARIZATION_PASSWORD: ${{ secrets.MACOS_NOTARIZATION_PASSWORD }}
+          MACOS_NOTARIZATION_TEAM_ID: ${{ secrets.MACOS_NOTARIZATION_TEAM_ID }}
+        run: scripts/sign-mac.sh
+      - name: Remove the keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          shasum -a 256 -- *.dmg > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./*.dmg SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "MootStone ${GITHUB_REF_NAME#v}" --notes "Pre-alpha."

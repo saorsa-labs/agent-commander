@@ -45,17 +45,18 @@ test "she is busy until both her greetings are in, and then takes one request at
     assert t.ask("hello", true) == "" && t.outbox[1] == r#"{"type":"pasted","text":"hello"}"#
 }
 
-test "nothing is approved before it was in view for 400 ms and to its end" {
+test "nothing is approved before it was in view to its end, and for 400 ms after" {
     let t = asked()
     let rev = t.rev
     assert !t.approve(rev, 9000)
     t.look(rev, 2000, true, false)
     assert !t.can_approve(9000) && t.end_unseen()
     t.look(rev, 2100, true, true)
-    assert !t.can_approve(2399) && t.can_approve(2400)
-    assert t.approve(rev, 2400) && t.approving()
+    // The wait starts at the end, not at the first line.
+    assert !t.can_approve(2499) && t.can_approve(2500)
+    assert t.approve(rev, 2500) && t.approving()
     assert t.outbox.len() == 2 && t.outbox[0].contains(r#""choice":"approve""#) && t.outbox[0].contains(fae_client.wire.shown_digest(SHOWN))
-    assert !t.approve(rev, 2500) && !t.approve(t.rev, 2500) && t.outbox.len() == 2
+    assert !t.approve(rev, 2600) && !t.approve(t.rev, 2600) && t.outbox.len() == 2
 }
 
 test "looking away starts the wait again, but what was read stays read" {
@@ -186,4 +187,45 @@ test "the places to look are absolute, in order and without repeats" {
     assert got[0] == "/apps/MootStone/fae" && got[1] == "/usr/bin/fae" && got[2] == "/usr/local/bin/fae"
     assert got.contains("/home/fern/Applications/Fae.app/Contents/MacOS/fae")
     assert got.filter({ p => p == "/usr/bin/fae" }).len() == 1 && got.all({ p => p.starts_with("/") })
+}
+
+test "text that came in without a key counts as pasted" {
+    // From a menu, or dragged in: the box changes and nothing was typed.
+    let d = fae_client.draft.Draft.new()
+    d.edit("/remember tea", .Typed { inserted: 0 })
+    assert d.is_pasted()
+    // The same length as what it replaced.
+    let e = fae_client.draft.Draft.new()
+    e.edit("a", .Typed { inserted: 1 })
+    e.edit("ab", .Typed { inserted: 1 })
+    assert !e.is_pasted()
+    e.edit("xy", .Typed { inserted: 0 })
+    assert e.is_pasted()
+    // Deleting, and typing in the middle, are still typing.
+    let f = fae_client.draft.Draft.new()
+    f.edit("t", .Typed { inserted: 1 })
+    f.edit("tt", .Typed { inserted: 1 })
+    f.edit("tet", .Typed { inserted: 1 })
+    f.edit("tt", .Typed { inserted: 0 })
+    assert !f.is_pasted()
+}
+
+test "a slash with no command in front of a paste is not a command" {
+    let d = fae_client.draft.Draft.new()
+    d.edit("/", .Typed { inserted: 1 })
+    d.edit("/ ", .Typed { inserted: 1 })
+    d.edit("/ send it", .Pasted)
+    assert d.is_pasted()
+}
+
+test "undo after sending does not turn a paste into typing" {
+    let d = fae_client.draft.Draft.new()
+    d.edit("/remember tea", .Pasted)
+    d.clear()
+    d.edit("/remember tea", .History)
+    assert d.is_pasted()
+    d.edit("", .Typed { inserted: 0 })
+    d.edit("h", .Typed { inserted: 1 })
+    d.edit("hi", .Typed { inserted: 1 })
+    assert !d.is_pasted()
 }

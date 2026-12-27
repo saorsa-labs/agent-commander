@@ -99,7 +99,7 @@ pub fn Talk.lose(mut t: Talk, why: str) {
     t.cards = []
     next_card(mut t)
     t.news.push(.Notice(why.clone()))
-    if approving { t.news.push(.Notice("Nobody knows how your last approval ended. The message may have gone out, or the note been saved. Fae lists such messages when she wakes.")) }
+    if approving { t.news.push(.Notice("Nobody knows how your last approval ended. What you approved may or may not have been done. Fae lists messages like that when she wakes.")) }
 }
 
 /// Asks Fae something. Returns why not, or `""`.
@@ -132,11 +132,12 @@ priv fn drop_card(mut t: Talk, ask_id: str) {
 /// in view. Anything else starts the wait again.
 pub fn Talk.look(mut t: Talk, rev: u64, now_ms: u64, in_view: bool, end: bool) {
     if t.cards.is_empty() || rev != t.rev || !in_view { t.since_ms = .None; return }
-    if t.since_ms.is_none() { t.since_ms = .Some(now_ms) }
     if end { t.end_seen = true }
+    // The wait starts at the end, which is often the part that matters most.
+    if t.end_seen && t.since_ms.is_none() { t.since_ms = .Some(now_ms) }
 }
 
-/// The question has been in view long enough, and to its end.
+/// The question has been in view long enough since its end was seen.
 pub fn Talk.can_approve(t: Talk, now_ms: u64) -> bool {
     let .Some(since) = t.since_ms else { return false }
     !t.cards.is_empty() && t.end_seen && now_ms >= since + DWELL_MS && now_ms < t.cards[0].arrived_ms + ASK_TTL_MS
@@ -166,7 +167,7 @@ pub fn Talk.expire(mut t: Talk, now_ms: u64) {
     for c in t.cards.clone() {
         if now_ms < c.arrived_ms + ASK_TTL_MS { continue }
         send(mut t, c.ask_id, .Decline, c.shown_sha256)
-        t.news.push(.Notice("Fae's question went unanswered for two minutes, so it was declined. Nothing was sent or saved. Ask her again if you still want it."))
+        t.news.push(.Notice("Fae's question went unanswered for almost two minutes, so it was declined. Nothing was sent or saved. Ask her again if you still want it."))
     }
 }
 
