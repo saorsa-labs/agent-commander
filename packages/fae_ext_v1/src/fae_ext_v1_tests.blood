@@ -1,0 +1,106 @@
+namespace fae_ext_v1.tests
+
+const HASH_V1: str = "1111111111111111111111111111111111111111111111111111111111111111"
+const HASH_V2: str = "2222222222222222222222222222222222222222222222222222222222222222"
+const HASH_V3: str = "3333333333333333333333333333333333333333333333333333333333333333"
+
+priv fn panel_manifest(id: str, ver: u64, hash: str, move caps: Vec<fae_ext_v1.ExtCap>) -> fae_ext_v1.ExtManifest {
+    fae_ext_v1.ExtManifest {
+        id: id.clone()
+        version: ver
+        kind: .UiPanel
+        title: "Status Panel"
+        requested_caps: move caps
+        artifact_sha256: hash.clone()
+    }
+}
+
+test "manifest rejects reserved kernel names, bad id/title/caps/hash" {
+    for reserved in ["fae_gate", "fae-gate", "fae-io-v1", "fae"] {
+        let m = panel_manifest(reserved, 1, HASH_V1, move [])
+        let err = try { m.validate()?; false } catch { fae_ext_v1.ExtError.ReservedKernelName => true, _ => false }
+        assert err
+    }
+
+    let bad_id = panel_manifest("-bad", 1, HASH_V1, move [])
+    assert (try { bad_id.validate()?; false } catch { fae_ext_v1.ExtError.InvalidExtId => true, _ => false })
+
+    let bad_title = fae_ext_v1.ExtManifest {
+        id: "status_card", version: 1, kind: .UiPanel, title: "   ", requested_caps: [], artifact_sha256: HASH_V1
+    }
+    assert (try { bad_title.validate()?; false } catch { fae_ext_v1.ExtError.InvalidTitle => true, _ => false })
+
+    let too_many_caps = panel_manifest("status_card", 1, HASH_V1, move [
+        .ReadStatus, .ReadStatus, .ReadStatus, .ReadStatus,
+        .ReadStatus, .ReadStatus, .ReadStatus, .ReadStatus, .ReadStatus
+    ])
+    assert (try { too_many_caps.validate()?; false } catch { fae_ext_v1.ExtError.TooManyCaps { .. } => true, _ => false })
+
+    let dup_caps = panel_manifest("status_card", 1, HASH_V1, move [.ReadStatus, .ReadStatus])
+    assert (try { dup_caps.validate()?; false } catch { fae_ext_v1.ExtError.DuplicateCap => true, _ => false })
+
+    let bad_hash = panel_manifest("status_card", 1, "not-a-hash", move [])
+    assert (try { bad_hash.validate()?; false } catch { fae_ext_v1.ExtError.InvalidArtifactHash => true, _ => false })
+}
+
+test "extension origin can never approve actions" {
+    assert !fae_ext_v1.ExtOrigin.new("status_card").can_approve()
+}
+
+test "stage error paths, approval enforcement, cross-id swap, and safe mode" {
+    let sm = fae_ext_v1.StageManager.new()
+
+    assert (try { sm.requires_cap_approval()?; false } catch { fae_ext_v1.ExtError.NoStagedBundle => true, _ => false })
+    assert (try { sm.rollback()?; false } catch { fae_ext_v1.ExtError.NoPreviousBundle => true, _ => false })
+
+    let v1 = panel_manifest("status_card", 1, HASH_V1, move [.ReadStatus])
+    assert (try { sm.stage(v1, false, true)?; false } catch { fae_ext_v1.ExtError.CheckFailed => true, _ => false })
+    assert (try { sm.stage(v1, true, false)?; false } catch { fae_ext_v1.ExtError.TestsFailed => true, _ => false })
+
+    // First activation requires explicit owner approval.
+    sm.stage(v1, true, true)?
+    assert sm.requires_cap_approval()?
+    assert (try { sm.activate(HASH_V1, false, true)?; false } catch { fae_ext_v1.ExtError.ApprovalRequired => true, _ => false })
+
+    // Approved v1 activates cleanly.
+    sm.stage(v1, true, true)?
+    sm.activate(HASH_V1, true, true)?
+    assert sm.active_sha256() == .Some(HASH_V1)
+
+    // Cosmetic v2 with same id/kind/caps needs no new approval; failed health keeps v1 active.
+    let v2 = panel_manifest("status_card", 2, HASH_V2, move [.ReadStatus])
+    sm.stage(v2, true, true)?
+    assert !sm.requires_cap_approval()?
+    assert (try { sm.activate(HASH_V2, false, false)?; false } catch { fae_ext_v1.ExtError.HealthCheckFailed => true, _ => false })
+    assert sm.active_sha256() == .Some(HASH_V1)
+
+    // Valid v2 activates and saves v1 as previous; manual rollback restores v1.
+    sm.stage(v2, true, true)?
+    sm.activate(HASH_V2, false, true)?
+    assert sm.active_sha256() == .Some(HASH_V2)
+    assert sm.previous_sha256() == .Some(HASH_V1)
+    sm.rollback()?
+    assert sm.active_sha256() == .Some(HASH_V1)
+
+    // Different extension id with identical caps requires fresh owner approval.
+    let other_id = panel_manifest("other_card", 1, HASH_V3, move [.ReadStatus])
+    sm.stage(other_id, true, true)?
+    assert sm.requires_cap_approval()?
+    assert (try { sm.activate(HASH_V3, false, true)?; false } catch { fae_ext_v1.ExtError.ApprovalRequired => true, _ => false })
+
+    // Hash mismatch discards staged bundle.
+    sm.stage(v2, true, true)?
+    assert (try { sm.activate(HASH_V1, true, true)?; false } catch { fae_ext_v1.ExtError.HashMismatch => true, _ => false })
+    assert sm.active_sha256() == .Some(HASH_V1)
+
+    // Safe mode clears everything and blocks both rollback and activate.
+    sm.disable_all()
+    assert sm.is_safe_mode()
+    assert sm.active_sha256() == .None
+    assert sm.previous_sha256() == .None
+    assert (try { sm.rollback()?; false } catch { fae_ext_v1.ExtError.SafeModeActive => true, _ => false })
+    assert (try { sm.activate(HASH_V1, true, true)?; false } catch { fae_ext_v1.ExtError.SafeModeActive => true, _ => false })
+
+    sm.exit_safe_mode()
+    assert !sm.is_safe_mode()
+}

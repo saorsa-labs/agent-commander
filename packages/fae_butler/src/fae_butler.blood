@@ -1,0 +1,153 @@
+/// Pure, zero-capability Fae butler session wiring `fae_io_v1`, `fae_membrane`,
+/// `fae_gate`, and `fae_inference`.
+namespace fae_butler
+
+@derive(Copy, Eq, Show)
+pub enum SessionState {
+    AwaitingHello
+    Ready
+    Stopped
+}
+
+pub struct Butler {
+    priv state: SessionState = .AwaitingHello
+    priv gate: fae_gate.Gate
+    priv backend: fae_inference.TextBackend
+}
+
+pub fn Butler.open(
+    now: fae_gate.ClockReading,
+    move audit: fae_gate.AuditSink,
+    move backend: fae_inference.TextBackend,
+) -> Butler {
+    Butler {
+        gate: fae_gate.Gate.open(now, move audit)
+        backend: move backend
+    }
+}
+
+pub fn Butler.new(now: fae_gate.ClockReading, move backend: fae_inference.TextBackend) -> Butler {
+    Butler.open(now, move fae_gate.AuditSink.in_memory(), move backend)
+}
+
+pub fn Butler.session_state(b: Butler) -> SessionState { b.state }
+
+/// Handle a single decoded `fae-io-v1` input frame and return zero or more output frames.
+pub fn Butler.handle_input(mut b: Butler, input: fae_io_v1.Input, now: fae_gate.ClockReading) -> Vec<fae_io_v1.Output> {
+    match input {
+        .Stop => {
+            let retracted = b.gate.retract_all()
+            b.state = .Stopped
+            let out: Vec<fae_io_v1.Output> = []
+            for id in retracted {
+                out.push(.Retract { ask_id: id.clone() })
+            }
+            out.push(.Status { state: .Stopped })
+            out
+        }
+        .Hello { version } => {
+            if b.state == .Stopped {
+                return [.Status { state: .Stopped }]
+            }
+            if version != fae_io_v1.PROTOCOL_VERSION {
+                return [.Reply { text: "Unsupported protocol version." }]
+            }
+            b.state = .Ready
+            [.Status { state: .Ready }]
+        }
+        .Pasted { .. } => {
+            if b.state != .Ready {
+                return [.Reply { text: "Send hello first." }]
+            }
+            // Pasted text is untrusted: never runs as a command and never approves anything.
+            [.Reply { text: "Pasted text noted as untrusted input (no action taken)." }]
+        }
+        .Say { via, text } => {
+            if b.state != .Ready {
+                return [.Reply { text: "Send hello first." }]
+            }
+            let _origin = match via {
+                .Typed => fae_gate.Origin.OwnerTyped
+                .Speech => fae_gate.Origin.OwnerSpeech
+            }
+            let req = fae_inference.InferenceRequest {
+                prompt: text.clone()
+                max_output_bytes: fae_io_v1.MAX_TEXT_BYTES
+                timeout_ms: fae_inference.DEFAULT_TIMEOUT_MS
+                cancelled: false
+            }
+            let reply = b.backend.complete(req) catch {
+                _ => return [.Reply { text: "Inference unavailable." }]
+            }
+            [.Reply { text: reply.text }]
+        }
+        .Decide { ask_id, via, choice, shown_sha256 } => {
+            if b.state != .Ready {
+                return [.Reply { text: "Send hello first." }]
+            }
+            let approver = match via {
+                .Typed => fae_gate.Origin.OwnerTyped
+                .Speech => fae_gate.Origin.OwnerSpeech
+            }
+            match choice {
+                .Decline => {
+                    let _ = b.gate.decline(ask_id) catch {
+                        fae_gate.GateError.AuditFailed { .. } => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Declined (audit failed)." }]
+                        _ => return [.Reply { text: "Unknown ask id." }]
+                    }
+                    [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Declined." }]
+                }
+                .Approve => {
+                    let cap = b.gate.approve(ask_id, approver, shown_sha256, now) catch {
+                        fae_gate.GateError.MatrixDenied { .. } => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Approval denied by gate policy." }]
+                        fae_gate.GateError.ShownHashMismatch => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Confirmation digest mismatch; request cancelled." }]
+                        fae_gate.GateError.PendingExpired => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Confirmation expired." }]
+                        fae_gate.GateError.PendingNotFound => return [.Reply { text: "Approval rejected." }]
+                        _ => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Approval rejected." }]
+                    }
+                    let approved = b.gate.authorise(move cap, now) catch {
+                        _ => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Approval could not be authorised." }]
+                    }
+                    let _ = approved.claim() catch {
+                        _ => return [.Reply { text: "Action already claimed." }]
+                    }
+                    [.Reply { text: "Approved and claimed (mock gate)." }]
+                }
+                .Pick { index } => {
+                    let _ = b.gate.decline(ask_id) catch {
+                        fae_gate.GateError.AuditFailed { .. } => return [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Choice ${std.text.show(index)} declined (audit failed)." }]
+                        _ => return [.Reply { text: "Unknown ask id." }]
+                    }
+                    [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Choice ${std.text.show(index)} declined (no irreversible commit)." }]
+                }
+            }
+        }
+    }
+}
+
+/// Helper for tests: enqueue a DM confirmation through the gate and emit `Output::Ask`.
+pub fn Butler.queue_dm_ask_for_test(
+    mut b: Butler,
+    to_hex: str,
+    body: str,
+    now: fae_gate.ClockReading,
+) -> fae_io_v1.Output fails { fae_gate.GateError, fae_membrane.MembraneError } {
+    let comp = fae_membrane.Compartment.parse("dm")?
+    let peer = fae_membrane.AgentId.parse(to_hex)?
+    let label = fae_membrane.Label {
+        tier: fae_membrane.DataTier.T3Shareable { allowed_hex: [to_hex.clone()] }
+        compartment: comp.clone()
+    }
+    let action = fae_gate.Action.SendDm {
+        to: peer
+        body: body.clone()
+        label: label
+        from_compartment: comp
+    }
+    let pending = b.gate.propose(.OwnerTyped, .Clean, action, now)?
+    fae_io_v1.Output.Ask {
+        ask_id: pending.ask_id
+        shown: pending.shown
+        shown_sha256: pending.shown_sha256
+    }
+}

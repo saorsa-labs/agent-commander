@@ -1,0 +1,155 @@
+/// Minimal, zero-dependency loopback HTTP/1.1 client for `x0xd`.
+/// Holds `caps: [.Net]` only (no `.Fs`, no `.Process`, no TLS, no DNS, no proxies, no redirects).
+/// Strictly enforces `fae_x0x.X0xConfig` and the closed 6-route `fae_x0x.Route` allowlist.
+namespace fae_x0x_http
+
+pub const MAX_RESPONSE_BYTES: u64 = 65_536
+
+@derive(Eq, Show)
+pub struct HttpReply {
+    status: u16
+    body: str
+}
+
+@derive(Eq, Show)
+pub enum TransportError {
+    X0x { err: fae_x0x.X0xError }
+    OnlyIpv4LoopbackSupported
+    UnsupportedTransferEncoding
+    UnsupportedSseRoute
+    TruncatedBody
+    IoFailed
+    MalformedResponse
+    ResponseTooLarge
+}
+
+pub fn build_http_request(
+    cfg: fae_x0x.X0xConfig,
+    route: fae_x0x.Route,
+    token: Option<fae_x0x.OwnerToken>,
+    body: str,
+) -> str fails { TransportError } {
+    cfg.validate() catch { e => fail TransportError.X0x { err: e } }
+    if cfg.host_ip != "127.0.0.1" {
+        fail TransportError.OnlyIpv4LoopbackSupported
+    }
+    let path = route.path() catch { e => fail TransportError.X0x { err: e } }
+    let method = route.method()
+    let req = "${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${std.text.show(cfg.port.to_u64())}\r\nConnection: close\r\nAccept: application/json\r\n"
+    match token {
+        .Some(tok) => {
+            req.push("Authorization: ${tok.header_value()}\r\n")
+        }
+        .None => {}
+    }
+    if method == "POST" {
+        req.push("Content-Type: application/json\r\nContent-Length: ${std.text.show(body.len())}\r\n\r\n")
+        req.push(body)
+    } else {
+        req.push("\r\n")
+    }
+    req
+}
+
+pub fn parse_http_response(raw: str) -> HttpReply fails { TransportError } {
+    let sep = raw.find("\r\n\r\n") catch { _ => fail TransportError.MalformedResponse }
+    let head = raw[0..sep].clone()
+    let body = raw[sep + 4..raw.len()].clone()
+    let lines = head.split("\r\n")
+    if lines.is_empty() { fail TransportError.MalformedResponse }
+    let first_line = lines[0]
+    let parts = first_line.split(" ")
+    if parts.len() < 2 { fail TransportError.MalformedResponse }
+    if !parts[0].starts_with("HTTP/1.") { fail TransportError.MalformedResponse }
+    if parts[1].len() != 3 { fail TransportError.MalformedResponse }
+    let status_u64 = std.num.parse_u64(parts[1]) catch { _ => fail TransportError.MalformedResponse }
+    if status_u64 < 100 || status_u64 > 599 { fail TransportError.MalformedResponse }
+
+    // Inspect Transfer-Encoding and Content-Length headers.
+    let expected_len: Option<u64> = .None
+    let i: u64 = 1
+    while i < lines.len() {
+        let hline = lines[i]
+        let lower_h = hline.replace("A", "a").replace("B", "b").replace("C", "c").replace("D", "d")
+            .replace("E", "e").replace("F", "f").replace("G", "g").replace("H", "h").replace("I", "i")
+            .replace("J", "j").replace("K", "k").replace("L", "l").replace("M", "m").replace("N", "n")
+            .replace("O", "o").replace("P", "p").replace("Q", "q").replace("R", "r").replace("S", "s")
+            .replace("T", "t").replace("U", "u").replace("V", "v").replace("W", "w").replace("X", "x")
+            .replace("Y", "y").replace("Z", "z")
+        if lower_h.starts_with("transfer-encoding:") && lower_h.contains("chunked") {
+            fail TransportError.UnsupportedTransferEncoding
+        }
+        if lower_h.starts_with("content-length:") {
+            let val_s = lower_h.replace("content-length:", "").trim()
+            let cl = std.num.parse_u64(val_s) catch { _ => fail TransportError.MalformedResponse }
+            expected_len = .Some(cl)
+        }
+        i = i + 1
+    }
+    match expected_len {
+        .Some(cl) => {
+            if body.len() < cl { fail TransportError.TruncatedBody }
+        }
+        .None => {}
+    }
+    HttpReply { status: status_u64.to_u16(), body: move body }
+}
+
+/// Execute a closed-route loopback request against `x0xd` with a bounded 64 KiB response cap.
+pub fn call_x0xd(
+    cfg: fae_x0x.X0xConfig,
+    route: fae_x0x.Route,
+    token: Option<fae_x0x.OwnerToken>,
+    body: str,
+) -> HttpReply needs { std.sys.Net } fails { TransportError } {
+    cfg.validate() catch { e => fail TransportError.X0x { err: e } }
+    if cfg.host_ip != "127.0.0.1" {
+        fail TransportError.OnlyIpv4LoopbackSupported
+    }
+    match route {
+        .DirectEvents { .. } => fail TransportError.UnsupportedSseRoute
+        _ => {}
+    }
+    let req = build_http_request(cfg, route, token, body)?
+    let addr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }
+        port: cfg.port
+    }
+    let fd = std.sys.Net.connect(addr, .None) catch {
+        _ => fail TransportError.IoFailed
+    }
+    let send_ok = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
+        true
+    } catch {
+        _ => false
+    }
+    if !send_ok {
+        let _ = std.sys.Net.close(move fd) catch { _ => () }
+        fail TransportError.IoFailed
+    }
+    let buf = std.bytes.Bytes.new()
+    let reading = true
+    let read_err = false
+    while reading {
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(fd, mut chunk, 4_096) catch {
+            _ => {
+                read_err = true
+                0
+            }
+        }
+        if n == 0 {
+            reading = false
+        } else if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            let _ = std.sys.Net.close(move fd) catch { _ => () }
+            fail TransportError.ResponseTooLarge
+        } else {
+            buf.push_bytes(chunk.view_of())
+        }
+    }
+    let _ = std.sys.Net.close(move fd) catch { _ => () }
+    if read_err { fail TransportError.IoFailed }
+    let raw = buf.to_str() catch { _ => fail TransportError.MalformedResponse }
+    parse_http_response(raw)?
+}

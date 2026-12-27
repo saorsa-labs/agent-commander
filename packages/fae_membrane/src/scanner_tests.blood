@@ -1,0 +1,94 @@
+namespace fae_membrane.scanner_tests
+
+test "scanner blocks all 14 secret rule categories and hidden-char splits" {
+    let blocked = [
+        "-----BEGIN PRIVATE KEY-----"
+        "-----BEGIN RSA PRIVATE KEY-----"
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----"
+        "-----begin openssh private key-----"
+        "here is my seed phrase for backup"
+        "my Password is hunter2-correct-horse"
+        "PASSWORD=supersecret"
+        "my passphrase: correct horse battery"
+        "pin=1234"
+        "api_key=abc123def456"
+        "access token: mytok12345"
+        "https://alice:s3cr3t@example.com/path"
+        "sk-1234567890abcdef"
+        "sk_live_1234567890abcdef"
+        "ghp_1234567890abcdef123456"
+        "gho_1234567890abcdef123456"
+        "github_pat_1234567890123456789012345"
+        "xoxb-1234567890123"
+        "xoxp-1234567890123"
+        "AIzaSyD1234567890abcdefghijk"
+        "AKIAIOSFODNN7EXAMPLE"
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG8examplekeydata"
+        "your verification code is 998877"
+        "here is my backup code"
+        "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8L9z0X1c2"
+        // Hidden character splits: soft hyphen, U+202E, U+2060, U+200B
+        "s\u{00AD}k-1234567890abcdef"
+        "s\u{202E}k-1234567890abcdef"
+        "g\u{2060}hp_1234567890abcdef123456"
+        "pass\u{200B}word=secret"
+        // Spaced-gap, multi-space, newline, and ANSI CSI splits
+        "seed\u{200B}phrase"
+        "seed  phrase"
+        "backup\ncode"
+        "ssh-ed25519\u{200B}AAAAC3NzaC1lZDI1NTE5AAAAIG8examplekeydata"
+        "sk-\u{1B}[31m1234567890abcdef"
+    ]
+    for sample in blocked {
+        let res = fae_membrane.scan_secrets(sample)
+        assert res.should_block_remote_egress()
+    }
+}
+
+test "scanner allows ordinary prose, dividers, and benign 40/64-hex identifiers" {
+    let allowed = [
+        "hello friend"
+        "a risk-free, task-based plan with ask-1"
+        "--------------------------------------------------"
+        "=================================================="
+        "0123456789abcdef0123456789abcdef01234567"
+        "0000000000000000000000000000000000000000000000000000000000000001"
+        "/0000000000000000000000000000000000000000000000000000000000000001"
+    ]
+    for sample in allowed {
+        let res = fae_membrane.scan_secrets(sample)
+        assert !res.contains_sensitive_content()
+    }
+}
+
+test "scanner collapses Unicode whitespace runs to a single space" {
+    let blocked = [
+        "my seed\nphrase"
+        "my seed  phrase"
+        "my seed\u{00A0}phrase"
+        "my seed\u{2003}phrase"
+        "my seed\r\nphrase"
+        "my seed\u{2028}phrase"
+        "my seed\u{2029}phrase"
+        "verification\u{3000} code 1234"
+        "my password\u{00A0}is\n  hunter2"
+        "api\u{2003}key\n=\u{00A0}abc123"
+        "ssh-ed25519\n\u{00A0}AAAAC3NzaC1lZDI1NTE5AAAAIabcd"
+        "my seed \u{200B} phrase"
+    ]
+    for sample in blocked {
+        let res = fae_membrane.scan_secrets(sample)
+        assert res.should_block_remote_egress()
+    }
+
+    let allowed = [
+        "the pin\nis"
+        "password\u{00A0}is"
+        "my\u{2003}key  is\nlost"
+        "https://bob:hunter2\nx@example.com/"
+    ]
+    for sample in allowed {
+        let res = fae_membrane.scan_secrets(sample)
+        assert !res.should_block_remote_egress()
+    }
+}

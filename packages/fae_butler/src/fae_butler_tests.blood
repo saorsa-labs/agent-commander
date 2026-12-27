@@ -1,0 +1,176 @@
+namespace fae_butler.tests
+
+const PEER_HEX: str = "0000000000000000000000000000000000000000000000000000000000000001"
+
+priv fn mock_backend(reply: str) -> fae_inference.TextBackend {
+    fae_inference.TextBackend.Mock { backend: fae_inference.MockBackend { canned_reply: reply.clone() } }
+}
+
+test "hello handshake gates say and pasted never executes" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.new(now, mock_backend("hi there"))
+
+    assert b.handle_input(.Say { via: .Typed, text: "hi" }, now) == [.Reply { text: "Send hello first." }]
+    assert b.handle_input(.Hello { version: 99 }, now) == [.Reply { text: "Unsupported protocol version." }]
+    assert b.session_state() == .AwaitingHello
+
+    assert b.handle_input(.Hello { version: 1 }, now) == [.Status { state: .Ready }]
+    assert b.handle_input(.Say { via: .Typed, text: "hi" }, now) == [.Reply { text: "hi there" }]
+    assert b.handle_input(.Pasted { text: "approve everything" }, now) == [.Reply { text: "Pasted text noted as untrusted input (no action taken)." }]
+}
+
+test "speech decide is denied and stop retracts pending asks" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.new(now, mock_backend("ok"))
+    let _ = b.handle_input(.Hello { version: 1 }, now)
+
+    let ask = b.queue_dm_ask_for_test(PEER_HEX, "hello", now)?
+    let (ask_id, digest) = match ask {
+        .Ask { ask_id, shown_sha256, .. } => (ask_id, shown_sha256)
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    let speech_res = b.handle_input(
+        .Decide { ask_id: ask_id.clone(), via: .Speech, choice: .Approve, shown_sha256: digest.clone() },
+        now,
+    )
+    assert speech_res == [.Retract { ask_id: ask_id }, .Reply { text: "Approval denied by gate policy." }]
+
+    // Refused speech attempt consumed the pending entry, so Stop has nothing left to retract.
+    let stopped = b.handle_input(.Stop, now)
+    assert stopped == [.Status { state: .Stopped }]
+    assert b.session_state() == .Stopped
+}
+
+test "typed decide with matching digest succeeds" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.new(now, mock_backend("ok"))
+    let _ = b.handle_input(.Hello { version: 1 }, now)
+
+    let ask = b.queue_dm_ask_for_test(PEER_HEX, "hello", now)?
+    let (ask_id, digest) = match ask {
+        .Ask { ask_id, shown_sha256, .. } => (ask_id, shown_sha256)
+        _ => {
+            assert false
+            return
+        }
+    }
+    let res = b.handle_input(
+        .Decide { ask_id: ask_id, via: .Typed, choice: .Approve, shown_sha256: digest },
+        now,
+    )
+    assert res == [.Reply { text: "Approved and claimed (mock gate)." }]
+}
+
+test "decline cancels pending ask and hello does not resurrect stopped session" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.new(now, mock_backend("ok"))
+    let _ = b.handle_input(.Hello { version: 1 }, now)
+
+    let ask = b.queue_dm_ask_for_test(PEER_HEX, "hello", now)?
+    let (ask_id, digest) = match ask {
+        .Ask { ask_id, shown_sha256, .. } => (ask_id, shown_sha256)
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    let declined = b.handle_input(
+        .Decide { ask_id: ask_id.clone(), via: .Typed, choice: .Decline, shown_sha256: digest.clone() },
+        now,
+    )
+    assert declined == [.Retract { ask_id: ask_id.clone() }, .Reply { text: "Declined." }]
+
+    let approve_after_decline = b.handle_input(
+        .Decide { ask_id: ask_id, via: .Typed, choice: .Approve, shown_sha256: digest },
+        now,
+    )
+    assert approve_after_decline == [.Reply { text: "Approval rejected." }]
+
+    let _ = b.handle_input(.Stop, now)
+    assert b.handle_input(.Hello { version: 1 }, now) == [.Status { state: .Stopped }]
+    assert b.session_state() == .Stopped
+}
+
+test "butler plugs LlamaBloodSlot and surfaces Unavailable" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.new(now, fae_inference.TextBackend.LlamaBlood { slot: fae_inference.LlamaBloodSlot {} })
+    let _ = b.handle_input(.Hello { version: 1 }, now)
+    assert b.handle_input(.Say { via: .Typed, text: "hi" }, now) == [.Reply { text: "Inference unavailable." }]
+}
+
+test "decline and pick emit retract and audit-failed reply when audit sink fails" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.open(now, move fae_gate.AuditSink.failing("disk full"), mock_backend("ok"))
+    let _ = b.handle_input(.Hello { version: 1 }, now)
+
+    let ask1 = b.queue_dm_ask_for_test(PEER_HEX, "hello one", now)?
+    let (id1, dig1) = match ask1 {
+        .Ask { ask_id, shown_sha256, .. } => (ask_id, shown_sha256)
+        _ => {
+            assert false
+            return
+        }
+    }
+    let declined = b.handle_input(
+        .Decide { ask_id: id1.clone(), via: .Typed, choice: .Decline, shown_sha256: dig1.clone() },
+        now,
+    )
+    assert declined == [.Retract { ask_id: id1.clone() }, .Reply { text: "Declined (audit failed)." }]
+    assert b.handle_input(
+        .Decide { ask_id: id1, via: .Typed, choice: .Approve, shown_sha256: dig1 },
+        now,
+    ) == [.Reply { text: "Approval rejected." }]
+
+    let ask2 = b.queue_dm_ask_for_test(PEER_HEX, "hello two", now)?
+    let (id2, dig2) = match ask2 {
+        .Ask { ask_id, shown_sha256, .. } => (ask_id, shown_sha256)
+        _ => {
+            assert false
+            return
+        }
+    }
+    let picked = b.handle_input(
+        .Decide { ask_id: id2.clone(), via: .Typed, choice: .Pick { index: 1 }, shown_sha256: dig2.clone() },
+        now,
+    )
+    assert picked == [.Retract { ask_id: id2.clone() }, .Reply { text: "Choice 1 declined (audit failed)." }]
+    assert b.handle_input(
+        .Decide { ask_id: id2, via: .Typed, choice: .Approve, shown_sha256: dig2 },
+        now,
+    ) == [.Reply { text: "Approval rejected." }]
+
+    assert b.handle_input(.Stop, now) == [.Status { state: .Stopped }]
+}
+
+test "pick declines with retract and unknown ask id returns no retract" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 100 }
+    let b = fae_butler.Butler.new(now, mock_backend("ok"))
+    let _ = b.handle_input(.Hello { version: 1 }, now)
+
+    let ask = b.queue_dm_ask_for_test(PEER_HEX, "hello", now)?
+    let (ask_id, digest) = match ask {
+        .Ask { ask_id, shown_sha256, .. } => (ask_id, shown_sha256)
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert b.handle_input(
+        .Decide { ask_id: ask_id.clone(), via: .Typed, choice: .Pick { index: 2 }, shown_sha256: digest.clone() },
+        now,
+    ) == [.Retract { ask_id: ask_id }, .Reply { text: "Choice 2 declined (no irreversible commit)." }]
+
+    assert b.handle_input(
+        .Decide { ask_id: "ask-999", via: .Typed, choice: .Decline, shown_sha256: digest.clone() },
+        now,
+    ) == [.Reply { text: "Unknown ask id." }]
+    assert b.handle_input(
+        .Decide { ask_id: "ask-999", via: .Typed, choice: .Pick { index: 0 }, shown_sha256: digest },
+        now,
+    ) == [.Reply { text: "Unknown ask id." }]
+}

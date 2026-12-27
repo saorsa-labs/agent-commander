@@ -1,0 +1,46 @@
+namespace fae_inference_sidecar.tests
+
+test "encodes text-only loopback chat request and decodes bounded response" {
+    let cfg = fae_inference.SidecarConfig {
+        host_ip: "127.0.0.1"
+        port: 8080
+        model: "qwen3-4b-q4_k_m"
+        timeout_ms: 15_000
+        max_output_bytes: 64
+        allow_redirects: false
+    }
+    assert fae_inference_sidecar.endpoint_url(cfg)? == "http://127.0.0.1:8080/v1/chat/completions"
+
+    let req = fae_inference.InferenceRequest {
+        prompt: "What is my node status?"
+        max_output_bytes: 64
+        timeout_ms: 15_000
+        cancelled: false
+    }
+    let body = fae_inference_sidecar.encode_chat_request(cfg, req)?
+    assert body.contains("qwen3-4b-q4_k_m")
+    assert !body.contains("tools")
+
+    let resp = fae_inference_sidecar.decode_chat_response(cfg, r#"{"choices":[{"message":{"content":"All systems healthy."}}]}"#, 64)?
+    assert resp.text == "All systems healthy."
+    assert resp.backend == .LlamaServerSidecar
+
+    let big_reply = "{\"choices\":[{\"message\":{\"content\":\"${"a".repeat(80)}\"}}]}"
+    let too_big = try {
+        let _ = fae_inference_sidecar.decode_chat_response(cfg, big_reply, 64)?
+        false
+    } catch {
+        fae_inference.InferenceError.OutputTooLarge { .. } => true
+        _ => false
+    }
+    assert too_big
+
+    let huge_raw = " ".repeat(fae_inference_sidecar.MAX_RAW_RESPONSE_BYTES + 1)
+    assert (try {
+        let _ = fae_inference_sidecar.decode_chat_response(cfg, huge_raw, 64)?
+        false
+    } catch {
+        fae_inference.InferenceError.OutputTooLarge { .. } => true
+        _ => false
+    })
+}

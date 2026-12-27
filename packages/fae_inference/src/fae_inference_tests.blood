@@ -1,0 +1,108 @@
+namespace fae_inference.tests
+
+test "MockBackend enforces cancel and max_output_bytes" {
+    let b = fae_inference.MockBackend { canned_reply: "hello from mock" }
+    let ok_req = fae_inference.InferenceRequest {
+        prompt: "hi"
+        max_output_bytes: 64
+        timeout_ms: 1_000
+        cancelled: false
+    }
+    let resp = b.complete(ok_req)?
+    assert resp.text == "hello from mock"
+    assert resp.backend == .Mock
+
+    let cancelled_req = fae_inference.InferenceRequest {
+        prompt: "hi"
+        max_output_bytes: 64
+        timeout_ms: 1_000
+        cancelled: true
+    }
+    let cancelled = try {
+        let _ = b.complete(cancelled_req)?
+        false
+    } catch {
+        fae_inference.InferenceError.Cancelled => true
+        _ => false
+    }
+    assert cancelled
+
+    let tiny_req = fae_inference.InferenceRequest {
+        prompt: "hi"
+        max_output_bytes: 4
+        timeout_ms: 1_000
+        cancelled: false
+    }
+    let too_big = try {
+        let _ = b.complete(tiny_req)?
+        false
+    } catch {
+        fae_inference.InferenceError.OutputTooLarge { .. } => true
+        _ => false
+    }
+    assert too_big
+}
+
+test "SidecarConfig accepts IP-literal loopback only and forbids redirects" {
+    let ok_cfg = fae_inference.SidecarConfig {
+        host_ip: "127.0.0.1"
+        port: 8080
+        model: "qwen3-4b"
+        timeout_ms: 15_000
+        max_output_bytes: 4_096
+        allow_redirects: false
+    }
+    ok_cfg.validate()?
+
+    let hostname_cfg = fae_inference.SidecarConfig {
+        host_ip: "localhost"
+        port: 8080
+        model: "qwen3-4b"
+        timeout_ms: 15_000
+        max_output_bytes: 4_096
+        allow_redirects: false
+    }
+    let dns_rejected = try {
+        hostname_cfg.validate()?
+        false
+    } catch {
+        fae_inference.InferenceError.InvalidSidecarConfig { .. } => true
+        _ => false
+    }
+    assert dns_rejected
+
+    let redir_cfg = fae_inference.SidecarConfig {
+        host_ip: "::1"
+        port: 8080
+        model: "qwen3-4b"
+        timeout_ms: 15_000
+        max_output_bytes: 4_096
+        allow_redirects: true
+    }
+    let redir_rejected = try {
+        redir_cfg.validate()?
+        false
+    } catch {
+        fae_inference.InferenceError.InvalidSidecarConfig { .. } => true
+        _ => false
+    }
+    assert redir_rejected
+}
+
+test "LlamaBloodSlot returns explicit Unavailable and never falls back to mock" {
+    let slot = fae_inference.LlamaBloodSlot {}
+    let req = fae_inference.InferenceRequest {
+        prompt: "hi"
+        max_output_bytes: 64
+        timeout_ms: 1_000
+        cancelled: false
+    }
+    let unavailable = try {
+        let _ = slot.complete(req)?
+        false
+    } catch {
+        fae_inference.InferenceError.Unavailable { .. } => true
+        _ => false
+    }
+    assert unavailable
+}

@@ -1,0 +1,114 @@
+/// Blood `fae-cli` stdio NDJSON runner speaking `fae-io-v1` directly to `ui/fae-ui`.
+/// Uses a bounded 32 KiB line buffer and mock-only `fae_butler` core (no network or vault access).
+namespace fae_cli
+
+/// Process a single raw JSONL line through `fae_butler` and return encoded output lines.
+pub fn process_line(
+    mut b: fae_butler.Butler,
+    raw_line: str,
+    now: fae_gate.ClockReading,
+) -> Vec<str> {
+    let trimmed = raw_line.trim()
+    if trimmed.is_empty() { return [] }
+    let inp = fae_io_v1.parse_input_line(trimmed) catch {
+        _ => return [fae_io_v1.encode_output_line(.Reply { text: "Malformed input frame." })]
+    }
+    let frames = b.handle_input(inp, now)
+    let out: Vec<str> = []
+    for f in frames {
+        out.push(fae_io_v1.encode_output_line(f))
+    }
+    out
+}
+
+/// Process a byte chunk through a bounded line buffer (capping unfinished lines at 32 KiB).
+pub struct LineRunner {
+    priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv skipping: bool = false
+}
+
+pub fn LineRunner.new() -> LineRunner { LineRunner {} }
+
+pub fn LineRunner.feed(
+    mut r: LineRunner,
+    mut b: fae_butler.Butler,
+    chunk: [u8],
+    now: fae_gate.ClockReading,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    for byte in chunk {
+        if byte == '\n' {
+            if r.skipping {
+                r.skipping = false
+                r.buf.clear()
+            } else {
+                let line = r.buf.to_str() catch {
+                    std.Malformed { .. } => {
+                        r.buf.clear()
+                        out.push(fae_io_v1.encode_output_line(.Reply { text: "Invalid UTF-8 frame." }))
+                        continue
+                    }
+                }
+                r.buf.clear()
+                let replies = process_line(mut b, line, now)
+                for rep in replies {
+                    out.push(rep.clone())
+                }
+                if b.session_state() == .Stopped {
+                    return out
+                }
+            }
+        } else if !r.skipping {
+            if r.buf.len() >= fae_io_v1.MAX_LINE_BYTES {
+                r.skipping = true
+                r.buf.clear()
+                out.push(fae_io_v1.encode_output_line(.Reply { text: "Input line exceeds 32 KiB limit." }))
+            } else {
+                r.buf.push_byte(byte)
+            }
+        }
+    }
+    out
+}
+
+priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(line)
+    out.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out(out.view_of())?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
+        let backend = fae_inference.TextBackend.Mock {
+            backend: fae_inference.MockBackend { canned_reply: "Fae (Blood mock core) received your message." }
+        }
+        let butler = fae_butler.Butler.new(now, move backend)
+        let runner = LineRunner.new()
+        let chunk = std.bytes.Bytes.new()
+        let running = true
+        while running {
+            chunk.clear()
+            let n = std.sys.Stdio.read_in(mut chunk) catch { _ => 0 }
+            if n == 0 {
+                running = false
+            } else {
+                let lines = runner.feed(mut butler, chunk.view_of(), now)
+                for line in lines {
+                    if !write_line(line) {
+                        running = false
+                    }
+                }
+                if butler.session_state() == .Stopped {
+                    running = false
+                }
+            }
+        }
+    }
+}

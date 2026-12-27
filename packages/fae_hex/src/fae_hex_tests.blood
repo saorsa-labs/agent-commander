@@ -1,0 +1,45 @@
+namespace fae_hex.tests
+
+test "platform hotkeys match macOS and Windows/Linux design" {
+    let mac = fae_hex.default_hotkeys(.MacOs)
+    assert mac.global_dictate == "Option"
+    assert mac.fae_direct == "Control+Option"
+
+    let win = fae_hex.default_hotkeys(.Windows)
+    assert win.global_dictate == "Alt"
+    assert win.fae_direct == "Ctrl+Alt"
+
+    let lin = fae_hex.default_hotkeys(.Linux)
+    assert lin.global_dictate == "Alt"
+    assert lin.fae_direct == "Ctrl+Alt"
+}
+
+test "resolve_hex_source prefers system install then bundled copy" {
+    assert fae_hex.resolve_hex_source(true, true) == .SystemInstalled
+    assert fae_hex.resolve_hex_source(false, true) == .BundledFallback
+    assert fae_hex.resolve_hex_source(false, false) == .NotFound
+}
+
+test "transcript always becomes Via.Speech and enforces MAX_TEXT_BYTES" {
+    let inp = fae_hex.transcript_to_fae_input("  check node status  ")?
+    assert inp == fae_io_v1.Input.Say { via: .Speech, text: "check node status" }
+
+    let empty = try {
+        let _ = fae_hex.transcript_to_fae_input("   ")?
+        false
+    } catch {
+        fae_hex.HexError.EmptyTranscript => true
+        _ => false
+    }
+    assert empty
+
+    let huge = "a".repeat(fae_io_v1.MAX_TEXT_BYTES + 1)
+    let too_big = try {
+        let _ = fae_hex.transcript_to_fae_input(huge)?
+        false
+    } catch {
+        fae_hex.HexError.TextTooLong { .. } => true
+        _ => false
+    }
+    assert too_big
+}

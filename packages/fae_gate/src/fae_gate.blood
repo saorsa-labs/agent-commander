@@ -1,0 +1,563 @@
+/// Blood 0.0.23 port of `fae-gate`:
+/// exhaustive `Origin x Effect x Taint` matrix (zero wildcards, includes reserved `Partner`),
+/// egress screening via `fae_membrane`, dual-clock expiry + rollback refusal,
+/// constant-time `shown_sha256` verification, injected fail-closed `AuditSink`,
+/// per-id expiring nonce tracking, and two-step `approve` -> `authorise` flow
+/// (**mock-only until vetted Ed25519 is confirmed in Blood**).
+namespace fae_gate
+
+pub const MAX_PENDING_APPROVALS: u64 = 64
+pub const MAX_ISSUED_NONCES: u64 = 256
+pub const MAX_SHOWN_BYTES: u64 = 4_096
+
+@derive(Eq, Show)
+pub enum Origin {
+    OwnerTyped
+    OwnerSpeech
+    Model
+    Peer { agent: fae_membrane.AgentId }
+    /// Reserved for Agent Connect / partner inputs. Denied on every cell; never an approver;
+    /// never written to the wire protocol.
+    Partner
+}
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Read
+    Prepare
+    Draft
+    IrreversibleCommit
+}
+
+@derive(Copy, Eq, Show)
+pub enum MatrixDenyReason {
+    SpeechCannotCommit
+    PeerOriginDenied
+    PartnerOriginDenied
+}
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Allow
+    NeedsCapsule
+    Deny { reason: MatrixDenyReason }
+}
+
+@derive(Eq, Show)
+pub enum GateError {
+    MatrixDenied { reason: MatrixDenyReason }
+    ApproverMustBeOwnerTyped
+    ShownTextTooLarge { len: u64, max: u64 }
+    ShownHashMismatch
+    PendingNotFound
+    PendingExpired
+    CapsuleExpired
+    UnknownOrReplayedNonce
+    TooManyPending { max: u64 }
+    TooManyIssuedNonces { max: u64 }
+    ClockRollback
+    ActionAlreadyClaimed
+    ActionNotClaimed
+    AuditFailed { reason: str }
+    MembraneDenied { err: fae_membrane.MembraneError }
+}
+
+/// Exhaustive 5 x 4 x 2 authorization matrix.
+/// Intentionally contains ZERO wildcard `_` arms.
+/// `Taint::Untrusted` never relaxes any verdict.
+pub fn authorise_matrix(origin: Origin, effect: Effect, taint: fae_membrane.Taint) -> Verdict {
+    match (origin, effect, taint) {
+        (.OwnerTyped, .Read, .Clean) => .Allow
+        (.OwnerTyped, .Read, .Untrusted) => .Allow
+        (.OwnerTyped, .Prepare, .Clean) => .Allow
+        (.OwnerTyped, .Prepare, .Untrusted) => .Allow
+        (.OwnerTyped, .Draft, .Clean) => .Allow
+        (.OwnerTyped, .Draft, .Untrusted) => .Allow
+        (.OwnerTyped, .IrreversibleCommit, .Clean) => .NeedsCapsule
+        (.OwnerTyped, .IrreversibleCommit, .Untrusted) => .NeedsCapsule
+
+        (.OwnerSpeech, .Read, .Clean) => .Allow
+        (.OwnerSpeech, .Read, .Untrusted) => .Allow
+        (.OwnerSpeech, .Prepare, .Clean) => .Allow
+        (.OwnerSpeech, .Prepare, .Untrusted) => .Allow
+        (.OwnerSpeech, .Draft, .Clean) => .Allow
+        (.OwnerSpeech, .Draft, .Untrusted) => .Allow
+        (.OwnerSpeech, .IrreversibleCommit, .Clean) => .Deny { reason: .SpeechCannotCommit }
+        (.OwnerSpeech, .IrreversibleCommit, .Untrusted) => .Deny { reason: .SpeechCannotCommit }
+
+        (.Model, .Read, .Clean) => .Allow
+        (.Model, .Read, .Untrusted) => .Allow
+        (.Model, .Prepare, .Clean) => .Allow
+        (.Model, .Prepare, .Untrusted) => .Allow
+        (.Model, .Draft, .Clean) => .Allow
+        (.Model, .Draft, .Untrusted) => .Allow
+        (.Model, .IrreversibleCommit, .Clean) => .NeedsCapsule
+        (.Model, .IrreversibleCommit, .Untrusted) => .NeedsCapsule
+
+        (.Peer { .. }, .Read, .Clean) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .Read, .Untrusted) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .Prepare, .Clean) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .Prepare, .Untrusted) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .Draft, .Clean) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .Draft, .Untrusted) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .IrreversibleCommit, .Clean) => .Deny { reason: .PeerOriginDenied }
+        (.Peer { .. }, .IrreversibleCommit, .Untrusted) => .Deny { reason: .PeerOriginDenied }
+
+        (.Partner, .Read, .Clean) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .Read, .Untrusted) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .Prepare, .Clean) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .Prepare, .Untrusted) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .Draft, .Clean) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .Draft, .Untrusted) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .IrreversibleCommit, .Clean) => .Deny { reason: .PartnerOriginDenied }
+        (.Partner, .IrreversibleCommit, .Untrusted) => .Deny { reason: .PartnerOriginDenied }
+    }
+}
+
+/// Actions gated by `fae_gate`. `Effect` is derived from this enum, never caller-supplied.
+@derive(Eq, Show)
+pub enum Action {
+    ReadStatus
+    SendDm {
+        to: fae_membrane.AgentId
+        body: str
+        label: fae_membrane.Label
+        from_compartment: fae_membrane.Compartment
+    }
+}
+
+pub fn effect_of(action: Action) -> Effect {
+    match action {
+        .ReadStatus => .Read
+        .SendDm { .. } => .IrreversibleCommit
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ClockReading {
+    wall_ms: u64
+    mono_ms: u64
+}
+
+/// Required fail-closed audit sink (no silent no-op default).
+pub struct AuditSink {
+    priv failing: bool
+    priv reason: str
+    priv lines: Vec<str>
+}
+
+pub fn AuditSink.in_memory() -> AuditSink {
+    AuditSink { failing: false, reason: "", lines: [] }
+}
+
+pub fn AuditSink.failing(reason: str) -> AuditSink {
+    AuditSink { failing: true, reason: reason.clone(), lines: [] }
+}
+
+pub fn AuditSink.append(mut sink: AuditSink, line: str) -> () fails { GateError } {
+    if sink.failing {
+        fail GateError.AuditFailed { reason: sink.reason.clone() }
+    }
+    sink.lines.push(line.clone())
+}
+
+pub fn AuditSink.len(sink: AuditSink) -> u64 {
+    sink.lines.len()
+}
+
+pub struct PendingEntry {
+    ask_id: str
+    origin: Origin
+    shown: str
+    shown_sha256: str
+    action: Action
+    taint: fae_membrane.Taint
+    expires_wall_ms: u64
+    expires_mono_ms: u64
+}
+
+priv struct IssuedNonce {
+    logical_id: str
+    shown_sha256: str
+    expires_wall_ms: u64
+    expires_mono_ms: u64
+}
+
+/// Mock single-use capsule binding proposal `Origin`, `Action`, `Taint`, `shown_sha256`, and expiry.
+/// NOTE: Mock-only until vetted Ed25519 capsule signing/verification is confirmed in Blood.
+pub struct MockCapsule {
+    priv logical_id: str
+    priv shown_sha256: str
+    priv origin: Origin
+    priv action: Action
+    priv taint: fae_membrane.Taint
+    priv expires_wall_ms: u64
+    priv expires_mono_ms: u64
+}
+
+pub fn MockCapsule.logical_id(c: MockCapsule) -> str { c.logical_id.clone() }
+
+/// Single-use in-process authorised action token (non-`Copy`).
+/// NOTE: Mock-only until vetted Ed25519 capsule signing/verification is confirmed in Blood.
+pub struct MockAuthorisedAction {
+    priv logical_id: str
+    priv claimed: bool
+    priv action: Action
+}
+
+pub fn MockAuthorisedAction.claim(mut a: MockAuthorisedAction) -> () fails { GateError } {
+    if a.claimed { fail GateError.ActionAlreadyClaimed }
+    a.claimed = true
+}
+
+pub fn MockAuthorisedAction.is_claimed(a: MockAuthorisedAction) -> bool { a.claimed }
+pub fn MockAuthorisedAction.logical_id(a: MockAuthorisedAction) -> str { a.logical_id.clone() }
+
+/// In-memory fail-closed gate state with injected `AuditSink` and per-id expiring nonces.
+/// Do NOT wire to a live `x0xd` or vault until Ed25519 + persistent audit sink + full secret scanner land.
+pub struct Gate {
+    priv pending: Vec<PendingEntry> = []
+    priv issued: Vec<IssuedNonce> = []
+    priv next_id: u64 = 1
+    priv last_wall_ms: u64 = 0
+    priv last_mono_ms: u64 = 0
+    priv pending_ttl_ms: u64 = 300_000
+    priv capsule_ttl_ms: u64 = 60_000
+    priv audit: AuditSink
+}
+
+pub fn Gate.open(now: ClockReading, move audit: AuditSink) -> Gate {
+    Gate {
+        last_wall_ms: now.wall_ms
+        last_mono_ms: now.mono_ms
+        audit: move audit
+    }
+}
+
+pub fn Gate.new(now: ClockReading) -> Gate {
+    Gate.open(now, move AuditSink.in_memory())
+}
+
+pub fn Gate.audit_count(g: Gate) -> u64 { g.audit.len() }
+pub fn Gate.pending_count(g: Gate) -> u64 { g.pending.len() }
+pub fn Gate.issued_count(g: Gate) -> u64 { g.issued.len() }
+
+priv fn saturating_add(a: u64, b: u64) -> u64 {
+    let u64_max: u64 = 18_446_744_073_709_551_615
+    if a > u64_max - b { u64_max } else { a + b }
+}
+
+priv fn advance_clock(mut g: Gate, now: ClockReading) -> () fails { GateError } {
+    if now.wall_ms < g.last_wall_ms || now.mono_ms < g.last_mono_ms {
+        fail GateError.ClockRollback
+    }
+    g.last_wall_ms = now.wall_ms
+    g.last_mono_ms = now.mono_ms
+}
+
+priv fn prune_expired_pending(mut g: Gate, now: ClockReading) {
+    let kept: Vec<PendingEntry> = []
+    for entry in g.pending {
+        let expired = now.wall_ms >= entry.expires_wall_ms || now.mono_ms >= entry.expires_mono_ms
+        if !expired {
+            kept.push(PendingEntry {
+                ask_id: entry.ask_id.clone()
+                origin: entry.origin.clone()
+                shown: entry.shown.clone()
+                shown_sha256: entry.shown_sha256.clone()
+                action: entry.action.clone()
+                taint: entry.taint
+                expires_wall_ms: entry.expires_wall_ms
+                expires_mono_ms: entry.expires_mono_ms
+            })
+        }
+    }
+    g.pending = move kept
+}
+
+priv fn prune_expired_nonces(mut g: Gate, now: ClockReading) {
+    let kept: Vec<IssuedNonce> = []
+    for n in g.issued {
+        let expired = now.wall_ms >= n.expires_wall_ms || now.mono_ms >= n.expires_mono_ms
+        if !expired {
+            kept.push(IssuedNonce {
+                logical_id: n.logical_id.clone()
+                shown_sha256: n.shown_sha256.clone()
+                expires_wall_ms: n.expires_wall_ms
+                expires_mono_ms: n.expires_mono_ms
+            })
+        }
+    }
+    g.issued = move kept
+}
+
+priv fn remove_nonce(mut g: Gate, logical_id: str, shown_sha256: str) -> bool {
+    let matched = false
+    let kept: Vec<IssuedNonce> = []
+    for n in g.issued {
+        if n.logical_id == logical_id {
+            if fae_io_v1.ct_eq_sha256_hex(n.shown_sha256, shown_sha256) {
+                matched = true
+            }
+        } else {
+            kept.push(IssuedNonce {
+                logical_id: n.logical_id.clone()
+                shown_sha256: n.shown_sha256.clone()
+                expires_wall_ms: n.expires_wall_ms
+                expires_mono_ms: n.expires_mono_ms
+            })
+        }
+    }
+    g.issued = move kept
+    matched
+}
+
+priv fn format_shown(action: Action, taint: fae_membrane.Taint) -> str {
+    let prefix = match taint {
+        .Clean => ""
+        .Untrusted => "[TAINTED: derived from untrusted input] "
+    }
+    match action {
+        .ReadStatus => "${prefix}Read x0x node status"
+        .SendDm { to, body, from_compartment, .. } => {
+            let safe_body = fae_membrane.escape_for_display(body)
+            "${prefix}Send DM to ${to.as_str()} (compartment: ${from_compartment.as_str()}): ${safe_body}"
+        }
+    }
+}
+
+pub fn Gate.propose(
+    mut g: Gate,
+    origin: Origin,
+    taint: fae_membrane.Taint,
+    action: Action,
+    now: ClockReading,
+) -> PendingEntry fails { GateError } {
+    advance_clock(mut g, now)?
+    prune_expired_pending(mut g, now)
+
+    let effect = effect_of(action)
+    match authorise_matrix(origin, effect, taint) {
+        .Deny { reason } => fail GateError.MatrixDenied { reason: reason }
+        .Allow => {}
+        .NeedsCapsule => {}
+    }
+
+    match action {
+        .SendDm { to, body, label, from_compartment } => {
+            fae_membrane.check_egress(label, from_compartment, to, body) catch {
+                err => fail GateError.MembraneDenied { err: err }
+            }
+        }
+        .ReadStatus => {}
+    }
+
+    if g.pending.len() >= MAX_PENDING_APPROVALS {
+        fail GateError.TooManyPending { max: MAX_PENDING_APPROVALS }
+    }
+
+    let shown = format_shown(action, taint)
+    if shown.len() > MAX_SHOWN_BYTES {
+        fail GateError.ShownTextTooLarge { len: shown.len(), max: MAX_SHOWN_BYTES }
+    }
+
+    let digest = fae_io_v1.shown_sha256(shown)
+    let id = "ask-${std.text.show(g.next_id)}"
+    g.next_id = g.next_id + 1
+
+    let exp_wall = saturating_add(now.wall_ms, g.pending_ttl_ms)
+    let exp_mono = saturating_add(now.mono_ms, g.pending_ttl_ms)
+
+    let entry = PendingEntry {
+        ask_id: id.clone()
+        origin: origin.clone()
+        shown: shown.clone()
+        shown_sha256: digest.clone()
+        action: action.clone()
+        taint: taint
+        expires_wall_ms: exp_wall
+        expires_mono_ms: exp_mono
+    }
+    g.pending.push(PendingEntry {
+        ask_id: id
+        origin: origin.clone()
+        shown: shown
+        shown_sha256: digest
+        action: action.clone()
+        taint: taint
+        expires_wall_ms: exp_wall
+        expires_mono_ms: exp_mono
+    })
+    entry
+}
+
+/// Step 1 of 2: Approve a pending entry into a short-lived `MockCapsule`.
+/// Unconditionally consumes the pending entry BEFORE clock/approver/hash/expiry checks
+/// so a retracted ask can never be approved again even after a clock rollback.
+pub fn Gate.approve(
+    mut g: Gate,
+    ask_id: str,
+    approver: Origin,
+    claimed_sha256: str,
+    now: ClockReading,
+) -> MockCapsule fails { GateError } {
+    let found_idx: Option<u64> = .None
+    let i: u64 = 0
+    while i < g.pending.len() {
+        if g.pending[i].ask_id == ask_id {
+            found_idx = .Some(i)
+        }
+        i = i + 1
+    }
+    let idx = match found_idx {
+        .Some(v) => v
+        .None => fail GateError.PendingNotFound
+    }
+
+    let kept: Vec<PendingEntry> = []
+    let target_opt: Option<PendingEntry> = .None
+    let j: u64 = 0
+    for entry in g.pending {
+        let cloned = PendingEntry {
+            ask_id: entry.ask_id.clone()
+            origin: entry.origin.clone()
+            shown: entry.shown.clone()
+            shown_sha256: entry.shown_sha256.clone()
+            action: entry.action.clone()
+            taint: entry.taint
+            expires_wall_ms: entry.expires_wall_ms
+            expires_mono_ms: entry.expires_mono_ms
+        }
+        if j == idx {
+            target_opt = .Some(move cloned)
+        } else {
+            kept.push(move cloned)
+        }
+        j = j + 1
+    }
+    g.pending = move kept
+
+    let target = match move target_opt {
+        .Some(e) => move e
+        .None => fail GateError.PendingNotFound
+    }
+
+    advance_clock(mut g, now)?
+    prune_expired_nonces(mut g, now)
+
+    match authorise_matrix(approver, .IrreversibleCommit, .Clean) {
+        .NeedsCapsule => {}
+        .Deny { reason } => fail GateError.MatrixDenied { reason: reason }
+        .Allow => fail GateError.ApproverMustBeOwnerTyped
+    }
+    match approver {
+        .OwnerTyped => {}
+        _ => fail GateError.ApproverMustBeOwnerTyped
+    }
+
+    if now.wall_ms >= target.expires_wall_ms || now.mono_ms >= target.expires_mono_ms {
+        fail GateError.PendingExpired
+    }
+    if !fae_io_v1.ct_eq_sha256_hex(target.shown_sha256, claimed_sha256) {
+        fail GateError.ShownHashMismatch
+    }
+    if g.issued.len() >= MAX_ISSUED_NONCES {
+        fail GateError.TooManyIssuedNonces { max: MAX_ISSUED_NONCES }
+    }
+
+    let logical_id = "fae-${target.ask_id}"
+    let exp_wall = saturating_add(now.wall_ms, g.capsule_ttl_ms)
+    let exp_mono = saturating_add(now.mono_ms, g.capsule_ttl_ms)
+    g.issued.push(IssuedNonce {
+        logical_id: logical_id.clone()
+        shown_sha256: target.shown_sha256.clone()
+        expires_wall_ms: exp_wall
+        expires_mono_ms: exp_mono
+    })
+
+    MockCapsule {
+        logical_id: logical_id
+        shown_sha256: target.shown_sha256
+        origin: target.origin
+        action: target.action
+        taint: target.taint
+        expires_wall_ms: exp_wall
+        expires_mono_ms: exp_mono
+    }
+}
+
+/// Step 2 of 2: Consume a `MockCapsule` by exact `logical_id` BEFORE clock rollback,
+/// expiry, matrix, egress, and audit checks, returning a single-use `MockAuthorisedAction`.
+pub fn Gate.authorise(
+    mut g: Gate,
+    move capsule: MockCapsule,
+    now: ClockReading,
+) -> MockAuthorisedAction fails { GateError } {
+    // Burn the nonce unconditionally first (matching both logical_id and shown_sha256 in constant time).
+    let was_issued = remove_nonce(mut g, capsule.logical_id, capsule.shown_sha256)
+    if !was_issued {
+        fail GateError.UnknownOrReplayedNonce
+    }
+    advance_clock(mut g, now)?
+    if now.wall_ms >= capsule.expires_wall_ms || now.mono_ms >= capsule.expires_mono_ms {
+        fail GateError.CapsuleExpired
+    }
+
+    let effect = effect_of(capsule.action)
+    match authorise_matrix(capsule.origin, effect, capsule.taint) {
+        .Deny { reason } => fail GateError.MatrixDenied { reason: reason }
+        .Allow => {}
+        .NeedsCapsule => {}
+    }
+    match capsule.action {
+        .SendDm { to, body, label, from_compartment } => {
+            fae_membrane.check_egress(label, from_compartment, to, body) catch {
+                err => fail GateError.MembraneDenied { err: err }
+            }
+        }
+        .ReadStatus => {}
+    }
+
+    g.audit.append("intent:${capsule.logical_id}:${capsule.shown_sha256}")?
+
+    MockAuthorisedAction {
+        logical_id: capsule.logical_id.clone()
+        claimed: false
+        action: capsule.action
+    }
+}
+
+/// Retract and remove a single pending approval by `ask_id`, writing a `pending_declined` audit line.
+pub fn Gate.decline(mut g: Gate, ask_id: str) -> () fails { GateError } {
+    let found = false
+    let kept: Vec<PendingEntry> = []
+    for entry in g.pending {
+        if entry.ask_id == ask_id {
+            found = true
+        } else {
+            kept.push(PendingEntry {
+                ask_id: entry.ask_id.clone()
+                origin: entry.origin.clone()
+                shown: entry.shown.clone()
+                shown_sha256: entry.shown_sha256.clone()
+                action: entry.action.clone()
+                taint: entry.taint
+                expires_wall_ms: entry.expires_wall_ms
+                expires_mono_ms: entry.expires_mono_ms
+            })
+        }
+    }
+    g.pending = move kept
+    if !found { fail GateError.PendingNotFound }
+    g.audit.append("pending_declined:${ask_id}")?
+}
+
+/// Retract and discard all pending approvals (e.g. on `Stop`). Returns their `ask_id`s.
+pub fn Gate.retract_all(mut g: Gate) -> Vec<str> {
+    let ids: Vec<str> = []
+    for entry in g.pending {
+        ids.push(entry.ask_id.clone())
+    }
+    g.pending = []
+    ids
+}

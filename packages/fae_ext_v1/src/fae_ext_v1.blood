@@ -1,0 +1,304 @@
+/// Zero-capability contract (`fae-ext-v1`) for out-of-process, self-updating Fae
+/// extensions written in Blood: manifest validation, declarative view-tree IPC,
+/// cap-escalation detection, hash-bound activation, and atomic rollback.
+namespace fae_ext_v1
+
+pub const PROTOCOL_VERSION: u16 = 1
+pub const MAX_EXT_ID_BYTES: u64 = 64
+pub const MAX_TITLE_BYTES: u64 = 128
+pub const MAX_CAPS_PER_EXT: u64 = 8
+pub const MAX_UI_TEXT_BYTES: u64 = 4_096
+
+@derive(Copy, Eq, Show)
+pub enum ExtKind {
+    UiPanel
+    Capability
+}
+
+/// Narrow, explicit capabilities granted to an extension.
+/// Intentionally excludes network, filesystem, vault keys, x0xd owner tokens, and approvals.
+@derive(Copy, Eq, Show)
+pub enum ExtCap {
+    ReadStatus
+    ReadClock
+    ProposeAction
+}
+
+@derive(Eq, Show)
+pub enum ExtError {
+    InvalidExtId
+    ReservedKernelName
+    InvalidTitle
+    InvalidArtifactHash
+    TooManyCaps { len: u64, max: u64 }
+    CheckFailed
+    TestsFailed
+    NoStagedBundle
+    ApprovalRequired
+    SafeModeActive
+    HashMismatch
+    HealthCheckFailed
+    NoPreviousBundle
+    DuplicateCap
+    InvalidVersion
+}
+
+@derive(Eq, Show)
+pub struct ExtManifest {
+    id: str
+    version: u64
+    kind: ExtKind
+    title: str
+    requested_caps: Vec<ExtCap>
+    artifact_sha256: str
+}
+
+priv fn is_id_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+priv fn is_reserved_kernel_name(id: str) -> bool {
+    id.starts_with("fae_") || id.starts_with("fae-") || id == "fae"
+}
+
+priv fn has_control_or_only_ws(s: str) -> bool {
+    let all_ws = true
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return true }
+        if b != ' ' && b != '\t' { all_ws = false }
+        i = i + 1
+    }
+    all_ws
+}
+
+pub fn ExtManifest.validate(m: ExtManifest) -> () fails { ExtError } {
+    if m.id.is_empty() || m.id.len() > MAX_EXT_ID_BYTES {
+        fail ExtError.InvalidExtId
+    }
+    let b0 = m.id.byte(0)
+    if !((b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9')) {
+        fail ExtError.InvalidExtId
+    }
+    let i: u64 = 1
+    while i < m.id.len() {
+        if !is_id_byte(m.id.byte(i)) { fail ExtError.InvalidExtId }
+        i = i + 1
+    }
+    if is_reserved_kernel_name(m.id) {
+        fail ExtError.ReservedKernelName
+    }
+    if m.version == 0 {
+        fail ExtError.InvalidVersion
+    }
+    if m.title.is_empty() || m.title.len() > MAX_TITLE_BYTES || has_control_or_only_ws(m.title) {
+        fail ExtError.InvalidTitle
+    }
+    if m.requested_caps.len() > MAX_CAPS_PER_EXT {
+        fail ExtError.TooManyCaps { len: m.requested_caps.len(), max: MAX_CAPS_PER_EXT }
+    }
+    let ci: u64 = 0
+    while ci < m.requested_caps.len() {
+        let cj: u64 = ci + 1
+        while cj < m.requested_caps.len() {
+            if m.requested_caps[ci] == m.requested_caps[cj] {
+                fail ExtError.DuplicateCap
+            }
+            cj = cj + 1
+        }
+        ci = ci + 1
+    }
+    if !fae_io_v1.is_valid_sha256_hex(m.artifact_sha256) {
+        fail ExtError.InvalidArtifactHash
+    }
+}
+
+priv fn clone_manifest(m: ExtManifest) -> ExtManifest {
+    let caps: Vec<ExtCap> = []
+    for c in m.requested_caps {
+        caps.push(c)
+    }
+    ExtManifest {
+        id: m.id.clone()
+        version: m.version
+        kind: m.kind
+        title: m.title.clone()
+        requested_caps: move caps
+        artifact_sha256: m.artifact_sha256.clone()
+    }
+}
+
+priv fn has_cap(caps: Vec<ExtCap>, target: ExtCap) -> bool {
+    for c in caps {
+        if c == target { return true }
+    }
+    false
+}
+
+/// Extension origin is always untrusted relative to the owner: it can never approve actions.
+@derive(Eq, Show)
+pub struct ExtOrigin {
+    priv ext_id: str
+}
+
+pub fn ExtOrigin.new(ext_id: str) -> ExtOrigin { ExtOrigin { ext_id: ext_id.clone() } }
+pub fn ExtOrigin.can_approve(_o: ExtOrigin) -> bool { false }
+
+/// Declarative UI primitives returned by an out-of-process UI extension.
+/// The kernel renders these outside the protected approval surface.
+@derive(Eq, Show)
+pub enum ExtNode {
+    Text { value: str }
+    Button { action_id: str, label: str }
+}
+
+@derive(Eq, Show)
+pub enum ExtInput {
+    Hello { version: u16 }
+    RenderRequest
+    Action { action_id: str }
+    Stop
+}
+
+@derive(Eq, Show)
+pub enum ExtOutput {
+    Ready
+    ViewUpdate { title: str, nodes: Vec<ExtNode> }
+    Proposal { summary: str }
+    Health { ok: bool }
+    Stopped
+}
+
+/// Staged build -> verify -> hash-bound activation -> atomic rollback state machine.
+pub struct StageManager {
+    priv active: Option<ExtManifest> = .None
+    priv previous: Option<ExtManifest> = .None
+    priv staged: Option<ExtManifest> = .None
+    priv staged_verified: bool = false
+    priv safe_mode: bool = false
+}
+
+pub fn StageManager.new() -> StageManager { StageManager {} }
+
+pub fn StageManager.active_sha256(sm: StageManager) -> Option<str> {
+    match sm.active {
+        .Some(m) => .Some(m.artifact_sha256.clone())
+        .None => .None
+    }
+}
+
+pub fn StageManager.previous_sha256(sm: StageManager) -> Option<str> {
+    match sm.previous {
+        .Some(m) => .Some(m.artifact_sha256.clone())
+        .None => .None
+    }
+}
+
+pub fn StageManager.is_safe_mode(sm: StageManager) -> bool { sm.safe_mode }
+
+/// Stage a built extension bundle after sandboxed `blood check` and kernel-owned `blood test`.
+pub fn StageManager.stage(
+    mut sm: StageManager,
+    manifest: ExtManifest,
+    check_ok: bool,
+    test_ok: bool,
+) -> () fails { ExtError } {
+    manifest.validate()?
+    if !check_ok { fail ExtError.CheckFailed }
+    if !test_ok { fail ExtError.TestsFailed }
+    sm.staged = .Some(clone_manifest(manifest))
+    sm.staged_verified = true
+}
+
+/// True if activating the staged bundle has no active bundle, changes `id` or `kind`,
+/// or adds any new capability beyond `active` (always requires fresh `OwnerTyped` approval).
+pub fn StageManager.requires_cap_approval(sm: StageManager) -> bool fails { ExtError } {
+    let st = match sm.staged {
+        .Some(m) => clone_manifest(m)
+        .None => fail ExtError.NoStagedBundle
+    }
+    match sm.active {
+        .None => true
+        .Some(act) => {
+            if st.id != act.id || st.kind != act.kind {
+                return true
+            }
+            for c in st.requested_caps {
+                if !has_cap(act.requested_caps, c) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// Atomically activate the staged bundle iff not in safe mode, approval requirement is satisfied,
+/// `approved_sha256` matches its exact artifact digest (constant-time), and startup health check
+/// succeeds; otherwise keep previous `active` untouched and clear `staged`.
+pub fn StageManager.activate(
+    mut sm: StageManager,
+    approved_sha256: str,
+    has_owner_approval: bool,
+    health_ok: bool,
+) -> () fails { ExtError } {
+    if sm.safe_mode {
+        fail ExtError.SafeModeActive
+    }
+    let needs_approval = sm.requires_cap_approval()?
+    let st = match sm.staged {
+        .Some(m) => clone_manifest(m)
+        .None => fail ExtError.NoStagedBundle
+    }
+    if needs_approval && !has_owner_approval {
+        sm.staged = .None
+        sm.staged_verified = false
+        fail ExtError.ApprovalRequired
+    }
+    if !fae_io_v1.ct_eq_sha256_hex(st.artifact_sha256, approved_sha256) {
+        sm.staged = .None
+        sm.staged_verified = false
+        fail ExtError.HashMismatch
+    }
+    if !health_ok {
+        // Auto-rollback: discard failed staged bundle, keep previous active untouched.
+        sm.staged = .None
+        sm.staged_verified = false
+        fail ExtError.HealthCheckFailed
+    }
+    sm.previous = match sm.active {
+        .Some(a) => .Some(clone_manifest(a))
+        .None => .None
+    }
+    sm.active = .Some(move st)
+    sm.staged = .None
+    sm.staged_verified = false
+}
+
+/// Atomically roll back `active` to `previous` (refused in safe mode; clears `staged`).
+pub fn StageManager.rollback(mut sm: StageManager) -> () fails { ExtError } {
+    if sm.safe_mode {
+        fail ExtError.SafeModeActive
+    }
+    let prev = match sm.previous {
+        .Some(p) => clone_manifest(p)
+        .None => fail ExtError.NoPreviousBundle
+    }
+    sm.active = .Some(move prev)
+    sm.previous = .None
+    sm.staged = .None
+    sm.staged_verified = false
+}
+
+/// Safe-mode kill switch: disables all extensions and clears active, previous, and staged bundles.
+pub fn StageManager.disable_all(mut sm: StageManager) {
+    sm.active = .None
+    sm.previous = .None
+    sm.staged = .None
+    sm.staged_verified = false
+    sm.safe_mode = true
+}
+
+/// Explicitly exit safe mode (owner action only).
+pub fn StageManager.exit_safe_mode(mut sm: StageManager) {
+    sm.safe_mode = false
+}

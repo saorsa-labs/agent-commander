@@ -1,0 +1,50 @@
+namespace fae_x0x.tests
+
+const PEER_HEX: str = "0000000000000000000000000000000000000000000000000000000000000001"
+
+test "closed route allowlist matches Rust fae-x0x and rejects traversal/extra params" {
+    let peer = fae_membrane.AgentId.parse(PEER_HEX)?
+    assert fae_x0x.Route.Health.method() == "GET"
+    assert fae_x0x.Route.Health.path()? == "/health"
+    assert fae_x0x.Route.Status.path()? == "/status"
+    assert fae_x0x.Route.Agent.path()? == "/agent"
+    assert fae_x0x.Route.DirectEvents { backfill: .Some(10) }.path()? == "/direct/events?backfill=10"
+    assert fae_x0x.Route.DirectReceipt { logical_id: "fae-1.a:b_c", to: peer }.path()? == "/direct/receipts/fae-1.a:b_c?agent_id=${PEER_HEX}"
+    assert fae_x0x.Route.DirectSend.method() == "POST"
+    assert fae_x0x.Route.DirectSend.path()? == "/direct/send"
+
+    assert fae_x0x.is_allowed_raw_path("GET", "/direct/events?backfill=500")
+    assert fae_x0x.is_allowed_raw_path("GET", "/direct/receipts/fae-1?agent_id=${PEER_HEX}")
+
+    // Blocked routes, traversal, extra query params, CRLF, and out-of-range backfill.
+    assert !fae_x0x.is_allowed_raw_path("POST", "/exec")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/acl")
+    assert !fae_x0x.is_allowed_raw_path("POST", "/shutdown")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/rider")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/direct/receipts/../shutdown")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/direct/receipts/../../acl?agent_id=${PEER_HEX}")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/direct/events?backfill=1&x=y")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/direct/events?backfill=501")
+    assert !fae_x0x.is_allowed_raw_path("GET", "/direct/events?backfill=1\r\n")
+}
+
+test "x0x config enforces loopback IP, no redirects, no proxy env, and validates/redacts token" {
+    let ok = fae_x0x.X0xConfig { host_ip: "127.0.0.1", port: 12700, allow_redirects: false, use_proxy_env: false }
+    ok.validate()?
+
+    let bad_host = fae_x0x.X0xConfig { host_ip: "localhost", port: 12700, allow_redirects: false, use_proxy_env: false }
+    assert (try { bad_host.validate()?; false } catch { fae_x0x.X0xError.InvalidBaseUrl { .. } => true, _ => false })
+
+    let bad_tok = try {
+        let _ = fae_x0x.OwnerToken.new("good\r\nX-Evil: 1")?
+        false
+    } catch {
+        fae_x0x.X0xError.InvalidToken => true
+        _ => false
+    }
+    assert bad_tok
+
+    let tok = fae_x0x.OwnerToken.new("super-secret-owner-token")?
+    assert tok.display_redacted() == "<redacted>"
+    assert std.text.show(tok) == "<redacted>"
+}

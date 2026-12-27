@@ -1,0 +1,42 @@
+namespace fae_x0x_http.tests
+
+test "builds closed-route HTTP/1.1 request and rejects non-loopback" {
+    let cfg = fae_x0x.X0xConfig { host_ip: "127.0.0.1", port: 12700, allow_redirects: false, use_proxy_env: false }
+    let raw = fae_x0x_http.build_http_request(cfg, .Health, .None, "")?
+    assert raw.starts_with("GET /health HTTP/1.1\r\n")
+    assert raw.contains("Connection: close\r\n")
+
+    let tok = fae_x0x.OwnerToken.new("tok-abc")?
+    let post = fae_x0x_http.build_http_request(cfg, .DirectSend, .Some(tok), r#"{"ok":true}"#)?
+    assert post.starts_with("POST /direct/send HTTP/1.1\r\n")
+    assert post.contains("Authorization: Bearer tok-abc\r\n")
+
+    let parsed = fae_x0x_http.parse_http_response("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")?
+    assert parsed.status == 200
+    assert parsed.body == r#"{"ok":true}"#
+
+    // Reject non-loopback, ipv6 (until supported), chunked, truncated, bad status, and SSE route.
+    let bad_host = fae_x0x.X0xConfig { host_ip: "example.com", port: 12700, allow_redirects: false, use_proxy_env: false }
+    assert (try { let _ = fae_x0x_http.build_http_request(bad_host, .Health, .None, "")?; false } catch { fae_x0x_http.TransportError.X0x { .. } => true, _ => false })
+
+    let ipv6_cfg = fae_x0x.X0xConfig { host_ip: "::1", port: 12700, allow_redirects: false, use_proxy_env: false }
+    assert (try { let _ = fae_x0x_http.build_http_request(ipv6_cfg, .Health, .None, "")?; false } catch { fae_x0x_http.TransportError.OnlyIpv4LoopbackSupported => true, _ => false })
+
+    assert (try { let _ = fae_x0x_http.parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")?; false } catch { fae_x0x_http.TransportError.UnsupportedTransferEncoding => true, _ => false })
+    assert (try { let _ = fae_x0x_http.parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort")?; false } catch { fae_x0x_http.TransportError.TruncatedBody => true, _ => false })
+    assert (try { let _ = fae_x0x_http.parse_http_response("NOTHTTP 200 OK\r\n\r\nhi")?; false } catch { fae_x0x_http.TransportError.MalformedResponse => true, _ => false })
+}
+
+test "loopback GET /health succeeds when x0xd is running and fails cleanly otherwise" {
+    provide { std.sys.Net.Live } {
+        let cfg = fae_x0x.X0xConfig { host_ip: "127.0.0.1", port: 12700, allow_redirects: false, use_proxy_env: false }
+        let ok_or_offline = try {
+            let reply = fae_x0x_http.call_x0xd(cfg, .Health, .None, "")?
+            reply.status == 200 && reply.body.contains("\"status\":\"healthy\"")
+        } catch {
+            fae_x0x_http.TransportError.IoFailed => true
+            _ => false
+        }
+        assert ok_or_offline
+    }
+}

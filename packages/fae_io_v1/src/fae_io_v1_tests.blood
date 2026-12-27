@@ -1,0 +1,93 @@
+namespace fae_io_v1.tests
+
+const SHOWN: str = "Send DM to 0000000000000000000000000000000000000000000000000000000000000001 (compartment: dm): hello from blood"
+/// Exact digest produced by Rust `crates/fae-io-v1` (verified in `ui/fae-ui/src/wire_tests.blood`).
+const DIGEST: str = "6d86099319c4d6f0527ac02c3bb4ce898c51e377499087513a5f57e9a6fe09a4"
+
+test "shown_sha256 matches Rust fae-io-v1 digest and is domain separated" {
+    let got = fae_io_v1.shown_sha256(SHOWN)
+    assert got == DIGEST
+    assert fae_io_v1.ct_eq_sha256_hex(got, DIGEST)
+    assert !fae_io_v1.ct_eq_sha256_hex(got, "0".repeat(64))
+    assert !fae_io_v1.is_valid_sha256_hex("6D86099319C4D6F0527AC02C3BB4CE898C51E377499087513A5F57E9A6FE09A4")
+    assert !fae_io_v1.is_valid_sha256_hex("abcd")
+}
+
+test "parse_input_line accepts valid frames including Pick and Speech" {
+    assert fae_io_v1.parse_input_line(r#"{"type":"hello","version":1}"#)? == fae_io_v1.Input.Hello { version: 1 }
+    assert fae_io_v1.parse_input_line(r#"{"type":"say","via":"typed","text":"/status"}"#)? == fae_io_v1.Input.Say { via: .Typed, text: "/status" }
+    assert fae_io_v1.parse_input_line(r#"{"type":"say","via":"speech","text":"hi"}"#)? == fae_io_v1.Input.Say { via: .Speech, text: "hi" }
+    assert fae_io_v1.parse_input_line(r#"{"type":"pasted","text":"line1\nline2"}"#)? == fae_io_v1.Input.Pasted { text: "line1\nline2" }
+    assert fae_io_v1.parse_input_line(r#"{"type":"stop"}"#)? == fae_io_v1.Input.Stop
+
+    let dec = fae_io_v1.parse_input_line("{\"type\":\"decide\",\"ask_id\":\"ask-1\",\"via\":\"typed\",\"choice\":\"approve\",\"shown_sha256\":\"$DIGEST\"}")?
+    assert dec == fae_io_v1.Input.Decide { ask_id: "ask-1", via: .Typed, choice: .Approve, shown_sha256: DIGEST }
+
+    let pick = fae_io_v1.parse_input_line("{\"type\":\"decide\",\"ask_id\":\"ask-2\",\"via\":\"typed\",\"choice\":{\"pick\":2},\"shown_sha256\":\"$DIGEST\"}")?
+    assert pick == fae_io_v1.Input.Decide { ask_id: "ask-2", via: .Typed, choice: .Pick { index: 2 }, shown_sha256: DIGEST }
+}
+
+test "parse_input_line rejects unknown fields, pasted decide, and Partner" {
+    let bads = [
+        r#"{"type":"stop","extra":true}"#
+        r#"{"type":"hello","version":1,"rogue":1}"#
+        r#"{"type":"hello","version":70000}"#
+        r#"{"type":"say","via":"typed","text":"hi","extra":"x"}"#
+        r#"{"type":"say","via":"pasted","text":"hi"}"#
+        r#"{"type":"say","via":"partner","text":"hi"}"#
+        "{\"type\":\"decide\",\"ask_id\":\"a\",\"via\":\"pasted\",\"choice\":\"approve\",\"shown_sha256\":\"$DIGEST\"}"
+        "{\"type\":\"pasted\",\"text\":\"hi\",\"ask_id\":\"a\",\"choice\":\"approve\",\"shown_sha256\":\"$DIGEST\"}"
+    ]
+    for line in bads {
+        let failed = try {
+            let _ = fae_io_v1.parse_input_line(line)?
+            false
+        } catch {
+            _ => true
+        }
+        assert failed
+    }
+}
+
+test "parse_input_line enforces 4096B text, 64B ask_id, and 32KiB line limits" {
+    let ok_text = "a".repeat(fae_io_v1.MAX_TEXT_BYTES)
+    assert fae_io_v1.parse_input_line("{\"type\":\"say\",\"via\":\"typed\",\"text\":\"$ok_text\"}")? is .Say
+
+    let too_long_text = "a".repeat(fae_io_v1.MAX_TEXT_BYTES + 1)
+    let text_err = try {
+        let _ = fae_io_v1.parse_input_line("{\"type\":\"say\",\"via\":\"typed\",\"text\":\"$too_long_text\"}")?
+        false
+    } catch {
+        fae_io_v1.IoError.TextTooLong { .. } => true
+        _ => false
+    }
+    assert text_err
+
+    let too_long_line = "x".repeat(fae_io_v1.MAX_LINE_BYTES + 1)
+    let line_err = try {
+        let _ = fae_io_v1.parse_input_line(too_long_line)?
+        false
+    } catch {
+        fae_io_v1.IoError.LineTooLong { .. } => true
+        _ => false
+    }
+    assert line_err
+
+    let bad_id = "i".repeat(fae_io_v1.MAX_ASK_ID_BYTES + 1)
+    let id_err = try {
+        let _ = fae_io_v1.parse_input_line("{\"type\":\"decide\",\"ask_id\":\"$bad_id\",\"via\":\"typed\",\"choice\":\"approve\",\"shown_sha256\":\"$DIGEST\"}")?
+        false
+    } catch {
+        fae_io_v1.IoError.AskIdInvalid => true
+        _ => false
+    }
+    assert id_err
+}
+
+test "encode_output_line emits all protocol states and frames" {
+    assert fae_io_v1.encode_output_line(.Status { state: .Ready }) == r#"{"type":"status","state":"ready"}"#
+    assert fae_io_v1.encode_output_line(.Status { state: .Listening }) == r#"{"type":"status","state":"listening"}"#
+    assert fae_io_v1.encode_output_line(.Status { state: .Speaking }) == r#"{"type":"status","state":"speaking"}"#
+    assert fae_io_v1.encode_output_line(.Reply { text: "ok" }) == r#"{"type":"reply","text":"ok"}"#
+    assert fae_io_v1.encode_output_line(.Retract { ask_id: "ask-1" }) == r#"{"type":"retract","ask_id":"ask-1"}"#
+}

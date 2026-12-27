@@ -1,0 +1,116 @@
+/// Zero-network text-in/text-out inference contract for Fae.
+/// No tools, no x0xd tokens, no vault access.
+/// Live loopback HTTP calls to `llama-server` belong in a separate sidecar package.
+/// In-process `Heman10x-NGU/llama.blood` slots into `LlamaBloodSlot` once ready.
+namespace fae_inference
+
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000
+pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 4_096
+
+@derive(Eq, Show)
+pub struct InferenceRequest {
+    prompt: str
+    max_output_bytes: u64
+    timeout_ms: u64
+    cancelled: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum BackendKind {
+    Mock
+    LlamaServerSidecar
+    LlamaBloodVendored
+}
+
+@derive(Eq, Show)
+pub struct InferenceResponse {
+    text: str
+    backend: BackendKind
+}
+
+@derive(Eq, Show)
+pub enum InferenceError {
+    Cancelled
+    InvalidRequest { reason: str }
+    OutputTooLarge { len: u64, max: u64 }
+    InvalidSidecarConfig { reason: str }
+    Unavailable { reason: str }
+}
+
+/// Validated loopback-only configuration for an external `llama-server` sidecar adapter.
+/// Rejects DNS/hostnames, non-loopback IPs, port 0, and redirects.
+@derive(Eq, Show)
+pub struct SidecarConfig {
+    host_ip: str
+    port: u16
+    model: str
+    timeout_ms: u64
+    max_output_bytes: u64
+    allow_redirects: bool
+}
+
+pub fn is_loopback_ip_literal(host: str) -> bool {
+    host == "127.0.0.1" || host == "::1"
+}
+
+pub fn SidecarConfig.validate(cfg: SidecarConfig) -> () fails { InferenceError } {
+    if !is_loopback_ip_literal(cfg.host_ip) {
+        fail InferenceError.InvalidSidecarConfig { reason: "host must be IP literal 127.0.0.1 or ::1 (no hostnames)" }
+    }
+    if cfg.port == 0 {
+        fail InferenceError.InvalidSidecarConfig { reason: "port must be non-zero" }
+    }
+    if cfg.allow_redirects {
+        fail InferenceError.InvalidSidecarConfig { reason: "redirects are forbidden" }
+    }
+    if cfg.timeout_ms == 0 || cfg.max_output_bytes == 0 {
+        fail InferenceError.InvalidSidecarConfig { reason: "timeout and max_output_bytes must be non-zero" }
+    }
+}
+
+pub fn validate_request(req: InferenceRequest) -> () fails { InferenceError } {
+    if req.cancelled {
+        fail InferenceError.Cancelled
+    }
+    if req.timeout_ms == 0 {
+        fail InferenceError.InvalidRequest { reason: "timeout_ms must be non-zero" }
+    }
+    if req.max_output_bytes == 0 {
+        fail InferenceError.InvalidRequest { reason: "max_output_bytes must be non-zero" }
+    }
+}
+
+/// Deterministic zero-network backend for contract tests.
+pub struct MockBackend {
+    canned_reply: str
+}
+
+pub fn MockBackend.complete(b: MockBackend, req: InferenceRequest) -> InferenceResponse fails { InferenceError } {
+    validate_request(req)?
+    if b.canned_reply.len() > req.max_output_bytes {
+        fail InferenceError.OutputTooLarge { len: b.canned_reply.len(), max: req.max_output_bytes }
+    }
+    InferenceResponse { text: b.canned_reply.clone(), backend: .Mock }
+}
+
+/// Reserved slot for vendoring `Heman10x-NGU/llama.blood` in-repo (no sidecar).
+/// Always returns an explicit `Unavailable` error — never falls back to `MockBackend`.
+pub struct LlamaBloodSlot {}
+
+pub fn LlamaBloodSlot.complete(_slot: LlamaBloodSlot, req: InferenceRequest) -> InferenceResponse fails { InferenceError } {
+    validate_request(req)?
+    fail InferenceError.Unavailable { reason: "llama.blood not vendored yet (awaiting MiniCPM5 + CPU fallback or Qwen3 switch)" }
+}
+
+/// Pluggable zero-network backend wrapper so callers (`fae_butler`) never hardcode `MockBackend`.
+pub enum TextBackend {
+    Mock { backend: MockBackend }
+    LlamaBlood { slot: LlamaBloodSlot }
+}
+
+pub fn TextBackend.complete(b: TextBackend, req: InferenceRequest) -> InferenceResponse fails { InferenceError } {
+    match b {
+        .Mock { backend } => backend.complete(req)?
+        .LlamaBlood { slot } => slot.complete(req)?
+    }
+}

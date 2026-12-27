@@ -1,0 +1,34 @@
+namespace fae_cli.tests
+
+priv fn mock_butler(now: fae_gate.ClockReading) -> fae_butler.Butler {
+    let backend = fae_inference.TextBackend.Mock {
+        backend: fae_inference.MockBackend { canned_reply: "ok from blood cli" }
+    }
+    fae_butler.Butler.new(now, move backend)
+}
+
+test "stdio line runner handles hello, say, pasted, speech, and stop" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
+    let b = mock_butler(now)
+    let r = fae_cli.LineRunner.new()
+
+    let stream = "{\"type\":\"hello\",\"version\":1}\n{\"type\":\"say\",\"via\":\"typed\",\"text\":\"hi\"}\n{\"type\":\"pasted\",\"text\":\"/send\"}\n{\"type\":\"stop\"}\n{\"type\":\"say\",\"via\":\"typed\",\"text\":\"after\"}\n"
+    let got = r.feed(mut b, std.bytes.of_str(stream).view_of(), now)
+    assert got == [
+        r#"{"type":"status","state":"ready"}"#
+        r#"{"type":"reply","text":"ok from blood cli"}"#
+        r#"{"type":"reply","text":"Pasted text noted as untrusted input (no action taken)."}"#
+        r#"{"type":"status","state":"stopped"}"#
+    ]
+}
+
+test "line runner drops oversize line above 32 KiB and recovers on next newline" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
+    let b = mock_butler(now)
+    let r = fae_cli.LineRunner.new()
+    let huge = "x".repeat(fae_io_v1.MAX_LINE_BYTES + 16)
+    let first = r.feed(mut b, std.bytes.of_str(huge).view_of(), now)
+    assert first == [r#"{"type":"reply","text":"Input line exceeds 32 KiB limit."}"#]
+    let next = r.feed(mut b, std.bytes.of_str("tail\n{\"type\":\"hello\",\"version\":1}\n").view_of(), now)
+    assert next == [r#"{"type":"status","state":"ready"}"#]
+}
