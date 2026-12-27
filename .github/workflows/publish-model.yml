@@ -1,0 +1,93 @@
+name: Publish a model
+
+# Puts a model for Fae on R2 and Hugging Face, and fetches it back from both. MootStone does not see it until somebody
+# signs it: see models/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      url: { description: 'Where the model is, at a fixed version', required: true }
+      sha256: { description: 'Its SHA-256', required: true }
+      file: { description: 'The name of the file', required: true }
+      id: { description: 'Which model of Fae it is', required: true, default: fae-small }
+      version: { description: 'The version, such as 2027.01.1', required: true }
+      license: { description: 'Its licence', required: true, default: Apache-2.0 }
+      memory: { description: 'How many GB of memory a computer needs', required: true, default: '8' }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-model
+  cancel-in-progress: false
+
+jobs:
+  send:
+    name: Send to ${{ matrix.to }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: models
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        to: [r2, hugging-face]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get the model and cut it
+        env:
+          URL: ${{ inputs.url }}
+          SHA256: ${{ inputs.sha256 }}
+          FILE: ${{ inputs.file }}
+          ID: ${{ inputs.id }}
+          VERSION: ${{ inputs.version }}
+          LICENSE: ${{ inputs.license }}
+          MEMORY: ${{ inputs.memory }}
+        run: |
+          [[ "$FILE" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "::error::that is not a name for a file"; exit 1; }
+          mkdir "$RUNNER_TEMP/from"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 -o "$RUNNER_TEMP/from/$FILE" -- "$URL"
+          scripts/publish-model.py cut "$RUNNER_TEMP/from/$FILE" --sha256="$SHA256" --id="$ID" --version="$VERSION" --license="$LICENSE" --memory="$MEMORY" --to out
+      - name: Send it to R2
+        if: matrix.to == 'r2'
+        env:
+          MODELS_PUBLIC: ${{ vars.MODELS_PUBLIC }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: scripts/publish-model.py send out --public="$MODELS_PUBLIC"
+      - name: Install what Hugging Face needs
+        if: matrix.to == 'hugging-face'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hf"
+          "$RUNNER_TEMP/hf/bin/pip" install -q --require-hashes --only-binary :all: -r scripts/hugging-face.txt
+      - name: Send it to Hugging Face
+        if: matrix.to == 'hugging-face'
+        env:
+          MODELS_HUGGING_FACE: ${{ vars.MODELS_HUGGING_FACE }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: '"$RUNNER_TEMP/hf/bin/python" scripts/publish-model.py send out --hugging-face="$MODELS_HUGGING_FACE"'
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sent-${{ matrix.to }}
+          path: out/model.json
+          if-no-files-found: error
+
+  check:
+    name: Fetch it as MootStone does
+    needs: send
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - run: '"$BLOOD" build apps/fetch_model -o build/fetch_model'
+      - uses: actions/download-artifact@v5
+        with:
+          path: sent
+      - run: scripts/publish-model.py check sent/sent-r2/model.json sent/sent-hugging-face/model.json --tool build/fetch_model --to model.json
+      - uses: actions/upload-artifact@v5
+        with:
+          name: model
+          path: model.json
+          if-no-files-found: error

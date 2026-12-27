@@ -1,0 +1,40 @@
+name: Publish the list of models
+
+# Puts models/models.json, which somebody signed on their own computer, where MootStone looks: see models/README.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-list
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check it as MootStone does
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - run: '"$BLOOD" build apps/fetch_model -o build/fetch_model'
+      - run: scripts/publish-model.py list models --keys models/keys --tool build/fetch_model
+
+  publish:
+    name: Publish
+    needs: check
+    runs-on: ubuntu-24.04
+    environment: models
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          MODELS_PUBLIC: ${{ vars.MODELS_PUBLIC }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: scripts/publish-model.py list models --keys models/keys --public="$MODELS_PUBLIC"
