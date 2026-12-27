@@ -105,3 +105,27 @@ test "what you insisted on holds over a pause" {
         assert seen.contains(.Quiet { got: 4, size: 16 }) && seen[seen.len() - 1] == .Here
     }
 }
+
+test "it says which other version there is, and reads only the list for that" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        // She has none yet, so nobody is asked.
+        assert played([.Look]) == [.Update(.None)] && http.ClientStubCtrl.requests().is_empty()
+        mind.fetch.publish(mind.fetch.model())
+        mind.fetch.all("a")
+        let _ = played([.Fetch])
+        assert played([.Look]) == [.Update(.None)]
+        let m = mind.fetch.model()
+        m.version = "3"
+        // Otherwise the first answer is given for ever.
+        http.ClientStubCtrl.clear_routes()
+        mind.fetch.publish(m)
+        let before = http.ClientStubCtrl.requests().len()
+        assert played([.Look]) == [.Update(.Some(mind.fetch.Update { folder: "fae-small@3", size: 16 }))]
+        assert http.ClientStubCtrl.requests().len() == before + 2 && mind.store.in_use("/models").1 == "fae-small@2"
+        // One that failed here is not offered again.
+        let b = mind.store.read("/models")
+        b.refused.push("fae-small@3")
+        assert mind.store.write("/models", b)
+        assert played([.Look]) == [.Update(.None)]
+    }
+}

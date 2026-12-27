@@ -345,3 +345,36 @@ test "the pieces have the same names everywhere, and what went wrong is said in 
     assert mind.room.free_in("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5   1948404040 1901168276  19671480    99%    /Data\n") == .Some(19_671_480 * 1024)
     assert mind.room.meminfo("MemTotal:       16318432 kB\nMemFree: 1 kB\n") == .Some(16_318_432 * 1024) && mind.room.free_in("").is_none()
 }
+
+/// What the list says to a machine with so much memory.
+fn looked(gb: u64) -> std.Result<Option<Update>, Failed> needs { std.sys.Fs, http.Client } {
+    try update(source(), "fae-small", "/models", || -> Room { Room { memory: .Some(gb * GB) } }, NOW, || -> bool { true })
+}
+
+test "an update that needs more memory than there is does not count, and nobody is believed without a signature" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() is .Ok(.New(_))
+        let m = model()
+        m.version = "3"
+        // Otherwise the first answer is given for ever.
+        http.ClientStubCtrl.clear_routes()
+        publish(m)
+        assert looked(4) == .Ok(.None) && looked(8) is .Ok(.Some(_))
+        http.ClientStubCtrl.clear_routes()
+        serve("https://a.test/list.json", ok(text(m, 9, "2100-01-01T00:00:00Z")))
+        serve("https://a.test/list.json.sig", ok("00"))
+        assert looked(8) == .Err(.List(.Unsigned))
+    }
+}
+
+test "when the publisher goes back, what was half fetched is thrown away" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        publish(model())
+        all("a")
+        assert go() is .Ok(.New(_))
+        let _ = try std.sys.Fs.write("/models/fae-small@3.part", std.bytes.of_str("0123"))
+        assert go() is .Ok(.Same(_)) && !(std.sys.Fs.exists("/models/fae-small@3.part") ?? true)
+    }
+}

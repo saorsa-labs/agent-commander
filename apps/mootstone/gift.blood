@@ -18,13 +18,22 @@ pub fn source(list: str, key: str) -> mind.list.Source {
 /// Whether a list can be asked for at all.
 pub fn known(src: mind.list.Source) -> bool { !src.lists.is_empty() && !src.keys.is_empty() }
 
-/// Whether Fae could be given it now: she is here and has none.
-fn open(s: mootstone.shore.State) -> bool { s.mindless && (s.talk.life is .Asleep || s.talk.life is .Awake) && s.fae_off.is_empty() }
+/// Whether Fae could be given one now: she is here, and has none or one that this app fetched.
+fn open(s: mootstone.shore.State) -> bool { (s.mindless || s.fetched) && (s.talk.life is .Asleep || s.talk.life is .Awake) && s.fae_off.is_empty() }
+
+/// Whether nothing of it is on its way or lies here half finished.
+fn fresh(s: mootstone.shore.State) -> bool { s.gift is .Here || (s.gift is .Quiet { got, .. } && got == 0) }
+
+/// Whether there is something to offer at all, when nothing is on its way.
+fn wanted(s: mootstone.shore.State) -> bool { if s.mindless { !(s.gift is .Here) } else { s.update.is_some() } }
+
+/// Whether you said "Not now" to just this.
+fn refused(s: mootstone.shore.State) -> bool { if s.mindless { s.kept.no_gift } else { s.update is .Some(u) && s.kept.no_update == u.folder } }
 
 /// Whether "What you can do" names it, and where it is done.
 pub fn offered(s: mootstone.shore.State) -> Option<home.words.Topic> {
-    if !open(s) || s.gift.going() { return .None }
-    .Some(if s.kept.no_gift && s.gift is .Quiet { got, .. } && got == 0 { .Can } else { .Fae })
+    if !open(s) || s.gift.going() || (fresh(s) && !wanted(s)) { return .None }
+    .Some(if fresh(s) && refused(s) { .Can } else { .Fae })
 }
 
 /// In billions of bytes, to the nearest tenth.
@@ -32,28 +41,35 @@ fn gb(n: u64) -> str { mind.fetch.gb(n + 50_000_000) }
 
 fn say(text: str) -> mootstone.shore.Block { .Say(text.clone()) }
 
-fn first(mut out: Vec<mootstone.shore.Block>, later: bool) {
-    out.push(say("Fae can learn to understand plain words. It takes about ${gb(mind.give.SIZE)} GB, and stays on this computer."))
+fn first(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>, later: bool) {
+    out.push(say(if s.update is .Some(u) && !s.mindless { "There is an update to how Fae understands plain words. It takes ${gb(u.size)} GB, and stays on this computer." } else { "Fae can learn to understand plain words. It takes about ${gb(mind.give.SIZE)} GB, and stays on this computer." }))
     let does: Vec<(str, mootstone.shore.Deed)> = [("Fetch it", .Gift(.Fetch))]
     if later { does.push(("Not now", .NoGift)) }
     out.push(.Press(move does))
 }
 
+/// You pressed "Not now". An update is not offered again until there is yet another.
+pub fn refuse(mut s: mootstone.shore.State) {
+    if s.mindless { s.kept.no_gift = true } else if s.update is .Some(u) { s.kept.no_update = u.folder.clone() }
+    s.keep = true
+}
+
 /// The same line where you look for things to do, after you said "Not now".
-pub fn again(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) { if offered(s) is .Some(.Can) { first(mut out, false) } }
+pub fn again(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) { if offered(s) is .Some(.Can) { first(s, mut out, false) } }
 
 pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
-    if s.stuck { out.push(say("What Fae needs to understand plain words is here, and did not start on this computer.")); return }
-    if s.gift is .Here { if !s.fae_mind && s.talk.life is .Asleep && !s.wake { out.push(say("Fae understands plain words when she wakes.")) }; return }
+    if s.stuck { out.push(say("What Fae needs to understand plain words is here, and did not start on this computer.")) } else if s.gift is .Here && !s.fae_mind && s.talk.life is .Asleep && !s.wake { out.push(say("Fae understands plain words when she wakes.")) }
+    if s.went_back { out.push(say("The update did not start on this computer, so Fae went back to the one before.")) }
     if !open(s) { return }
+    if fresh(s) { if wanted(s) && !refused(s) { first(s, mut out, true) }; return }
+    let what = if s.mindless { "what Fae needs" } else { "the update for Fae" }
     match s.gift {
         .Quiet { got, size } => {
-            if got == 0 { if !s.kept.no_gift { first(mut out, true) }; return }
-            out.push(say(if size == 0 { "${gb(got)} GB of what Fae needs to understand plain words are here so far." } else { "${gb(got)} of ${gb(size)} GB of what Fae needs are here." }))
+            out.push(say(if size == 0 { "${gb(got)} GB of $what are here so far." } else { "${gb(got)} of ${gb(size)} GB of $what are here." }))
             if size > 0 { out.push(.Bar(got.to_f32() / size.to_f32())) }
             out.push(.Press([("Go on", .Gift(.Fetch))]))
         }
-        .Fetching { got, size } => going(if size == 0 { "Asking for what Fae needs." } else { "Fetching what Fae needs: ${gb(got)} of ${gb(size)} GB." }, got, size, mut out)
+        .Fetching { got, size } => going(if size == 0 { "Asking for $what." } else { "Fetching $what: ${gb(got)} of ${gb(size)} GB." }, got, size, mut out)
         .Waiting { got, size } => going("The server does not answer well. It is asked again in a moment.", got, size, mut out)
         .Checking => going("Checking what is here.", 0, 0, mut out)
         .Failed(why) => {
@@ -61,7 +77,7 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
             // More memory does not come from trying again.
             if !(why is .Memory { .. }) { out.push(.Press([("Try again", .Gift(if why is .Refused { .Again } else { .Fetch }))])) }
         }
-        .Here => {}
+        _ => {}
     }
 }
 
@@ -83,15 +99,51 @@ pub fn press(mut s: mootstone.shore.State, ask: mind.give.Ask) {
 
 /// Takes in how things stand. What was on its way when you pressed Pause does not count any more.
 pub fn hear(mut s: mootstone.shore.State, got: mind.give.Standing) {
+    if got is .Update(u) {
+        s.update = u.clone()
+        s.looked = true
+        if u.is_some() { s.went_back = false }
+        // What failed or was left half finished may have been taken back since.
+        if s.gift is .Failed(_) || (u.is_none() && s.gift is .Quiet { .. }) { s.gift = .Quiet { got: 0, size: 0 } }
+        return
+    }
     if s.paused && got.going() { return }
     s.paused = false
     s.gift = got.clone()
+    if s.gift is .Here { s.update = .None; s.went_back = false }
+}
+
+/// The version that was fetched last did not start, and the one before it is back.
+pub fn back(mut s: mootstone.shore.State) {
+    s.gift = .Quiet { got: 0, size: 0 }
+    s.went_back = true
+}
+
+/// Asks whether there is another version of what she has. While one is on its way, that is known already.
+pub fn look(mut s: mootstone.shore.State) { if s.fetched && !s.gift.going() && !s.paused { s.asks.push(.Look) } }
+
+/// How long after the start it waits, so that opening the app stays quick, and how often it looks then.
+const CALM: u64 = 60
+/// How soon it tries again when no list could be had, or none that can be believed.
+const HOUR: u64 = 3_600
+const DAY: u64 = 86_400
+
+/// Looks by itself, unless you want new versions to be looked for only when you ask. `now` is in seconds since 1970.
+pub fn tick(mut s: mootstone.shore.State, now: u64) {
+    if !s.fetched { return }
+    if s.look_at == 0 || s.look_at > now + DAY { s.look_at = now + CALM }
+    if s.looked { s.looked = false; s.look_at = now + DAY }
+    if s.kept.by_hand || now < s.look_at { return }
+    s.look_at = now + HOUR
+    look(mut s)
 }
 
 /// How the invented home shows it.
 pub fn pose(mut s: mootstone.shore.State, how: str) {
-    s.mindless = true
-    s.fae_mind = false
+    s.mindless = how != "update"
+    s.fetched = !s.mindless
+    s.fae_mind = s.fetched
+    if s.fetched { s.update = .Some(mind.fetch.Update { folder: "fae-small@2", size: mind.give.SIZE }) }
     s.gift = match how {
         "going" => .Fetching { got: 702_000_000, size: mind.give.SIZE }
         "paused" => .Quiet { got: 702_000_000, size: mind.give.SIZE }

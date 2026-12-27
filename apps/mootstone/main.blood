@@ -361,6 +361,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let voice = fae_client.voice.Voice.nobody()
         let place_of_mind = if opts.demo { mind.Place {} } else if opts.mind.is_empty() { mind.find(beside(), own, s.fae_folder) } else { mind.Place { runner: if opts.runner.is_empty() { std.path.join(beside(), mind.RUNNER) } else { opts.runner.clone() }, model: opts.mind.clone() } }
         let thinks = mind.Mind.none()
+        // The folder of the model that it was started with. A newer one can come while it runs.
+        let runs = ""
         let source = mootstone.gift.source(opts.mind_list, opts.mind_key)
         // A model has come, and Fae has not been woken with it yet.
         let anew = false
@@ -469,7 +471,15 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         while news.try_recv() is .Ok(got) { mootstone.pages.hear(mut s, move got) }
                         // One that has just been started is given a moment.
                         while stands.try_recv() is .Ok(got) { if got is .Fine { gone = 0 }; s.x0x = move got }
-                        while gifts.try_recv() is .Ok(got) { if got is .Here { place_of_mind = mind.find(beside(), own, s.fae_folder); anew = place_of_mind.here() }; mootstone.gift.hear(mut s, got) }
+                        while gifts.try_recv() is .Ok(got) {
+                            if got is .Here {
+                                let had = place_of_mind.fetched.clone()
+                                place_of_mind = mind.find(beside(), own, s.fae_folder)
+                                // Not when it was the one she has. Another one gets a fair start.
+                                if place_of_mind.fetched != had { anew = place_of_mind.here(); thinks.rest() }
+                            }
+                            mootstone.gift.hear(mut s, got)
+                        }
                         while fresh.try_recv() is .Ok(got) { if got is .Quiet { unheard = false }; s.fresh = move got }
                         // What stands below the edge of the window has not been seen.
                         if newest && follow == 0 { mootstone.pages.look(mut s) }
@@ -492,21 +502,23 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let loading = thinks.stands is .Loading
                 let running = loading || thinks.stands is .Ready(_)
                 thinks.look(now_ms())
-                if !counted && thinks.steady(now_ms()) { counted = true; mind.store.well(mind.models(own), place_of_mind.fetched) }
-                if running && thinks.stands is .Gone && !place_of_mind.fetched.is_empty() {
+                if !counted && thinks.steady(now_ms()) { counted = true; mind.store.well(mind.models(own), runs) }
+                if running && thinks.stands is .Gone && !runs.is_empty() {
                     // It is tried twice. Then a new version makes way for the one before it.
-                    if thinks.given_up() && mind.store.bad(mind.models(own), place_of_mind.fetched) {
+                    if thinks.given_up() && mind.store.bad(mind.models(own), runs) {
                         place_of_mind = mind.find(beside(), own, s.fae_folder)
                         thinks.rest()
+                        mootstone.gift.back(mut s)
                     }
-                    if loading && !thinks.given_up() { thinks.stop(); again = true }
+                    if loading && !thinks.given_up() { thinks.stop(); again = runs == place_of_mind.fetched }
                 }
-                if !opts.demo { s.mindless = place_of_mind.wants && mootstone.gift.known(source); s.stuck = place_of_mind.here() && thinks.given_up() }
+                if !opts.demo { s.mindless = place_of_mind.wants && mootstone.gift.known(source); s.fetched = !place_of_mind.fetched.is_empty() && mootstone.gift.known(source); s.stuck = place_of_mind.here() && thinks.given_up(); mootstone.gift.tick(mut s, unix_now()) }
                 if s.wake && thinks.stands is .Off {
                     if !again { thinks.rest() }
                     again = false
                     counted = false
                     thinks.start(place_of_mind, few(), now_ms())
+                    runs = place_of_mind.fetched.clone()
                 }
                 // She is told of her model when she wakes, so she waits until it is ready or is known not to be.
                 if s.wake && !(thinks.stands is .Loading) {
@@ -515,7 +527,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     let _ = voice.end(false)
                     voice = wake_fae(mut s, fae_path, thinks.stands)
                     if place_of_mind.given { s.fae_mind = true }
-                    if place_of_mind.here() { anew = false }
+                    if runs == place_of_mind.fetched { anew = false }
                     if !voice.here() { thinks.stop() }
                 }
                 if voice.here() {
@@ -532,7 +544,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         // address, so she is never left with one that nobody answers.
                         let _ = voice.end(false)
                         voice = fae_client.voice.Voice.nobody()
-                        s.talk.lose(if anew { "Fae has what she needs and is waking again. After that you can write to her in plain words, such as \"remember that Ann prefers oolong\"." } else { "Fae's language model stopped, so she is waking again." })
+                        s.talk.lose(if anew && s.fae_mind { "Fae has her update, so she is waking again." } else if anew { "Fae has what she needs and is waking again. After that you can write to her in plain words, such as \"remember that Ann prefers oolong\"." } else { "Fae's language model stopped, so she is waking again." })
                         s.hear()
                         thinks.stop()
                         s.wake = true

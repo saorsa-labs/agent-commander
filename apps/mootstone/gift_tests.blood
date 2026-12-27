@@ -108,3 +108,108 @@ test "one that does not start is said to be so" {
     s.stuck = true
     assert says(s, "did not start on this computer") && !says(s, "when she wakes")
 }
+
+/// She has one that this app fetched, and there is another.
+fn updatable() -> mootstone.shore.State {
+    let s = asleep()
+    s.mindless = false
+    s.fetched = true
+    s.fae_mind = true
+    hear(mut s, .Update(.Some(mind.fetch.Update { folder: "fae-small@2", size: 2_000_000_000 })))
+    s
+}
+
+test "an update is offered once, and after Not now only the next one is" {
+    let s = updatable()
+    assert says(s, "There is an update to how Fae understands plain words. It takes 2.0 GB") && offered(s) == .Some(.Fae)
+    assert push(mut s, "Not now")
+    assert s.keep && !s.kept.no_gift && !says(s, "There is an update") && offered(s) == .Some(.Can)
+    s.go_to(.Can)
+    assert says(s, "There is an update") && does(s, "Not now").is_none()
+    s.go_to(.Fae)
+    hear(mut s, .Update(.Some(mind.fetch.Update { folder: "fae-small@3", size: 2_000_000_000 })))
+    assert says(s, "There is an update")
+    hear(mut s, .Update(.None))
+    assert !says(s, "There is an update") && offered(s).is_none()
+}
+
+test "an update is fetched like the first one, and she has it then" {
+    let s = updatable()
+    assert push(mut s, "Fetch it")
+    assert s.asks == [.Fetch] && says(s, "Asking for the update for Fae.")
+    hear(mut s, .Fetching { got: 1_000_000_000, size: 2_000_000_000 })
+    assert says(s, "Fetching the update for Fae: 1.0 of 2.0 GB.") && !says(s, "There is an update")
+    // What the list says changes nothing about one that is on its way.
+    hear(mut s, .Update(.None))
+    assert does(s, "Pause").is_some()
+    hear(mut s, .Here)
+    assert !says(s, "update") && offered(s).is_none()
+    back(mut s)
+    assert says(s, "went back to the one before") && offered(s).is_none()
+}
+
+test "it looks by itself after a minute and then once a day, unless you want to ask yourself" {
+    let s = updatable()
+    s.looked = false
+    tick(mut s, 1_000)
+    tick(mut s, 1_059)
+    assert s.asks.is_empty()
+    tick(mut s, 1_060)
+    tick(mut s, 1_061)
+    assert s.asks == [.Look]
+    // Nobody answered, so it tries again in an hour. After an answer it waits a day.
+    tick(mut s, 1_060 + 3_600)
+    assert s.asks == [.Look, .Look]
+    hear(mut s, .Update(.None))
+    tick(mut s, 5_000)
+    tick(mut s, 5_000 + 86_399)
+    assert s.asks == [.Look, .Look]
+    tick(mut s, 5_000 + 86_400)
+    assert s.asks == [.Look, .Look, .Look]
+    s.asks = []
+    s.kept.by_hand = true
+    tick(mut s, 1_000_000)
+    assert s.asks.is_empty()
+    look(mut s)
+    assert s.asks == [.Look]
+    // Never into the middle of a fetch, and never for one that you put there yourself.
+    s.gift = .Checking
+    look(mut s)
+    s.gift = .Here
+    s.fetched = false
+    look(mut s)
+    assert s.asks == [.Look]
+}
+
+test "what the publisher took back, or what failed, does not stay on the page" {
+    let s = updatable()
+    s.gift = .Failed(.Memory { need_gb: 64 })
+    assert says(s, "64 GB of memory")
+    hear(mut s, .Update(.Some(mind.fetch.Update { folder: "fae-small@3", size: 2_000_000_000 })))
+    assert !says(s, "of memory") && says(s, "There is an update")
+    s.gift = .Quiet { got: 500_000_000, size: 0 }
+    assert does(s, "Go on").is_some()
+    hear(mut s, .Update(.None))
+    assert does(s, "Go on").is_none() && offered(s).is_none()
+}
+
+test "an update can still be fetched when the one that is here does not start" {
+    let s = updatable()
+    s.fae_mind = false
+    s.stuck = true
+    assert says(s, "did not start on this computer") && does(s, "Fetch it").is_some()
+}
+
+/// Where the page about versions leads to for it.
+fn row(s: mootstone.shore.State) -> Option<home.words.Topic> {
+    for b in mootstone.shore.page(s) { if b is .Row(t, at) { if t == "There is an update for Fae" { return .Some(at.clone()) } } }
+    .None
+}
+
+test "the page about versions leads to where the update is offered" {
+    let s = updatable()
+    s.go_to(.App)
+    assert row(s) == .Some(.Fae)
+    refuse(mut s)
+    assert row(s) == .Some(.Can)
+}
