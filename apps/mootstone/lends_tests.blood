@@ -27,6 +27,12 @@ fn one(s: mootstone.shore.State) -> Option<home.lend.Ask> {
     .None
 }
 
+/// Where a line of the list leads.
+fn opens(s: mootstone.shore.State, thing: str) -> Option<home.words.Topic> {
+    for b in mootstone.shore.page(s) { if b is .One { name, topic, .. } { if name == thing { return .Some(topic.clone()) } } }
+    .None
+}
+
 fn coder() -> mootstone.shore.Deed { .Model(.Lend { to: "", server: "http://127.0.0.1:1234/v1", model: "osprey-coder-30b" }) }
 
 test "a model can be lent once x0x opens ways, and not before" {
@@ -37,7 +43,7 @@ test "a model can be lent once x0x opens ways, and not before" {
     // From somebody's page you are taken to what is missing.
     shut.go_to(.Person("u-rowan"))
     mootstone.pages.press(mut shut, .Model(.Lend { to: "u-rowan", server: "", model: "" }))
-    assert shut.lends.card.is_none() && mootstone.pages.at_home(shut) && !shut.notice.is_empty()
+    assert shut.lends.card.is_none() && shut.topic is .Models && can(shut, .Plan(.Ways))
 }
 
 test "a file that is not the usual one is never written, only shown" {
@@ -173,14 +179,11 @@ test "only one card is open at a time" {
 }
 
 test "a model at another address is looked for when you type where it is" {
-    let s = posed("here")
-    assert s.to() is .Here
-    s.gate = .Some(home.act.Gate { on: false, file: "", list: [] })
+    let s = posed("none")
     assert s.to() is .Address
     s.draft.edit("http://192.0.2.1:8080/v1", .Pasted)
     mootstone.pages.go(mut s)
     assert s.jobs.is_empty() && s.notice.contains("not an address on this machine")
-    s.gate = .Some(home.act.Gate { on: true, file: "", list: [] })
     s.draft.edit(" http://localhost:9999/ ", .Pasted)
     mootstone.pages.go(mut s)
     assert s.kept.servers == ["http://127.0.0.1:9999/v1"] && s.keep && s.draft.text.is_empty()
@@ -251,4 +254,66 @@ test "the id that is also the key to a model is not shown" {
     let small = ""
     for b in mootstone.shore.page(s) { if b is .Small(t) { small.push("$t\n") } }
     assert small.contains("Offer id: ${home.lend.offer_of("g8")}") && !small.contains("Share id")
+}
+
+test "without a model nothing is said of models or of lending, except in the list" {
+    let s = posed("none")
+    let .Some(h) = s.home else { return assert false }
+    let here = h.machines[0].id.clone()
+    for topic in [home.words.Topic.Machine(here), .Person("u-rowan"), .You, .Fae] {
+        s.go_to(topic.clone())
+        for b in mootstone.shore.page(s) { match b { .Say(x) | .Head(x) | .Small(x) => assert !x.lower().contains("lend") && !x.starts_with("Models"), _ => {} } }
+        assert !mootstone.pages.deeds(s).any({ d => d.0 == "Lend a model" })
+    }
+    s.go_to(.Can)
+    assert opens(s, "Run a model here") == .Some(.Models) && opens(s, "Lend a model") == .Some(.Models)
+    s.go_to(.Models)
+    assert can(s, .Model(.Visit(.Ollama))) && can(s, .Model(.Visit(.LmStudio)))
+}
+
+test "with a model, both pages offer it, and nobody is asked for a password before pressing it" {
+    let s = posed("ways")
+    s.lends.wanted = false
+    assert can(s, coder()) && !can(s, .Plan(.Ways))
+    mootstone.pages.press(mut s, coder())
+    assert s.lends.card.is_none() && can(s, .Plan(.Ways)) && !can(s, coder())
+    // It is forgotten when you leave, so it is not there unasked the next time.
+    s.go_to(.Fae)
+    s.go_to(.Models)
+    assert can(s, coder()) && !can(s, .Plan(.Ways))
+    mootstone.pages.press(mut s, coder())
+    let .Some(b) = s.lends.book else { return assert false }
+    let open = b.clone()
+    open.ways = .Some(home.lend.Ways { on: true, file: "" })
+    hear(mut s, move open)
+    assert can(s, coder())
+    s.go_to(.Person("u-rowan"))
+    assert mootstone.pages.deeds(s).any({ d => d.0 == "Lend a model" })
+    s.go_to(.Can)
+    assert opens(s, "Run a model here").is_none() && opens(s, "Lend a model").is_some()
+}
+
+test "a site is opened in the browser, and only one that this app names" {
+    let s = posed("none")
+    mootstone.pages.press(mut s, .Model(.Visit(.Ollama)))
+    assert s.jobs.len() == 1 && s.jobs[0] is .Visit(url) && url == "https://ollama.com/download"
+}
+
+test "the step about the owner stays, and a loan made on the page of models is said there" {
+    let s = posed("ways")
+    if std.mem.take(mut s.home) is .Some(h) { h.link = .NoOwner; s.home = .Some(move h) }
+    let .Some(b) = s.lends.book else { return assert false }
+    let open = b.clone()
+    open.ways = .Some(home.lend.Ways { on: true, file: "" })
+    hear(mut s, move open)
+    assert says_so(s, "whose machine this is") && !can(s, coder())
+
+    let t = posed("here")
+    t.go_to(.Models)
+    mootstone.pages.press(mut t, coder())
+    mootstone.pages.choose(mut t, .Who("u-rowan"))
+    t.now_ms += mootstone.shore.DWELL_MS
+    mootstone.pages.agree(mut t, true)
+    mootstone.pages.hear(mut t, .Came(t.slips[0].n, .Done { waiting: 0 }))
+    assert says_so(t, "You lend osprey-coder-30b to Rowan.")
 }

@@ -32,6 +32,7 @@ struct Options {
     share: bool = false
     /// The page about this app is open.
     about: bool = false
+    can: bool = false
     /// How this machine stands with your others: `none`, `quiet`, `card`, or `step`.
     link: str = ""
     /// The invented home shows models that are lent: see `mootstone.lends.pose`.
@@ -41,7 +42,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --about, --link HOW,\n                    --models HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -55,6 +56,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--question" => out.question = true
             "--share" => out.share = true
             "--about" => out.about = true
+            "--can" => out.can = true
             "--link" => { out.link = next; i += 1 }
             "--models" => { out.models = next; i += 1 }
             "--lend" => { out.lend = next; i += 1 }
@@ -354,7 +356,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let own_env: Vec<(str, str)> = []
         for k in upkeep.x0x.NEEDS { if std.sys.Env.var(k) is .Some(x) { own_env.push((k.clone(), x)) } }
         let path = std.sys.Env.var("PATH") ?? ""
-        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend) } else { "" } }
+        let screen: Vec<(str, str)> = [("PATH", path.clone())]
+        for k in mootstone.faces.NEEDS { if std.sys.Env.var(k) is .Some(x) { screen.push((k.clone(), x)) } }
+        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend) } else { "" }, screen }
         let by_itself = !s.kept.by_hand
         // You asked for no more looking, and the worker has not said yet that it heard.
         let unheard = false
@@ -571,6 +575,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
         if opts.kind is .Agents { s.ticked = ["a-kestrel", "a-claude"] }
     }
     if !opts.link.is_empty() { mootstone.links.pose(mut s, opts.link) }
+    if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if opts.share {
         let thing = if s.topic is .Agent(id) { id.clone() } else { "" }

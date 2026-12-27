@@ -146,6 +146,12 @@ pub fn open(s: Script, env: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Process
     if std.os.target() == .MacOs && !ran("/usr/bin/open", ["-a", "Terminal", s.path.clone()], env) { fail Failed { why: "Terminal could not be opened." } }
 }
 
+/// Opens a site in the browser that this computer uses. True when it did.
+pub fn visit(url: str, env: Vec<(str, str)>) -> bool needs { std.sys.Process } {
+    if !url.starts_with("https://") { return false }
+    ran(if std.os.target() == .MacOs { "/usr/bin/open" } else { "/usr/bin/xdg-open" }, [url.clone()], env)
+}
+
 fn ran(program: str, args: Vec<str>, env: Vec<(str, str)>) -> bool needs { std.sys.Process } {
     let cmd = x0x_base.ant.build_command(program, args.clone(), env, 20_000_000_000, true)
     try { std.sys.Process.run_status(cmd)?.status is .Code(0) } catch { _ => false }

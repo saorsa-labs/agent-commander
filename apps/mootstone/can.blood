@@ -1,0 +1,57 @@
+/// What you can do here: one short list, behind the mark. Nothing else in the app explains itself.
+namespace mootstone.can
+
+/// One thing to do: its name, a few words, the words that find it, and the page where it is done. Everyday words,
+/// such as "ask" and "help", are not among them, because people write them to Fae all the time.
+struct Thing { name: str, line: str, words: str, at: home.words.Topic }
+
+/// Longer than this is a message, and not a search.
+const WORDS: u64 = 6
+
+/// What there is to do now. What this copy cannot do is not in it, nor what is done already.
+fn things(s: mootstone.shore.State) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    let .Some(h) = s.home else { return out }
+    let here = h.machines[0].id.clone()
+    out.push(Thing { name: "Write to a friend", line: "in private, over x0x", words: "message chat friends", at: .Each(.People) })
+    out.push(Thing { name: "Ask an agent", line: "one of yours, or several at once", words: "agent agents task several", at: .Each(.Agents) })
+    out.push(Thing { name: "Share", line: "an agent or a machine, for as long as you say", words: "share sharing access", at: .You })
+    out.push(Thing { name: "Use your other machines", line: "run what each of them allows", words: "command commands machine machines computer link", at: if h.link is .Told || h.link is .Unsaid { .Each(.Machines) } else { .Machine(here) } })
+    if s.lends.book is .Some(b) && b.here {
+        if !mootstone.lends.any(s) { out.push(Thing { name: "Run a model here", line: "what you ask it stays on this computer", words: "local model models llm ollama studio offline", at: .Models }) }
+        out.push(Thing { name: "Lend a model", line: "so that a friend's agent thinks with it", words: "lend lending loan borrow share model models", at: .Models })
+    }
+    out.push(Thing { name: "Talk with Fae", line: "she looks after things for you", words: "fae assistant", at: .Fae })
+    out
+}
+
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    for x in things(s) { out.push(.One { name: x.name.clone(), line: x.line.clone(), topic: x.at.clone(), tick: "", on: false, wants: false }) }
+    if s.home.is_none() { mootstone.about.news(s, mut out) }
+    let news = mootstone.about.wants(s)
+    out.push(if news.is_empty() { .Row("Versions and x0x", .App) } else { .One { name: "Versions and x0x", line: news.clone(), topic: .App, tick: "", on: false, wants: true } })
+}
+
+/// The things that the words you are typing ask for, best first. It works by rule, so also while Fae sleeps.
+pub fn find(s: mootstone.shore.State, text: str) -> Vec<(str, home.words.Topic)> {
+    let typed: Vec<str> = []
+    let words: u64 = 0
+    for w in text.lower().split_whitespace() {
+        words += 1
+        let word = ""
+        for b in std.bytes.of_str(w) { if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { word.push_byte(b) } }
+        if word.len() >= 3 { typed.push(word) }
+    }
+    if typed.is_empty() || words > WORDS { return [] }
+    let best: Vec<(u64, str, home.words.Topic)> = []
+    for x in things(s) {
+        if x.at == s.topic { continue }
+        let n: u64 = 0
+        for w in typed { if x.words.split(" ").any({ k => k.starts_with(w) }) { n += 1 } }
+        if n > 0 { best.push((n, x.name.clone(), x.at.clone())) }
+    }
+    best.sort_by({ a, b => b.0.cmp(a.0) })
+    let out: Vec<(str, home.words.Topic)> = []
+    for x in best { if x.0 == best[0].0 && out.len() < 2 && !out.any({ y => y.1 == x.2 }) { out.push((x.1.clone(), x.2.clone())) } }
+    out
+}

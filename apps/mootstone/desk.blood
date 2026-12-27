@@ -23,6 +23,8 @@ pub enum Job {
     Plan(upkeep.steps.Step)
     /// Opens it in a terminal, exactly as it was shown.
     Open(upkeep.steps.Script)
+    /// Opens a site in the browser. Only this app's own code names one.
+    Visit(str)
     /// Reads what is lent and borrowed. True when something was lent when this app last looked. The addresses of
     /// model servers that you gave go with it.
     Lent(bool, Vec<str>)
@@ -55,6 +57,8 @@ pub enum News {
     /// For what, and the name of its file; that is empty when none was chosen.
     Face(str, str)
     NoFace(str)
+    /// A site that could not be opened, and why.
+    NoSite(str)
 }
 
 /// How a receipt stands.
@@ -101,7 +105,7 @@ pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) 
 
 /// Which of the four hands does a job. A command, a lender, or an open file window, must not hold up a message.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
 pub struct Around {
@@ -110,6 +114,8 @@ pub struct Around {
     pub env: Vec<(str, str)>
     /// The program that lends models, or `""`.
     pub lend: str = ""
+    /// What a program needs to find the screen.
+    pub screen: Vec<(str, str)> = []
 }
 
 /// `dir` is x0x's folder and `own` is this app's.
@@ -122,6 +128,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         return try { News.Plan(upkeep.steps.ready(step, own, around.homes, around.path)?) } catch { x => News.NoPlan(x.why) }
     }
     if job is .Open(script) { return try { upkeep.steps.open(script, around.env.clone())?; News.Opened } catch { x => News.NoPlan(x.why) } }
+    if job is .Visit(url) { return if upkeep.steps.visit(url, around.screen.clone()) { News.Kept(0, "") } else { News.NoSite("Your browser could not be opened. The address is $url") } }
     if job is .Lent(_, _) || job is .See(_, _) || job is .Model(_, _) {
         let x0x = if around.lend.is_empty() { "" } else { match upkeep.x0x.look(std.os.target(), around.homes, around.path) { .Stopped(p) => p.clone(), _ => "" } }
         let t = home.lend.Tool { path: around.lend.clone(), dir: dir.clone(), x0x, env: around.env.clone(), servers: if job is .Lent(_, all) { all.clone() } else { [] } }
@@ -154,7 +161,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Plan(_) | .Open(_) => .NoPlan("")
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
-        .Forget(_) => .Kept(0, "")
+        .Forget(_) | .Visit(_) => .Kept(0, "")
         .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
     }
 }
@@ -169,7 +176,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
-        .Forget(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
 
