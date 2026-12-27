@@ -1,0 +1,230 @@
+/// The network as this machine sees it: who it is connected to, how fast, and who else is about.
+/// Only you, your machines, people you know and x0x's own seeds have names. Everybody else is counted.
+namespace home.net
+
+struct Seed { name: str, machine: str }
+
+/// The machines x0x starts from. x0x itself pins these ids (`SEED_PEER_ID_PINS`), so they are the same for everybody.
+const SEEDS: [Seed; 8] = [
+    Seed { name: "New York", machine: "57553026db9518ebfd4e07736b947a126172d6f20edaf3dbe379f67fdf67c422" },
+    Seed { name: "San Francisco", machine: "d52e23d0ae4942d39c14b46d5080231e5f84fb089d40b8c186d821f23f9d6ce3" },
+    Seed { name: "Singapore", machine: "3d515950ad610efe75fa3f79146292655536d708e7d52b78c95074a74e7bc568" },
+    Seed { name: "Sydney", machine: "cd5badfb86c1edd0beb6630ae4128c96ff5b1c23659fd8b3d21c48f0273a9173" },
+    Seed { name: "New York 2", machine: "0b7bb5a3b9951f8a6301bebcc499b1ac2dbd93d1185bf19bc109066145380c5c" },
+    Seed { name: "San Francisco 2", machine: "dc090fd3d05888a3b6228cdfce54830d4140e5332248087c9b04284161619b31" },
+    Seed { name: "Singapore 2", machine: "bcf43dc02a77a0587777d45fb0314ea4060082008d5a1df47605d0357c765adc" },
+    Seed { name: "Sydney 2", machine: "b7a23e48aae46082f9c952de2f225c7c4bafeee50fea88ef50c51bd0a6c47ce8" },
+]
+
+@derive(std.Json)
+pub struct Wire {
+    pub peer_id: str
+    pub generation: u64 = 0
+    pub udp_rx_bytes: u64 = 0
+    pub udp_tx_bytes: u64 = 0
+    pub rtt_ms: Option<u64>
+    pub packet_loss_rate: Option<f64>
+    pub connected: Option<bool>
+}
+@derive(std.Json)
+struct Wires { per_peer_transport: Vec<Wire> = [] }
+
+@derive(std.Json)
+pub struct Status {
+    pub connected_peers: u64 = 0
+    pub avg_rtt_ms: Option<u64>
+    pub relayed_connections: Option<u64>
+    pub can_receive_direct: Option<bool>
+    pub is_relaying: Option<bool>
+}
+
+@derive(std.Json)
+pub struct Known { pub machine_id: str }
+@derive(std.Json)
+struct Machines { machines: Vec<Known> = [] }
+
+/// What x0x said about the network, once.
+pub struct Raw { pub status: Status, pub wires: Vec<Wire> = [], pub machines: Vec<Known> = [] }
+
+pub fn read(d: home.wire.Door) -> Raw needs { http.Client } fails { home.wire.Trouble } {
+    let status = home.wire.get<Status>(d, "/network/status")?
+    let wires = home.wire.get<Wires>(d, "/diagnostics/connectivity")?.per_peer_transport.clone()
+    let machines = home.wire.get<Machines>(d, "/machines/discovered")?.machines.clone()
+    Raw { status, wires, machines }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Role { Yours, Theirs, Seed, Other }
+
+/// A machine on the map. `x` and `y` are from the middle, where you are, and go from -1 to 1.
+pub struct Node {
+    pub machine: str
+    pub name: str
+    pub role: Role
+    /// The page it opens, when it is somebody known here.
+    pub topic: Option<home.words.Topic> = .None
+    pub linked: bool = false
+    pub rtt: Option<u64> = .None
+    /// The part of what is sent that is lost, from 0 to 1.
+    pub loss: f64 = 0.0
+    /// Bytes a second, from it and to it.
+    pub down: f64 = 0.0
+    pub up: f64 = 0.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+struct Sample { machine: str, generation: u64, rx: u64, tx: u64 }
+
+pub struct Net {
+    pub nodes: Vec<Node> = []
+    pub status: Status
+    pub down: f64 = 0.0
+    pub up: f64 = 0.0
+    /// How many machines are about that you do not know, with those that are too many to draw.
+    pub strangers: u64 = 0
+    at_ms: u64 = 0
+    samples: Vec<Sample> = []
+}
+
+/// The most strangers that are drawn.
+pub const FAINT_MAX: u64 = 90
+
+@overflow(wrap)
+priv fn hash(id: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(id) { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
+    h ^ (h >> 31)
+}
+
+const TURN: f32 = 6.2831853
+
+/// The `i`th of `n` places on a ring.
+priv fn ring(i: u64, n: u64, r: f32, from: f32) -> (f32, f32) {
+    let a = from + TURN * i.to_f32() / std.num.max(n, 1).to_f32()
+    (r * std.f32.cos(a), r * std.f32.sin(a))
+}
+
+/// Makes the map. `last` gives the speeds something to be measured against.
+pub fn make(raw: Raw, h: home.model.Home, seen: [(str, str)], last: Option<Net>, now_ms: u64) -> Net {
+    let net = Net { status: raw.status.clone(), at_ms: now_ms }
+    let me = if h.machines.is_empty() { "" } else { h.machines[0].id.clone() }
+    for m in h.machines { if !m.this { net.nodes.push(Node { machine: m.id.clone(), name: m.name.clone(), role: .Yours, topic: .Some(.Machine(m.id.clone())) }) } }
+    for p in h.people {
+        let n: u64 = 0
+        for (agent, machine) in seen {
+            if !p.agents.contains(agent) || machine.is_empty() || net.nodes.any({ x => x.machine == machine }) || machine == me { continue }
+            n += 1
+            net.nodes.push(Node { machine: machine.clone(), name: if n == 1 { p.name.clone() } else { "${p.name} $n" }, role: .Theirs, topic: .Some(.Person(p.id.clone())) })
+        }
+    }
+    for s in SEEDS { if about(raw, s.machine) && !net.nodes.any({ x => x.machine == s.machine }) { net.nodes.push(Node { machine: s.machine.clone(), name: s.name.clone(), role: .Seed }) } }
+    let faint: u64 = 0
+    // Those we are connected to come first, so that they are drawn when not all can be.
+    for turn in 0..2 {
+        let ids: Vec<str> = []
+        if turn == 0 { for w in raw.wires { ids.push(w.peer_id.clone()) } } else { for m in raw.machines { ids.push(m.machine_id.clone()) } }
+        for id in ids {
+            if id == me || net.nodes.any({ x => x.machine == id }) { continue }
+            net.strangers += 1
+            if faint == FAINT_MAX { continue }
+            faint += 1
+            net.nodes.push(Node { machine: id.clone(), name: "", role: .Other })
+        }
+    }
+    stand(mut net.nodes)
+    let secs = if last is .Some(l) { if now_ms > l.at_ms { (now_ms - l.at_ms).to_f64() / 1000.0 } else { 0.0 } } else { 0.0 }
+    for w in raw.wires {
+        net.samples.push(Sample { machine: w.peer_id.clone(), generation: w.generation, rx: w.udp_rx_bytes, tx: w.udp_tx_bytes })
+        let (down, up) = (0.0f64, 0.0f64)
+        if last is .Some(l) { for s in l.samples {
+            if s.machine != w.peer_id || s.generation != w.generation || secs < 0.5 || w.udp_rx_bytes < s.rx || w.udp_tx_bytes < s.tx { continue }
+            down = (w.udp_rx_bytes - s.rx).to_f64() / secs
+            up = (w.udp_tx_bytes - s.tx).to_f64() / secs
+        } }
+        net.down += down
+        net.up += up
+        let .Some(i) = net.nodes.find_index({ n => n.machine == w.peer_id }) else { continue }
+        net.nodes[i].linked = w.connected ?? true
+        net.nodes[i].rtt = w.rtt_ms
+        net.nodes[i].loss = w.packet_loss_rate ?? 0.0
+        net.nodes[i].down = down
+        net.nodes[i].up = up
+    }
+    net
+}
+
+priv fn about(raw: Raw, id: str) -> bool { raw.wires.any({ w => w.peer_id == id }) || raw.machines.any({ m => m.machine_id == id }) }
+
+/// How many machines of one role are on the map.
+pub fn many(nodes: [Node], r: Role) -> u64 {
+    let n: u64 = 0
+    for x in nodes { if x.role == r { n += 1 } }
+    n
+}
+
+/// Gives everybody a place that does not change between two readings of the same machines.
+priv fn stand(mut nodes: Vec<Node>) {
+    let (yours, theirs, seeds) = (many(nodes, .Yours), many(nodes, .Theirs), many(nodes, .Seed))
+    let (a, b, c) = (0u64, 0u64, 0u64)
+    for i in 0..nodes.len() {
+        let at = match nodes[i].role {
+            .Yours => { a += 1; ring(a - 1, yours, 0.34, 0.6) }
+            .Theirs => { b += 1; ring(b - 1, theirs, 0.62, -1.9) }
+            .Seed => { c += 1; ring(c - 1, seeds, 0.92, 0.25) }
+            .Other => {
+                let k = hash(nodes[i].machine)
+                let r = 0.46 + 0.5 * (k % 1000).to_f32() / 1000.0
+                let t = TURN * ((k >> 20) % 4096).to_f32() / 4096.0
+                (r * std.f32.cos(t), r * std.f32.sin(t))
+            }
+        }
+        nodes[i].x = at.0
+        nodes[i].y = at.1
+    }
+}
+
+/// `7.2`, or `12` when it is ten or more.
+priv fn tenth(x: f64) -> str {
+    let t = (x * 10.0 + 0.5).to_u64()
+    if t >= 100 { "${t / 10}" } else { "${t / 10}.${t % 10}" }
+}
+
+/// `820 bytes`, `12 kB`, `3.4 MB`.
+pub fn size(n: f64) -> str {
+    if n < 1000.0 { "${n.to_u64()} bytes" } else if n < 1_000_000.0 { "${tenth(n / 1000.0)} kB" } else { "${tenth(n / 1_000_000.0)} MB" }
+}
+
+/// How far away something is, by how long an answer takes.
+pub fn far(ms: u64) -> str { if ms == 0 { "under 1 ms" } else { "$ms ms" } }
+
+/// How the network is, in a few sentences: what is wrong first.
+pub fn health(n: Net) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = n.status
+    if s.connected_peers == 0 {
+        out.push("Not connected to anybody. Nothing can be sent or received until this machine is back on a network.")
+        return out
+    }
+    let speed = if s.avg_rtt_ms is .Some(ms) { " An answer takes ${far(ms)} on average." } else { "" }
+    out.push("Connected to ${home.words.count(s.connected_peers, "machine")}.$speed")
+    if s.can_receive_direct == .Some(false) { out.push("Others cannot open a connection to this machine, so it reaches out to them, or goes through a machine in between. That can be slower.") }
+    if (s.relayed_connections ?? 0) > 0 { out.push("${home.words.count(s.relayed_connections ?? 0, "connection")} of these ${if s.relayed_connections == .Some(1) { "goes" } else { "go" }} through a machine in between.") }
+    let bad = n.nodes.filter({ x => x.linked && x.loss > 0.05 && x.role != .Other })
+    for x in bad { out.push("The connection with ${x.name} loses ${(x.loss * 100.0 + 0.5).to_u64()} of every 100 packets, so it is slow.") }
+    if s.is_relaying == .Some(true) { out.push("This machine is passing traffic on for others.") }
+    out.push("Now ${size(n.down)} a second in, ${size(n.up)} a second out.")
+    out
+}
+
+/// How one machine is reached, or `.None` when it is not on the map.
+pub fn reach(n: Net, machine: str) -> Option<str> {
+    let .Some(x) = n.nodes.find({ x => x.machine == machine }) else { return .None }
+    if !x.linked { return .Some("Not connected with this machine now. What you send goes by way of others, or waits.") }
+    let out = "Connected."
+    if x.rtt is .Some(ms) { out.push(" An answer takes ${far(ms)}.") }
+    if x.loss > 0.05 { out.push(" It loses ${(x.loss * 100.0 + 0.5).to_u64()} of every 100 packets, so it is slow.") }
+    if x.down + x.up >= 1.0 { out.push(" ${size(x.down)} a second in, ${size(x.up)} out.") }
+    .Some(out)
+}

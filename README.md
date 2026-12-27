@@ -54,10 +54,27 @@ blood build apps/mootstone -o build/mootstone
 - **The near shore** is yours: each machine with its agents stacked on it. A dashed edge means it is not answering; it may still be running.
 - **The far bank** is the people you have marked as known or trusted, and anyone you have a share with. Strangers are counted, never drawn.
 - **On the water** are the shares in force (sandstone is yours, green is theirs) and your spaces, as islands.
-- **The standing stone** is the meeting place. It opens Fae's page, where everything will be talked over.
-- **The page** beside the loch belongs to Fae. Tap anything, or type its name, and the page tells you about it. *In words* shows everything as lists.
+- **Fae** stands by your boat. Press her to talk. A person who shared their Fae with you has her above their house, with her light on: press the house to write to the person, or their Fae to write to her.
+- **Smoke** from a chimney means that this person wrote to you and you have not read it yet.
+- **The page** beside the loch is about whatever you pressed. The bar on top of it shows everything, or only people, agents, machines or spaces. *In words* shows the loch as lists.
 
-MootStone itself only reads x0x. It cannot share or take back yet. What it notices is a record written by plain rules, in its own type, and never passed off as Fae.
+*Yours* shows every machine and agent of yours, also those that nobody else can reach. *Network* shows who this machine is connected with, and how far away they are.
+
+### What you can do
+
+| Press | And you can |
+| --- | --- |
+| a person | write to them, share something with them, take it back |
+| an agent of yours | ask it something, share it, take it back |
+| several agents or machines | ask or run the same on all of them, after one more yes that names them |
+| another machine of yours | run one command that is on its own list |
+| this machine | choose which commands your other machines may run here |
+| anything | give it a picture of your own, which stays on this machine |
+
+- **Sharing** waits for your yes on a card that says exactly what is allowed, to whom and for how long. **Taking back** is one press, and says who still has to hear of it.
+- **Nothing is claimed that x0x has not said.** When no answer comes, the page says that nobody knows.
+- **What is kept** in the app's own folder is when you last read each talk, and your pictures. No message, command or output is written down there.
+- **Not here yet:** writing in a space, voice, video and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more. Between two machines of yours, x0x runs commands once both of them announce you as their owner.
 
 ### Talking with Fae
 
@@ -75,8 +92,8 @@ MootStone itself only reads x0x. It cannot share or take back yet. What it notic
 ```
 
 **Workspace layout:**
-- `apps/mootstone` — the desktop app. `shore.blood` is what the home screen knows and does, `shore_view.blood` draws it. `--classic` opens the earlier seven-view screen (`model.blood`, `view.blood`).
-- `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them. No drawing.
+- `apps/mootstone` — the desktop app. `shore.blood` is what the home screen knows and does, `pages.blood` what each page says and its buttons do, `desk.blood` the work that x0x is asked for, and the files with `view` in their name draw it. `--classic` opens the earlier seven-view screen (`model.blood`, `view.blood`).
+- `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them (`wire`, `model`, `words`), messages and commands (`act`, `letters`), sharing (`deed`) and the network (`net`). No drawing.
 - `packages/loch` — paints the loch, in daylight and at night.
 - `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.

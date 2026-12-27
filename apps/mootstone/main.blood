@@ -5,6 +5,8 @@ namespace mootstone
 priv enum Reading {
     Home(home.model.Home)
     Trouble(str)
+    /// What x0x keeps of your talks, and who is waiting to be let in.
+    Said(Vec<home.letters.Talk>, Vec<home.act.Caller>)
 }
 
 struct Options {
@@ -23,10 +25,14 @@ struct Options {
     fae: str = ""
     /// The invented Fae has a question.
     question: bool = false
+    sight: mootstone.shore.Sight = .Loch
+    kind: home.words.Kind = .All
+    /// The sharing card is open.
+    share: bool = false
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share,\n                    --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -38,6 +44,13 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--dark" => out.dark = true
             "--words" => out.words = true
             "--question" => out.question = true
+            "--share" => out.share = true
+            "--yours" => out.sight = .Yours
+            "--network" => out.sight = .Network
+            "--people" => out.kind = .People
+            "--agents" => out.kind = .Agents
+            "--machines" => out.kind = .Machines
+            "--spaces" => out.kind = .Spaces
             "--fae" => { out.fae = next; i += 1 }
             "--classic" => out.classic = true
             "--help" => out.help = true
@@ -75,6 +88,14 @@ priv fn time_of_day() -> str needs { std.sys.Clock } {
     try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%H:%M") } catch { _ => "--:--" }
 }
 
+/// How far the clock here is from UTC, in seconds, to the quarter of an hour.
+priv fn from_utc() -> i64 needs { std.sys.Clock } {
+    let here = try { std.time.local(std.sys.Clock.wall())?.time } catch { _ => return 0 }
+    let away = here.hour.to_i64() * 3600 + here.minute.to_i64() * 60 - (unix_now() % 86_400).to_i64()
+    let near = if away > 50_400 { away - 86_400 } else if away < -43_200 { away + 86_400 } else { away }
+    (near + if near < 0 { -450 } else { 450 }) / 900 * 900
+}
+
 priv fn read_once(dir: str, mut last: Option<home.wire.Raw>) -> Reading needs { std.sys.Fs, std.sys.Clock, http.Client } {
     try {
         let raw = home.wire.read(home.wire.find(dir)?, last)?
@@ -95,11 +116,58 @@ priv fn less_motion() -> bool needs { std.sys.Process } {
 /// Reads x0x every five seconds until it is cancelled.
 priv fn watch(dir: str, feed: std.sync.Channel<Reading>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
     let last: Option<home.wire.Raw> = .None
+    let talks: Vec<home.letters.Talk> = []
+    let callers: Vec<home.act.Caller> = []
     loop {
-        let _ = feed.try_send(read_once(dir, mut last))
+        let got = read_once(dir, mut last)
+        let whose = if got is .Home(h) { home.letters.whose(h) } else { [] }
+        let _ = feed.try_send(move got)
+        if !whose.is_empty() {
+            // Messages are read a little after the home, so a slow talk never holds the home up.
+            try {
+                let d = home.wire.find(dir)?
+                home.letters.freshen(d, whose, mut talks)?
+                // Without this answer the last one still stands, and the messages are shown all the same.
+                try { callers = home.act.callers(d)? } catch { _ => {} }
+                let _ = feed.try_send(.Said(talks.clone(), callers.clone()))
+            } catch { _ => {} }
+        }
         let done = try { std.tasks.sleep(std.time.millis(5000))?; false } catch { _ => true }
         if done { break }
     }
+}
+
+/// Does what it is asked, one thing after another, until it is cancelled.
+priv fn hand(dir: str, own: str, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        // Looks at a running command are a moment apart.
+        if job is .Look(_, _) { if try { std.tasks.sleep(std.time.millis(400))?; false } catch { _ => true } { return } }
+        let _ = news.send(mootstone.desk.work(dir, own, move job))
+    }
+}
+
+/// Hands the window's pictures to the graphics card: Fae's, and the ones you chose.
+priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { std.sys.Fs, ui.WindowHost } {
+    if s.art.lit.is_none() {
+        let done: Vec<ui.ImageId> = []
+        for p in [mootstone.figure.Pose.Lit, .Pale] {
+            let id = ui.ImageId.none()
+            let px = mootstone.figure.paint(p)
+            if !px.is_empty() { let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, px, p.px(), p.px()) }) }
+            done.push(id)
+        }
+        s.art = mootstone.figure.Art { lit: done[0], pale: done[1] }
+    }
+    for (key, file) in s.kept.pictures.entries() {
+        if s.picture(key).is_some() { continue }
+        let px = mootstone.faces.kept(own, file)
+        if px.is_empty() { continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, px, mootstone.faces.SIDE, mootstone.faces.SIDE) })
+        if !id.is_none() { s.pictures.push((key.clone(), id)) }
+    }
+    r.invalidate_all()
 }
 
 /// The loch as this window needs it now.
@@ -162,8 +230,16 @@ priv struct Seen {
     newest: bool = true
 }
 
-/// Reads the last drawing. `follow` moves the log to its newest line first.
-priv fn drawn(mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>, rev: u64, follow: bool) -> Seen {
+/// What the page shows that can make its log move.
+@derive(Eq)
+struct Told { turns: u64 = 0, lines: u64 = 0, sent: u64 = 0, heard: u64 = 0, topic: home.words.Topic = .Fae, log_h: f32 = 0.0 }
+
+/// Where a log is moved to.
+@derive(Copy, Eq)
+enum Way { Stay, Newest, Top }
+
+/// Reads the last drawing, after moving the log.
+priv fn drawn(mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>, rev: u64, way: Way) -> Seen {
     let .Some(ix) = r.find_slot(ui.app.MAIN) else { return Seen {} }
     let leased = r.take_slot(ix)
     let .Some(slot) = move leased else { return Seen {} }
@@ -172,17 +248,20 @@ priv fn drawn(mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>, rev: u64, 
     let seen = Seen {}
     if slot.session.scene.rect_of(log) is .Some(area) { seen.log_h = area.h }
     if slot.session.scene.scroll_range_for(log.bits) is .Some(range) {
-        if follow { let _ = slot.session.scene.eph.scroll_by(log, 1_000_000.0, range.most, slot.session.scene.now_ns) }
+        if !(way is .Stay) { let _ = slot.session.scene.eph.scroll_by(log, if way is .Top { -1_000_000.0 } else { 1_000_000.0 }, range.most, slot.session.scene.now_ns) }
         seen.newest = slot.session.scene.scroll_of(log) >= range.most - 4.0
     }
     seen.end = slot.session.scene.rect_of(id) is .Some(area) && slot.session.scene.rect_of(id.child("shown")) is .Some(text) && mootstone.shore_view.end_visible(area, text)
     r.restore_slot(ix, move slot)
-    if follow { r.invalidate(ui.app.MAIN) }
+    if !(way is .Stay) { r.invalidate(ui.app.MAIN) }
     seen
 }
 
 /// A reading comes every five seconds or so. Older than this is said to be old.
 const SLOW_SECS: u64 = 20
+
+/// How long a closing window waits for x0x to take what you pressed.
+const CLOSING_MS: u64 = 8000
 
 /// Ticks before a picture is taken: time for the paint, the fonts and the first layout.
 const POSE: u64 = 12
@@ -195,12 +274,31 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if opts.classic { return classic() }
         let s = mootstone.shore.State { words: opts.words }
         s.now_ms = now_ms()
+        let own = if opts.demo { "" } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
+        s.kept = mootstone.desk.load(own)
+        mootstone.faces.tidy(own)
+        // Messages from before this app was first opened never count as new.
+        if s.kept.since == 0 { s.kept.since = unix_now() * 1000; s.keep = true }
+        s.utc_secs = from_utc()
+        s.repaint = true
         if opts.demo { pose(mut s, opts) }
         let fae_path = if opts.demo { "" } else { meet_fae(mut s, opts) }
         let voice = fae_client.voice.Voice.nobody()
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
+        let news = std.sync.Channel.new<mootstone.desk.News>(64)
+        defer std.sync.Channel.release(move news)
+        let desk0 = std.sync.Channel.new<mootstone.desk.Job>(64)
+        defer std.sync.Channel.release(move desk0)
+        let desk1 = std.sync.Channel.new<mootstone.desk.Job>(64)
+        defer std.sync.Channel.release(move desk1)
+        let desk2 = std.sync.Channel.new<mootstone.desk.Job>(4)
+        defer std.sync.Channel.release(move desk2)
         scope {
+            let hand0 = fork { hand(opts.dir, own, desk0, news) }
+            let hand1 = fork { hand(opts.dir, own, desk1, news) }
+            let hand2 = fork { hand(opts.dir, own, desk2, news) }
+            let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, feed) } }
             let r = ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>()
             defer r.close()
@@ -217,8 +315,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let rev = s.talk.rev
             let newest = true
             // What the log was last moved for, and for how many more turns it goes on moving.
-            let told = (0u64, 0u64, false, 0.0f32)
+            let told = Told {}
             let follow: u64 = 0
+            let way: Way = .Newest
             while r.next(
                 mut s,
                 { s, mut sh =>
@@ -228,6 +327,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 { _, s, mut v => mootstone.shore_view.draw(s, mut edit, mut v) },
                 { mut s, move msg, mut cmds =>
                     s.now_ms = now_ms()
+                    if !opts.demo { s.unix_ms = unix_now() * 1000; s.clock = time_of_day() }
                     if msg is .Tick {
                         ticks += 1
                         resting = true
@@ -235,8 +335,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             match move got {
                                 .Home(h) => { heard = unix_now(); s.take(move h, time_of_day()) }
                                 .Trouble(why) => s.fail(why, time_of_day())
+                                .Said(talks, callers) => mootstone.pages.listen(mut s, move talks, move callers)
                             }
                         }
+                        while news.try_recv() is .Ok(got) { mootstone.pages.hear(mut s, move got) }
+                        // What stands below the edge of the window has not been seen.
+                        if newest && follow == 0 { mootstone.pages.look(mut s) }
+                        // The map is read again and again only while it is looked at.
+                        if s.sight is .Network && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
                         s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
                     } else { mootstone.shore.on(mut s, move msg, mut cmds) }
                 },
@@ -266,17 +372,36 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     }
                 }
                 s.sleep = false
+                if s.choose {
+                    s.choose = false
+                    let env: Vec<(str, str)> = []
+                    for k in mootstone.faces.NEEDS { if std.sys.Env.var(k) is .Some(x) { env.push((k.clone(), x)) } }
+                    s.jobs.push(.Face(s.choosing.clone(), env))
+                }
+                for j in move std.mem.take(mut s.jobs) {
+                    if opts.demo { continue }
+                    let which = j.hand()
+                    // A desk that is full takes it a moment later. Nothing you pressed is dropped.
+                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), _ => desk0.try_send(move j) }
+                    match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
+                }
+                if s.keep { s.keep = false; mootstone.desk.save(own, s.kept) }
+                if s.repaint { s.repaint = false; hang(mut s, own, mut r) }
                 let pending = false
                 let _ = r.with_window(ui.app.MAIN, { mut w => pending = w.has_pending_submit() })
-                let seen = drawn(mut r, rev, follow > 0)
+                let seen = drawn(mut r, rev, if follow > 0 { way } else { .Stay })
                 if follow > 0 { follow -= 1; r.wake_now() }
                 s.talk.look(rev, now_ms(), s.front && s.topic is .Fae && !pending, seen.end)
                 rev = s.talk.rev
-                // The log follows a talk, and anything else only while it stands at its newest line.
-                let now = (s.turns, s.lines, s.topic is .Fae, seen.log_h)
+                // A talk opens at its newest line and follows it while it stands there. Any other page opens at its
+                // top. What you send yourself is always followed.
+                let talk = s.topic is .Fae || s.topic is .Person(_) || s.topic is .FaeOf(_) || s.topic is .Agent(_) || s.topic is .Share(_)
+                let heard_lines: u64 = 0
+                for t in s.talks { heard_lines += t.lines.len() }
+                let now = Told { turns: s.turns, lines: s.lines, sent: s.slips.filter({ x => x.sort is .Letter || x.sort is .Command }).len(), heard: heard_lines, topic: s.topic.clone(), log_h: seen.log_h }
                 if now != told {
-                    if now.0 != told.0 || !told.2 || newest { follow = 3; r.wake_now() }
-                    told = now
+                    if now.topic != told.topic { follow = 3; way = if talk { .Newest } else { .Top }; r.wake_now() } else if now.turns != told.turns || now.sent > told.sent || (talk && newest) { follow = 3; way = .Newest; r.wake_now() }
+                    told = move now
                 }
                 newest = seen.newest
                 s.log_h = seen.log_h
@@ -294,13 +419,24 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking()
+                s.brisk = !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.offering.is_some() || s.many.is_some() || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
                 }
             }
+            // What you pressed just before the window closed is still handed to x0x, which answers at once unless
+            // something is wrong. A command goes on by itself.
+            let until = now_ms() + CLOSING_MS
+            for j in move std.mem.take(mut s.jobs) { if (j.hand() == 0 || j is .Forget(_)) && !opts.demo { let _ = desk0.try_send(move j) } }
+            while now_ms() < until && s.slips.any({ x => x.stage is .Going && !(x.sort is .Command) }) {
+                while news.try_recv() is .Ok(got) { mootstone.pages.hear(mut s, move got) }
+                let _ = try std.tasks.sleep(std.time.millis(50))
+            }
             std.tasks.Task.cancel(move reader)
+            std.tasks.Task.cancel(move hand0)
+            std.tasks.Task.cancel(move hand1)
+            std.tasks.Task.cancel(move hand2)
         }
         // The window has closed. An approval pressed just before may still wait here, and an approved message may
         // still be on its way.
@@ -313,13 +449,32 @@ pub fn main() -> u8 needs { std.sys.Host } {
 /// Fills the window with the invented home.
 priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
-    s.take(home.demo.make(), "20:41")
+    s.take(home.demo.with_fae(), "20:41")
     s.note("20:58", "Wren stopped answering. It may still be running.")
     s.theme = if opts.dark { .Dark } else { .Light }
     mootstone.shore.pretend(mut s, opts.question)
     if s.home is .Some(h) {
         let got = home.words.find(h, opts.open)
-        if !got.is_empty() { s.topic = got[0].1.clone() }
+        if !got.is_empty() { s.go_to(got[0].1.clone()) }
+    }
+    s.unix_ms = home.demo.NOW * 1000
+    s.kept.since = home.demo.READ * 1000
+    mootstone.pages.listen(mut s, home.demo.talks(), [])
+    s.sight = opts.sight
+    mootstone.pages.hear(mut s, .Net(home.demo.net(1)))
+    s.now_ms += 1000
+    mootstone.pages.hear(mut s, .Net(home.demo.net(2)))
+    s.now_ms -= 1000
+    if !(opts.kind is .All) {
+        s.kind = opts.kind
+        if opts.open.is_empty() { s.go_to(.Each(opts.kind)) }
+        if opts.kind is .Agents { s.ticked = ["a-kestrel", "a-claude"] }
+    }
+    if opts.share {
+        let thing = if s.topic is .Agent(id) { id.clone() } else { "" }
+        let who = if s.topic is .Person(id) { id.clone() } else { "" }
+        mootstone.pages.press(mut s, .Offer(who, thing))
+        s.now_ms += 1000
     }
 }
 

@@ -1,0 +1,98 @@
+/// Everything that is yours, whether anybody else may use it or not: each machine with its agents, and who may
+/// reach them.
+namespace mootstone.yours_view
+
+struct Card { name: str, line: str, topic: home.words.Topic, key: str, open: bool, silent: bool }
+
+pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+    let p = s.palette()
+    let ground = v.style(ui.Style { bg: .Some(mootstone.shore_view.ink(p.bg_alt)) })
+    let big = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.ink)), font: ui.Font.sized(27.0, mootstone.shore_view.SERIF) })
+    let soft = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.muted)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let side: f32 = if size.w < 520.0 { 18.0 } else { 36.0 }
+    v.scroll("yours", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
+        v.col("in", ui.Box { gap: 22.0, pad: ui.Insets { left: side, top: 62.0, right: side, bottom: 40.0 } }) { mut v =>
+            let .Some(h) = s.home else { v.text_box("none", if s.trouble.is_empty() { "Reading x0x." } else { s.trouble }, .Fill, .Hug, soft); return }
+            v.row("me", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                if s.picture("you") is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 52.0, .Circle) }
+                v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("n", h.me, big)
+                    v.describe_heading()
+                    v.text_box("c", sum(h), .Fill, .Hug, soft)
+                }
+            }
+            for i in 0..h.machines.len() { machine(s, h, mut v, i, h.machines[i], size.w - side * 2.0) }
+            let lent: Vec<Card> = []
+            for x in h.shares { if x.theirs { lent.push(Card { name: x.name.clone(), line: "${home.words.person_name(h, x.person)}'s, ${x.may}, ${home.words.count(x.days, "day")}", topic: .Share(x.id.clone()), key: "", open: true, silent: false }) } }
+            if !lent.is_empty() {
+                v.col("lent", ui.Box { gap: 10.0 }) { mut v =>
+                    v.text("h", "Lent to you", big)
+                    v.describe_heading()
+                    cards(s, mut v, lent, size.w - side * 2.0)
+                }
+            }
+        }
+    }
+}
+
+/// `3 machines and 4 agents. 2 of them can be reached by others.`
+fn sum(h: home.model.Home) -> str {
+    let (all, open) = (0u64, 0u64)
+    for m in h.machines {
+        if shared(h, m.own) { open += 1 }
+        for a in m.agents { all += 1; if shared(h, a.id) { open += 1 } }
+    }
+    "${home.words.count(h.machines.len(), "machine")} and ${home.words.count(all, "agent")}. ${if open == 0 { "Only you can reach them." } else { "Others can reach $open of them." }}"
+}
+
+fn shared(h: home.model.Home, agent: str) -> bool { !agent.is_empty() && h.shares.any({ x => !x.theirs && x.agents.contains(agent) }) }
+
+fn machine(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, ix: u64, m: home.model.Machine, wide: f32) {
+    let p = s.palette()
+    let head = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.ink)), hover_color: .Some(mootstone.shore_view.ink(p.accent)), font: ui.Font.sized(21.0, mootstone.shore_view.SERIF) })
+    let soft = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    v.col_at("m", ix, ui.Box { gap: 10.0 }) { mut v =>
+        v.row("h", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.on_click(.Open(.Machine(m.id.clone())))
+            if s.picture(m.id) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 30.0, .Circle) }
+            v.text("n", m.name, head)
+            v.text_box("l", "${if m.this { "this machine" } else if m.standing.here() { "answering" } else { "not answering" }}, ${mootstone.pages.who_may(h, m.own)}", .Fill, .Hug, soft)
+        }
+        let list: Vec<Card> = []
+        for a in m.agents {
+            let on = s.kind is .Agents && s.ticked.contains(a.id)
+            list.push(Card { name: a.name.clone(), line: "${mootstone.pages.who_may(h, a.id)}${if on { ", ticked" } else { "" }}", topic: .Agent(a.id.clone()), key: a.id.clone(), open: shared(h, a.id), silent: !m.standing.here() })
+        }
+        if list.is_empty() { v.text_box("none", if m.this { "No agents on it yet." } else { "x0x has not said which agents are on it." }, .Fill, .Hug, soft) } else { cards(s, mut v, list, wide) }
+    }
+}
+
+fn cards(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, list: [Card], wide: f32) {
+    let p = s.palette()
+    let across = std.num.max((wide / 205.0).to_u64(), 1)
+    let each = std.f32.floor((wide - 10.0 * (across - 1).to_f32()) / across.to_f32())
+    let name = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.ink)), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+    let soft = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let told = v.style(ui.Style { color: .Some(mootstone.shore_view.ink(p.accent)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let from: u64 = 0
+    while from < list.len() {
+        let to = std.num.min(from + across, list.len())
+        v.row_at("r", from, ui.Box { gap: 10.0 }) { mut v =>
+            for i in from..to {
+                let c = list[i]
+                let open = c.topic == s.topic
+                let face = v.style(ui.Style { bg: .Some(mootstone.shore_view.ink(p.surface)), border_w: if open { 2.0 } else { 1.0 }, border: .Some(mootstone.shore_view.ink(if open { p.heather } else { p.line })), hover_border: .Some(mootstone.shore_view.ink(p.accent)), radius: 16.0, pad: ui.Insets.xy(16.0, 14.0), opacity: if c.silent { 0.62 } else { 1.0 } })
+                v.row_at("c", i, ui.Box { w: .Fixed(each), min_h: 68.0, gap: 10.0, align: .Center, style: face }) { mut v =>
+                    v.on_click(.Open(c.topic.clone()))
+                    v.describe(if open { ui.SELECTED } else { 0u8 }, "${c.name}, ${c.line}")
+                    if s.picture(c.key) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 36.0, .Circle) }
+                    v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("n", x0x_base.text.clean_capped(c.name, ((each - 44.0) / 9.0).to_u64()), name)
+                        v.text("l", x0x_base.text.clean_capped(c.line, ((each - 36.0) / 6.6).to_u64()), if c.open { told } else { soft })
+                    }
+                }
+            }
+        }
+        from = to
+    }
+}

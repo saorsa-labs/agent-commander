@@ -1,0 +1,50 @@
+namespace home.deed
+
+const HEALTH: str = r#"{"ok":true,"status":"healthy","version":"0.69.0"}"#
+
+fn terms() -> Terms { Terms { person: "u-isla", thing: "a-kestrel", message: true, call: true, days: 30 } }
+
+test "sharing an agent names the machine that comes along, and what they may do" {
+    let h = home.demo.make()
+    let .Ok(o) = settle(h, terms()) else { assert false; return }
+    assert o.to == "u-isla" && !o.lone && o.agents == ["a-kestrel", "a-desktop"] && o.caps == ["dm", "call"] && o.secs == 30 * 86_400
+    assert o.says.contains("Isla may message and call Kestrel, and Desktop which it runs on, for 30 days.")
+}
+
+test "a choice that is not complete says what is missing" {
+    let h = home.demo.make()
+    for (t, want) in [
+        (Terms { person: "", ..terms() }, "who"), (Terms { thing: "", ..terms() }, "what to share"),
+        (Terms { message: false, call: false, ..terms() }, "may do"), (Terms { days: 400, ..terms() }, "how long"),
+    ] {
+        let .Err(why) = settle(h, t) else { assert false; return }
+        assert why.contains(want)
+    }
+}
+
+test "what is shared already is not offered again" {
+    let h = home.demo.make()
+    assert settle(h, Terms { person: "u-rowan", thing: "a-kestrel", message: true, call: false, days: 7 }) is .Err(_)
+}
+
+test "taking back says what they lose and what they keep" {
+    let h = home.demo.make()
+    let .Some(s) = h.shares.find({ s => s.id == "g1" }) else { assert false; return }
+    let said = loses(h, s)
+    assert said.contains("Rowan can no longer message Kestrel.") && said.contains("trusted")
+}
+
+test "sharing and taking back ask x0x once, and an answer that never came is not a yes" {
+    let d = home.wire.Door { base: "http://127.0.0.1:1", key: "t" }
+    let .Ok(o) = settle(home.demo.make(), terms()) else { assert false; return }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_post("/grants", 200, r#"{"ok":true,"grant":{},"delivery":[{"agent":"x","delivered":false,"queued":true},{"agent":"y","delivered":true}]}"#)
+        assert home.wire.give(d, o) == .Done { waiting: 1 }
+        http.ClientStubCtrl.on_delete("/grants/0a1b", 200, r#"{"ok":true,"revoked":true,"known":true,"push":{"recipients":2,"scheduled":true}}"#)
+        assert home.wire.take_back(d, "0a1b") == .Done { waiting: 2 }
+        http.ClientStubCtrl.on_delete("/grants/0a1c", 500, "")
+        assert home.wire.take_back(d, "0a1c") == .Unknown
+        assert home.wire.take_back(d, "../contacts") is .Refused(_)
+    }
+}

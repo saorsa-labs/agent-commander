@@ -1,0 +1,357 @@
+/// Talking to people and agents, and running commands, through the local x0x daemon.
+/// Each of these is one request that you asked for; nothing here is ever done by itself.
+namespace home.act
+
+/// One message between you and somebody's x0x agent, as x0x keeps it.
+@derive(Eq, Show)
+pub struct Line {
+    pub id: u64
+    pub mine: bool
+    /// The agent of yours it was for, or `""` when it was for x0x's own agent there.
+    pub to: str
+    pub text: str
+    pub at_ms: u64
+    /// When it reached this machine, by this machine's clock. The sender's clock may be wrong.
+    pub got_ms: u64 = 0
+    /// x0x's word for what became of a message of yours: `pending`, `delivered`, `expired` and so on, or `""`.
+    pub state: str
+}
+
+/// When it came here.
+pub fn Line.came(l: Line) -> u64 { if l.got_ms > 0 { l.got_ms } else { l.at_ms } }
+
+@derive(std.Json)
+struct Row {
+    id: u64 = 0
+    direction: str = ""
+    content_type: str = ""
+    payload: str = ""
+    sent_at_ms: u64 = 0
+    seen_at_ms: Option<u64>
+    target_sub_agent_id: Option<str>
+    delivery_state: Option<str>
+}
+@derive(std.Json)
+struct Rows { records: Vec<Row> = [] }
+
+/// How much of one message is read. A longer one is cut, and says so.
+pub const TEXT_MAX: u64 = 6000
+/// How many messages of one talk are read.
+pub const TALK_MAX: u64 = 60
+
+/// An id that can stand in an address: x0x's ids are lower-case hex.
+pub fn is_id(id: str) -> bool { id.len() >= 8 && id.len() <= 128 && std.bytes.of_str(id).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }) }
+
+priv fn decoded(b64: str) -> str {
+    let raw: Vec<u8> = try { std.enc.base64_decode_vec(std.bytes.of_str(b64), .Standard)? } catch { _ => return "" }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+priv fn encoded(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .Standard) }
+
+/// The wrapper around a message for one agent. It is written behind a prefix that ends where the first `{` is.
+@derive(std.Json)
+struct Wrapped { body_b64: Option<str>, body: Option<str> }
+
+/// Text made safe to draw, line by line.
+pub fn plain(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for line in text.lines() {
+        if n > 0 { out.push("\n") }
+        n += 1
+        let room = if out.len() >= TEXT_MAX { 0 } else { TEXT_MAX - out.len() }
+        if room == 0 { out.push("(cut here)"); break }
+        let clean = x0x_base.text.clean(line, room)
+        out.push(clean)
+    }
+    out.trim_end()
+}
+
+/// What a stored message says, or `""` for one that is not words, such as a protocol message.
+priv fn words(r: Row) -> str {
+    let text = decoded(r.payload)
+    if r.target_sub_agent_id.is_some() {
+        let at = text.find("{") ?? return ""
+        let w = try { std.json.decode<Wrapped>(text[at..])? } catch { _ => return "" }
+        return plain(if w.body is .Some(b) { b } else { decoded(w.body_b64 ?? "") })
+    }
+    if r.content_type.contains("x0x") || text.starts_with("{\"") { return "" }
+    plain(text)
+}
+
+/// The talk with one x0x agent, oldest first.
+pub fn talk(d: home.wire.Door, agent: str) -> Vec<Line> needs { http.Client } fails { home.wire.Trouble } {
+    if !is_id(agent) { return [] }
+    let got = home.wire.get<Rows>(d, "/history?scope=dm:$agent&limit=$TALK_MAX")?
+    let out: Vec<Line> = []
+    for r in got.records {
+        let text = words(r)
+        if text.is_empty() { continue }
+        out.push(Line { id: r.id, mine: r.direction.lower() == "outbound", to: (r.target_sub_agent_id ?? "").clone(), text, at_ms: r.sent_at_ms, got_ms: r.seen_at_ms ?? 0, state: (r.delivery_state ?? "").clone() })
+    }
+    out.sort_by({ a, b => if a.at_ms != b.at_ms { a.at_ms.cmp(b.at_ms) } else { a.id.cmp(b.id) } })
+    out
+}
+
+@derive(std.Json)
+struct Scope { scope: str = "", newest_seen_at_ms: Option<u64> }
+@derive(std.Json)
+struct Scopes { scopes: Vec<Scope> = [], next_after_scope: Option<str> }
+
+/// Everybody x0x keeps a talk with, and when something was last added to it.
+pub fn talks(d: home.wire.Door) -> Vec<(str, u64)> needs { http.Client } fails { home.wire.Trouble } {
+    let out: Vec<(str, u64)> = []
+    let after = ""
+    // Talks come before spaces, and a page holds a hundred or more.
+    for _ in 0..8 {
+        let got = home.wire.get<Scopes>(d, if after.is_empty() { "/history/scopes" } else { "/history/scopes?after_scope=$after" })?
+        let last = false
+        for s in got.scopes {
+            if !s.scope.starts_with("dm:") { last = true; continue }
+            let who = s.scope[3..]
+            if is_id(who) { out.push((who.clone(), s.newest_seen_at_ms ?? 0)) }
+        }
+        after = (got.next_after_scope ?? "").clone()
+        if last || got.scopes.is_empty() || after.is_empty() || !after.starts_with("dm:") || !is_id(after[3..]) { break }
+    }
+    out
+}
+
+/// A message, ready to go.
+@derive(Eq, Show)
+pub struct Letter {
+    /// The x0x agent it goes to.
+    pub to: str
+    /// An agent of yours there that shall answer, or `""`.
+    pub sub: str = ""
+    pub text: str
+    /// Names this message, so that sending it again cannot make two of it.
+    pub key: str
+    /// How long x0x goes on trying, in Unix milliseconds. At most a day from now.
+    pub until_ms: u64
+}
+
+@derive(std.Json)
+struct Send { agent_id: str, payload: str, logical_id: str, deliver_until_ms: u64 }
+@derive(std.Json)
+struct SendTo { agent_id: str, payload: str, logical_id: str, deliver_until_ms: u64, target_sub_agent_id: str }
+@derive(std.Json)
+struct Sent { ok: bool = false, outcome: Option<str> }
+
+/// Hands a message to x0x, which keeps it and goes on trying. What becomes of it is read back with `talk`.
+pub fn send(d: home.wire.Door, l: Letter) -> home.wire.Outcome needs { http.Client } {
+    if !is_id(l.to) || (!l.sub.is_empty() && !is_id(l.sub)) { return .Refused("There is no usable address for this.") }
+    let payload = encoded(l.text)
+    let req = http.ClientRequest.post("${d.base}/direct/send")
+    let asked = if l.sub.is_empty() { (move req).with_json(Send { agent_id: l.to.clone(), payload, logical_id: l.key.clone(), deliver_until_ms: l.until_ms }) } else { (move req).with_json(SendTo { agent_id: l.to.clone(), payload, logical_id: l.key.clone(), deliver_until_ms: l.until_ms, target_sub_agent_id: l.sub.clone() }) }
+    match home.wire.act<Sent>(d, move asked) {
+        .Ok(s) => if s.ok { .Done { waiting: if s.outcome == .Some("queued") { 1 } else { 0 } } } else { .Unknown }
+        .Err(o) => o
+    }
+}
+
+@derive(std.Json)
+struct Okay { ok: bool = false }
+
+/// Somebody who wrote to you and whom you have not let in yet.
+@derive(Eq, Show)
+pub struct Caller { pub id: str, pub agent: str, pub says: str, pub at_ms: u64 }
+
+@derive(std.Json)
+struct Request { id: str = "", sender_agent_id: str = "", preview: Option<str>, received_at_ms: Option<u64> }
+@derive(std.Json)
+struct Requests { requests: Vec<Request> = [] }
+
+pub fn callers(d: home.wire.Door) -> Vec<Caller> needs { http.Client } fails { home.wire.Trouble } {
+    let out: Vec<Caller> = []
+    for r in home.wire.get<Requests>(d, "/direct/requests?limit=50")?.requests {
+        if !is_id(r.id) { continue }
+        out.push(Caller { id: r.id.clone(), agent: r.sender_agent_id.clone(), says: x0x_base.text.clean_capped(r.preview ?? "", 280), at_ms: r.received_at_ms ?? 0 })
+    }
+    out
+}
+
+@derive(std.Json)
+struct Accept { trust_sender: bool, allow_dm: bool }
+@derive(std.Json)
+struct Drop { block_sender: bool }
+
+/// Lets one message in. `always` lets in what they write later too. Neither shares anything.
+pub fn let_in(d: home.wire.Door, id: str, always: bool) -> home.wire.Outcome needs { http.Client } {
+    if !is_id(id) { return .Refused("There is no such message.") }
+    done(home.wire.act<Okay>(d, http.ClientRequest.post("${d.base}/direct/requests/$id/accept").with_json(Accept { trust_sender: false, allow_dm: always })))
+}
+
+/// Turns one message away. `block` turns away everything else they send.
+pub fn turn_away(d: home.wire.Door, id: str, block: bool) -> home.wire.Outcome needs { http.Client } {
+    if !is_id(id) { return .Refused("There is no such message.") }
+    done(home.wire.act<Okay>(d, http.ClientRequest.delete("${d.base}/direct/requests/$id").with_json(Drop { block_sender: block })))
+}
+
+priv fn done(move r: std.Result<Okay, home.wire.Outcome>) -> home.wire.Outcome {
+    match move r { .Ok(o) => if o.ok { .Done { waiting: 0 } } else { .Unknown }, .Err(o) => o }
+}
+
+@derive(std.Json)
+struct Run { agent_id: str, argv: Vec<str>, timeout_ms: u64, async: bool }
+@derive(std.Json)
+struct Started { ok: bool = false, request_id: str = "" }
+
+/// How long a command may take. The machine it runs on may allow less.
+pub const RUN_MS: u64 = 60_000
+
+/// Starts a command on one machine. Gives its number, or why it was not started.
+pub fn run(d: home.wire.Door, to: str, argv: [str]) -> std.Result<str, home.wire.Outcome> needs { http.Client } {
+    if !is_id(to) { return .Err(.Refused("There is no usable address for this.")) }
+    if argv.is_empty() { return .Err(.Refused("There is no command.")) }
+    let words: Vec<str> = []
+    for a in argv { words.push(a.clone()) }
+    match home.wire.act<Started>(d, http.ClientRequest.post("${d.base}/exec/run").with_json(Run { agent_id: to.clone(), argv: move words, timeout_ms: RUN_MS, async: true })) {
+        .Ok(s) => if s.ok && is_id(s.request_id) { .Ok(s.request_id.clone()) } else { .Err(.Unknown) }
+        .Err(o) => .Err(o)
+    }
+}
+
+/// How a command stands.
+@derive(Eq, Show)
+pub enum Ran {
+    Running
+    /// It ended by itself. `out` is what it printed, made safe to draw, and `all` says that nothing was cut.
+    Ended { code: i64, ms: u64, out: str, all: bool }
+    /// The other machine said no; its reason in plain words.
+    Refused(str)
+    Failed(str)
+}
+
+@derive(std.Json)
+struct State {
+    state: Option<str>
+    code: Option<i64>
+    signal: Option<i64>
+    duration_ms: u64 = 0
+    stdout_b64: str = ""
+    stderr_b64: str = ""
+    truncated: bool = false
+    denial_reason: Option<str>
+    error_kind: Option<str>
+    error: Option<str>
+}
+
+pub fn ran(d: home.wire.Door, id: str) -> Ran needs { http.Client } fails { home.wire.Trouble } {
+    if !is_id(id) { return .Failed("It has no usable number.") }
+    let s = home.wire.get<State>(d, "/exec/run/$id")?
+    if s.denial_reason is .Some(why) { return .Refused(denied(why)) }
+    match s.state ?? "" {
+        "running" => .Running
+        "failed" => .Failed(failed(s.error_kind ?? "", s.error ?? ""))
+        _ => {
+            let out = decoded(s.stdout_b64)
+            let err = decoded(s.stderr_b64)
+            if !err.is_empty() { if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }; out.push(err) }
+            let text = plain(out)
+            if s.code is .Some(c) { .Ended { code: c, ms: s.duration_ms, out: text, all: !s.truncated && out.len() <= TEXT_MAX } } else if s.signal.is_some() || s.state == .Some("cancelled") || s.state == .Some("completed") { .Failed("It was stopped before it ended.") } else { .Running }
+        }
+    }
+}
+
+/// x0x's reasons for not running a command, in plain words.
+pub fn denied(why: str) -> str {
+    match why {
+        "exec_disabled" => "Running commands is switched off there."
+        "argv_not_allowed" | "agent_machine_not_in_acl" => "This command is not on that machine's list of allowed commands."
+        "trust_rejected" => "That machine does not let you run commands."
+        "shell_metachar_in_argv" => "It has a character in it that x0x never passes on, such as ; or |."
+        "concurrency_limit_reached" => "Too many commands are running there."
+        "timeout_too_large" => "That machine does not allow commands to take so long."
+        "spawn_failed" => "The program could not be started there. It may not be installed."
+        _ => "That machine refused it."
+    }
+}
+
+priv fn failed(kind: str, why: str) -> str {
+    if kind.contains("timeout") || why.lower().contains("timed out") { return "No answer came. It may have run all the same." }
+    let text = x0x_base.text.clean_capped(why, 200)
+    if text.is_empty() { "It did not work, and x0x did not say why." } else { "It did not work: $text" }
+}
+
+@derive(std.Json)
+struct Stop { request_id: str, agent_id: str }
+
+pub fn stop(d: home.wire.Door, to: str, id: str) -> home.wire.Outcome needs { http.Client } {
+    if !is_id(id) || !is_id(to) { return .Refused("There is no such command.") }
+    done(home.wire.act<Okay>(d, http.ClientRequest.post("${d.base}/exec/cancel").with_json(Stop { request_id: id.clone(), agent_id: to.clone() })))
+}
+
+/// Splits a line into a program and its arguments. Quotes hold words together. There is no shell: nothing is
+/// expanded, and `|`, `;` and `>` mean nothing.
+pub fn split(line: str) -> std.Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    let word = ""
+    let open: Option<u32> = .None
+    let has = false
+    for c in line.trim().chars() {
+        if open is .Some(q) { if c == q { open = .None } else { std.text.push_scalar(mut word, c) }; continue }
+        if c == 34 || c == 39 { open = .Some(c); has = true; continue }
+        if c == 32 || c == 9 {
+            if has || !word.is_empty() { out.push(std.mem.take(mut word)); has = false }
+            continue
+        }
+        std.text.push_scalar(mut word, c)
+    }
+    if open.is_some() { return .Err("A quote is not closed.") }
+    if has || !word.is_empty() { out.push(move word) }
+    if out.is_empty() || out[0].is_empty() { return .Err("Type a command first.") }
+    for w in out { for bad in ["|", ";", "&", ">", "<", "`", "$$", "\n"] { if w.contains(bad) { return .Err("This is not a shell, so $bad cannot be used. Type one program and what to give it.") } } }
+    .Ok(move out)
+}
+
+/// A command that may be run on this machine from afar.
+@derive(Eq, Show)
+pub struct Allowed {
+    pub id: str
+    /// Who may: `your other machines`, or `one agent`, or `whoever you lent commands to`.
+    pub who: str
+    pub argv: Vec<str>
+    /// It stands in x0x's own settings file, so it can only be changed there.
+    pub fixed: bool
+}
+
+/// What may be run on this machine from afar.
+@derive(Eq, Show)
+pub struct Gate { pub on: bool, pub file: str, pub list: Vec<Allowed> }
+
+@derive(std.Json)
+struct Command { argv: Vec<str> = [] }
+@derive(std.Json)
+struct Entry { principal: Option<str>, commands: Vec<Command> = [] }
+@derive(std.Json)
+struct Listed { id: str = "", origin: str = "", entry: Entry }
+@derive(std.Json)
+struct Acl { enabled: bool = false, floor_path: str = "", entries: Vec<Listed> = [] }
+
+pub fn gate(d: home.wire.Door) -> Gate needs { http.Client } fails { home.wire.Trouble } {
+    let a = home.wire.get<Acl>(d, "/acl/exec")?
+    let list: Vec<Allowed> = []
+    for e in a.entries {
+        let who = match e.entry.principal { .Some("owner") => "your other machines", .Some("grant") => "whoever you lent commands to", _ => "one agent" }
+        for c in e.entry.commands { list.push(Allowed { id: e.id.clone(), who: who.clone(), argv: c.argv.clone(), fixed: e.origin != "api" }) }
+    }
+    Gate { on: a.enabled, file: x0x_base.text.clean_capped(a.floor_path, 400), list }
+}
+
+@derive(std.Json)
+struct NewEntry { principal: str, description: str, commands: Vec<Command> }
+
+/// Lets your own other machines, and this one, run exactly this command here.
+pub fn allow(d: home.wire.Door, argv: [str]) -> home.wire.Outcome needs { http.Client } {
+    if argv.is_empty() || argv[0].is_empty() { return .Refused("There is no command.") }
+    let words: Vec<str> = []
+    for a in argv { words.push(a.clone()) }
+    done(home.wire.act<Okay>(d, http.ClientRequest.post("${d.base}/acl/exec").with_json(NewEntry { principal: "owner", description: "Allowed in MootStone", commands: [Command { argv: move words }] })))
+}
+
+pub fn disallow(d: home.wire.Door, id: str) -> home.wire.Outcome needs { http.Client } {
+    if id.is_empty() || id.contains("/") || id.contains("?") || id.contains("#") || id.contains("%") { return .Refused("There is no such command.") }
+    done(home.wire.act<Okay>(d, http.ClientRequest.delete("${d.base}/acl/exec/$id")))
+}

@@ -40,3 +40,43 @@ pub fn raw() -> home.wire.Raw {
 }
 
 pub fn make() -> home.model.Home { home.model.make(raw(), NOW) }
+
+/// The invented home, where Rowan has shared a Fae as well.
+pub fn with_fae() -> home.model.Home {
+    let r = raw()
+    r.borrowed.push(grant("g6", "u-rowan", "u-fern", "a-rowan-fae", "dm", 60))
+    r.seen.push(seen("a-rowan-fae", "m-heron", 20, "Fae", "u-rowan"))
+    home.model.make(r, NOW)
+}
+
+priv fn line(id: u64, mine: bool, to: str, text: str, ago: u64, state: str) -> home.act.Line { home.act.Line { id, mine, to: to.clone(), text: text.clone(), at_ms: (NOW - ago) * 1000, state: state.clone() } }
+
+/// What was said in the invented home. Rowan's last message has not been read.
+pub fn talks() -> Vec<home.letters.Talk> {
+    [
+        home.letters.Talk { agent: "a-rowan", newest: 3, lines: [
+            line(1, false, "", "Kestrel did the tide table in no time. Thank you for the loan.", 90_000, "")
+            line(2, true, "", "Any time. Keep it as long as you like.", 88_000, "delivered")
+            line(3, false, "", "Are you about this evening? The ferry is late again, and I could use a hand with the boat.", 400, "")
+        ] }
+        home.letters.Talk { agent: "a-isla", newest: 5, lines: [line(5, true, "", "The photos from the harbour are in the space.", 5000, "pending")] }
+        home.letters.Talk { agent: "a-desktop", newest: 8, lines: [
+            line(6, true, "a-kestrel", "Which of these letters still need an answer?", 900, "delivered")
+            line(7, false, "", "Kestrel [auto]: Two of them: the harbour office wants a date, and Tam asks about the oars.", 840, "")
+            line(8, true, "a-grok", "Look for a cheaper mooring nearby.", 700, "delivered")
+        ] }
+    ]
+}
+
+/// Up to when the invented messages were read.
+pub const READ: u64 = NOW - 3600
+
+/// The invented network. `more` adds to what has gone through, so that two readings have a speed.
+pub fn net(more: u64) -> home.net.Raw {
+    let wires: Vec<home.net.Wire> = []
+    let near: [(str, u64, u64, f64); 5] = [("m-laptop", 4, 18_000, 0.0), ("m-heron", 31, 260_000, 0.0), ("m-osprey", 84, 900, 0.09), (home.net.SEEDS[0].machine, 88, 700, 0.0), (home.net.SEEDS[2].machine, 176, 400, 0.0)]
+    for (id, ms, rate, loss) in near { wires.push(home.net.Wire { peer_id: id.clone(), generation: 1, udp_rx_bytes: rate * more, udp_tx_bytes: rate * more / 3, rtt_ms: .Some(ms), packet_loss_rate: .Some(loss), connected: .Some(true) }) }
+    let machines: Vec<home.net.Known> = [home.net.Known { machine_id: home.net.SEEDS[1].machine.clone() }, home.net.Known { machine_id: home.net.SEEDS[3].machine.clone() }]
+    for i in 0..46 { machines.push(home.net.Known { machine_id: "m-far-${i * 7919}" }) }
+    home.net.Raw { status: home.net.Status { connected_peers: 11, avg_rtt_ms: .Some(74), relayed_connections: .Some(1), can_receive_direct: .Some(true), is_relaying: .None }, wires, machines }
+}

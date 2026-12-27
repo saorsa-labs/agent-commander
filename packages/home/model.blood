@@ -41,6 +41,10 @@ pub struct Person {
     pub name: str
     /// You gave this name. When false it is only what they call themselves, or a short id.
     pub yours: bool = false
+    /// `id` is one agent's, because no user is known.
+    pub lone: bool = false
+    /// x0x delivers their messages to you whether or not anything is shared.
+    pub trusted: bool = false
     pub standing: Standing
     pub agents: Vec<str> = []
 }
@@ -61,7 +65,17 @@ pub struct Share {
     pub days: u64
     /// The agents it covers.
     pub agents: Vec<str> = []
+    /// What it allows, by x0x's own names, such as `dm`.
+    pub caps: Vec<str> = []
 }
+
+/// Where a person writes to what this lends them, or `""`. x0x takes a person's words only for an x0x agent of
+/// its own. A share of an agent that runs behind one names both, and x0x lets other agents write to it, not people.
+pub fn Share.door(s: Share) -> str { if s.agents.len() == 1 && s.caps.contains("dm") { s.agents[0].clone() } else { "" } }
+
+/// Whether this is a Fae that somebody shared with you: a thing they lent you to write to, which they call Fae.
+/// x0x vouches for whose it is, and not for the name.
+pub fn Share.is_fae(s: Share) -> bool { s.theirs && s.name.lower() == "fae" && !s.door().is_empty() }
 
 @derive(Eq)
 pub struct Space { pub id: str, pub name: str, pub members: u64 }
@@ -78,6 +92,10 @@ pub struct Home {
     /// Shares of yours that are still in force for somebody you blocked.
     pub barred: u64 = 0
     pub missing: Vec<str> = []
+    /// Which machine each agent was last heard from.
+    pub where: Vec<(str, str)> = []
+    /// People who have written to you. They are drawn before others when there is not room for everybody.
+    pub wrote: Vec<str> = []
 }
 
 const NAME_MAX: u64 = 40
@@ -122,6 +140,7 @@ priv fn owner_of(raw: home.wire.Raw, agent: str) -> Option<str> {
 pub fn make(raw: home.wire.Raw, now: u64) -> Home {
     let h = Home { me: tidy(raw.me.human_name) ?? tidy(raw.me.display_name) ?? "You", me_id: raw.me.agent_id.clone(), missing: raw.missing.clone() }
     h.machines = machines(raw, now)
+    for s in raw.seen { if !s.machine_id.is_empty() { h.where.push((s.agent_id.clone(), s.machine_id.clone())) } }
     people(mut h, raw, now)
     for g in raw.groups {
         let name = tidy(.Some(g.name)) ?? "Space ${short(g.group_id)}"
@@ -214,6 +233,8 @@ priv fn people(mut h: Home, raw: home.wire.Raw, now: u64) {
         let user = owner_of(raw, c.agent_id) ?? ""
         if !is_known(c.trust_level) || is_mine(raw, c.agent_id, user) { continue }
         let i = find_or_add(mut h, if user.is_empty() { c.agent_id.clone() } else { user.clone() })
+        if user.is_empty() { h.people[i].lone = true }
+        if c.trust_level.lower() == "trusted" { h.people[i].trusted = true }
         add(mut h.people[i].agents, c.agent_id)
         if !h.people[i].yours && tidy(c.label) is .Some(name) { h.people[i].name = name; h.people[i].yours = true }
     }
@@ -226,6 +247,7 @@ priv fn people(mut h: Home, raw: home.wire.Raw, now: u64) {
         if who.is_empty() || is_mine(raw, g.grantee.agent ?? "", who) { continue }
         if is_barred(raw, who) || is_blocked(raw, g.grantee.agent ?? "") { h.barred += 1; continue }
         let i = find_or_add(mut h, who)
+        if g.grantee.agent == .Some(who.clone()) { h.people[i].lone = true }
         if g.grantee.agent is .Some(a) { add(mut h.people[i].agents, a) }
         h.shares.push(share(g, who, false, lent_name(h, raw, g), now))
     }
@@ -256,10 +278,20 @@ priv fn people(mut h: Home, raw: home.wire.Raw, now: u64) {
 }
 
 priv fn share(g: home.wire.Grant, person: str, theirs: bool, move name: str, now: u64) -> Share {
-    Share { id: g.grant_id.clone(), person: person.clone(), theirs, name, may: may(g.caps), verb: verb(g.caps), days: days(g.expiry, now), agents: g.agents.clone() }
+    Share { id: g.grant_id.clone(), person: person.clone(), theirs, name, may: may(g.caps), verb: verb(g.caps), days: days(g.expiry, now), agents: g.agents.clone(), caps: names(g.caps) }
 }
 
 priv fn days(expiry: u64, now: u64) -> u64 { if expiry <= now { 0 } else { (expiry - now + 86_399) / 86_400 } }
+
+/// x0x's own name for each thing a share allows; `""` for one this app cannot read.
+priv fn names(caps: [std.json.Value]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in caps {
+        let name = match c { .Str { value } => value.clone(), .Object { keys, .. } => if keys.len() == 1 { keys[0].clone() } else { "" }, _ => "" }
+        add(mut out, name)
+    }
+    out
+}
 
 /// What a share allows, in a few words. Something this app does not know is said to be there.
 pub fn may(caps: [std.json.Value]) -> str { say(caps, false) }
@@ -269,12 +301,8 @@ pub fn verb(caps: [std.json.Value]) -> str { say(caps, true) }
 
 priv fn say(caps: [std.json.Value], long: bool) -> str {
     let words: Vec<str> = []
-    for c in caps {
-        let word = match c {
-            .Str { value } => plain(value, long)
-            .Object { keys, .. } => plain(if keys.len() == 1 { keys[0].clone() } else { "" }, long)
-            _ => plain("", long)
-        }
+    for c in names(caps) {
+        let word = plain(c, long)
         add(mut words, word)
     }
     join(words)
@@ -323,6 +351,8 @@ priv fn agent_name(h: Home, raw: home.wire.Raw, id: str) -> str {
 
 priv fn borrowed_name(raw: home.wire.Raw, g: home.wire.Grant) -> str {
     let names: Vec<str> = []
+    // An agent and the machine it runs on: it is the agent that was lent.
+    if g.agents.len() == 2 { for i in 0..2u64 { if raw.seen.any({ s => s.agent_id == g.agents[1 - i] }) && pinned(raw, "agent:", g.agents[i]) is .Some(name) { return name } } }
     for a in g.agents {
         let name = pinned(raw, "agent:", a)
         for s in raw.seen {

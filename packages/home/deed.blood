@@ -1,0 +1,84 @@
+/// Sharing something of yours, and taking it back: what may be done, and what it means, said before it happens.
+/// Pure. `home.wire` carries it out.
+namespace home.deed
+
+/// How long a share may last. x0x allows 90 days at most.
+pub const DAYS: [u64; 3] = [7, 30, 90]
+
+/// What you are about to share, while you are still choosing.
+@derive(Eq, Show)
+pub struct Terms {
+    /// A person's id, or `""`.
+    pub person: str = ""
+    /// The agent id of an agent of yours, or a machine's own, or `""`.
+    pub thing: str = ""
+    pub message: bool = false
+    pub call: bool = false
+    pub days: u64 = 30
+}
+
+/// A choice that is complete, ready for x0x.
+@derive(Eq, Show)
+pub struct Offer {
+    pub to: str
+    /// `to` is an agent's id, not a user's.
+    pub lone: bool
+    pub agents: Vec<str>
+    pub caps: Vec<str>
+    pub secs: u64
+    /// Exactly what it allows. This is what you agree to.
+    pub says: str
+    /// The same, once it is done.
+    pub done: str
+}
+
+/// One of your things that can be shared.
+@derive(Eq, Show)
+pub struct Thing { pub id: str, pub name: str, pub host: str, pub host_own: str, pub machine: bool, pub silent: bool }
+
+/// Your machines and agents, as far as x0x has told their ids.
+pub fn things(h: home.model.Home) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for m in h.machines {
+        let silent = !m.standing.here()
+        // Without the machine's own agent nothing on it can be reached.
+        if m.own.is_empty() { continue }
+        out.push(Thing { id: m.own.clone(), name: m.name.clone(), host: m.name.clone(), host_own: m.own.clone(), machine: true, silent })
+        for a in m.agents { if !a.id.is_empty() { out.push(Thing { id: a.id.clone(), name: a.name.clone(), host: m.name.clone(), host_own: m.own.clone(), machine: false, silent }) } }
+    }
+    out
+}
+
+/// What is still to choose, or everything that is needed.
+pub fn settle(h: home.model.Home, t: Terms) -> std.Result<Offer, str> {
+    let .Some(p) = h.people.find({ p => p.id == t.person }) else { return .Err("Choose who it is for.") }
+    let .Some(x) = things(h).find({ x => x.id == t.thing }) else { return .Err("Choose what to share.") }
+    if !t.message && !t.call { return .Err("Choose what they may do.") }
+    if !DAYS.any({ d => d == t.days }) { return .Err("Choose for how long.") }
+    let caps: Vec<str> = []
+    if t.message { caps.push("dm") }
+    if t.call { caps.push("call") }
+    let verb = if t.message && t.call { "message and call" } else if t.message { "message" } else { "call" }
+    let agents: Vec<str> = [x.id.clone()]
+    // An agent is reached through its machine, so the share has to name both.
+    if !x.machine { agents.push(x.host_own.clone()) }
+    let what = if x.machine { x.name.clone() } else { "${x.name}, and ${x.host} which it runs on" }
+    let says = "${p.name} may $verb $what, for ${t.days} days."
+    if h.shares.any({ s => !s.theirs && s.person == p.id && s.agents.contains(x.id) && caps.all({ c => s.caps.contains(c) }) && s.days >= t.days }) { return .Err("${p.name} may do this already.") }
+    if t.message && !x.machine { says.push(" For now x0x lets their agents write to ${x.name}; by hand they reach only ${x.host}.") }
+    if x.silent { says.push(" ${x.host} is not answering, so it starts there once it has heard of it.") }
+    .Ok(Offer { to: p.id.clone(), lone: p.lone, agents, caps, secs: t.days * 86_400, says, done: "${p.name} may $verb $what now." })
+}
+
+/// What someone loses when a share of yours is taken back, and what they keep all the same.
+pub fn loses(h: home.model.Home, s: home.model.Share) -> str {
+    let .Some(p) = h.people.find({ p => p.id == s.person }) else { return "" }
+    let out = "${p.name} can no longer ${s.verb} ${s.name}."
+    let others = h.shares.filter({ x => x.id != s.id && !x.theirs && x.person == s.person && x.agents.any({ a => s.agents.contains(a) }) && x.caps.any({ c => s.caps.contains(c) }) })
+    if !others.is_empty() { out.push(" Another share still allows part of it.") }
+    if p.trusted && s.caps.contains("dm") { out.push(" They are marked as trusted in x0x, so their messages still reach you.") }
+    let away: Vec<str> = []
+    for m in h.machines { if !m.this && !m.standing.here() && ((!m.own.is_empty() && s.agents.contains(m.own)) || m.agents.any({ a => s.agents.contains(a.id) })) { away.push(m.name.clone()) } }
+    if !away.is_empty() { out.push(" ${home.model.join(away)} ${if away.len() == 1 { "is" } else { "are" }} not answering: treat it as still shared there until then.") }
+    out
+}

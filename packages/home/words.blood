@@ -12,6 +12,42 @@ pub enum Topic {
     Person(str)
     Share(str)
     Space(str)
+    /// Every one of a kind, as a list.
+    Each(Kind)
+    /// Another person's Fae, whether or not we know her.
+    FaeOf(str)
+}
+
+/// The kinds of thing there are. Choosing one is a way of looking, and of addressing several at once.
+@derive(Copy, Eq, Show)
+pub enum Kind { All, People, Agents, Machines, Spaces }
+
+pub const KINDS: [Kind; 5] = [.All, .People, .Agents, .Machines, .Spaces]
+
+pub fn Kind.name(k: Kind) -> str {
+    match k { .All => "All", .People => "People", .Agents => "Agents", .Machines => "Machines", .Spaces => "Spaces" }
+}
+
+/// Whether `t` is one of `k`. What is lent belongs to the kinds it can be.
+pub fn Kind.holds(k: Kind, t: Topic) -> bool {
+    match k {
+        .All => true
+        .People => t is .Person(_) || t is .FaeOf(_) || t is .You
+        .Agents => t is .Agent(_) || t is .Share(_)
+        .Machines => t is .Machine(_) || t is .Share(_)
+        .Spaces => t is .Space(_)
+    }
+}
+
+/// How many of a kind there are here.
+pub fn Kind.count(k: Kind, h: home.model.Home) -> u64 {
+    match k {
+        .All => 0
+        .People => h.people.len()
+        .Agents => { let n: u64 = 0; for m in h.machines { n += m.agents.len() }; n }
+        .Machines => h.machines.len()
+        .Spaces => h.spaces.len()
+    }
 }
 
 pub fn count(n: u64, one: str) -> str {

@@ -1,0 +1,171 @@
+/// Your own pictures of people, machines, agents and places. They stay on this machine: a picture is read once,
+/// cut square, made small, and kept without anything else that was in the file, such as where it was taken.
+namespace mootstone.faces
+
+/// How many pixels a side is kept.
+pub const SIDE: u64 = 160
+
+/// The largest file that is opened.
+const MOST: u64 = 40_000_000
+
+/// What a file window needs to know of this app's surroundings. It gets nothing else.
+pub const NEEDS: [str; 5] = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HOME", "DBUS_SESSION_BUS_ADDRESS"]
+
+/// Asks for a picture, and returns where it is: `""` when nothing was chosen.
+fn choose(env: Vec<(str, str)>) -> str needs { std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    let hour: u64 = 3_600_000_000_000
+    let cmds: Vec<std.sys.Command> = []
+    if std.os.target() == .MacOs {
+        cmds.push(x0x_base.ant.build_command("/usr/bin/osascript", ["-e", "POSIX path of (choose file with prompt \"Choose a picture. It stays on this machine.\" of type {\"public.image\"})"], env, hour, true))
+    } else {
+        cmds.push(x0x_base.ant.build_command("/usr/bin/zenity", ["--file-selection", "--title=Choose a picture", "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp"], env, hour, true))
+        cmds.push(x0x_base.ant.build_command("/usr/bin/kdialog", ["--getopenfilename", ".", "Pictures (*.png *.jpg *.jpeg *.webp)"], env, hour, true))
+    }
+    for c in cmds {
+        let kid = try { std.sys.spawn_io(c, std.sys.SpawnOptions.piped())? } catch { _ => continue }
+        let said = std.bytes.Bytes.new()
+        loop {
+            let n = try { kid.read_stdout_within(mut said, 0)? } catch { e => if e.kind is .TimedOut { 1 } else { 0 } }
+            if n == 0 { break }
+            // When the app closes, this sleep ends, and the file window goes with it.
+            if try { std.tasks.sleep(std.time.millis(150))?; false } catch { _ => true } { kid.abort(); return "" }
+        }
+        kid.abort()
+        return std.text.from_utf8_lossy(said.view_of()).trim_end().clone()
+    }
+    fail Failed { why: "This system has no way to choose a file that MootStone knows." }
+}
+
+pub struct Failed { pub why: str }
+
+/// The way a camera says it was held: 1 is upright. Read from the front of a JPEG.
+pub fn held(b: [u8]) -> u64 {
+    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 { return 1 }
+    let i: u64 = 2
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF { return 1 }
+        let len = b[i + 2].to_u64() * 256 + b[i + 3].to_u64()
+        if b[i + 1] == 0xE1 && i + 18 <= b.len() && b[i + 4] == 'E' && b[i + 5] == 'x' {
+            let t = i + 10
+            let small = b[t] == 'I'
+            return tagged(b, t, small)
+        }
+        if b[i + 1] == 0xDA || len < 2 { return 1 }
+        i += 2 + len
+    }
+    1
+}
+
+priv fn two(b: [u8], at: u64, small: bool) -> u64 {
+    if at + 2 > b.len() { return 0 }
+    if small { b[at].to_u64() + b[at + 1].to_u64() * 256 } else { b[at].to_u64() * 256 + b[at + 1].to_u64() }
+}
+
+/// The orientation tag among those that start at `t`.
+priv fn tagged(b: [u8], t: u64, small: bool) -> u64 {
+    let first = if small { two(b, t + 4, true) + two(b, t + 6, true) * 65_536 } else { two(b, t + 4, false) * 65_536 + two(b, t + 6, false) }
+    if first > 65_536 { return 1 }
+    let n = std.num.min(two(b, t + first, small), 200)
+    for i in 0..n {
+        let at = t + first + 2 + i * 12
+        if two(b, at, small) == 0x0112 { let v = two(b, at + 8, small); return if v >= 1 && v <= 8 { v } else { 1 } }
+    }
+    1
+}
+
+/// The middle of a picture, `SIDE` by `SIDE`, turned upright.
+pub fn square(px: [u8], w: u64, h: u64, held: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4, 0u8)
+    let side = std.num.min(w, h)
+    if side == 0 || px.len() < w * h * 4 { return out }
+    let (left, top) = ((w - side) / 2, (h - side) / 2)
+    for y in 0..SIDE { for x in 0..SIDE {
+        let (r, d) = (SIDE - 1 - x, SIDE - 1 - y)
+        // Where this point of the upright picture is in the file.
+        let (sx, sy) = match held { 2 => (r, y), 3 => (r, d), 4 => (x, d), 5 => (y, x), 6 => (y, r), 7 => (d, r), 8 => (d, x), _ => (x, y) }
+        let (x0, y0) = (left + sx * side / SIDE, top + sy * side / SIDE)
+        let (x1, y1) = (std.num.max(left + (sx + 1) * side / SIDE, x0 + 1), std.num.max(top + (sy + 1) * side / SIDE, y0 + 1))
+        let sum: [u64; 4] = [0, 0, 0, 0]
+        for j in y0..y1 { for i in x0..x1 { for c in 0..4u64 { sum[c] += px[(j * w + i) * 4 + c].to_u64() } } }
+        let n = (x1 - x0) * (y1 - y0)
+        for c in 0..4u64 { out[(y * SIDE + x) * 4 + c] = (sum[c] / n).to_u8() }
+    } }
+    out
+}
+
+/// A name for the file that nothing in `key` can turn into another place.
+priv fn leaf(key: str) -> str {
+    let h: u64 = 1469
+    let out = "p"
+    for b in std.bytes.of_str(key) {
+        h = (h * 131 + b.to_u64()) % 1_000_000_007
+        if out.len() < 40 && ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { std.text.push_scalar(mut out, b.to_u32()) }
+    }
+    "$out-$h.png"
+}
+
+/// Asks for a picture, and keeps it in `dir` for `key`. Returns the name of its file, or `""` when none was chosen.
+pub fn pick(dir: str, key: str, env: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    if dir.is_empty() { fail Failed { why: "There is no folder to keep it in." } }
+    let from = choose(env)?
+    if from.is_empty() { "" } else { keep(dir, key, from)? }
+}
+
+/// Keeps the picture in this file for `key`, and returns the name of the small one.
+pub fn keep(dir: str, key: str, from: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let room = std.path.join(dir, "pictures")
+    // Each by itself: one that is there already is no reason not to make the other.
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    let _ = try std.sys.Fs.create_dir_mode(room, 0o700)
+    let read = from.clone()
+    let between = ""
+    if std.os.target() == .MacOs {
+        // This reads every kind of picture a Mac or a phone makes, and makes it a size that is quick to open.
+        between = std.path.join(room, BETWEEN)
+        let cmd = x0x_base.ant.build_command("/usr/bin/sips", ["-s", "format", "jpeg", "-Z", "1024", from.clone(), "--out", between.clone()], [], 60_000_000_000, true)
+        if try { std.sys.Process.run_status(cmd)?.status is .Code(0) } catch { _ => false } { read = between.clone() } else { between = "" }
+    }
+    let px: Vec<u8> = try { small(read)? } catch { _ => [] }
+    if !between.is_empty() { let _ = try std.sys.Fs.remove(between) }
+    if px.is_empty() { fail Failed { why: "That file is not a picture that can be read here. A PNG or JPEG works." } }
+    let name = leaf(key)
+    try {
+        let png = image.png_encode(image.Image { w: SIDE.to_u32(), h: SIDE.to_u32(), pixels: px.clone() })?
+        std.sys.Fs.write_atomic(std.path.join(room, name), png)?
+    } catch { _ => fail Failed { why: "The picture could not be kept." } }
+    name
+}
+
+priv fn small(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    try {
+        let b = std.sys.Fs.read_regular_bounded_nofollow(path, MOST)?
+        let img = image.decode(b.view_of(), image.Caps.default())?
+        square(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64(), held(b.view_of()))
+    } catch { _ => fail Failed { why: "" } }
+}
+
+/// Whether this is a file of ours in the folder with pictures, and not a way out of it.
+fn ours(dir: str, name: str) -> bool { !dir.is_empty() && !name.contains("/") && !name.contains("\\") && name.ends_with(".png") }
+
+/// Deletes a picture that is no longer shown.
+pub fn forget(dir: str, name: str) needs { std.sys.Fs } {
+    if ours(dir, name) { let _ = try std.sys.Fs.remove(std.path.join(std.path.join(dir, "pictures"), name)) }
+}
+
+/// Deletes a copy that was left behind when the app was stopped while it read a picture. A copy can still say
+/// where the picture was taken.
+pub fn tidy(dir: str) needs { std.sys.Fs } {
+    if !dir.is_empty() { let _ = try std.sys.Fs.remove(std.path.join(std.path.join(dir, "pictures"), BETWEEN)) }
+}
+
+const BETWEEN: str = "incoming.jpg"
+
+/// A picture that was kept, as pixels, or nothing.
+pub fn kept(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } {
+    if !ours(dir, name) { return [] }
+    try {
+        let b = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(std.path.join(dir, "pictures"), name), 2_000_000)?
+        let img = image.decode(b.view_of(), image.Caps.default())?
+        if img.w.to_u64() == SIDE && img.h.to_u64() == SIDE { img.pixels.clone() } else { [] }
+    } catch { _ => [] }
+}

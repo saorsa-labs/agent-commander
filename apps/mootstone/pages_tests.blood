@@ -1,0 +1,340 @@
+/// Tests of what the pages' boxes and buttons do. Nothing here reaches x0x: every job is looked at where it waits.
+namespace mootstone.pages
+
+fn posed() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.with_fae(), "20:41")
+    s.kept.since = home.demo.READ * 1000
+    listen(mut s, home.demo.talks(), [])
+    s.jobs = []
+    s
+}
+
+fn press_(mut s: mootstone.shore.State, move msg: mootstone.shore.Msg) {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, move msg, mut cmds)
+}
+
+fn type_(mut s: mootstone.shore.State, text: str) { press_(mut s, .Typed(text.clone(), .Typed { inserted: text.len() })) }
+
+test "a person who wrote is marked until you have seen it, and an old message never is" {
+    let s = posed()
+    let h = home.demo.with_fae()
+    let rowan = h.people.find({ p => p.name == "Rowan" }) ?? return
+    let isla = h.people.find({ p => p.name == "Isla" }) ?? return
+    assert waiting(s, rowan).is_some() && waiting(s, isla).is_none()
+    look(mut s)
+    assert waiting(s, rowan).is_some()
+    press_(mut s, .Open(.Person("u-rowan")))
+    s.front = false
+    look(mut s)
+    assert waiting(s, rowan).is_some()
+    s.front = true
+    look(mut s)
+    assert waiting(s, rowan).is_none() && s.keep
+}
+
+test "a message goes to the person on the page, and to nobody else" {
+    let s = posed()
+    press_(mut s, .Open(.Person("u-rowan")))
+    type_(mut s, "On my way")
+    press_(mut s, .Go)
+    assert s.jobs.len() == 1 && s.draft.text.is_empty()
+    assert s.jobs[0] is .Send(_, l) && l.to == "a-rowan" && l.sub.is_empty() && l.text == "On my way"
+}
+
+test "a message for a person never goes to an agent that they lent you" {
+    let h = home.demo.with_fae()
+    for i in 0..h.people.len() { if h.people[i].id == "u-rowan" { h.people[i].agents = ["a-lent", "a-rowan"] } }
+    let x = (h.shares.find({ x => x.is_fae() }) ?? return).clone()
+    x.id = "g-lent"
+    x.name = "Builder"
+    x.agents = ["a-lent"]
+    h.shares.push(x)
+    let s = posed()
+    s.take(move h, "20:42")
+    listen(mut s, [home.letters.Talk { agent: "a-lent", lines: [home.act.Line { id: 9, mine: false, to: "", text: "Built it.", at_ms: s.unix_ms, state: "" }] }], [])
+    press_(mut s, .Open(.Person("u-rowan")))
+    type_(mut s, "Thank you")
+    press_(mut s, .Go)
+    assert s.jobs[0] is .Send(_, l) && l.to == "a-rowan"
+}
+
+test "an agent that runs behind their machine is not written to by hand, and nobody else gets the words" {
+    let h = home.demo.with_fae()
+    for i in 0..h.shares.len() { if h.shares[i].is_fae() { h.shares[i].agents.push("a-rowan") } }
+    let id = (h.shares.find({ x => x.theirs && x.name == "Fae" }) ?? return).id.clone()
+    let s = posed()
+    s.take(move h, "20:42")
+    for t in [home.words.Topic.Share(id.clone()), .FaeOf("u-rowan")] {
+        press_(mut s, .Open(t.clone()))
+        type_(mut s, "Hello")
+        press_(mut s, .Go)
+        assert to(s) is .Nobody(_) && s.jobs.is_empty()
+    }
+    press_(mut s, .Open(.Person("u-rowan")))
+    assert to(s) is .Person(_, a) && a == "a-rowan"
+}
+
+test "their Fae is written to by herself, and only when they shared her" {
+    let s = posed()
+    press_(mut s, .Open(.FaeOf("u-rowan")))
+    type_(mut s, "Is Rowan home?")
+    press_(mut s, .Go)
+    assert s.jobs[0] is .Send(_, l) && l.to == "a-rowan-fae"
+    press_(mut s, .Open(.FaeOf("u-tam")))
+    assert to(s) is .Nobody(_)
+    type_(mut s, "Hello")
+    press_(mut s, .Go)
+    assert s.jobs.len() == 1
+}
+
+test "what was typed for one is never sent to another" {
+    let s = posed()
+    press_(mut s, .Open(.Person("u-rowan")))
+    type_(mut s, "for Rowan only")
+    press_(mut s, .Open(.Person("u-tam")))
+    assert s.draft.text.is_empty()
+    press_(mut s, .ToFae)
+    assert s.draft.text.is_empty()
+    type_(mut s, "for Fae")
+    press_(mut s, .ToFae)
+    assert s.draft.text.is_empty()
+    press_(mut s, .Go)
+    assert s.jobs.is_empty()
+    press_(mut s, .Open(.Person("u-rowan")))
+    assert s.draft.text == "for Rowan only"
+}
+
+test "several are asked only after one more yes that names them, and not by the same press" {
+    let s = posed()
+    press_(mut s, .Only(.Agents))
+    type_(mut s, "What are you doing?")
+    press_(mut s, .Go)
+    assert s.many.is_none() && !s.notice.is_empty()
+    press_(mut s, .Mark("a-kestrel"))
+    press_(mut s, .Mark("a-claude"))
+    press_(mut s, .Go)
+    assert s.many.is_some() && s.jobs.is_empty() && plan(s).contains("Kestrel on Desktop") && plan(s).contains("Claude on Laptop")
+    press_(mut s, .Agree(true))
+    assert s.jobs.is_empty()
+    s.now_ms += mootstone.shore.DWELL_MS
+    press_(mut s, .Agree(true))
+    assert s.jobs.len() == 2 && s.many.is_none() && s.draft.text.is_empty()
+    assert s.jobs[0] is .Send(_, l) && l.to == "a-desktop" && l.sub == "a-kestrel"
+}
+
+test "a kind starts with nothing ticked" {
+    let s = posed()
+    press_(mut s, .Only(.Machines))
+    press_(mut s, .Mark("m-laptop"))
+    press_(mut s, .Only(.Agents))
+    assert s.ticked.is_empty()
+}
+
+test "taking back is one press, and says what is lost and when it is not known" {
+    let s = posed()
+    press_(mut s, .Open(.Person("u-rowan")))
+    press_(mut s, .Do(.TakeBack("g1")))
+    press_(mut s, .Do(.TakeBack("g1")))
+    assert s.jobs.len() == 1 && s.jobs[0] is .TakeBack(_, id) && id == "g1"
+    assert s.slips[0].what.contains("Rowan can no longer message Kestrel")
+    let n = s.slips[0].n
+    hear(mut s, .Came(n, .Unknown))
+    assert s.slips[0].said.contains("still shared")
+    // Not known, so it can be tried again.
+    press_(mut s, .Do(.TakeBack("g1")))
+    assert s.jobs.len() == 2
+    let again = s.slips[1].n
+    hear(mut s, .Came(again, .Done { waiting: 1 }))
+    assert s.slips[1].said.starts_with("You took it back.") && s.slips[1].said.contains("until they have heard")
+    // The line stays where it was after the next reading.
+    let raw = home.demo.raw()
+    raw.lent[0].status = "revoked"
+    s.take(home.model.make(raw, home.demo.NOW), "20:42")
+    assert s.held.any({ x => x.id == "g1" })
+}
+
+test "something lent to you cannot be taken back from here" {
+    let s = posed()
+    press_(mut s, .Open(.Share("g3")))
+    press_(mut s, .Do(.TakeBack("g3")))
+    assert s.jobs.is_empty()
+}
+
+test "a share needs a person, a thing, and a card that has stood still" {
+    let s = posed()
+    press_(mut s, .Open(.Agent("a-grok")))
+    press_(mut s, .Do(.Offer("", "a-grok")))
+    s.now_ms += 1000
+    press_(mut s, .Agree(true))
+    assert s.jobs.is_empty() && s.offering.is_some()
+    press_(mut s, .Choose(.Who("u-isla")))
+    press_(mut s, .Agree(true))
+    assert s.jobs.is_empty()
+    s.now_ms += 1000
+    s.front = false
+    press_(mut s, .Agree(true))
+    assert s.jobs.is_empty()
+    s.front = true
+    press_(mut s, .Agree(true))
+    assert s.jobs.len() == 1 && s.offering.is_none()
+    assert s.jobs[0] is .Give(_, o) && o.to == "u-isla" && o.agents == ["a-grok", "a-desktop"] && o.caps == ["dm"] && o.secs == 30 * 86_400
+}
+
+test "a command is one program with its words, and what it printed is not kept" {
+    let s = posed()
+    press_(mut s, .Open(.Machine("m-laptop")))
+    type_(mut s, "ls -l \"my files\"")
+    press_(mut s, .Go)
+    assert s.jobs[0] is .Run(n, to, argv) && to == "a-laptop" && argv == ["ls", "-l", "my files"] && n == s.slips[0].n
+    let n = s.slips[0].n
+    hear(mut s, .Started(n, "r1"))
+    assert s.slips[0].stage is .Running(_)
+    hear(mut s, .Ran(n, .Ended { code: 0, ms: 20, out: "a secret listing", all: true }))
+    assert s.slips[0].out == "a secret listing" && s.past.len() == 1 && !std.json.encode(s.kept).contains(s.past[0].line)
+}
+
+test "a command that nobody answers is given up on" {
+    let s = posed()
+    press_(mut s, .Open(.Machine("m-laptop")))
+    type_(mut s, "uptime")
+    press_(mut s, .Go)
+    let n = s.slips[0].n
+    hear(mut s, .Started(n, "r1"))
+    s.unix_ms += home.act.RUN_MS
+    hear(mut s, .Ran(n, .Running))
+    assert s.slips[0].stage is .Running(_)
+    s.unix_ms += 20_000
+    s.jobs = []
+    hear(mut s, .Ran(n, .Running))
+    assert s.slips[0].stage is .Unknown && s.jobs.is_empty()
+}
+
+test "a card that comes to mean something else has to stand again before it can be agreed to" {
+    let s = posed()
+    press_(mut s, .Open(.Person("u-tam")))
+    press_(mut s, .Do(.Offer("u-tam", "a-kestrel")))
+    s.now_ms += mootstone.shore.DWELL_MS
+    assert can_share(s)
+    s.take(home.demo.with_fae(), "20:42")
+    assert can_share(s)
+    let other = home.demo.with_fae()
+    for i in 0..other.people.len() { if other.people[i].id == "u-tam" { other.people[i].name = "Somebody else" } }
+    s.take(move other, "20:43")
+    press_(mut s, .Agree(true))
+    assert !can_share(s) && s.jobs.is_empty() && s.offering.is_some()
+}
+
+test "the same short message sent twice keeps a receipt for the one x0x does not have yet" {
+    let s = posed()
+    press_(mut s, .Open(.Person("u-tam")))
+    for _ in 0..2 { type_(mut s, "ok"); press_(mut s, .Go) }
+    let (a, b) = (s.slips[0].n, s.slips[1].n)
+    hear(mut s, .Came(a, .Unknown))
+    hear(mut s, .Came(b, .Unknown))
+    let l = home.act.Line { id: 77, mine: true, to: "", text: "ok", at_ms: s.unix_ms, state: "delivered" }
+    listen(mut s, [home.letters.Talk { agent: "a-tam", lines: [l] }], [])
+    assert s.slips.len() == 1
+}
+
+test "a message stays for the agent it was begun for, and a page that goes away sends nothing" {
+    let h = home.demo.with_fae()
+    for i in 0..h.people.len() { if h.people[i].id == "u-tam" { h.people[i].agents.push("a-tam-2") } }
+    let s = posed()
+    s.take(h.clone(), "20:42")
+    type_(mut s, "an old question for Fae")
+    press_(mut s, .Open(.Person("u-tam")))
+    let first = if to(s) is .Person(_, a) { a.clone() } else { "" }
+    type_(mut s, "Hel")
+    listen(mut s, [home.letters.Talk { agent: "a-tam-2", lines: [home.act.Line { id: 5, mine: false, to: "", text: "Me again", at_ms: s.unix_ms, state: "" }] }], [])
+    assert to(s) is .Person(_, a) && a == first
+    press_(mut s, .Open(.Fae))
+    press_(mut s, .Open(.Person("u-tam")))
+    assert s.draft.text == "Hel"
+    h.people.retain({ p => p.id != "u-tam" })
+    s.take(move h, "20:43")
+    assert s.topic is .Fae && s.draft.text.is_empty() && !s.notice.is_empty()
+}
+
+test "a picture is not taken away while a new one for the same thing is chosen" {
+    let s = posed()
+    s.kept.pictures.insert("m-1", "p.png")
+    s.choosing = "m-1"
+    press_(mut s, .Do(.NoPicture("m-1")))
+    assert s.jobs.is_empty() && s.kept.pictures.contains("m-1")
+    s.choosing = ""
+    press_(mut s, .Do(.NoPicture("m-1")))
+    assert s.jobs.len() == 1 && s.jobs[0].hand() == mootstone.desk.Job.Face("m-1", []).hand()
+}
+
+test "a receipt that waits for its answer is never dropped" {
+    let s = posed()
+    press_(mut s, .Open(.Machine("m-laptop")))
+    type_(mut s, "uptime")
+    press_(mut s, .Go)
+    let first = s.slips[0].n
+    for i in 0..205 { type_(mut s, "x$i"); press_(mut s, .Go); let n = s.slips[s.slips.len() - 1].n; hear(mut s, .Came(n, .Refused("no"))) }
+    assert s.slips.len() <= 201 && s.slips[0].n == first && s.slips[0].open()
+}
+
+test "this machine offers its list, and not to run anything" {
+    let s = posed()
+    press_(mut s, .Open(.Machine("m-desktop")))
+    assert to(s) is .Here && s.jobs[0] is .Gate
+    type_(mut s, "/bin/hostname")
+    press_(mut s, .Go)
+    assert s.jobs[1] is .Allow(_, argv) && argv == ["/bin/hostname"]
+}
+
+test "the invented home does nothing, and says so" {
+    let s = posed()
+    s.demo = true
+    press_(mut s, .Open(.Person("u-rowan")))
+    type_(mut s, "Hello")
+    press_(mut s, .Go)
+    press_(mut s, .Do(.TakeBack("g1")))
+    press_(mut s, .Do(.Picture("u-rowan")))
+    assert s.jobs.is_empty() && !s.choose && s.slips.all({ x => x.stage is .Refused(_) })
+}
+
+test "every page of every kind draws, wide and narrow, in both lights" {
+    let topics: Vec<home.words.Topic> = [.You, .Each(.People), .Each(.Agents), .Each(.Machines), .Each(.Spaces), .Person("u-rowan"), .FaeOf("u-rowan"), .FaeOf("u-tam"), .Agent("a-kestrel"), .Agent("a-grok"), .Machine("m-desktop"), .Machine("m-laptop"), .Share("g3"), .Space("s-harbour")]
+    for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
+        for sight in [mootstone.shore.Sight.Loch, .Yours, .Network] {
+            let s = posed()
+            s.sight = sight
+            s.theme = if size.0 > 1000.0 { .Dark } else { .Light }
+            hear(mut s, .Net(home.demo.net(1)))
+            let sc = ui.Scene.open<mootstone.shore.Msg>(1024, size.0, size.1)
+            let sh = ui.FakeShell {}
+            let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+            for t in topics {
+                if t is .Each(k) { press_(mut s, .Only(k)) } else { s.go_to(t.clone()) }
+                if t is .Agent(id) { press_(mut s, .Do(.Offer("", id.clone()))) }
+                assert mootstone.shore.title(s).is_some() && !mootstone.shore.page(s).is_empty()
+                let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut edit, mut view) })
+                assert sc.slab.v.node_count() > 20
+            }
+        }
+    }
+}
+
+test "times are said shortly" {
+    let s = mootstone.shore.State { unix_ms: 1_800_000_000_000 }
+    assert when(s, 1_800_000_000_000) == "08:00" && when(s, 1_799_950_000_000).starts_with("yesterday") && when(s, 0) == ""
+}
+
+test "a picture is turned upright and cut square, and its name cannot leave its folder" {
+    // Two pixels wide, one high: red then blue, held a quarter turn.
+    let px: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 255]
+    let out = mootstone.faces.square(px, 2, 1, 1)
+    assert out.len() == mootstone.faces.SIDE * mootstone.faces.SIDE * 4 && out[0] == 255
+    let four: Vec<u8> = [1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255]
+    // Held so that it has to be turned a quarter to the right: the lower left corner comes to the upper left.
+    assert mootstone.faces.square(four, 2, 2, 6)[0] == 3 && mootstone.faces.square(four, 2, 2, 3)[0] == 4 && mootstone.faces.square(four, 2, 2, 8)[0] == 2
+    assert mootstone.faces.held([0xFF, 0xD8, 0xFF, 0xD9]) == 1
+    let exif: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+    assert mootstone.faces.held(exif) == 6
+    provide { std.sys.MemFs } { assert mootstone.faces.kept("/x", "../secret.png").is_empty() && mootstone.faces.kept("/x", "a.txt").is_empty() }
+}
