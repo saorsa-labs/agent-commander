@@ -38,3 +38,17 @@ test "line runner drops oversize line above 32 KiB and recovers on next newline"
     let next = r.feed(mut b, std.bytes.of_str("tail\n{\"type\":\"hello\",\"version\":1}\n").view_of(), now)
     assert next == [r#"{"type":"status","state":"ready"}"#]
 }
+
+test "decide followed by hello emits exactly one ready frame" {
+    let now = fae_gate.ClockReading { wall_ms: 1_000, mono_ms: 1 }
+    let b = mock_butler(now)
+    let r = fae_cli.LineRunner.new()
+    let _ = r.feed(mut b, std.bytes.of_str("{\"type\":\"hello\",\"version\":1}\n").view_of(), now)
+    let dig = "0".repeat(64)
+    let seq = "{\"type\":\"decide\",\"ask_id\":\"ask-999\",\"via\":\"typed\",\"choice\":\"decline\",\"shown_sha256\":\"$dig\"}\n{\"type\":\"hello\",\"version\":1}\n"
+    let got = r.feed(mut b, std.bytes.of_str(seq).view_of(), now)
+    assert got == [
+        r#"{"type":"reply","text":"Unknown ask id."}"#
+        r#"{"type":"status","state":"ready"}"#
+    ]
+}
