@@ -1,0 +1,83 @@
+/// Finding models on your other machines, with a stand-in for x0x and for the machine at the end of the way.
+namespace home.minds
+
+const FAR: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+fn machine(id: str, own: str, this: bool) -> home.model.Machine { home.model.Machine { id: id.clone(), name: id.clone(), this, standing: .Here, own: own.clone() } }
+fn door() -> home.wire.Door { home.wire.Door { base: "http://127.0.0.1:1", key: "secret-key" } }
+fn healthy() needs { http.ClientStubCtrl } { http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.70.0"}"#) }
+fn opens(status: u16, body: str) needs { http.ClientStubCtrl } { http.ClientStubCtrl.on_post("/forwards", status, body) }
+
+test "another machine of yours says what it has, and the way there is closed again" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        healthy()
+        opens(200, r#"{"ok":true,"local_addr":"127.0.0.1:50123","extra":1}"#)
+        http.ClientStubCtrl.on_get("/v1/models", 200, r#"{"object":"list","data":[{"id":"/models/Kestrel-8B.gguf"},{"id":"heron"},{"id":"heron"},{"id":"nomic-embed-text"},{"id":"big:cloud"},{"id":" "}]}"#)
+        http.ClientStubCtrl.on_delete("/forwards/127.0.0.1:50123", 200, r#"{"ok":true}"#)
+        let got = elsewhere(door(), [machine("desk", FAR, true), machine("laptop", FAR, false), machine("old", "", false)])?
+        assert got == [Told { machine: "laptop", word: .Has(["/models/Kestrel-8B.gguf", "heron"]) }]
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4
+        let wish = home.act.body_of(sent[1])
+        assert wish.contains(FAR) && wish.contains("\"target_port\":28000") && wish.contains("\"ephemeral\":true") && wish.contains("127.0.0.1:0")
+        // x0x's key is for x0x, and not for the machine at the other end.
+        assert sent[2].url == "http://127.0.0.1:50123/v1/models" && sent[2].headers.get("authorization").is_none()
+        assert sent[3].url.ends_with("/forwards/127.0.0.1:50123")
+    }
+}
+
+test "a machine that is off or keeps its models to itself is only quiet" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        healthy()
+        opens(200, r#"{"local_addr":"127.0.0.1:50123"}"#)
+        http.ClientStubCtrl.on_error(.Get, .Exact("/v1/models"), .Connect { detail: "" })
+        http.ClientStubCtrl.on_delete("/forwards/127.0.0.1:50123", 500, "")
+        assert elsewhere(door(), [machine("laptop", FAR, false)])? == [Told { machine: "laptop", word: .Quiet }]
+        assert http.ClientStubCtrl.requests().len() == 4
+        http.ClientStubCtrl.clear_routes()
+        healthy()
+        opens(404, r#"{"error":"unknown agent"}"#)
+        assert elsewhere(door(), [machine("laptop", FAR, false)])? == [Told { machine: "laptop", word: .Quiet }]
+    }
+}
+
+test "an answer that is no list of models is said to be odd" {
+    for (status, body) in [(200u16, "<html>"), (200, r#"{"models":[]}"#), (403, "{}"), (500, "")] {
+        provide { std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+            healthy()
+            opens(200, r#"{"local_addr":"127.0.0.1:50123"}"#)
+            http.ClientStubCtrl.on_get("/v1/models", status, body)
+            http.ClientStubCtrl.on_delete("/forwards/127.0.0.1:50123", 200, "{}")
+            assert elsewhere(door(), [machine("laptop", FAR, false)])? == [Told { machine: "laptop", word: .Odd }]
+        }
+    }
+}
+
+test "x0x that opens no ways is told apart from a machine that is off" {
+    for (status, body, why) in [(409u16, "{}", "does not connect"), (403, "{}", "refused this app's key"), (200, r#"{"local_addr":"203.0.113.9:80"}"#, "did not say where"), (200, "{}", "did not say where")] {
+        provide { std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+            healthy()
+            opens(status, body)
+            let said = try { let _ = elsewhere(door(), [machine("laptop", FAR, false)])?; "" } catch { t => t.say() }
+            assert said.contains(why)
+            assert http.ClientStubCtrl.requests().len() == 2
+        }
+    }
+}
+
+test "with one machine nobody is asked anything" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        assert elsewhere(door(), [machine("desk", FAR, true)])? == []
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "all models are listed once for each place, nearest first" {
+    let b = home.lend.Book { servers: [home.lend.Server { url: "http://127.0.0.1:1/v1", models: ["heron", "bge-m3"] }, home.lend.Server { url: "http://127.0.0.1:2/v1", models: ["heron", "wren"] }] }
+    b.borrowed = [home.lend.Borrowed { name: "osprey", offer: "o", model: "osprey-70b", lender: "l", ends: 9, problem: .None }, home.lend.Borrowed { name: "gone", offer: "p", model: "gone", lender: "l", ends: 9, problem: .Some("it has ended") }]
+    let got = all(b, [Told { machine: "laptop", word: .Has(["heron", "/models/Kestrel-8B.gguf"]) }, Told { machine: "loft", word: .Quiet }])
+    let said: Vec<str> = []
+    for m in got { said.push(match m.place { .Here(url) => "${m.name} $url", .Mine(id) => "${m.name} on $id", .Lent(name) => "${m.name} as $name" }) }
+    assert said == ["heron http://127.0.0.1:1/v1", "wren http://127.0.0.1:2/v1", "heron on laptop", "Kestrel-8B on laptop", "osprey-70b as osprey"]
+    assert got[3].id == "/models/Kestrel-8B.gguf"
+}
