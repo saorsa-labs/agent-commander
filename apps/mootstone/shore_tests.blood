@@ -9,11 +9,14 @@ fn posed() -> State {
 
 fn says(list: [Block], part: str) -> bool {
     for b in list {
-        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Fact(_, t) => t, .Row(t, _) => t }
+        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Fact(_, t) => t, .Row(t, _) => t, .Yours(t) => t, .Hers(t) => t, .Wake => "Wake Fae" }
         if text.contains(part) { return true }
     }
     false
 }
+
+/// Typed by hand, all at once.
+fn typed(text: str) -> Msg { .Typed(text.clone(), .Typed { inserted: text.len() }) }
 
 fn press(mut s: State, move msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
@@ -89,24 +92,174 @@ test "a page whose subject has gone goes back to Fae" {
 
 test "typing a name opens it, offers several, or says there is none" {
     let s = posed()
-    press(mut s, .Typed("rowan"))
+    press(mut s, typed("rowan"))
     press(mut s, .Go)
-    assert s.topic == .Person("u-rowan") && s.typed.is_empty()
-    press(mut s, .Typed("ro"))
+    assert s.topic == .Person("u-rowan") && s.draft.text.is_empty()
+    press(mut s, typed("ro"))
     press(mut s, .Go)
     assert s.topic == .Fae && says(page(s), "3 things here with \"ro\"")
     press(mut s, .Back)
     assert s.found.is_none()
-    press(mut s, .Typed("zebra"))
+    press(mut s, typed("zebra"))
     press(mut s, .Go)
     assert says(page(s), "Nothing here is called \"zebra\".")
 }
 
-test "Fae is never said to have spoken" {
+test "what is said about Fae is true of the Fae that is here" {
     let s = posed()
     assert title(s) == .Some(("Fae", "not on this machine")) && says(page(s), "not by a model")
-    s.fae_here = true
-    assert title(s) == .Some(("Fae", "on this machine, not connected yet")) && says(page(s), "cannot talk with her yet")
+    s.talk.life = .Other
+    assert says(page(s), "cannot talk with") && !page(s).contains(.Wake)
+    s.talk.life = .Asleep
+    s.fae_new = true
+    assert says(page(s), "never been awake") && says(page(s), "vault.key") && page(s).contains(.Wake)
+    s.fae_off = "Not from here."
+    assert !page(s).contains(.Wake)
+    press(mut s, .Wake)
+    assert !s.wake
+    s.fae_off = ""
+    press(mut s, .Wake)
+    assert s.wake && title(s) == .Some(("Fae", "waking")) && !page(s).contains(.Wake)
+}
+
+/// Fae awake, with nothing left to do.
+fn awake() -> State {
+    let s = posed()
+    s.talk.begin()
+    for _ in 0..2 { s.talk.receive(.Status { state: .Ready }, 0) }
+    s.talk.outbox = []
+    s
+}
+
+fn asks(mut s: State, shown: str) {
+    s.talk.receive(.Ask { ask_id: "a", shown: shown.clone(), shown_sha256: fae_client.wire.shown_digest(shown) }, s.now_ms)
+}
+
+test "typing to Fae asks her, and names that match are offered without her" {
+    let s = awake()
+    press(mut s, typed("rowan"))
+    assert matches(s) == [("Rowan", home.words.Topic.Person("u-rowan"))]
+    press(mut s, .Go)
+    assert s.talk.outbox == [r#"{"type":"say","via":"typed","text":"rowan"}"#] && s.draft.text.is_empty()
+    assert page(s).contains(.Yours("rowan")) && title(s) == .Some(("Fae", "thinking"))
+    // She is busy, so the next one stays in the box, and the page says why.
+    press(mut s, typed("tam"))
+    press(mut s, .Go)
+    assert s.talk.outbox.len() == 1 && s.draft.text == "tam" && !s.notice.is_empty()
+    press(mut s, .Pick(.Person("u-tam")))
+    assert s.topic == .Person("u-tam") && s.draft.text.is_empty() && s.notice.is_empty()
+    press(mut s, .Typed("rowan", .Pasted))
+    s.talk.receive(.Status { state: .Ready }, 0)
+    press(mut s, .Go)
+    assert s.topic is .Fae && s.talk.outbox[1] == r#"{"type":"pasted","text":"rowan"}"#
+}
+
+test "her words are shown as hers, line by line, without characters that hide or turn text" {
+    let s = awake()
+    press(mut s, .Quick(0))
+    s.talk.receive(.Reply { text: "First\u{202e}\nsecond\u{7}" }, 0)
+    s.hear()
+    assert page(s).contains(.Yours("What needs me?")) && page(s).contains(.Hers("First\nsecond")) && s.talk.news.is_empty()
+}
+
+test "Fae is not put to sleep while she does what you approved" {
+    let s = awake()
+    s.now_ms = 1000
+    asks(mut s, "Save this note? tea")
+    s.talk.look(s.talk.rev, 1000, true, true)
+    s.now_ms = 1400
+    press(mut s, .Approve(s.talk.rev))
+    press(mut s, .Sleep)
+    assert !s.sleep && !s.notice.is_empty()
+    s.talk.receive(.Status { state: .Ready }, 1500)
+    press(mut s, .Sleep)
+    assert s.sleep
+}
+
+test "why she stopped is said in plain words" {
+    assert parting("fae: Fae is already running (vault is locked).\n").contains("already awake in another window")
+    assert parting("") == "Fae stopped." && parting("one\ntwo\n\n").contains("two")
+}
+
+/// Draws `s`, and tells the talk what was on screen, as the window does.
+fn show(mut s: State, mut sc: ui.Scene<Msg>, mut sh: ui.FakeShell) {
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut edit, mut view) })
+    let id = mootstone.shore_view.asked_id(s.talk.rev)
+    let end = sc.rect_of(id) is .Some(area) && sc.rect_of(id.child("shown")) is .Some(text) && mootstone.shore_view.end_visible(area, text)
+    s.talk.look(s.talk.rev, s.now_ms, true, end)
+}
+
+test "a short question can be approved once it was read, and a long one only after its end was seen" {
+    for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
+        for long in [false, true] {
+            let s = awake()
+            s.now_ms = 1000
+            let shown = "Send DM to Rowan (compartment: dm): The ferry is late."
+            if long { for i in 0..400 { shown.push(" word$i") } }
+            asks(mut s, shown)
+            let sc = ui.Scene.open<Msg>(1024, size.0, size.1)
+            let sh = ui.FakeShell {}
+            show(mut s, mut sc, mut sh)
+            press(mut s, .Approve(s.talk.rev))
+            assert s.talk.outbox.is_empty()
+            s.now_ms = 1400
+            show(mut s, mut sc, mut sh)
+            press(mut s, .Approve(s.talk.rev))
+            assert s.talk.approving() == !long
+            assert page(s).contains(.Yours("Approved.")) == !long
+            if long { press(mut s, .Decline(s.talk.rev)); assert s.talk.outbox[0].contains("decline") }
+        }
+    }
+}
+
+test "scrolling a long question to its end unlocks it" {
+    let s = awake()
+    s.now_ms = 1000
+    let shown = "Send DM to Rowan (compartment: dm): The ferry is late."
+    for i in 0..400 { shown.push(" word$i") }
+    asks(mut s, shown)
+    let sc = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    show(mut s, mut sc, mut sh)
+    s.now_ms = 2000
+    show(mut s, mut sc, mut sh)
+    assert s.talk.end_unseen() && !s.talk.can_approve(2000)
+    let area = sc.rect_of(mootstone.shore_view.asked_id(s.talk.rev))
+    assert area is .Some(_)
+    if area is .Some(at) {
+        for input in [ui.Input.Move { x: at.x + 20.0, y: at.y + 20.0 }, ui.Input.Wheel { x: at.x + 20.0, y: at.y + 20.0, dy: 5000.0 }] {
+            sc.input_with(mut s, input, { s, mut view => sketch(s, mut view) }, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+    }
+    show(mut s, mut sc, mut sh)
+    assert !s.talk.end_unseen() && s.talk.can_approve(2000)
+}
+
+test "Enter in the box never answers a question" {
+    let s = awake()
+    s.now_ms = 1000
+    asks(mut s, "Save this note? tea")
+    assert title(s) == .Some(("Fae", "waiting for your answer"))
+    let rev = s.talk.rev
+    s.talk.look(rev, 1000, true, true)
+    s.now_ms = 5000
+    assert s.talk.can_approve(5000)
+    press(mut s, typed("yes"))
+    press(mut s, .Go)
+    assert s.talk.outbox.is_empty() && s.talk.card().is_some() && !s.notice.is_empty()
+}
+
+test "the invented home never waits for a Fae who is not there" {
+    let s = posed()
+    s.demo = true
+    s.now_ms = 1000
+    pretend(mut s, true)
+    s.talk.look(s.talk.rev, 1000, true, true)
+    s.now_ms = 2000
+    press(mut s, .Approve(s.talk.rev))
+    press(mut s, .Quick(1))
+    assert !s.talk.busy() && s.notice.is_empty() && s.talk.outbox.is_empty() && says(page(s), "invented, so nothing was sent")
 }
 
 test "the lists hold everything the loch leaves out" {
@@ -123,6 +276,8 @@ test "every page draws, in both lights, wide and narrow, and as lists" {
         for dark in [false, true] {
             for words in [false, true] {
                 let s = posed()
+                let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+                pretend(mut s, words)
                 s.theme = if dark { .Dark } else { .Light }
                 s.words = words
                 let sc = ui.Scene.open<Msg>(1024, size.0, size.1)
@@ -130,7 +285,7 @@ test "every page draws, in both lights, wide and narrow, and as lists" {
                 for t in topics {
                     s.topic = t.clone()
                     assert title(s).is_some() && !page(s).is_empty()
-                    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut view) })
+                    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut edit, mut view) })
                     assert sc.slab.v.node_count() > 20
                 }
             }
@@ -138,11 +293,17 @@ test "every page draws, in both lights, wide and narrow, and as lists" {
     }
 }
 
+/// Draws without an edit to pass on.
+fn sketch(s: State, mut view: ui.View<Msg>) {
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    mootstone.shore_view.draw(s, mut edit, mut view)
+}
+
 test "a click on each thing on the loch opens that thing" {
     let s = posed()
     let sc = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
     let sh = ui.FakeShell {}
-    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut view) })
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => sketch(s, mut view) })
     let size = mootstone.shore_view.loch_size(1280.0, 800.0)
     let h = home.demo.make()
     let where = home.place.place(h, size.w, size.h)
@@ -156,7 +317,7 @@ test "a click on each thing on the loch opens that thing" {
     for m in marks {
         s.topic = if m.2 is .Fae { .You } else { .Fae }
         for input in [ui.Input.Move { x: m.0, y: m.1 }, ui.Input.Down { x: m.0, y: m.1 }, ui.Input.Up { x: m.0, y: m.1 }] {
-            sc.input_with(mut s, input, { s, mut view => mootstone.shore_view.draw(s, mut view) }, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+            sc.input_with(mut s, input, { s, mut view => sketch(s, mut view) }, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         assert s.topic == m.2
     }

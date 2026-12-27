@@ -1,133 +1,189 @@
-namespace fae_client.tests
+namespace fae_client.fae_client_tests
 
-test "json_escape escapes quotes backslashes whitespace and control chars" {
-    assert fae_client.protocol.json_escape("") == ""
-    assert fae_client.protocol.json_escape("hello world") == "hello world"
-    assert fae_client.protocol.json_escape("a\"b\\c") == "a\\\"b\\\\c"
-    assert fae_client.protocol.json_escape("line1\nline2\r\tend") == "line1\\nline2\\r\\tend"
-    assert fae_client.protocol.json_escape("\x00\x07\x1b") == "\\u0000\\u0007\\u001b"
+const SHOWN: str = "Send DM to Rowan (compartment: dm): the ferry is late"
+
+priv fn ask(id: str, shown: str) -> fae_client.wire.Frame {
+    .Ask { ask_id: id.clone(), shown: shown.clone(), shown_sha256: fae_client.wire.shown_digest(shown) }
 }
 
-test "encode_input_line encodes Say Pasted and Decide" {
-    let say_line = fae_client.protocol.encode_input_line(
-        .Say { text: "hi \"fae\"\nnext" },
-    )
-    assert say_line == "{\"type\":\"say\",\"text\":\"hi \\\"fae\\\"\\nnext\"}"
-
-    let pasted_line = fae_client.protocol.encode_input_line(
-        .Pasted { text: "a\\b\tc" },
-    )
-    assert pasted_line == "{\"type\":\"pasted\",\"text\":\"a\\\\b\\tc\"}"
-
-    let approve_line = fae_client.protocol.encode_input_line(
-        .Decide {
-            ask_id: "ask-1",
-            shown_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            approve: true,
-        },
-    )
-    assert approve_line == "{\"type\":\"decide\",\"ask_id\":\"ask-1\",\"shown_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"approve\":true}"
-
-    let decline_line = fae_client.protocol.encode_input_line(
-        .Decide {
-            ask_id: "ask-2",
-            shown_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            approve: false,
-        },
-    )
-    assert decline_line == "{\"type\":\"decide\",\"ask_id\":\"ask-2\",\"shown_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"approve\":false}"
+/// An awake Fae with nothing left to do.
+priv fn awake() -> fae_client.talk.Talk {
+    let t = fae_client.talk.Talk.new()
+    t.begin()
+    t.receive(.Status { state: .Ready }, 0)
+    t.receive(.Status { state: .Ready }, 0)
+    t.outbox = []
+    t
 }
 
-test "encode_input_line escapes control chars in Decide fields" {
-    let line = fae_client.protocol.encode_input_line(
-        .Decide {
-            ask_id: "id\"\n1",
-            shown_sha256: "sha\\2",
-            approve: false,
-        },
-    )
-    assert line == "{\"type\":\"decide\",\"ask_id\":\"id\\\"\\n1\",\"shown_sha256\":\"sha\\\\2\",\"approve\":false}"
+/// The same, with one question that came at `1000`.
+priv fn asked() -> fae_client.talk.Talk {
+    let t = awake()
+    assert t.ask("/send Rowan the ferry is late", false) == ""
+    t.receive(ask("a", SHOWN), 1000)
+    t.receive(.Status { state: .Ready }, 1000)
+    t.outbox = []
+    t
 }
 
-test "launch_args builds live and mock configurations" {
-    let live_confirm = fae_client.protocol.launch_args(true, true, false)
-    assert live_confirm.len() == 3
-    assert live_confirm[0] == "--jsonl"
-    assert live_confirm[1] == "--confirm-notes"
-    assert live_confirm[2] == "--live"
-
-    let live_no_confirm = fae_client.protocol.launch_args(true, false, false)
-    assert live_no_confirm.len() == 2
-    assert live_no_confirm[0] == "--jsonl"
-    assert live_no_confirm[1] == "--live"
-
-    let mock_confirm = fae_client.protocol.launch_args(false, true, true)
-    assert mock_confirm.len() == 4
-    assert mock_confirm[0] == "--jsonl"
-    assert mock_confirm[1] == "--confirm-notes"
-    assert mock_confirm[2] == "--transport"
-    assert mock_confirm[3] == "mock"
-
-    let mock_override = fae_client.protocol.launch_args(true, false, true)
-    assert mock_override.len() == 3
-    assert mock_override[0] == "--jsonl"
-    assert mock_override[1] == "--transport"
-    assert mock_override[2] == "mock"
-
-    let neither_live_nor_mock = fae_client.protocol.launch_args(false, false, false)
-    assert neither_live_nor_mock.len() == 3
-    assert neither_live_nor_mock[0] == "--jsonl"
-    assert neither_live_nor_mock[1] == "--transport"
-    assert neither_live_nor_mock[2] == "mock"
+test "she is busy until both her greetings are in, and then takes one request at a time" {
+    let t = fae_client.talk.Talk.new()
+    assert t.ask("/brief", false) != ""
+    t.begin()
+    assert t.outbox == [fae_client.wire.encode_hello()]
+    t.receive(.Status { state: .Ready }, 0)
+    assert t.busy() && t.ask("/brief", false) != ""
+    t.receive(.Status { state: .Ready }, 0)
+    t.outbox = []
+    assert t.ask("/brief", false) == ""
+    assert t.outbox == [r#"{"type":"say","via":"typed","text":"/brief"}"#]
+    assert t.ask("/loops", false) != "" && t.outbox.len() == 1
+    t.receive(.Status { state: .Thinking }, 0)
+    t.receive(.Reply { text: "Nothing needs your attention." }, 0)
+    t.receive(.Status { state: .Ready }, 0)
+    assert !t.busy() && t.news == [fae_client.talk.News.Hers("Nothing needs your attention.")]
+    assert t.ask("hello", true) == "" && t.outbox[1] == r#"{"type":"pasted","text":"hello"}"#
 }
 
-test "verify_ask_digest accepts valid matching 64-hex and fails closed otherwise" {
-    let a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    let b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-    let upper = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
-    let non_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"
-    let short = "0123456789abcdef"
-
-    assert fae_client.protocol.verify_ask_digest(a, a)
-    assert !fae_client.protocol.verify_ask_digest(a, b)
-    assert !fae_client.protocol.verify_ask_digest("", "")
-    assert !fae_client.protocol.verify_ask_digest(a, "")
-    assert !fae_client.protocol.verify_ask_digest("", a)
-    assert !fae_client.protocol.verify_ask_digest(short, short)
-    assert !fae_client.protocol.verify_ask_digest(upper, upper)
-    assert !fae_client.protocol.verify_ask_digest(a, upper)
-    assert !fae_client.protocol.verify_ask_digest(non_hex, non_hex)
+test "nothing is approved before it was in view for 400 ms and to its end" {
+    let t = asked()
+    let rev = t.rev
+    assert !t.approve(rev, 9000)
+    t.look(rev, 2000, true, false)
+    assert !t.can_approve(9000) && t.end_unseen()
+    t.look(rev, 2100, true, true)
+    assert !t.can_approve(2399) && t.can_approve(2400)
+    assert t.approve(rev, 2400) && t.approving()
+    assert t.outbox.len() == 2 && t.outbox[0].contains(r#""choice":"approve""#) && t.outbox[0].contains(fae_client.wire.shown_digest(SHOWN))
+    assert !t.approve(rev, 2500) && !t.approve(t.rev, 2500) && t.outbox.len() == 2
 }
 
-test "classify_output_kind classifies all valid kinds and handles malformed input" {
-    assert fae_client.protocol.classify_output_kind("{\"type\":\"ready\"}") == "ready"
-    assert fae_client.protocol.classify_output_kind("  { \"type\": \"ready\" }  \n") == "ready"
-    assert fae_client.protocol.classify_output_kind("{\"type\":\"reply\",\"text\":\"ok\"}") == "reply"
-    assert fae_client.protocol.classify_output_kind("{\"type\": \"ask\", \"ask_id\": \"a1\"}") == "ask"
-    assert fae_client.protocol.classify_output_kind("{\"type\":\"status\",\"line\":\"thinking\"}") == "status"
-    assert fae_client.protocol.classify_output_kind("{\"type\":\"error\",\"message\":\"boom\"}") == "error"
-
-    assert fae_client.protocol.classify_output_kind("") == "invalid"
-    assert fae_client.protocol.classify_output_kind("   \t\n  ") == "invalid"
-    assert fae_client.protocol.classify_output_kind("not json") == "invalid"
-    assert fae_client.protocol.classify_output_kind("{\"type\":\"ready\"") == "invalid"
-    assert fae_client.protocol.classify_output_kind("\"type\":\"ready\"}") == "invalid"
-    assert fae_client.protocol.classify_output_kind("{\"type\":\"unknown\"}") == "invalid"
-    assert fae_client.protocol.classify_output_kind("{}") == "invalid"
-    assert fae_client.protocol.classify_output_kind("[]") == "invalid"
+test "looking away starts the wait again, but what was read stays read" {
+    let t = asked()
+    let rev = t.rev
+    t.look(rev, 2000, true, true)
+    t.look(rev, 2300, false, true)
+    assert !t.can_approve(2600)
+    t.look(rev, 2600, true, false)
+    assert !t.can_approve(2999) && t.can_approve(3000)
 }
 
-test "AskPrompt and FaeOutput types construct cleanly" {
-    let prompt = fae_client.protocol.AskPrompt {
-        ask_id: "ask-9",
-        summary: "Send note",
-        shown_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        tainted: true,
+test "a press on one question never answers another" {
+    let t = asked()
+    let old = t.rev
+    t.look(old, 2000, true, true)
+    t.receive(ask("a", "Send DM to Heron (compartment: dm): the ferry is late"), 2300)
+    assert t.rev != old && !t.approve(old, 3000) && !t.decline(old) && !t.approve(t.rev, 3000)
+    // What was drawn before the change does not count for the new one.
+    t.look(old, 3000, true, true)
+    assert !t.can_approve(9000)
+}
+
+test "a question behind the first waits, and starts its own wait when it comes up" {
+    let t = asked()
+    let rev = t.rev
+    t.look(rev, 2000, true, true)
+    t.receive(ask("b", "Save this note? tea"), 2100)
+    assert t.rev == rev && t.can_approve(2400)
+    assert t.decline(rev)
+    assert t.card() is .Some(c) && c.ask_id == "b"
+    assert !t.can_approve(9000)
+}
+
+test "nothing else is asked while a question is open, because she would drop it" {
+    let t = asked()
+    assert t.ask("/brief", false) != "" && t.outbox.is_empty()
+    assert t.decline(t.rev) && t.outbox[0].contains(r#""choice":"decline""#)
+    assert t.ask("/brief", false) != ""
+    t.receive(.Status { state: .Ready }, 3000)
+    assert t.ask("/brief", false) == ""
+}
+
+test "an old question is declined and never approved" {
+    let t = asked()
+    let rev = t.rev
+    t.look(rev, 2000, true, true)
+    t.expire(115_999)
+    assert t.card().is_some() && t.can_approve(115_999) && !t.can_approve(116_000)
+    t.expire(116_000)
+    assert t.card().is_none() && t.outbox[0].contains(r#""choice":"decline""#) && t.news.len() == 1
+}
+
+test "a forged question is declined, reported and never shown" {
+    let t = awake()
+    let line = "{\"type\":\"ask\",\"ask_id\":\"x\",\"shown\":\"Send DM to Wren: hello\",\"shown_sha256\":\"${fae_client.wire.shown_digest(SHOWN)}\"}"
+    t.receive(fae_client.wire.decode_frame(line), 0)
+    assert t.card().is_none() && t.outbox[0].contains(r#""choice":"decline""#)
+    assert t.news.len() == 1 && t.news[0] is .Notice(said) && !said.contains("Wren")
+}
+
+test "a question with characters that cannot be seen counts as forged" {
+    let shown = "Send DM to Rowan: yes\u{202e}on"
+    let line = "{\"type\":\"ask\",\"ask_id\":\"x\",\"shown\":\"$shown\",\"shown_sha256\":\"${fae_client.wire.shown_digest(shown)}\"}"
+    assert fae_client.wire.decode_frame(line) is .Forged { .. }
+}
+
+test "losing her during an approval says that nobody knows how it ended" {
+    let t = asked()
+    t.look(t.rev, 2000, true, true)
+    assert t.approve(t.rev, 2400)
+    t.lose("Fae stopped.")
+    assert t.life is .Asleep && t.news.len() == 2 && t.card().is_none() && !t.busy()
+    let calm = asked()
+    calm.lose("Fae stopped.")
+    assert calm.news.len() == 1
+}
+
+test "a paste stays a paste, whatever is typed around it" {
+    let d = fae_client.draft.Draft.new()
+    d.edit("hello", .Typed { inserted: 5 })
+    assert !d.is_pasted()
+    d.edit("hello world", .Pasted)
+    assert d.is_pasted()
+    d.edit("hello world!", .Typed { inserted: 1 })
+    assert d.is_pasted()
+    d.edit("hello", .Typed { inserted: 0 })
+    assert !d.is_pasted()
+    d.edit("hello world!", .History)
+    assert d.is_pasted()
+}
+
+test "a command typed up to its first space may have a pasted argument" {
+    let d = fae_client.draft.Draft.new()
+    d.edit("/inbox ", .Typed { inserted: 7 })
+    d.edit("/inbox 4141", .Pasted)
+    assert !d.is_pasted()
+    let whole = fae_client.draft.Draft.new()
+    whole.edit("/inbox 4141", .Pasted)
+    assert whole.is_pasted()
+}
+
+test "only a Fae that speaks this protocol is found, and an older one is told apart" {
+    provide { std.sys.MemFs } {
+        for d in ["/old", "/new", "/part"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("/old/fae", std.bytes.of_str("an unrelated program"))?
+        std.sys.Fs.write("/part/fae", std.bytes.of_str("one mark is not enough: --confirm-notes"))?
+        std.sys.Fs.write("/new/fae", std.bytes.of_str("x --confirm-notes x fae.io.v1.shown x"))?
+        assert fae_client.find.first(["/none/fae"]) is .None
+        assert fae_client.find.first(["/none/fae", "/old/fae", "/part/fae"]) == fae_client.find.Found.Other("/old/fae")
+        assert fae_client.find.first(["/old/fae", "/new/fae"]) == fae_client.find.Found.Here("/new/fae")
     }
-    assert prompt.tainted
-    let out: fae_client.protocol.FaeOutput = .Ask(prompt)
-    match out {
-        .Ask(p) => assert p.ask_id == "ask-9",
-        _ => assert false,
+}
+
+test "a mark that lies across two chunks is still seen" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/new")?
+        let body = "fae.io.v1.shown"
+        while body.len() < 1024 * 1024 - 6 { body.push("................................................................"[0..std.num.min(64, 1024 * 1024 - 6 - body.len())]) }
+        body.push("--confirm-notes, and a little more")
+        std.sys.Fs.write("/new/fae", std.bytes.of_str(body))?
+        assert fae_client.find.first(["/new/fae"]) is .Here(_)
     }
+}
+
+test "the places to look are absolute, in order and without repeats" {
+    let got = fae_client.find.places("/apps/MootStone", "/usr/bin:relative::/usr/bin:/usr/local/bin", "/home/fern")
+    assert got[0] == "/apps/MootStone/fae" && got[1] == "/usr/bin/fae" && got[2] == "/usr/local/bin/fae"
+    assert got.contains("/home/fern/Applications/Fae.app/Contents/MacOS/fae")
+    assert got.filter({ p => p == "/usr/bin/fae" }).len() == 1 && got.all({ p => p.starts_with("/") })
 }

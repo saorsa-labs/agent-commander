@@ -6,12 +6,24 @@ source "$ROOT/apps/mootstone/bundle/app.env"
 
 "$ROOT/scripts/build.sh"
 
+# Set FAE to a built `fae` to put her beside MootStone, which looks there first.
+FAE="${FAE:-}"
+if [[ -n "$FAE" ]] && ! LC_ALL=C grep -aqF -- "--confirm-notes" "$FAE"; then
+    echo "error: $FAE is not a Fae that MootStone can talk with" >&2
+    exit 1
+fi
+
 OS="$(uname -s)"
 if [[ "$OS" != "Darwin" ]]; then
     mkdir -p "$ROOT/dist"
     ARCH="$(uname -m)"
     PKG="$ROOT/dist/${APP_BIN}-${VERSION}-linux-${ARCH}.tar.gz"
-    tar -czf "$PKG" -C "$ROOT/build" "$APP_BIN"
+    WITH=("$APP_BIN")
+    if [[ -n "$FAE" ]]; then
+        install -m 755 "$FAE" "$ROOT/build/fae"
+        WITH+=(fae)
+    fi
+    tar -czf "$PKG" -C "$ROOT/build" "${WITH[@]}"
     echo "packaged: $PKG"
     exit 0
 fi
@@ -22,6 +34,10 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$ROOT/build/$APP_BIN" "$APP_DIR/Contents/MacOS/$APP_BIN"
 chmod +x "$APP_DIR/Contents/MacOS/$APP_BIN"
+if [[ -n "$FAE" ]]; then
+    install -m 755 "$FAE" "$APP_DIR/Contents/MacOS/fae"
+    codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/fae"
+fi
 # Made from bundle/icon.svg, which is the mark of mootstone.com on a plate.
 cp "$ROOT/apps/mootstone/bundle/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 

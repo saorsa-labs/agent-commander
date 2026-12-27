@@ -1,0 +1,196 @@
+/// A conversation with Fae, and the one place where something of hers can be approved. No window, clock or
+/// process: the caller passes the time, feeds what she said, and writes out `outbox`.
+namespace fae_client.talk
+
+/// How long a question must have been in view, without a break, before it can be approved.
+pub const DWELL_MS: u64 = 400
+
+/// Fae forgets a question after 120 s without saying so. It is declined a little earlier.
+pub const ASK_TTL_MS: u64 = 115_000
+
+@derive(Copy, Eq, Show)
+pub enum Life {
+    /// There is no Fae here.
+    Absent
+    /// The Fae here is an older program that this app cannot talk with.
+    Other
+    Asleep
+    Awake
+}
+
+/// Something Fae has been asked and has not finished. She works on one at a time, and ends each with
+/// `ready`: a request by itself, a decision because a `hello` follows it.
+@derive(Copy, Eq, Show)
+priv enum Request {
+    Startup
+    Say
+    Decide(fae_client.wire.Choice)
+}
+
+/// A question that only you can answer.
+@derive(Eq, Show)
+pub struct Card {
+    pub ask_id: str
+    pub shown: str
+    priv shown_sha256: str
+    priv arrived_ms: u64
+}
+
+/// Something for the page.
+@derive(Eq, Show)
+pub enum News {
+    /// Fae's own words.
+    Hers(str)
+    /// What this app has to say about her.
+    Notice(str)
+}
+
+pub struct Talk {
+    pub life: Life = .Absent
+    /// Lines for Fae, taken by the caller.
+    pub outbox: Vec<str> = []
+    pub news: Vec<News> = []
+    priv cards: Vec<Card> = []
+    priv outstanding: Vec<Request> = []
+    /// Changes with the question in view, so that what was seen of one never counts for another.
+    pub rev: u64 = 0
+    /// Since when the question has been in view, and whether its end has been.
+    priv since_ms: Option<u64> = .None
+    priv end_seen: bool = false
+}
+
+pub fn Talk.new() -> Talk { Talk {} }
+
+pub fn Talk.awake(t: Talk) -> bool { t.life is .Awake }
+
+/// She has not finished what she was last asked.
+pub fn Talk.busy(t: Talk) -> bool { !t.outstanding.is_empty() }
+
+/// She may be sending an approved message right now.
+pub fn Talk.approving(t: Talk) -> bool { t.outstanding.contains(.Decide(.Approve)) }
+
+/// Whether a question is waiting.
+pub fn Talk.asking(t: Talk) -> bool { !t.cards.is_empty() }
+
+/// The question to answer now. Any others wait behind it.
+pub fn Talk.card(t: Talk) -> Option<Card> { if t.cards.is_empty() { .None } else { .Some(t.cards[0].clone()) } }
+
+priv fn next_card(mut t: Talk) {
+    t.rev += 1
+    t.since_ms = .None
+    t.end_seen = false
+}
+
+/// Fae was started. She says `ready` once by herself and once for the `hello`, with any notices between.
+pub fn Talk.begin(mut t: Talk) {
+    t.life = .Awake
+    t.outstanding = [.Startup, .Startup]
+    t.outbox = [fae_client.wire.encode_hello()]
+    t.cards = []
+    next_card(mut t)
+}
+
+/// Fae is gone, or never started. Her open questions went with her.
+pub fn Talk.lose(mut t: Talk, why: str) {
+    let approving = t.approving()
+    t.life = .Asleep
+    t.outstanding = []
+    t.outbox = []
+    t.cards = []
+    next_card(mut t)
+    t.news.push(.Notice(why.clone()))
+    if approving { t.news.push(.Notice("Nobody knows how your last approval ended. The message may have gone out, or the note been saved. Fae lists such messages when she wakes.")) }
+}
+
+/// Asks Fae something. Returns why not, or `""`.
+pub fn Talk.ask(mut t: Talk, text: str, pasted: bool) -> str {
+    if !t.awake() { return "Fae is asleep." }
+    // She drops an open question about a note as soon as anything else is asked.
+    if !t.cards.is_empty() { return "Fae is waiting for your answer to the question above. Nothing was sent." }
+    if t.busy() { return "Fae is still working on the last one. Nothing was sent." }
+    if text.len() > fae_client.wire.MAX_TEXT_BYTES { return "That is too long for Fae: ${text.len()} bytes, and she takes ${fae_client.wire.MAX_TEXT_BYTES}. Nothing was sent." }
+    t.outbox.push(if pasted { fae_client.wire.encode_pasted(text) } else { fae_client.wire.encode_say(text) })
+    t.outstanding.push(.Say)
+    ""
+}
+
+/// Sends a decision, with the `hello` whose `ready` marks its end.
+priv fn send(mut t: Talk, ask_id: str, choice: fae_client.wire.Choice, shown_sha256: str) {
+    t.outbox.push(fae_client.wire.encode_decide(ask_id, choice, shown_sha256))
+    t.outbox.push(fae_client.wire.encode_hello())
+    t.outstanding.push(.Decide(choice))
+    drop_card(mut t, ask_id)
+}
+
+priv fn drop_card(mut t: Talk, ask_id: str) {
+    let first = !t.cards.is_empty() && t.cards[0].ask_id == ask_id
+    t.cards.retain { c => c.ask_id != ask_id }
+    if first { next_card(mut t) }
+}
+
+/// What was on screen at `now_ms`: the question of `rev`, if the person could read it, and whether its end was
+/// in view. Anything else starts the wait again.
+pub fn Talk.look(mut t: Talk, rev: u64, now_ms: u64, in_view: bool, end: bool) {
+    if t.cards.is_empty() || rev != t.rev || !in_view { t.since_ms = .None; return }
+    if t.since_ms.is_none() { t.since_ms = .Some(now_ms) }
+    if end { t.end_seen = true }
+}
+
+/// The question has been in view long enough, and to its end.
+pub fn Talk.can_approve(t: Talk, now_ms: u64) -> bool {
+    let .Some(since) = t.since_ms else { return false }
+    !t.cards.is_empty() && t.end_seen && now_ms >= since + DWELL_MS && now_ms < t.cards[0].arrived_ms + ASK_TTL_MS
+}
+
+/// Whether the end of the question still has to be scrolled into view.
+pub fn Talk.end_unseen(t: Talk) -> bool { !t.cards.is_empty() && !t.end_seen }
+
+/// The one place where something is approved. `rev` is the question that the person pressed on. False when
+/// that is not allowed now.
+pub fn Talk.approve(mut t: Talk, rev: u64, now_ms: u64) -> bool {
+    if rev != t.rev || !t.can_approve(now_ms) { return false }
+    let c = t.cards[0].clone()
+    send(mut t, c.ask_id, .Approve, c.shown_sha256)
+    true
+}
+
+pub fn Talk.decline(mut t: Talk, rev: u64) -> bool {
+    if rev != t.rev || t.cards.is_empty() { return false }
+    let c = t.cards[0].clone()
+    send(mut t, c.ask_id, .Decline, c.shown_sha256)
+    true
+}
+
+/// Declines every question that is too old to approve.
+pub fn Talk.expire(mut t: Talk, now_ms: u64) {
+    for c in t.cards.clone() {
+        if now_ms < c.arrived_ms + ASK_TTL_MS { continue }
+        send(mut t, c.ask_id, .Decline, c.shown_sha256)
+        t.news.push(.Notice("Fae's question went unanswered for two minutes, so it was declined. Nothing was sent or saved. Ask her again if you still want it."))
+    }
+}
+
+/// Takes one frame from Fae. The caller sees to `stopped`.
+pub fn Talk.receive(mut t: Talk, move frame: fae_client.wire.Frame, now_ms: u64) {
+    match move frame {
+        .Status { state } => { if state is .Ready { let _ = t.outstanding.try_remove(0) } }
+        .Reply { text } => t.news.push(.Hers(move text))
+        .Ask { ask_id, shown, shown_sha256 } => {
+            let card = Card { ask_id: ask_id.clone(), shown: move shown, shown_sha256: move shown_sha256, arrived_ms: now_ms }
+            // The same question asked again is a new one to read.
+            if t.cards.find_index({ c => c.ask_id == ask_id }) is .Some(i) {
+                t.cards[i] = move card
+                if i == 0 { next_card(mut t) }
+            } else {
+                t.cards.push(move card)
+                if t.cards.len() == 1 { next_card(mut t) }
+            }
+        }
+        .Forged { ask_id, shown_sha256 } => {
+            send(mut t, ask_id, .Decline, shown_sha256)
+            t.news.push(.Notice("A question from Fae did not match its own checksum. It was declined without being shown, and nothing was sent."))
+        }
+        .Retract { ask_id } => drop_card(mut t, ask_id)
+        .Bad { why } => t.news.push(.Notice("Something from Fae could not be read and was ignored: $why."))
+    }
+}

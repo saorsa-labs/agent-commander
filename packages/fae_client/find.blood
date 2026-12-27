@@ -1,0 +1,87 @@
+/// Finds the Fae that MootStone can talk with, without running anything. An older, unrelated program has
+/// the same name, and starting that one would open windows and load voices.
+namespace fae_client.find
+
+@derive(Eq, Show)
+pub enum Found {
+    None
+    /// There is a `fae`, but not one that speaks this protocol.
+    Other(str)
+    Here(str)
+}
+
+/// The path of the right Fae, or `""`.
+pub fn Found.path(f: Found) -> str { if f is .Here(p) { p.clone() } else { "" } }
+
+/// Fae is a few megabytes. The older program is hundreds.
+const MOST_BYTES: u64 = 128 * 1024 * 1024
+const CHUNK: u64 = 1024 * 1024
+
+/// What only a Fae with this protocol has in it: the option it is started with, and its digest's name.
+const MARKS: [str; 2] = ["--confirm-notes", "fae.io.v1.shown"]
+
+/// Whether the program at `path` holds every mark.
+priv fn speaks(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if st.kind != .File || st.len > MOST_BYTES { return false }
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let seen: [bool; 2] = [false; 2]
+        let at: u64 = 0
+        let chunk = std.bytes.Bytes.new()
+        while at < st.len && !(seen[0] && seen[1]) {
+            chunk.clear()
+            let n = std.sys.Fs.read_at(fd, at, CHUNK, mut chunk)?
+            if n == 0 { break }
+            for i in 0..MARKS.len() {
+                if std.bytes.find(chunk.view_of(), 0, chunk.len(), std.bytes.of_str(MARKS[i]).view_of()) < chunk.len() { seen[i] = true }
+            }
+            // A mark may lie across the edge of two chunks.
+            at += if n > 64 { n - 64 } else { n }
+        }
+        seen[0] && seen[1]
+    } catch { _ => false }
+}
+
+/// Every place to look, best first: beside MootStone itself, on the path, then the Applications folders.
+pub fn places(beside: str, path_env: str, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let dirs: Vec<str> = [beside.clone()]
+    for d in path_env.split(":") { dirs.push(d.clone()) }
+    if home.starts_with("/") { dirs.push("$home/.local/bin"); dirs.push("$home/Applications/Fae.app/Contents/MacOS") }
+    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Fae.app/Contents/MacOS"] { dirs.push(d.clone()) }
+    for d in dirs {
+        if !d.starts_with("/") { continue }
+        let at = std.path.join(d, "fae")
+        if !out.contains(at) { out.push(at) }
+    }
+    out
+}
+
+/// The first of `paths` that MootStone can talk with.
+pub fn first(paths: [str]) -> Found needs { std.sys.Fs } {
+    let other: Found = .None
+    for p in paths {
+        let there = try { std.sys.Fs.exists(p)? } catch { _ => false }
+        if !there { continue }
+        if speaks(p) { return .Here(p.clone()) }
+        if other is .None { other = .Other(p.clone()) }
+    }
+    other
+}
+
+/// The folder that Fae makes for herself on her first start, or `""` where she has none.
+pub fn folder(os: std.os.Os, home: str, xdg_data: str) -> str {
+    match os {
+        .MacOs => if home.starts_with("/") { "$home/Library/Application Support/saorsa-fae" } else { "" }
+        .Windows => ""
+        _ => if xdg_data.starts_with("/") { "$xdg_data/saorsa-fae" } else if home.starts_with("/") { "$home/.local/share/saorsa-fae" } else { "" }
+    }
+}
+
+/// Whether Fae has made her folder already. Looks at the name only.
+pub fn has_folder(folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    try { std.sys.Fs.exists("$folder/vault.key")? } catch { _ => false }
+}

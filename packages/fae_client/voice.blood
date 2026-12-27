@@ -1,0 +1,93 @@
+/// The running Fae and its three pipes. Nothing here waits, except `end`.
+namespace fae_client.voice
+
+/// How long Fae gets to stop. While she is sending an approved message her own limit of 20 s decides:
+/// ended then, nobody would know whether the message went out.
+const STOP_SECS: u64 = 2
+const STOP_WHILE_SENDING_SECS: u64 = 22
+
+/// How much of the end of her error output is kept, to explain why she stopped.
+const KEPT: u64 = 1_500
+
+/// Fae, or nobody.
+pub struct Voice {
+    priv kid: Vec<std.sys.IoChild> = []
+    priv lines: fae_client.wire.LineBuf = fae_client.wire.LineBuf.new()
+    priv complaint: str = ""
+}
+
+/// What came in since the last look.
+pub struct Heard {
+    pub frames: Vec<fae_client.wire.Frame> = []
+    /// Her side is closed. `Voice.end` says more.
+    pub gone: bool = false
+}
+
+pub fn Voice.nobody() -> Voice { Voice {} }
+
+/// Starts Fae with these arguments and only this environment, or says why it could not.
+pub fn wake(path: str, args: [str], env: [(str, str)]) -> (Voice, str) needs { std.sys.Process } {
+    let cmd = std.sys.command(path)
+    for a in args { cmd.args.push(a.clone()) }
+    let vars: Vec<str> = []
+    for (k, v) in env { if !v.is_empty() { vars.push("$k=$v") } }
+    cmd.env = .Some(move vars)
+    try { (Voice { kid: [std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?] }, "") } catch { e => (Voice {}, "$e") }
+}
+
+pub fn Voice.here(v: Voice) -> bool { !v.kid.is_empty() }
+
+/// Writes one line. False when her side is closed.
+pub fn Voice.tell(mut v: Voice, line: str) -> bool {
+    if v.kid.is_empty() { return false }
+    let out = std.bytes.of_str(line)
+    out.push_byte('\n')
+    try { v.kid[0].write_all(out.view_of())?; true } catch { _ => false }
+}
+
+/// Everything she has said by now, without waiting for more.
+pub fn Voice.listen(mut v: Voice) -> Heard {
+    let out = Heard {}
+    if v.kid.is_empty() { return out }
+    let into = std.bytes.Bytes.new()
+    // Bounded, so that a flood cannot hold the window.
+    for _ in 0..64 {
+        into.clear()
+        let n = try { v.kid[0].read_stdout_within(mut into, 0)? } catch {
+            e => { if !(e.kind is .TimedOut) { out.gone = true }; break }
+        }
+        if n == 0 { out.gone = true; break }
+        for f in move v.lines.feed(into.view_of()) { out.frames.push(move f) }
+    }
+    v.complain()
+    out
+}
+
+/// Keeps the end of her error output.
+priv fn Voice.complain(mut v: Voice) {
+    let into = std.bytes.Bytes.new()
+    for _ in 0..16 {
+        into.clear()
+        let n = try { v.kid[0].read_stderr_within(mut into, 0)? } catch { _ => 0 }
+        if n == 0 { break }
+        v.complaint.push(std.text.from_utf8_lossy(into.view_of()))
+        if v.complaint.len() > KEPT {
+            let from = v.complaint.floor_char_boundary(v.complaint.len() - KEPT)
+            v.complaint = v.complaint[from..v.complaint.len()].clone()
+        }
+    }
+}
+
+/// Asks her to stop, waits, and ends her if she does not. `sending` allows an approved message to finish.
+/// Returns what she said on her error output, which may be nothing.
+pub fn Voice.end(move v: Voice, sending: bool) -> str needs { std.sys.Process } {
+    let _ = v.tell(fae_client.wire.encode_stop())
+    let limit = (if sending { STOP_WHILE_SENDING_SECS } else { STOP_SECS }) * 1_000_000_000
+    if !v.kid.is_empty() {
+        let _ = try { v.kid[0].wait_within(limit)? } catch { _ => .None }
+        v.complain()
+    }
+    let Voice { kid, complaint, .. } = move v
+    for c in move kid { c.abort() }
+    complaint
+}

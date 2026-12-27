@@ -145,7 +145,7 @@ priv fn boat(mut c: ui.canvas.Ctx) {
 }
 
 /// The standing stone in the loch's own light: warm where the low sun meets it. The warm side is lit while
-/// Fae's page is open.
+/// Fae's page is open, and while she has a question.
 priv fn facets(dark: bool, lit: bool) -> mootstone.mark.Facets {
     if dark { return mootstone.mark.Facets { left: if lit { 0xB9674C } else { 0x6B5F5A }, right: 0x3E4E51, crown: 0x55676A, front: 0x26343A } }
     mootstone.mark.Facets { left: if lit { 0xC8694A } else { 0xC9AE98 }, right: 0x7C8785, crown: 0x9BA5A1, front: 0x56625F }
@@ -154,21 +154,22 @@ priv fn facets(dark: bool, lit: bool) -> mootstone.mark.Facets {
 /// The place where everything is talked over. It opens Fae's page.
 priv fn moot(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, name: ui.StyleId) {
     let dark = s.dark()
+    let asks = s.talk.asking()
     let open = s.topic is .Fae
     let tall = home.place.moot_tall(size.h)
     let wide = mootstone.mark.width(tall)
     v.col("stone", ui.Box { w: .Hug, pad: at(home.place.moot_x(size.w) - 48.0, size.h - 48.0 - tall) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(96.0), align: .Center }) { mut v =>
             v.on_click(.Open(.Fae))
-            v.describe(if open { ui.SELECTED } else { 0u8 }, "The standing stone. Opens Fae's page.")
+            v.describe(if open { ui.SELECTED } else { 0u8 }, if asks { "The standing stone. Fae has a question for you." } else { "The standing stone. Opens Fae's page." })
             v.canvas_static("c", ui.Size { w: 96.0, h: tall }) { mut c =>
                 // The sun is low and to the left, so the shadow lies to the right.
                 let shade = ui.Color.from_rgb(0x213034, if dark { 0.45 } else { 0.2 })
                 half(mut c, 48.0 + wide * 0.14, tall - 3.0, wide * 0.6, 4.5, true, shade)
                 half(mut c, 48.0 + wide * 0.14, tall - 3.0, wide * 0.6, 3.0, false, shade)
-                mootstone.mark.draw(mut c, 48.0, 0.0, tall - 2.0, facets(dark, open))
+                mootstone.mark.draw(mut c, 48.0, 0.0, tall - 2.0, facets(dark, open || asks))
             }
-            v.text("n", "Fae", name)
+            v.text("n", if asks { "Fae asks" } else { "Fae" }, name)
         }
     }
 }
@@ -226,6 +227,58 @@ priv fn pill(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key:
     let p = s.palette()
     let st = v.style(ui.Style { pad: ui.Insets.xy(13.0, 8.0), corners: .Capsule, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(ink(p.line_ui)), color: .Some(ink(p.ink)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
     v.button_box(key, label, .Hug, .Fixed(34.0), st, move msg)
+}
+
+/// The point `r` away from `mid` at the angle `a`.
+priv fn around(mid: ui.canvas.Pt, r: f32, a: f32) -> ui.canvas.Pt { pt(mid.x + r * std.f32.cos(a), mid.y + r * std.f32.sin(a)) }
+
+/// The usual signs, 20 by 20: a sun for light, a moon for dark, and a half-filled disc for as the system is.
+priv fn sign(mut c: ui.canvas.Ctx, pref: x0x_base.palette.ThemePref, k: ui.Color) {
+    let mid = pt(10.0, 10.0)
+    let line = ui.canvas.StrokeStyle { width: 1.6, ink: k, caps: ui.CAP_ROUND }
+    match pref {
+        .System => {
+            c.arc(mid, 3.5, PI * 0.5, PI * 1.5, ui.canvas.StrokeStyle { width: 7.0, ink: k })
+            c.arc(mid, 7.0, 0.0, PI * 2.0, line)
+        }
+        .Light => {
+            c.arc(mid, 3.6, 0.0, PI * 2.0, line)
+            for i in 0..8 {
+                let a = PI * 0.25 * i.to_f32()
+                let (x, y) = (std.f32.cos(a), std.f32.sin(a))
+                c.line(pt(10.0 + x * 6.6, 10.0 + y * 6.6), pt(10.0 + x * 8.4, 10.0 + y * 8.4), line)
+            }
+        }
+        .Dark => {
+            // A disc of 7 with a disc of 6.2 cut out of it, 4 to the upper right. They cross 1.077 and 1.461
+            // radians off the line between their centres.
+            let tilt = -PI * 0.25
+            let bite = around(mid, 4.0, tilt)
+            let all = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+            for i in 0..16 {
+                let (f, g) = (i.to_f32() / 16.0, (i + 1).to_f32() / 16.0)
+                let (r0, r1) = (around(mid, 7.0, tilt + 1.077 + f * (PI * 2.0 - 2.154)), around(mid, 7.0, tilt + 1.077 + g * (PI * 2.0 - 2.154)))
+                let (c0, c1) = (around(bite, 6.2, tilt + PI + 1.461 - (1.0 - f) * 2.922), around(bite, 6.2, tilt + PI + 1.461 - (1.0 - g) * 2.922))
+                c.tri_solid(r0, r1, c1, k, all)
+                c.tri_solid(r0, c1, c0, k, all)
+            }
+            // Smooths the edge.
+            let edge = ui.canvas.StrokeStyle { width: 1.2, ink: k, caps: ui.CAP_ROUND }
+            c.arc(mid, 7.0, tilt + 1.077, tilt + PI * 2.0 - 1.077, edge)
+            c.arc(bite, 6.2, tilt + PI - 1.461, tilt + PI + 1.461, edge)
+        }
+    }
+}
+
+/// The round button that goes from the system's own light to light, to dark, and back.
+priv fn light(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let p = s.palette()
+    let face = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(ink(p.line_ui)) })
+    v.col("theme", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center, style: face }) { mut v =>
+        v.on_click(.NextTheme)
+        v.describe(0u8, match s.theme { .System => "Appearance: as the system. Press for light.", .Light => "Appearance: light. Press for dark.", .Dark => "Appearance: dark. Press for as the system." })
+        v.canvas("sign", ui.Size { w: 20.0, h: 20.0 }) { mut c, _ => sign(mut c, s.theme, ink(p.ink)) }
+    }
 }
 
 priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
@@ -303,12 +356,22 @@ priv fn cairn(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<moots
     }
 }
 
-struct Look { body: ui.StyleId, head: ui.StyleId, row: ui.StyleId, time: ui.StyleId, fact: ui.StyleId, tiny: ui.StyleId }
+struct Look { body: ui.StyleId, hers: ui.StyleId, bubble: ui.StyleId, press: ui.StyleId, head: ui.StyleId, row: ui.StyleId, time: ui.StyleId, fact: ui.StyleId, tiny: ui.StyleId }
+
+/// A filled button, or the same one held back.
+priv fn press(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, live: bool) -> ui.StyleId {
+    let p = s.palette()
+    let base = ui.Style { radius: 14.0, border_w: 1.0, pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+    v.style(if live { ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), color: .Some(ink(p.btn_ink)), border: .Some(ink(p.btn_bg)), ..base } } else { ui.Style { bg: .Some(ink(p.bg_alt)), color: .Some(ink(p.muted)), border: .Some(ink(p.line_ui)), ..base } })
+}
 
 priv fn look(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) -> Look {
     let p = s.palette()
     Look {
         body: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(15.5, ui.FACE_REGULAR) })
+        hers: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.0, SERIF), pad: ui.Insets { bottom: 6.0 } })
+        bubble: v.style(ui.Style { bg: .Some(ink(p.code_bg)), radius: 16.0, pad: ui.Insets.xy(16.0, 9.0) })
+        press: press(s, mut v, true)
         head: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(23.0, SERIF), pad: ui.Insets { top: 14.0, bottom: 2.0 } })
         row: v.style(ui.Style { color: .Some(ink(p.accent)), hover_color: .Some(ink(p.accent_hi)), bg: .Some(ui.Color.clear()), radius: 8.0, pad: ui.Insets.xy(0.0, 7.0), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
         time: v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
@@ -321,8 +384,14 @@ priv fn blocks(k: Look, mut v: ui.View<mootstone.shore.Msg>, list: [mootstone.sh
     for i in 0..list.len() {
         match list[i] {
             .Say(text) => v.col_at("say", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.body) }
+            .Yours(text) => v.row_at("yours", i, ui.Box {}) { mut v =>
+                v.space()
+                v.col("c", ui.Box { w: .Hug, max_w: 460.0, style: k.bubble }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
+            }
+            .Hers(text) => v.col_at("hers", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.hers) }
+            .Wake => v.col_at("wake", i, ui.Box { pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v => v.button_box("b", "Wake Fae", .Hug, .Fixed(42.0), k.press, .Wake) }
             .Head(text) => v.col_at("head", i, ui.Box {}) { mut v => { v.text("t", text, k.head); v.describe_heading() } }
-            .Small(text) => v.col_at("small", i, ui.Box {}) { mut v => v.text_box("t", x0x_base.text.clean_capped(text, 100), .Fill, .Hug, k.tiny) }
+            .Small(text) => v.col_at("small", i, ui.Box {}) { mut v => v.text_box("t", x0x_base.text.clean_capped(text, 240), .Fill, .Hug, k.tiny) }
             .Fact(when, text) => v.row_at("fact", i, ui.Box { gap: 12.0 }) { mut v =>
                 v.text("w", when, k.time)
                 v.text_box("t", text, .Fill, .Hug, k.fact)
@@ -344,7 +413,85 @@ priv fn sheet(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     }
 }
 
-priv fn page(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+/// The scroll area with what was said.
+pub fn log_id() -> ui.Id { ui.key("root").child("page").child("log") }
+
+/// The scroll area with the question. Each question gets its own, so that none starts out scrolled to where the
+/// one before it was left.
+pub fn asked_id(rev: u64) -> ui.Id { ui.key("root").child("page").child("question").child("card").child("asked$rev") }
+
+/// Whether the end of the question's text is on screen, given where its scroll area and the text are.
+pub fn end_visible(area: ui.Rect, text: ui.Rect) -> bool {
+    // Half a point of rounding must not keep Approve locked.
+    area.h > 0.0 && text.h > 0.0 && text.y + text.h <= area.y + area.h + 0.5
+}
+
+/// Swallows auto-repeat of the keys that press a focused button; a fresh press goes through.
+priv fn once(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind {
+        .Key { key: ui.KeyIn.Enter, repeat: true } | .Key { key: ui.KeyIn.Space, repeat: true } => .Take
+        _ => .Pass
+    }
+}
+
+/// What an edit of the box is, if it got `e` just before. The box reports only its new text, but every key and
+/// every piece of typed text passes here first.
+pub fn edit_after(e: ui.InputEvent) -> fae_client.draft.Edit {
+    match e.kind {
+        .Key { key, .. } => match ui.edit_key(key, e.mods) {
+            .Paste => .Pasted
+            .Undo | .Redo => .History
+            _ => .Typed { inserted: if key is ui.KeyIn.Space { 1 } else { 0 } }
+        }
+        // Return is a key, so nobody types a line break: some tool put this text in.
+        .Text { text } => if text.contains("\n") || text.contains("\r") { .Pasted } else { .Typed { inserted: ui.field_single_line(text).len() } }
+        _ => .Typed { inserted: 0 }
+    }
+}
+
+/// Fae's question: her exact words, and the two answers. It stands apart from the log, so that nothing said later
+/// can push it away.
+priv fn question(s: mootstone.shore.State, k: Look, card: fae_client.talk.Card, mut v: ui.View<mootstone.shore.Msg>, side: f32) {
+    let p = s.palette()
+    let rev = s.talk.rev
+    let ready = s.talk.can_approve(s.now_ms)
+    let face = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 2.0, border: .Some(ink(p.heather)), radius: 18.0, pad: ui.Insets.xy(18.0, 14.0) })
+    let ask = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(19.0, SERIF) })
+    let hint = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("question", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 4.0 } }) { mut v =>
+        v.col("card", ui.Box { gap: 10.0, style: face }) { mut v =>
+            v.describe(0u8, "Fae asks for your approval. ${card.shown}")
+            v.text("h", "Fae asks: shall I do this?", ask)
+            v.scroll("asked$rev", ui.Box { max_h: std.f32.max(v.vp().h * 0.26, 80.0) }) { mut v => v.text_box("shown", card.shown, .Fill, .Hug, k.body) }
+            v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_box("yes", "Approve", .Hug, .Fixed(40.0), press(s, mut v, ready), .Approve(rev))
+                if !ready { v.describe(ui.DISABLED, "") }
+                v.on_input { move e => once(e) }
+                v.button_box("no", "Decline", .Hug, .Fixed(40.0), v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), bg: .Some(ink(p.surface)), color: .Some(ink(p.ink)), pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }), .Decline(rev))
+                v.on_input { move e => once(e) }
+                v.text_box("hint", if !s.front { "Click here first, to answer." } else if s.talk.end_unseen() { "Read it to the end to approve it." } else { "" }, .Fill, .Hug, hint)
+            }
+        }
+    }
+}
+
+/// What can be pressed above the box: names that match, or the questions that need no typing.
+priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let p = s.palette()
+    let chip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.bg)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+    let found = mootstone.shore.matches(s)
+    if found.is_empty() && !s.draft.text.is_empty() { return }
+    v.row("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        if found.is_empty() {
+            for i in 0..mootstone.shore.QUICK.len() { v.col_at("q", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", mootstone.shore.QUICK[i].0, .Hug, .Fixed(32.0), chip, .Quick(i)) } }
+        }
+        for i in 0..found.len() { v.col_at("f", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", x0x_base.text.clean_capped(found[i].0, 20), .Hug, .Fixed(32.0), chip, .Pick(found[i].1.clone())) } }
+    }
+}
+
+/// `edit` belongs to the caller and has to outlive the drawing: Blood draws once to offer the box an event and
+/// again to collect the edit it caused.
+priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui.View<mootstone.shore.Msg>) {
     let p = s.palette()
     let k = look(s, mut v)
     let wide = v.vp().w >= WIDE
@@ -357,7 +504,8 @@ priv fn page(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
             v.text("h", x0x_base.text.clean_capped(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(29.0, SERIF) }))
             v.describe_heading()
             v.text_box("b", beside, .Fill, .Hug, soft)
-            if s.topic != .Fae { pill(s, mut v, "back", "Back to Fae", .Open(.Fae)) }
+            if s.topic is .Fae && s.talk.awake() { pill(s, mut v, "sleep", "Let her sleep", .Sleep) }
+            if s.topic != .Fae { pill(s, mut v, "back", if s.talk.asking() { "Fae has a question" } else { "Back to Fae" }, .Open(.Fae)) }
         }
         let warning = s.warning()
         if !warning.is_empty() {
@@ -366,16 +514,23 @@ priv fn page(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
         }
         v.scroll("log", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             // Fae's page is a conversation, so its newest line sits by the box you type in.
-            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic == .Fae && wide { v.vp().h - if warning.is_empty() { 160.0 } else { 188.0 } } else { 0.0 }, justify: if s.topic == .Fae && wide { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(k, mut v, mootstone.shore.page(s)) }
+            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic is .Fae { s.log_h } else { 0.0 }, justify: if s.topic is .Fae { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(k, mut v, mootstone.shore.page(s)) }
         }
+        if s.topic is .Fae && s.talk.card() is .Some(c) { question(s, k, c, mut v, side) }
+        let awake = s.talk.awake()
         let dock = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(p.line_ui)), radius: 20.0, pad: ui.Insets { left: 18.0, top: 6.0, right: 7.0, bottom: 6.0 } })
         v.col("dock", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 20.0 } }) { mut v =>
+            if awake && !s.talk.asking() { chips(s, mut v) }
+            if !s.notice.is_empty() { v.text_box("notice", s.notice, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { bottom: 8.0 } })) }
             v.row("bar", ui.Box { gap: 8.0, align: .Center, style: dock }) { mut v =>
-                let field = v.style(ui.Style { color: .Some(ink(if s.typed.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(19.0, SERIF) })
-                v.field("find", "Find by name", s.typed, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move text => .Typed(move text) }
+                let field = v.style(ui.Style { color: .Some(ink(if s.draft.text.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(19.0, SERIF) })
+                v.field("find", if awake { "Ask Fae, or find by name" } else { "Find by name" }, s.draft.text, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move text => .Typed(move text, edit) }
+                v.on_input { move e =>
+                    edit = edit_after(e)
+                    .Pass
+                }
                 v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Go)
-                let go = v.style(ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), color: .Some(ink(p.btn_ink)), radius: 14.0, pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
-                v.button_box("go", "Find", .Hug, .Fixed(42.0), go, .Go)
+                v.button_box("go", if awake { "Ask" } else { "Find" }, .Hug, .Fixed(42.0), k.press, .Go)
             }
         }
     }
@@ -399,20 +554,20 @@ priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
             }
             v.space()
             pill(s, mut v, "words", if s.words { "As the loch" } else if more > 0 { "$more more, in words" } else { "In words" }, .ToggleWords)
-            pill(s, mut v, "theme", x0x_base.palette.pref_label(s.theme), .NextTheme)
+            light(s, mut v)
         }
     }
 }
 
 /// The whole window.
-pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+pub fn draw(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui.View<mootstone.shore.Msg>) {
     let vp = v.vp()
     let size = loch_size(vp.w, vp.h)
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     if vp.w >= WIDE {
-        v.row("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut v) } }
+        v.row("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
     } else {
-        v.col("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut v) } }
+        v.col("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
     }
 }
