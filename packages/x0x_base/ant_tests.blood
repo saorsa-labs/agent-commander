@@ -527,3 +527,23 @@ test "download_verified preserves pre-existing dest_path on all failures, refuse
         assert entries.len() == 1
     }
 }
+
+priv layer SpawnErrAntProcess(kind: std.sys.IoKind): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(kind, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/test" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+test "probe_program_with_env maps Denied and NotPermitted to permission denied message" {
+    provide { SpawnErrAntProcess(.Denied) } {
+        assert probe_program_with_env("ant", []) == .Trouble("ant CLI is not executable (permission denied)")
+    }
+    provide { SpawnErrAntProcess(.NotPermitted) } {
+        assert probe_program_with_env("ant", []) == .Trouble("ant CLI is not executable (permission denied)")
+    }
+}

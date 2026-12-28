@@ -1556,7 +1556,8 @@ pub fn acquire_upgrade_lock(lock_path: str) -> UpgradeLock needs { std.sys.Fs, s
     match try std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking) {
         .Ok(()) => {}
         .Err(std.sys.IoError { kind: .WouldBlock, .. })
-        | .Err(std.sys.IoError { kind: .Denied, .. }) => {
+        | .Err(std.sys.IoError { kind: .Denied, .. })
+        | .Err(std.sys.IoError { kind: .NotPermitted, .. }) => {
             let _ = try std.sys.Fs.close(move fd)
             fail UpgradeError.LockBusy("another self-upgrade is already in progress")
         }

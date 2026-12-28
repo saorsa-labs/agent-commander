@@ -197,10 +197,11 @@ Latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood): **`
 
 Key differences from `0.0.23`:
 - **Minimum checkout pin** raised to `0.0.26`; `CACHE_FORMAT` 43, `WIRE_VERSION` 32, `FORM_VERSION` 5, `hot_state_abi` v13.
-- **Modular `pkg/ui` & explicit deps (`#8925`):** `pkg/motion`, `pkg/color`, and `pkg/gpu` were split out of `pkg/ui`, and undeclared package references are rejected (`apps/mootstone/package.blood` declares `motion` directly and uses `motion.*` via `blood rewrite --to 0.0.26 --from 0.0.23`).
+- **Modular `pkg/ui` (`0.0.24`) & explicit deps (`0.0.26`):** `pkg/motion`, `pkg/color`, and `pkg/gpu` were split out of `pkg/ui` in `0.0.24` (`#6206`, `#6528`, `#6461`), and `0.0.26` rejects undeclared package references (`#8925`); `apps/mootstone/package.blood` declares `motion` directly and uses `motion.*` via `blood rewrite --to 0.0.26 --from 0.0.23`.
 - **Stricter borrowed-view ownership (`0.0.24`):** taking owned parts from borrowed `for` elements or `match` scrutinees requires `.clone()`; writing through a read-only view requires `.view_of_mut()`.
-- **`std.sys.IoKind.NotPermitted` (`0.0.24`):** `EPERM` maps to a distinct `IoKind.NotPermitted` variant (handled explicitly in `fixtures/hostile-probe`).
-- **Pattern & runtime changes (`0.0.26`):** `{ CONST }` in struct/variant patterns always binds a local variable (`#7118`, write `{ CONST: CONST }` to match a constant); `blood daemon` removed (`#9314`); `std.Storable` bounds added to generic collection/UI/HTTP helpers; `in_clip` culls non-finite strokes; macOS `View.text_field` claims `Up`/`Down` (`#4975`).
+- **`std.sys.IoKind.NotPermitted` (`0.0.24`):** `EPERM` maps to a distinct `IoKind.NotPermitted` variant rather than `IoKind.Denied` (matched alongside `.Denied` at process-spawn and lock error sites in `x0x_base` and `live_runtime`, as well as in `fixtures/hostile-probe`).
+- **`v0.0.23` backfill (`0.0.24` notes):** macOS `View.text_field` claims `Up`/`Down` (use `View.on_key`, `#4975`).
+- **Pattern & runtime changes (`0.0.26`):** `{ CONST }` in struct/variant patterns always binds a local variable (`#7118`, write `{ CONST: CONST }` to match a constant); `blood daemon` removed (`#9314`); `std.Storable` bounds added to generic collection/UI/HTTP helpers; `in_clip` culls non-finite strokes.
 - **Migrations:** `blood rewrite --to <ver> --from <ver>` applies bundled rename/note rules and raises the `workspace.blood` pin.
 
 Because `x0x-applications` currently pins `0.0.22`, keep older toolchains installed alongside `0.0.26` and pin `0.0.26` explicitly in `mootstone`.
