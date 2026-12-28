@@ -186,3 +186,30 @@ test "run_confirmed_action spawns argv directly and sanitizes output when confir
     let args = last_args.with_mutex({ a => a.clone() })
     assert args == ["harness", "foreign-wake", "claude", "text-only"]
 }
+
+priv layer SpawnErrProcess(kind: std.sys.IoKind): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(kind, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/test" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+test "run_confirmed_action maps Denied and NotPermitted to permission denied message" {
+    for kind in [std.sys.IoKind.Denied, std.sys.IoKind.NotPermitted] {
+        let action = harness_registry.plan.HarnessAction.Renew { label: "claude" }
+        provide { SpawnErrProcess(kind) } {
+            let out = live_runtime.exec_plan.run_confirmed_action(
+                "/Users/me/.local/bin/x0x",
+                action,
+                true,
+            )
+            assert !out.ok
+            assert out.exit_code == -1
+            assert out.output == "failed to spawn x0x: permission denied"
+        }
+    }
+}

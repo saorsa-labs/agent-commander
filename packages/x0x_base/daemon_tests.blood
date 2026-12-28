@@ -431,3 +431,31 @@ test "PR5 carryover: probe_with_endpoint and locate_x0x_binary agree when only x
         assert probe_with_endpoint("C:\\Data", "C:\\Users\\a\\AppData\\Local\\x0x\\bin\\x0x.exe", "C:\\Bin", .Windows).status is .NotRunning(_)
     }
 }
+
+priv layer SpawnErrDaemonProcess(kind: std.sys.IoKind): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(kind, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/test" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+test "start_daemon_with_poll maps Denied and NotPermitted to permission denied message" {
+    for kind in [std.sys.IoKind.Denied, std.sys.IoKind.NotPermitted] {
+        provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+            std.sys.Fs.make_dir_all("/tmp/bin")?
+            std.sys.write_text("/tmp/bin/x0x", "bin")?
+            std.sys.Fs.make_dir_all("/tmp/data")?
+            provide { SpawnErrDaemonProcess(kind) } {
+                let out = start_daemon_with_poll("/tmp/bin/x0x", "/tmp/data", "", .Linux, [], 1, || -> bool { true })
+                match out {
+                    .Failed(why) => assert why == "permission denied launching x0x start"
+                    _ => assert false
+                }
+            }
+        }
+    }
+}
