@@ -270,3 +270,27 @@ test "half a minute of nothing is not counted as talking" {
 }
 
 fn why(s: mootstone.shore.State) -> Option<calls.call.Why> { s.phone.shown.calls.mine?.over.clone() }
+
+/// With a key that sends a message, because a scene draws anew only for one. In the window the tick is one.
+fn ticking(p: Probe, mut v: ui.View<mootstone.shore.Msg>) { v.key(ui.KeyIn.Escape, ui.Mods {}, .Back); paint_(p, mut v) }
+
+test "Answer comes alive when the card has stood, though it was drawn waiting first" {
+    let s = posed("")
+    mootstone.phone.pose(mut s, "incoming")
+    s.phone.stood = []
+    mootstone.phone.look(mut s)
+    let p = Probe { s: s.clone() }
+    let sc = ui.Scene.open<mootstone.shore.Msg>(512, 600.0, 1000.0)
+    let sh = ui.FakeShell {}
+    for later in [0u64, mootstone.shore.DWELL_MS] {
+        p.s.now_ms += later
+        mootstone.phone.look(mut p.s)
+        sc.input_with(mut p, .Key { key: ui.KeyIn.Escape }, { p, mut v => ticking(p, mut v) }, { mut p, move m, move cmds => cmds })
+        let _ = sc.step_with(p, mut sh, ui.OutlineText {}, { p, mut v => ticking(p, mut v) })
+        p.got = []
+        for y in 0..124 { for x in 0..75 { let (x, y) = (x.to_f32() * 8.0 + 4.0, y.to_f32() * 8.0 + 4.0)
+            for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { sc.input_with(mut p, e, { p, mut v => ticking(p, mut v) }, { mut p, move m, move c => take_(mut p, move m, move c) }) }
+        } }
+        assert p.got.contains(.Answer("c-1")) == (later > 0) && p.got.contains(.Decline("c-1"))
+    }
+}
