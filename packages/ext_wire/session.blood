@@ -1,0 +1,220 @@
+/// The app's side of a talk with a program apart. It holds every rule about what that program may say and when, and
+/// does nothing itself: bytes and the time come in, bytes and a view come out.
+///
+/// The app asks and the program answers, one question at a time. So an honest
+/// program never has more than one small piece to read, and anything that was not asked for ends the talk.
+namespace ext_wire.session
+
+/// How long it may take to say that it is ready.
+pub const START_MS: u64 = 5_000
+/// How long an answer, or the rest of a piece that has begun, may take.
+pub const ANSWER_MS: u64 = 2_000
+/// How often it is asked what it shows. One that hangs is noticed by this.
+pub const EVERY_MS: u64 = 1_000
+/// It may propose something, or say how it is, without being asked, but not more often than this in a minute.
+pub const UNASKED: u64 = 4
+
+pub const MOST_NODES: u64 = 256
+pub const MOST_LABEL: u64 = 128
+
+@derive(Eq, Show)
+pub enum Why {
+    /// It was asked to.
+    Stopped
+    /// It ended by itself.
+    Ended
+    SlowStart
+    NoAnswer
+    /// It could not be read, or broke a limit.
+    Garbled(str)
+    /// It speaks another version.
+    Version(u16)
+    Unasked
+    Pushy
+    WontStart(str)
+}
+
+/// One plain sentence.
+pub fn Why.say(w: Why) -> str {
+    match w {
+        .Stopped => "It was stopped."
+        .Ended => "It ended by itself."
+        .SlowStart => "It did not start in time."
+        .NoAnswer => "It stopped answering."
+        .Garbled(_) => "It said something that cannot be read."
+        .Version(_) => "It was made for another version of MootStone."
+        .Unasked => "It spoke out of turn."
+        .Pushy => "It asked for too much, too often."
+        .WontStart(why) => why.clone()
+    }
+}
+
+@derive(Eq, Show)
+pub enum Stands {
+    Starting
+    Up
+    /// For good.
+    Gone(Why)
+}
+
+/// What it shows. The number tells a press on this view from one on another, which may use the same words.
+@derive(Eq, Show)
+pub struct View {
+    pub number: u64
+    pub title: str
+    pub nodes: Vec<fae_ext_v1.ExtNode>
+}
+
+@derive(Copy, Eq)
+enum Asked { Hello, View, Stop }
+
+struct Open { number: u32, what: Asked, until: u64 }
+
+pub struct Session {
+    priv joiner: ext_wire.frame.Joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_FROM)
+    priv open: Option<Open> = .None
+    priv last: u32 = 0
+    priv views: u64 = 0
+    /// When it is asked again.
+    priv due: u64 = 0
+    /// Since when a piece waits for its rest.
+    priv part: Option<u64> = .None
+    /// When it said something unasked.
+    priv nudges: Vec<u64> = []
+    priv out: Vec<u8> = []
+    pub stands: Stands = .Starting
+    pub view: Option<View> = .None
+}
+
+pub fn Session.new(now: u64) -> Session {
+    let s = Session {}
+    s.ask(.Hello { version: fae_ext_v1.PROTOCOL_VERSION }, .Hello, now + START_MS)
+    s
+}
+
+pub fn Session.gone(s: Session) -> bool { s.stands is .Gone(_) }
+
+/// Ends the talk. The first reason stays.
+pub fn Session.end(mut s: Session, move why: Why) {
+    if s.gone() { return }
+    s.stands = .Gone(move why)
+    s.view = .None
+    s.open = .None
+    s.out = []
+}
+
+fn Session.ask(mut s: Session, message: fae_ext_v1.ExtInput, what: Asked, until: u64) {
+    s.last = if s.last == 0xffff_ffff { 1 } else { s.last + 1 }
+    match ext_wire.frame.cut(s.last, ext_wire.words.write_input(message), ext_wire.frame.MOST_TO) {
+        .Some(b) => { s.out = move b; s.open = .Some(Open { number: s.last, what, until }) }
+        // Every message here is far shorter than the limit.
+        .None => s.end(.Garbled("too long to send"))
+    }
+}
+
+/// The bytes that are to go to it now.
+pub fn Session.take_out(mut s: Session) -> Vec<u8> { std.mem.take(mut s.out) }
+
+/// Takes in what it said.
+pub fn Session.hear(mut s: Session, chunk: [u8], now: u64) {
+    if s.gone() { return }
+    let pieces = match try s.joiner.feed(chunk) {
+        .Ok(p) => move p
+        .Err(e) => { s.end(.Garbled(std.text.show(e))); return }
+    }
+    if s.joiner.waiting() == 0 { s.part = .None } else if s.part.is_none() || !pieces.is_empty() { s.part = .Some(now) }
+    for p in pieces {
+        match try ext_wire.words.read_output(p.body) {
+            .Ok(h) => s.weigh(p.number, h, now)
+            .Err(e) => s.end(.Garbled(e.why.clone()))
+        }
+        if s.gone() { return }
+    }
+}
+
+fn Session.weigh(mut s: Session, number: u32, h: ext_wire.words.Heard, now: u64) {
+    // Nothing in the app takes these up yet, so they are only held to the rules.
+    if h.what is .Proposal { .. } || h.what is .Health { .. } {
+        if number != 0 || !(s.stands is .Up) { s.end(.Unasked); return }
+        s.nudges.retain({ t => t + 60_000 > now })
+        if s.nudges.len() >= UNASKED { s.end(.Pushy); return }
+        if h.what is .Proposal { summary } && (summary.is_empty() || summary.len() > fae_ext_v1.MAX_UI_TEXT_BYTES) { s.end(.Garbled("a proposal of the wrong length")); return }
+        s.nudges.push(now)
+        return
+    }
+    let what = match s.open { .Some(o) if o.number == number => o.what, _ => { s.end(.Unasked); return } }
+    s.open = .None
+    match (what, h.what) {
+        (.Hello, .Ready) => {
+            if h.version != fae_ext_v1.PROTOCOL_VERSION { s.end(.Version(h.version)); return }
+            s.stands = .Up
+            s.due = now
+        }
+        (.View, .ViewUpdate { title, nodes }) => {
+            if wrong(title, nodes) is .Some(why) { s.end(.Garbled(why)); return }
+            // A new number only for a new view, so that a press on one that stayed as it was still counts.
+            if !(s.view is .Some(v) && v.title == title && v.nodes == nodes) {
+                s.views += 1
+                s.view = .Some(View { number: s.views, title: title.clone(), nodes: nodes.clone() })
+            }
+            s.due = now + EVERY_MS
+        }
+        (.Stop, .Stopped) => s.end(.Stopped)
+        _ => s.end(.Unasked)
+    }
+}
+
+/// The name of a button is never shown and never changed, so it has to be plain.
+fn plain(id: str) -> bool {
+    if id.is_empty() || id.len() > fae_ext_v1.MAX_EXT_ID_BYTES { return false }
+    for c in id.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') { return false } }
+    true
+}
+
+/// Why this cannot be shown, if it cannot.
+fn wrong(title: str, nodes: [fae_ext_v1.ExtNode]) -> Option<str> {
+    if title.is_empty() || title.len() > fae_ext_v1.MAX_TITLE_BYTES { return .Some("a title of the wrong length") }
+    if nodes.len() > MOST_NODES { return .Some("too many parts") }
+    let ids: Vec<str> = []
+    for n in nodes {
+        match n {
+            .Text { value } => if value.len() > fae_ext_v1.MAX_UI_TEXT_BYTES { return .Some("a text that is too long") }
+            .Button { action_id, label } => {
+                if !plain(action_id) { return .Some("a button with a bad name") }
+                if ids.contains(action_id) { return .Some("two buttons with one name") }
+                if label.is_empty() || label.len() > MOST_LABEL { return .Some("a label of the wrong length") }
+                ids.push(action_id.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// It is up, and no answer is awaited. Only then is it asked something.
+fn Session.free(s: Session) -> bool { s.stands is .Up && s.open.is_none() }
+
+/// Judges what is late, and asks again when it is time. What has come is to be heard first.
+pub fn Session.tick(mut s: Session, now: u64) {
+    if s.gone() { return }
+    // An answer that is on its way has the time that any piece has.
+    if s.open is .Some(o) && now >= o.until && s.part.is_none() { s.end(if o.what is .Hello { .SlowStart } else { .NoAnswer }); return }
+    if s.part is .Some(since) && now >= since + ANSWER_MS { s.end(.NoAnswer); return }
+    if s.free() && now >= s.due { s.ask(.RenderRequest, .View, now + ANSWER_MS) }
+}
+
+/// Presses a button of the view with this number. False when that view is no longer the one that it shows, or an
+/// answer is still awaited: then nothing was pressed.
+pub fn Session.press(mut s: Session, number: u64, id: str, now: u64) -> bool {
+    if !s.free() { return false }
+    let .Some(v) = s.view else { return false }
+    if v.number != number || !v.nodes.any({ n => n is .Button { action_id, .. } && action_id == id }) { return false }
+    s.ask(.Action { action_id: id.clone() }, .View, now + ANSWER_MS)
+    true
+}
+
+/// Asks it to end. False when it is not listening now, and has to be ended.
+pub fn Session.stop(mut s: Session, now: u64) -> bool {
+    if !s.free() { return false }
+    s.ask(.Stop, .Stop, now + ANSWER_MS)
+    true
+}

@@ -1,0 +1,112 @@
+/// What MootStone and a program apart say to each other: the messages of `fae_ext_v1`, written as JSON.
+///
+/// Reading refuses a field that is unknown, missing or there twice, and anything after the object.
+namespace ext_wire.words
+
+/// Not something that this version says.
+@derive(Eq, Show)
+pub struct Unclear { pub why: str }
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+priv enum Node {
+    Text { value: str }
+    Button { action_id: str, label: str }
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+priv enum Told {
+    Hello { version: u16 }
+    Render
+    Action { action_id: str }
+    Stop
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+priv enum Said {
+    Ready { version: u16 }
+    View { title: str, nodes: Vec<Node> }
+    Proposal { summary: str }
+    Health { ok: bool }
+    Stopped
+}
+
+/// What a program apart said, and for `Ready` the version that it speaks.
+@derive(Eq, Show)
+pub struct Heard {
+    pub what: fae_ext_v1.ExtOutput
+    pub version: u16 = 0
+}
+
+fn read<T: std.Json>(body: [u8]) -> T fails { Unclear } {
+    let text = try { std.text.from_utf8_slice(body)? } catch { _ => fail Unclear { why: "not text" } }
+    try { std.json.decode<T>(text)? } catch { _ => fail Unclear { why: "not a message" } }
+}
+
+fn to_wire(n: fae_ext_v1.ExtNode) -> Node {
+    match n {
+        .Text { value } => .Text { value: value.clone() }
+        .Button { action_id, label } => .Button { action_id: action_id.clone(), label: label.clone() }
+    }
+}
+
+fn from_wire(n: Node) -> fae_ext_v1.ExtNode {
+    match n {
+        .Text { value } => .Text { value: value.clone() }
+        .Button { action_id, label } => .Button { action_id: action_id.clone(), label: label.clone() }
+    }
+}
+
+fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text).view_of().to_vec() }
+
+/// What the app says, as bytes.
+pub fn write_input(what: fae_ext_v1.ExtInput) -> Vec<u8> {
+    let t: Told = match what {
+        .Hello { version } => .Hello { version }
+        .RenderRequest => .Render
+        .Action { action_id } => .Action { action_id: action_id.clone() }
+        .Stop => .Stop
+    }
+    bytes(std.json.encode(t))
+}
+
+pub fn read_input(body: [u8]) -> fae_ext_v1.ExtInput fails { Unclear } {
+    match read<Told>(body)? {
+        .Hello { version } => .Hello { version }
+        .Render => .RenderRequest
+        .Action { action_id } => .Action { action_id: action_id.clone() }
+        .Stop => .Stop
+    }
+}
+
+/// What a program apart says, as bytes.
+pub fn write_output(what: fae_ext_v1.ExtOutput) -> Vec<u8> {
+    let s: Said = match what {
+        .Ready => .Ready { version: fae_ext_v1.PROTOCOL_VERSION }
+        .ViewUpdate { title, nodes } => {
+            let out: Vec<Node> = []
+            for n in nodes { out.push(to_wire(n)) }
+            .View { title: title.clone(), nodes: move out }
+        }
+        .Proposal { summary } => .Proposal { summary: summary.clone() }
+        .Health { ok } => .Health { ok }
+        .Stopped => .Stopped
+    }
+    bytes(std.json.encode(s))
+}
+
+pub fn read_output(body: [u8]) -> Heard fails { Unclear } {
+    match read<Said>(body)? {
+        .Ready { version } => Heard { what: .Ready, version }
+        .View { title, nodes } => {
+            let out: Vec<fae_ext_v1.ExtNode> = []
+            for n in nodes { out.push(from_wire(n)) }
+            Heard { what: .ViewUpdate { title: title.clone(), nodes: move out } }
+        }
+        .Proposal { summary } => Heard { what: .Proposal { summary: summary.clone() } }
+        .Health { ok } => Heard { what: .Health { ok } }
+        .Stopped => Heard { what: .Stopped }
+    }
+}

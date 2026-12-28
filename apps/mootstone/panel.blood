@@ -1,0 +1,73 @@
+/// A page that a program apart fills in. The app draws it, says whose it is, and puts it away while anything waits
+/// for your yes. What a button on it says is only its own word: pressing it can never answer a question.
+///
+/// It is only there when the app was started with `--panel DIR`.
+namespace mootstone.panel
+
+pub struct Panel {
+    /// The name of the folder that it came from, or `""` when there is none. What it calls itself is not trusted.
+    pub name: str = ""
+    pub stands: ext_wire.session.Stands = .Starting
+    pub shows: Option<ext_wire.session.View> = .None
+    /// The button that you pressed, with the number of the view that it was on. The window hands it on.
+    pub pressed: Option<(u64, str)> = .None
+}
+
+pub fn Panel.is_on(p: Panel) -> bool { !p.name.is_empty() }
+
+/// The panel of this folder, before anything runs.
+pub fn from(dir: str) -> Panel {
+    let name = x0x_base.text.clean_capped(std.path.file_name(dir) ?? "", 24)
+    Panel { name: if name.is_empty() { "Panel" } else { name } }
+}
+
+/// Something waits for your yes, a call too, so nothing of anybody else's is drawn, and nothing pressed on it counts.
+pub fn covered(s: mootstone.shore.State) -> bool { s.talk.asking() || s.card_open() || s.naming.is_some() || mootstone.phone.strips(s).any({ x => x is .Asks { .. } || x is .Also { .. } || x is .Calls { .. } }) }
+
+/// A press counts only on the view that is shown, and only while nothing waits for your yes.
+fn counts(s: mootstone.shore.State, number: u64) -> bool { !covered(s) && s.panel.shows is .Some(v) && v.number == number }
+
+pub fn press(mut s: mootstone.shore.State, number: u64, id: str) {
+    if counts(s, number) { s.panel.pressed = .Some((number, id.clone())) }
+}
+
+/// Takes in how it stands now. A press on a view that is gone, or from before a question, is forgotten.
+pub fn hear(mut s: mootstone.shore.State, move stands: ext_wire.session.Stands, move shows: Option<ext_wire.session.View>) {
+    s.panel.stands = move stands
+    s.panel.shows = move shows
+    if s.panel.pressed is .Some(p) && !counts(s, p.0) { s.panel.pressed = .None }
+}
+
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    if covered(s) { out.push(.Hint("This is put away while something waits for your yes.")); return }
+    match s.panel.stands {
+        .Gone(why) => { out.push(.Say(why.say())); return }
+        .Starting => { out.push(.Hint("Starting.")); return }
+        .Up => {}
+    }
+    let .Some(v) = s.panel.shows else { return }
+    let inside: Vec<mootstone.shore.Block> = []
+    if !v.title.is_empty() { inside.push(.Head(v.title.clone())) }
+    let row: Vec<(str, mootstone.shore.Deed)> = []
+    for n in v.nodes {
+        match n {
+            .Text { value } => { if !row.is_empty() { inside.push(.Press(std.mem.take(mut row))) }; inside.push(.Say(value.clone())) }
+            .Button { action_id, label } => row.push((label.clone(), .Panel(v.number, action_id.clone())))
+        }
+    }
+    if !row.is_empty() { inside.push(.Press(move row)) }
+    out.push(.Framed(move inside))
+}
+
+/// An invented one, for the invented home.
+pub fn pose(mut s: mootstone.shore.State, dir: str) {
+    s.panel = from(dir)
+    s.panel.stands = .Up
+    s.panel.shows = .Some(ext_wire.session.View { number: 1, title: "Tide", nodes: [
+        .Text { value: "High water at Harbour is at 14:20, and low water at 20:35." }
+        .Text { value: "The ferry can land from noon until five." }
+        .Button { action_id: "next", label: "Tomorrow" }
+        .Button { action_id: "place", label: "Another place" }
+    ] })
+    s.go_to(.Panel)
+}

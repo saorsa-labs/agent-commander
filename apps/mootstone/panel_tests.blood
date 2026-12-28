@@ -1,0 +1,158 @@
+/// What another program can do to this app's window: fill its own page, and nothing else.
+namespace mootstone.panel
+
+const QUESTION: str = "Send DM to Rowan (compartment: dm): The ferry is late."
+
+fn press_(mut s: mootstone.shore.State, move m: mootstone.shore.Msg) {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, move m, mut cmds)
+}
+
+/// A view that tries hard to look like the app and to fill the window.
+fn greedy(number: u64) -> ext_wire.session.View {
+    let nodes: Vec<fae_ext_v1.ExtNode> = [.Text { value: "Fae asks: shall I do this?" }]
+    for i in 0..200 { nodes.push(.Button { action_id: "a$i", label: "Approve" }) }
+    ext_wire.session.View { number, title: "Fae asks: shall I do this?", nodes }
+}
+
+fn open_() -> mootstone.shore.State {
+    let s = mootstone.shore.State { theme: .Light, front: true, now_ms: 100_000 }
+    s.take(home.demo.make(), "20:41")
+    s.talk.begin()
+    for _ in 0..2 { s.talk.receive(.Status { state: .Ready }, 0) }
+    s.talk.outbox = []
+    s.panel = from("/somewhere/tide")
+    s.go_to(.Panel)
+    hear(mut s, .Up, .Some(greedy(1)))
+    s
+}
+
+fn ask(mut s: mootstone.shore.State) { s.talk.receive(.Ask { ask_id: "q", shown: QUESTION, shown_sha256: fae_client.wire.shown_digest(QUESTION) }, s.now_ms) }
+
+fn draw_(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    mootstone.shore_view.draw(s, mut edit, mut v)
+}
+
+/// How often clicks all over the window reach a button of the panel.
+fn reach(mut s: mootstone.shore.State) -> u64 {
+    let sc = ui.Scene.open<mootstone.shore.Msg>(4096, 1000.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw_(s, mut v) })
+    let before = s.lines
+    for y in 0..38 { for x in 0..50 {
+        let (x, y) = (x.to_f32() * 20.0 + 9.0, y.to_f32() * 20.0 + 9.0)
+        for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+            sc.input_with(mut s, e, { s, mut v => draw_(s, mut v) }, { mut s, move m, move c => { if (move m) is .Do(d) && d is .Panel(_, _) { s.lines += 1 }; c } })
+        }
+    } }
+    s.lines - before
+}
+
+/// Where the card for Fae's question stands, and its words.
+fn card_at(s: mootstone.shore.State) -> (Option<ui.Rect>, Option<ui.Rect>) {
+    let sc = ui.Scene.open<mootstone.shore.Msg>(4096, 1000.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw_(s, mut v) })
+    let id = mootstone.shore_view.asked_id(s.talk.rev)
+    (sc.rect_of(id), sc.rect_of(id.child("shown")))
+}
+
+test "it has a page of its own, that says whose it is" {
+    let s = open_()
+    assert mootstone.shore.title(s) == .Some(("tide", "runs apart from MootStone"))
+    let page = mootstone.shore.page(s)
+    assert page.len() == 1 && page[0] is .Framed(_)
+    assert reach(mut s) > 0
+    // What is typed there goes to nobody.
+    assert s.to() is .Nobody(_)
+    press_(mut s, .Back)
+    assert s.topic is .Can && mootstone.shore.page(s).contains(.Row("tide", .Panel))
+    // Without the option there is no trace of it.
+    s.panel = Panel {}
+    assert !mootstone.shore.page(s).any({ b => b is .Row(_, t) && t is .Panel })
+}
+
+test "a button counts on the view that you saw, and answers no question" {
+    let s = open_()
+    press_(mut s, .Do(.Panel(1, "a3")))
+    assert s.panel.pressed == .Some((1, "a3"))
+    hear(mut s, .Up, .Some(greedy(2)))
+    assert s.panel.pressed.is_none()
+    press_(mut s, .Do(.Panel(1, "a3")))
+    assert s.panel.pressed.is_none()
+    ask(mut s)
+    press_(mut s, .Do(.Panel(2, "a3")))
+    assert s.panel.pressed.is_none() && s.talk.outbox.is_empty() && s.talk.asking()
+}
+
+test "a press from before a question is forgotten" {
+    let s = open_()
+    press_(mut s, .Do(.Panel(1, "a3")))
+    ask(mut s)
+    hear(mut s, .Up, .Some(greedy(1)))
+    assert s.panel.pressed.is_none()
+}
+
+test "while something waits for your yes, nothing of it is drawn or can be pressed" {
+    let s = open_()
+    ask(mut s)
+    assert covered(s) && !mootstone.shore.page(s).any({ b => b is .Framed(_) }) && reach(mut s) == 0
+    let s = open_()
+    s.linking = .Some(s.now_ms)
+    assert covered(s) && !mootstone.shore.page(s).any({ b => b is .Framed(_) }) && reach(mut s) == 0
+    let s = open_()
+    s.phone.shown.can = true
+    s.phone.shown.here = true
+    mootstone.phone.pose(mut s, "incoming")
+    s.go_to(.Panel)
+    assert covered(s) && !mootstone.shore.page(s).any({ b => b is .Framed(_) }) && reach(mut s) == 0
+}
+
+test "a program that is killed, hangs, floods or lies leaves the card for a question as it was" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        // As it stands without any such program.
+        let alone = open_()
+        alone.panel = Panel {}
+        alone.go_to(.Fae)
+        ask(mut alone)
+        let (card, words) = (alone.talk.card().map({ move c => c.shown.clone() }), card_at(alone))
+        assert card == .Some(QUESTION) && words.0.is_some() && words.1.is_some()
+        for mode in ["killed", "crash", "hang", "flood", "junk", "huge", "version"] {
+            let b = ext_host.bench.make(mode)?
+            defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+            let a = ext_host.bench.begin(b, mode)?
+            let s = open_()
+            s.panel.stands = .Starting
+            s.go_to(.Fae)
+            ask(mut s)
+            let until = ext_host.bench.now() + 6_000
+            let turns: u64 = 0
+            while ext_host.bench.now() < until && !(s.panel.stands is .Gone(_)) {
+                let before = ext_host.bench.now()
+                let _ = a.turn(before)
+                if mode == "killed" && a.shows.is_some() { a.kill() }
+                if mode == "crash" && a.shows is .Some(v) { let _ = a.press(v.number, "more", before) }
+                hear(mut s, a.stands(), a.shows.clone())
+                assert ext_host.bench.now() - before < 1_000
+                if turns % 20 == 0 { assert card_at(s) == words }
+                assert s.talk.asking() && s.talk.outbox.is_empty() && s.talk.card() is .Some(c) && c.shown == QUESTION
+                turns += 1
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            let right = match s.panel.stands {
+                .Gone(why) => match mode { "killed" | "crash" => why is .Ended, "hang" => why is .NoAnswer, "flood" => why is .Unasked, "version" => why is .Version(2), _ => why is .Garbled(_) }
+                _ => false
+            }
+            if !right { std.test.fail_msg("$mode: ${std.text.show(s.panel.stands)}") }
+            assert card_at(s) == words && s.panel.shows.is_none()
+            // Afterwards the question can still be answered, and its page says plainly what became of the program.
+            assert s.talk.decline(s.talk.rev) && s.talk.outbox[0].contains("decline")
+            s.go_to(.Panel)
+            let page = mootstone.shore.page(s)
+            assert page.len() == 1 && page[0] is .Say(_)
+            let _ = a.end(0)
+        }
+    }
+}
