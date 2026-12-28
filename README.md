@@ -27,7 +27,7 @@ Some of its ideas come from [`CopilotKit/OpenBot`](https://github.com/CopilotKit
 
 - **`x0x`** — The P2P mesh, identity, trust, gossip, harness wake supervisor, MCP server (`x0x mcp --as <label>`), and `exec` substrate.
 - **`Fae`** — Security-first pure-Rust personal assistant kernel (`fae-membrane` taint/secret barrier, `fae-gate` signed capsules, `fae-vault`, `fae-butler`, `fae-io-v1` NDJSON). **MootStone is designed to be the unified Blood UI/interface that drives `fae --jsonl --confirm-notes --live`**, rather than duplicating Fae's security kernel or maintaining two competing Blood UIs.
-- **`x0x-applications`** — Shared Blood `x0x_base` primitives (`is_loopback`, `clean`, daemon discovery, `x0x` auto-install, verified self-upgrade, OS sandboxing). Note: `x0x-applications` currently pins Blood `0.0.22`; MootStone targets Blood `0.0.23`.
+- **`x0x-applications`** — Shared Blood `x0x_base` primitives (`is_loopback`, `clean`, daemon discovery, `x0x` auto-install, verified self-upgrade, OS sandboxing).
 - **`x0x-compute`** — Trusted-friends compute mesh over `x0x` (`machine_id` / `agent_id` / `user_id`), capability gossip, and local model reservations.
 - **`x0x-symphony`** — Decentralized issue → isolated workspace → coding-agent → handoff pipeline over `x0x` CRDT task lists.
 
@@ -86,7 +86,7 @@ Press the name *MootStone*, or its mark, for the short list. Typing what you wan
 
 | Press | And you can |
 | --- | --- |
-| a person | write to them, share something with them, lend them a model, take it back |
+| a person | write to them, call them, share something with them, lend them a model, take it back |
 | an agent of yours | ask it something, share it, take it back |
 | several agents or machines | ask or run the same on all of them, after one more yes that names them |
 | another machine of yours | run one command that is on its own list |
@@ -97,7 +97,25 @@ Press the name *MootStone*, or its mark, for the short list. Typing what you wan
 - **Sharing** waits for your yes on a card that says exactly what is allowed, to whom and for how long. **Taking back** is one press, and says who still has to hear of it.
 - **Nothing is claimed that x0x has not said.** When no answer comes, the page says that nobody knows.
 - **What is kept** in the app's own folder is when you last read each talk, and your pictures. No message, command or output is written down there.
-- **Not here yet:** writing in a space, voice, video and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
+- **Not here yet:** writing in a space. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
+
+### Calling somebody
+
+![Somebody calls](docs/pictures/call.png)
+
+The round button beside the message box calls the person of that page. It is there only on macOS, with an x0x that can carry sound (0.71, built with voice), and for a person marked ✓. Somebody marked ~, whom x0x has not heard since it started, can be called as soon as it has. An unlinked agent can be called when you marked it as known. On Linux and Windows the bar only says who calls.
+
+- **The microphone opens only after a click in this window**, on the call button or on *Answer*, and only when the other side has accepted. It closes when the call ends, when the connection breaks, when nothing came from the other side for 30 seconds, when the computer sleeps or its screen is locked, and when the window closes. No key answers, and *Answer* counts only once the card has stood in front of you for 400 ms. Fae cannot call, answer or listen.
+- **The bar is there on every page while you call or talk**: how long, their voice, mute, which microphone and speaker, and hang up.
+- **Who calls is said by your own MootStone**, with the name and the mark that they have everywhere here, never with a name that they send. Whoever you do not know does not ring.
+- **While macOS asks whether MootStone may use the microphone**, the other side waits, for two minutes at most.
+- **When they show themselves, you see them** under the bar, with x0x 0.72 on both sides. A click makes it as large as the window, and another one or Escape goes back. Three seconds after the last picture it is gone.
+- **Your own camera is off in every call until you turn it on there**, with a click of its own, on macOS and with x0x 0.72 on both sides. The other side, Fae and the keyboard cannot turn it on. Until the call is accepted it is not opened at all, not even for you to look at yourself.
+- **Off means that nothing more is sent at once, and that the camera is closed** right after, so its light goes out: with a click, when the call ends, when the connection for the pictures breaks, when the computer sleeps, when its screen is locked or off, and when this window does not answer for two seconds. It never comes back on without another click. While it is on its button is filled on every page, and the screen does not go dark by itself.
+- **When they share their screen, you see it** in the place of their picture, and their picture small in its corner.
+- **You can share a window or a whole screen**, on macOS 15.2 or newer and with x0x 0.72 on both sides. The button only opens macOS's own window, where you choose: MootStone never learns what else there was to choose from. Each time you choose anew. As with the camera, only your own click does it, and the call, the lock, sleep, a broken connection and a window that does not answer end it.
+- **As long as anything is shared the bar says so on every page**, with *Stop sharing* beside it, and says when it is a whole screen, because then every message that comes up is seen, too. macOS shows a sign of its own in the menu bar, which can also end it, for when MootStone is behind other windows. Closing the window that you share ends it.
+- **MootStone records nothing.** Whether the other side does, nobody can tell. Fae's page says that a call took place and for how long, until the app closes.
 
 ### Linking your own machines
 
@@ -152,6 +170,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 ```bash
 ./build/mootstone --demo                          # an invented home; nothing is read
 ./build/mootstone --picture home.png --dark       # a picture, always of the invented home
+./build/mootstone --picture call.png --open Rowan --call incoming   # or ringing, talking, muted, quiet, menu, seen, both, large, screen, choosing, sharing, sharing-all, second, refused, over, elsewhere
 ```
 
 **Workspace layout:**
@@ -159,6 +178,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 - `apps/fae_cli` — Blood `0.0.23` headless Fae CLI (`--jsonl` stdio server speaking `fae-io-v1`, `caps: [.Stdio]`). Currently mock-only until full security parity (scanner disguises, vetted Ed25519, persistent audit/replay, CSPRNG `ask_id`, `fae_vault`) lands; Rust `fae-cli` remains the default via `FAE_BIN` until then.
 - `packages/fae_io_v1`, `fae_membrane`, `fae_gate`, `fae_inference`, `fae_butler`, `fae_ext_v1`, `fae_x0x`, `fae_x0x_http`, `fae_inference_sidecar`, `fae_hex` — Blood-native Fae core, zero-cap security kernel (`caps: []`), closed 6-route loopback `x0xd` HTTP client (`caps: [.Net]`), `llama-server` / future `llama.blood` sidecar boundary, `fae_ext_v1` self-rewriting extension staging/rollback contract, and `anomalyco/hex` STT hotkey contract (`Option`/`Alt` global, `Control+Option`/`Ctrl+Alt` direct to Fae as `Via::Speech`).
 - `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them (`wire`, `model`, `words`), messages and commands (`act`, `letters`), sharing (`deed`) and the network (`net`). No drawing.
+- `packages/calls`, `packages/voice_box` and `packages/picture_box` — the calls: what x0x is asked and what follows from it, the microphone, speaker and Opus, and H.264 made and shown by macOS itself. In the app, `exchange.blood` carries a call out, `eyes.blood` its pictures, `phone.blood` says what a press does, and `phone_view.blood` draws it.
 - `packages/loch` — paints the loch, in daylight and at night.
 - `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
@@ -175,4 +195,4 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 
 ## License
 
-Dual-licensed under MIT OR Apache-2.0 (matching `x0x` and `x0x-applications`). UX/architecture concepts adapted from `CopilotKit/OpenBot` (MIT).
+[Apache License 2.0](LICENSE). Some ideas come from `CopilotKit/OpenBot` (MIT), as [NOTICE](NOTICE) says.

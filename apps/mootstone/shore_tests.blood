@@ -9,7 +9,7 @@ fn posed() -> State {
 
 fn says(list: [Block], part: str) -> bool {
     for b in list {
-        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Bar(_) => "", .Fact(_, t) => t, .Row(t, _) => t, .Yours(t) => t, .Hers(t) => t, .Wake => "Wake Fae", .Theirs(t, _) => t, .Mine(t, _) => t, .Code(t) => t, .Held(t, _, _, _) => t, .Find(t) => t, .One { name, .. } => name, .Press(_) => "" }
+        let text = match b { .Say(t) => t, .Head(t) => t, .Small(t) => t, .Hint(t) => t, .Bar(_) => "", .Fact(_, t) => t, .Row(t, _) => t, .Yours(t) => t, .Hers(t) => t, .Wake => "Wake Fae", .Theirs(t, _) => t, .Mine(t, _) => t, .Code(t) => t, .Held(t, _, _, _) => t, .Find(t) => t, .Entry(_, t, _) => t, .One { name, .. } => name, .Press(_) => "" }
         if text.contains(part) { return true }
     }
     false
@@ -273,18 +273,19 @@ test "the invented home never waits for a Fae who is not there" {
 
 test "the lists hold everything the loch leaves out" {
     let more = home.demo.make()
-    for i in 0..40 { more.people.push(home.model.Person { id: "p$i", name: "Extra $i", yours: true, standing: .Unheard }) }
+    for i in 0..40 { more.people.push(home.model.Person { id: "p$i", name: "Extra $i", calls: "Extra $i", standing: .Unheard }) }
     let s = State {}
     s.take(move more, "20:41")
     assert says(ledger(s), "Extra 0,") && says(ledger(s), "Extra 39,") && says(ledger(s), "Field notes: only you.")
 }
 
 test "every page draws, in both lights, wide and narrow, and as lists" {
-    let topics: Vec<home.words.Topic> = [.Fae, .You, .Machine("m-desktop"), .Machine("m-wren"), .Agent("a-kestrel"), .Person("u-isla"), .Share("g1"), .Share("g3"), .Space("s-harbour")]
+    let topics: Vec<home.words.Topic> = [.Fae, .You, .Machine("m-desktop"), .Machine("m-wren"), .Agent("a-kestrel"), .Person("u-isla"), .Share("g1"), .Share("g3"), .Space("s-harbour"), .Unlinked, .Person("7be1d20c55aa"), .Each(.People)]
     for size in [(1280.0f32, 800.0f32), (1000.0, 600.0), (420.0, 820.0), (400.0, 140.0)] {
         for dark in [false, true] {
             for words in [false, true] {
                 let s = posed()
+                s.take(home.model.make(home.demo.full(), home.demo.NOW), "20:41")
                 let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
                 pretend(mut s, words)
                 s.theme = if dark { .Dark } else { .Light }
@@ -310,22 +311,24 @@ fn sketch(s: State, mut view: ui.View<Msg>) {
 
 test "a click on each thing on the loch opens that thing" {
     let s = posed()
-    s.take(home.demo.with_fae(), "20:41")
+    let h = home.model.make(home.demo.full(), home.demo.NOW)
+    s.take(h.clone(), "20:41")
     let sc = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
     let sh = ui.FakeShell {}
     let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => sketch(s, mut view) })
     let size = mootstone.shore_view.loch_size(1280.0, 800.0)
-    let h = home.demo.with_fae()
     let where = home.place.place(h, size.w, size.h)
-    let rowan = where.people.find({ p => h.people[p.at].id == "u-rowan" }) ?? where.people[0]
+    let rowan = where.people.find({ p => h.people[p.at].agents.contains("a-rowan") }) ?? where.people[0]
     let marks: Vec<(f32, f32, home.words.Topic)> = []
     for p in where.people { marks.push((p.x, p.y + 20.0, home.words.Topic.Person(h.people[p.at].id.clone()))) }
     for p in where.spaces { marks.push((p.x, p.y + 40.0, home.words.Topic.Space(h.spaces[p.at].id.clone()))) }
     for p in where.shares { marks.push((p.x, p.y + 24.0, home.words.Topic.Share(h.shares[p.at].id.clone()))) }
     for p in where.machines { marks.push((p.x, p.y - 24.0, home.words.Topic.Machine(h.machines[p.at].id.clone()))) }
+    let .Some(post) = where.post else { assert false; return }
+    marks.push((post.0, post.1 + 20.0, .Unlinked))
     marks.push((home.place.boat_x(size.w), 750.0, .You))
     marks.push((home.place.boat_x(size.w), home.place.fae_y(size.h) + 40.0, .Fae))
-    marks.push((rowan.x + 50.0, rowan.y - 10.0, home.words.Topic.FaeOf("u-rowan")))
+    marks.push((rowan.x + 50.0, rowan.y - 10.0, home.words.Topic.FaeOf(h.people[rowan.at].id.clone())))
     for m in marks {
         s.topic = if m.2 is .Fae { .You } else { .Fae }
         for input in [ui.Input.Move { x: m.0, y: m.1 }, ui.Input.Down { x: m.0, y: m.1 }, ui.Input.Up { x: m.0, y: m.1 }] {

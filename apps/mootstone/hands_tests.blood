@@ -3,28 +3,42 @@ namespace mootstone.hands_tests
 
 /// Writes a file, looks beyond the project, and is done.
 priv layer Heron: hands.Model {
-    fn ask(words: [hands.Word], tools: [hands.Tool], most: u64, on: (str) -> bool) -> hands.Answer fails { hands.Trouble } {
-        if words.len() > 2 { return hands.Answer { text: "The nest is mended." } }
+    fn ask(words: [hands.Word], tools: [hands.Tool], think: hands.Think, patience: u64, most: u64, on: (str) -> bool) -> hands.Answer fails { hands.Trouble } {
+        for w in words { if w is .Result { id, .. } { if id == "b" { return hands.Answer { text: "The nest is mended." } } } }
         hands.Answer { calls: [
             hands.Call { id: "a", tool: "write", args: r#"{"path":"nest.txt","content":"twigs\n"}"# }
-            hands.Call { id: "b", tool: "bash", args: r#"{"command":"cat ../secret.txt"}"# }
+            hands.Call { id: "b", tool: "bash", args: r#"{"command":"cat nest.txt ../secret.txt"}"# }
         ] }
     }
     fn window() -> Option<u64> { .None }
 }
 
-test "a model works in its folder, and only there" {
+test "a model sees the project, works in it, and only there" {
     provide { std.sys.Host } {
-        let top = std.sys.Fs.resolve(std.r#test.TempDir.keep(move std.r#test.TempDir.new()?))?
+        if std.os.target() is .Windows {
+            let refused = try { hands.fence.ground("C:/project", "C:/own", "C:/home", [], false)?; "" } catch { hands.Unfenced { why } => why }
+            assert refused == "There is no fence for this system."
+            return
+        }
+        let t = std.r#test.TempDir.with_prefix("hands")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = std.sys.Fs.resolve(t.path())?
         let (project, own) = ("$top/project", "$top/own")
         std.sys.Fs.create_dir_mode(project, 0o700)?
         std.sys.Fs.create_dir_mode(own, 0o700)?
         std.sys.write_text("$top/secret.txt", "heather")?
+        std.sys.write_text("$project/moss.txt", "soft and green")?
+        std.sys.write_text("$project/.env", "bracken")?
         let ground = hands.fence.ground(project, own, std.sys.Env.var("HOME") ?? "", [], false)?
         provide { Heron, hands.Fence.Os(ground) } {
             let f = hands.work.work(hands.Job { task: "Mend the nest." }, |_: hands.Call| -> hands.Verdict { .Yes }, |_: hands.Event| -> bool { true })
             assert f.close == .Done("The nest is mended.") && std.sys.Fs.read_text("$project/nest.txt")? == "twigs\n"
-            assert !"${f.words}".contains("heather")
+            // It was shown the file that lies there, and neither what is hidden nor what lies outside.
+            let words = "${f.words}"
+            let read = ""
+            for w in f.words { if w is .Result { id, text, .. } { if id == "b" { read = text.clone() } } }
+            assert read.contains("twigs")
+            assert words.contains("soft and green") && !words.contains("bracken") && !words.contains("heather")
         }
     }
 }

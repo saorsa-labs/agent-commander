@@ -1,0 +1,47 @@
+name: CI
+
+# Checks and tests every change on the three systems. Uses no secrets.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macOS, runner: macos-15 }
+          - { system: Linux, runner: ubuntu-24.04 }
+          - { system: Windows, runner: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - run: '"$BLOOD" check'
+      # The sandbox test runs these two small programs, and cannot build them itself here.
+      - name: Build the test programs
+        run: |
+          mkdir -p dist/fixtures
+          OUT="$PWD/dist/fixtures"
+          EXT=""; if [[ "$RUNNER_OS" == Windows ]]; then OUT="$(cygpath -m "$OUT")"; EXT=.exe; fi
+          (cd fixtures/toy-hello && "$BLOOD" build toy_hello.main -o "$OUT/toy.hello$EXT")
+          (cd fixtures/hostile-probe && "$BLOOD" build hostile_probe.main -o "$OUT/hostile.probe$EXT")
+      - run: '"$BLOOD" test'
+      - name: Build the app
+        run: |
+          mkdir -p build
+          "$BLOOD" build apps/mootstone -o "build/mootstone$([[ "$RUNNER_OS" != Windows ]] || echo .exe)"

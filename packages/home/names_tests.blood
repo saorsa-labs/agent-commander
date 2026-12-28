@@ -1,0 +1,76 @@
+/// Names from the network: what cannot be seen, and what looks like something else.
+namespace home.names_tests
+
+priv fn n(id: str, name: str) -> home.names.Named { home.names.Named { id: id.clone(), name: name.clone() } }
+
+priv fn given(id: str, name: str) -> home.names.Named { home.names.Named { given: true, ..n(id, name) } }
+
+test "a name loses the marks of this app and every dot that could look like a piece of an id" {
+    assert home.names.clean("Rowan ✓") == .Some("Rowan")
+    assert home.names.clean("✎✔ Rowan · 9f21 ~") == .Some("Rowan  9f21")
+    assert home.names.clean("☑✅•∼～").is_none()
+    assert home.names.clean("Ro\u{200d}w\u{ad}an\u{2066}") == .Some("Rowan")
+}
+
+test "nothing that looks like a mark comes through, and a letter keeps its own tilde" {
+    for sign in ["√", "≈", "〜", "⁓", "∽", "✍", "\u{1F589}", "\u{1F58A}", "\u{1F58B}", "\u{1F58C}", "\u{1F58D}", "✗", "・", "･", "⸱", "ꞏ", "●", "\u{303}", "-\u{303}", "\u{200b}\u{303}"] {
+        let left = home.names.clean("Rowan $sign") ?? ""
+        assert left == "Rowan" || left == "Rowan -"
+    }
+    assert home.names.clean("\u{303}Rowan") == .Some("Rowan") && home.names.clean(" \u{303}").is_none()
+    assert home.names.clean("Nuño") == .Some("Nuño") && home.names.clean("Nun\u{303}o") == .Some("Nun\u{303}o")
+}
+
+test "names that look the same are alike" {
+    for (a, b) in [("Rowan", "rowan"), ("Rowan", "R o w a n"), ("Rowan", "Rоwаn"), ("Rowan", "Rοwan"), ("Tam", "Τаm"), ("Isla", "lsla"), ("Isla", "1s1a"), ("Rowan", "Rówan"), ("Rowan", "Ro\u{301}wan"), ("Rowan", "Ｒｏｗａｎ"), ("Rowan", "𝐑𝐨𝐰𝐚𝐧"), ("Tam", "Tarn"), ("Fae", "Faе"), ("Desktop", "Desktop."), ("Rowan of the Harbour", "Rowan of the Lantern"), ("Zoe", "Zoё"), ("Isla", "İsla"), ("Isla", "Їsla"), ("Rowan", "ℛowaℕ"), ("Yow", "Ўoώ"), ("Hal", "Ήaℓ")] {
+        if !home.names.alike(a, b) { assert home.names.fold(a) == home.names.fold(b) }
+    }
+    assert !home.names.alike("Rowan", "Isla")
+    assert !home.names.alike("Rowan", "Rowan M")
+    assert !home.names.alike("?!", "!!")
+}
+
+test "two ids with one name both get the start of their id" {
+    assert home.names.apart([n("9f21aa", "Rowan"), n("4c0abb", "Rowan"), n("77", "Isla")], []) == ["Rowan · 9f21", "Rowan · 4c0a", "Isla"]
+}
+
+test "ids that begin the same get more of themselves" {
+    assert home.names.apart([n("9f21aa", "Rowan"), n("9f21ab", "rowan")], []) == ["Rowan · 9f21aa", "rowan · 9f21ab"]
+}
+
+test "a name that you gave stays as it is, unless you gave both" {
+    assert home.names.apart([given("9f21aa", "Rowan"), n("4c0abb", "Rowan")], []) == ["Rowan", "Rowan · 4c0a"]
+    assert home.names.apart([given("9f21aa", "Rowan"), given("4c0abb", "Rowan")], []) == ["Rowan · 9f21", "Rowan · 4c0a"]
+}
+
+test "nobody can look like you, your machines or Fae" {
+    assert home.names.apart([n("9f21aa", "Yоu"), n("4c0abb", "Fae"), n("77aabb", "Desktop")], ["You", "Fae", "Desktop"]) == ["Yоu · 9f21", "Fae · 4c0a", "Desktop · 77aa"]
+}
+
+test "a short place cuts the name and keeps the piece of the id" {
+    assert home.names.cut("Rowan of the Harbour · 9f21", 16) == "Rowan... · 9f21"
+    assert home.names.cut("Rowan · 9f21", 13) == "Rowan · 9f21"
+    assert home.names.cut("Rowan of the Harbour", 13) == "Rowan of t..."
+    // Ids that begin the same for long are told apart by where they differ.
+    let long = home.names.apart([n("9f21aabbccddee01", "Rowan"), n("9f21aabbccddee02", "Rowan")], [])
+    assert home.names.cut(long[0], 13) != home.names.cut(long[1], 13)
+    assert home.names.alone("Rowan · 9f21") == "Rowan"
+    assert home.names.alone("Rowan") == "Rowan"
+}
+
+test "the letters of a name, and a colour that comes from the id" {
+    assert home.names.initials("Rowan · 9f21") == "R"
+    assert home.names.initials("rowan of harbour") == "RO"
+    assert home.names.initials("") == ""
+    assert home.names.hue("9f21aa", 6) == home.names.hue("9f21aa", 6)
+    let seen: Vec<u64> = []
+    for id in ["9f21", "4c0a", "77aa", "1b2c", "0d0e", "a1a1", "c3d4", "ee01"] { let h = home.names.hue(id, 6); if !seen.contains(h) { seen.push(h) } }
+    assert seen.len() >= 3
+}
+
+test "a name is written as x0x writes it, or not at all" {
+    for (name, want) in [("Bob Smith", "bob-smith"), (" Tam_2.0 ", "tam-2-0"), ("-Isla -", "isla"), ("Zoë", ""), ("Me", ""), ("agent", ""), ("", ""), ("a/b", "")] { assert home.names.label(name) == want }
+    let long = ""
+    for _ in 0..64 { long.push("a") }
+    assert home.names.label(long).is_empty() && home.names.label(long[1..64]).len() == 63
+}

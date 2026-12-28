@@ -1,0 +1,424 @@
+/// Calls as the window sees them: who can be called, what a press does, and what the bar says. The work is done in
+/// `mootstone.exchange`. Nothing but `press` asks for a call or an answer, and nothing but a click on one of the
+/// bar's own buttons leads there.
+namespace mootstone.phone
+
+/// What can be pressed.
+@derive(Eq, Show)
+pub enum Press {
+    Call(str)
+    Answer(str)
+    Decline(str)
+    HangUp
+    /// Ends a call that is open, but not in this window.
+    HangUpOther(str)
+    Mute(bool)
+    /// Shows the camera to the other side, or lets this person choose what of their screen, or ends that.
+    Show(calls.video.Source, bool)
+    /// Their picture over the whole window, or beside the page again.
+    Large(bool)
+    /// Opens the choice of microphone and speaker, or closes it.
+    Menu
+    Microphone(str)
+    Speaker(str)
+}
+
+/// What stands in the bar for a while after a call.
+@derive(Eq, Show)
+pub struct Last { pub agent: str, pub text: str, pub until: u64 }
+
+/// The buttons that a line of the bar has.
+@derive(Copy, Eq, Show)
+pub enum Kind { Asks, Also, Other }
+
+/// Since when somebody has stood in the same place of the bar with the same buttons.
+@derive(Eq, Show)
+pub struct Stood { pub id: str, pub kind: Kind, pub place: u64, pub since: u64 }
+
+/// A picture that the window has. It stays the same one while the pictures in it change.
+@derive(Copy, Eq, Show)
+pub struct View { pub id: ui.ImageId, pub w: u64, pub h: u64 }
+
+pub struct Phone {
+    pub shown: mootstone.exchange.Shown = mootstone.exchange.Shown {}
+    /// Whose calls ring here, as the exchange was told last.
+    pub known: Vec<str> = []
+    /// For the exchange. The window hands them on.
+    pub orders: Vec<mootstone.exchange.Order> = []
+    pub stood: Vec<Stood> = []
+    /// Who was turned away here, so that it is not said to be missed.
+    pub turned: Vec<str> = []
+    pub menu: bool = false
+    pub theirs: Option<View> = .None
+    /// What they share of their screen.
+    pub screen: Option<View> = .None
+    pub mine: Option<View> = .None
+    pub large: bool = false
+    /// Since when the camera can be turned on, and the screen be shared. A click that was meant for what stood there before
+    /// does neither.
+    pub offered: Option<u64> = .None
+    pub offered_screen: Option<u64> = .None
+    /// When the exchange was told last that this window is at work.
+    pub here: u64 = 0
+    pub last: Option<Last> = .None
+    /// What the bar says for a moment instead of the time: that a chosen device is gone, or why the camera went off or the screen is not
+    /// shared any more.
+    pub note: Option<(str, u64)> = .None
+}
+
+/// One line of the bar.
+@derive(Eq, Show)
+pub enum Strip {
+    /// Somebody calls. `ready` once an answer counts.
+    Asks { id: str, agent: str, ready: bool }
+    /// Somebody calls, and this system cannot take calls.
+    Calls { agent: str }
+    /// Somebody calls while you talk.
+    Also { id: str, agent: str }
+    /// The text stands under the name.
+    Mine { agent: str, text: str, timed: bool, muted: bool, camera: Option<bool>, screen: Option<bool> }
+    Last { agent: str, text: str }
+    /// A call that is open elsewhere.
+    Other { id: str, agent: str }
+}
+
+/// Whoever calls or is called: the name as it is drawn everywhere, and the id of the person or unlinked agent, or `""`.
+/// Never the name that comes with a call.
+pub fn whose(s: mootstone.shore.State, agent: str) -> (str, str) {
+    let .Some(h) = s.home else { return ("Somebody", "") }
+    if h.with(agent) is .Some(p) { return (p.name, p.id) }
+    for m in h.machines {
+        if m.own == agent { return (m.name.clone(), m.id.clone()) }
+        for a in m.agents { if a.id == agent { return ("${a.name} on ${m.name}", a.id.clone()) } }
+    }
+    ("Agent ${home.model.short(agent)}", "")
+}
+
+pub fn name(s: mootstone.shore.State, agent: str) -> str { whose(s, agent).0 }
+
+/// Whose it is, for the bar: `✓` only when x0x has checked this very agent since it started. `""` for your own.
+pub fn marks(s: mootstone.shore.State, agent: str) -> str {
+    let .Some(h) = s.home else { return "" }
+    let .Some(p) = h.with(agent) else { return "" }
+    home.words.marks(home.model.Person { proven: p.sure.contains(agent), ..p })
+}
+
+/// Whose calls ring here: those of agents you marked as known, of people whose agent it is beyond doubt, and your own.
+/// Whatever x0x lets through besides rings nowhere, because nobody could tell whose it is.
+fn known(h: home.model.Home) -> Vec<str> {
+    let out = h.contacts.clone()
+    for p in h.people { for a in p.sure { out.push(a.clone()) } }
+    for m in h.machines {
+        out.push(m.own.clone())
+        for a in m.agents { out.push(a.id.clone()) }
+    }
+    out
+}
+
+/// Tells the exchange whose calls ring here, after every reading.
+pub fn know(mut s: mootstone.shore.State) {
+    if s.demo { return }
+    let .Some(h) = s.home else { return }
+    let now = known(h)
+    if now != s.phone.known { s.phone.known = now.clone(); s.phone.orders.push(.Do(.Know(now))) }
+}
+
+/// The agent that a call to the person of the open page goes to, when they can be called now.
+pub fn may_call(s: mootstone.shore.State) -> Option<str> {
+    if !s.phone.shown.can || calls.call.busy(s.phone.shown.calls) { return .None }
+    let .Some(h) = s.home else { return .None }
+    let .Person(id) = s.topic else { return .None }
+    // Where a message goes, a call goes too.
+    let .Person(_, agent) = s.to() else { return .None }
+    let .Some(p) = h.who(id) else { return .None }
+    // As with sharing: somebody whom x0x has not heard since it started has to wait until it has. Something that they
+    // lent you is not them. An agent without an owner has to be one that you marked as known.
+    let fits = if p.lone { h.contacts.contains(agent) } else { p.sure.contains(agent) && !h.shares.any({ x => x.theirs && x.person == id && x.agents.contains(agent) }) }
+    if !fits { return .None }
+    if s.phone.shown.calls.callers.any({ c => c.agent == agent }) || s.phone.shown.calls.others.any({ o => o.agent == agent }) { return .None }
+    .Some(agent)
+}
+
+/// Whether anything of a call is going on, so that the window looks often.
+pub fn lively(s: mootstone.shore.State) -> bool {
+    s.phone.shown.calls.mine.is_some() || !s.phone.shown.calls.callers.is_empty() || !s.phone.orders.is_empty() || s.phone.last.is_some()
+}
+
+/// Whether this program can be closed for a moment without taking anybody's call away.
+pub fn idle(s: mootstone.shore.State) -> bool { s.phone.orders.is_empty() && calls.call.may_end(s.phone.shown.calls) && s.phone.shown.calls.callers.is_empty() }
+
+/// A click counts only when what it is on has stood there for a moment. Otherwise it was meant for what stood there before.
+fn ready(s: mootstone.shore.State, id: str) -> bool { s.phone.stood.any({ x => x.id == id && mootstone.pages.ripe(s, x.since) }) }
+
+/// What a click does.
+pub fn press(mut s: mootstone.shore.State, move p: Press) {
+    match move p {
+        .Call(agent) => {
+            if may_call(s) != .Some(agent.clone()) { return }
+            if s.demo { s.notice = "This home is invented, so nobody is called."; return }
+            s.phone.last = .None
+            order(mut s, .Call { agent })
+        }
+        .Answer(id) => if s.phone.shown.here && ready(s, id) && !calls.call.busy(s.phone.shown.calls) { s.phone.last = .None; order(mut s, .Answer { id }) }
+        .Decline(id) => if ready(s, id) { s.phone.turned.push(id.clone()); order(mut s, .Decline { id }) }
+        .HangUp => order(mut s, .HangUp)
+        .HangUpOther(id) => if ready(s, id) { order(mut s, .HangUpOther { id }) }
+        .Mute(on) => order(mut s, .Mute(on))
+        .Show(of, on) => if !on || (shows(s, of).is_some() && (if of is .Camera { s.phone.offered } else { s.phone.offered_screen }) is .Some(t) && mootstone.pages.ripe(s, t)) { order(mut s, .Show(of, on)) }
+        .Large(on) => s.phone.large = on && s.phone.looks()
+        .Menu => { s.phone.menu = !s.phone.menu; if s.phone.menu && !s.demo { s.phone.orders.push(.Devices) } }
+        .Microphone(id) => choose(mut s, id, s.phone.shown.speaker.clone())
+        .Speaker(id) => choose(mut s, s.phone.shown.microphone.clone(), id)
+    }
+    look(mut s)
+}
+
+/// Whether the camera is on, or the screen is shared or asked for. Nothing when that is not possible in this call.
+pub fn shows(s: mootstone.shore.State, of: calls.video.Source) -> Option<bool> {
+    let here = match of { .Camera => s.phone.shown.camera, .Screen => s.phone.shown.screen }
+    if !here || !calls.call.can_show(s.phone.shown.calls, of) { return .None }
+    if s.phone.shown.calls.mine is .Some(m) { .Some(m.side(of).on) } else { .None }
+}
+
+/// Whether a picture of theirs is there to be shown. The call may be over before the last picture is known to be gone.
+pub fn sees(s: mootstone.shore.State, of: calls.video.Source) -> bool {
+    (match of { .Camera => s.phone.shown.sees, .Screen => s.phone.shown.sees_screen }) && calls.call.watches(s.phone.shown.calls).is_some()
+}
+
+/// Whether this person can be seen.
+pub fn seen(s: mootstone.shore.State) -> bool { shows(s, .Camera) == .Some(true) }
+
+/// Whether the window has a picture of theirs.
+pub fn Phone.looks(p: Phone) -> bool { p.theirs.is_some() || p.screen.is_some() }
+
+/// What the bar says for as long as the screen is shared, on every page, or `""`.
+pub fn shared(s: mootstone.shore.State) -> str {
+    match s.phone.shown.share {
+        .Nothing => ""
+        .Asked => "Nothing is shared yet. Choose what they will see."
+        .Window => "You are sharing a window."
+        .Whole => "You are sharing your whole screen, with every message that comes up on it."
+    }
+}
+
+/// How often the window says that it is at work, while it shows something of this person.
+const HERE_MS: u64 = 500
+
+fn choose(mut s: mootstone.shore.State, microphone: str, speaker: str) {
+    // It is drawn as chosen at once, and the exchange says the same a moment later.
+    s.phone.shown.microphone = microphone.clone()
+    s.phone.shown.speaker = speaker.clone()
+    if !s.demo { s.phone.orders.push(.Choose(microphone.clone(), speaker.clone())) }
+}
+
+/// In the invented home nobody is behind it, so what happens to the call happens here.
+fn order(mut s: mootstone.shore.State, move e: calls.call.Event) {
+    if s.demo { let now = s.now_ms; play(mut s, e, now) } else { s.phone.orders.push(.Do(move e)) }
+}
+
+/// Hands on what was pressed, and takes in what came back. True when there was something.
+pub fn turn(mut s: mootstone.shore.State, orders: std.sync.Channel<mootstone.exchange.Order>, shown: std.sync.Channel<mootstone.exchange.Shown>) -> bool {
+    if (seen(s) || shows(s, .Screen) == .Some(true)) && s.now_ms >= s.phone.here + HERE_MS && !s.demo { s.phone.here = s.now_ms; s.phone.orders.push(.Here) }
+    for o in move std.mem.take(mut s.phone.orders) { let _ = orders.send(move o) }
+    let news = false
+    while shown.try_recv() is .Ok(got) { news = true; hear(mut s, move got) }
+    news
+}
+
+/// Takes in how the calls stand now, and writes down what has ended.
+pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
+    let old = std.mem.replace(mut s.phone.shown, move now)
+    let other = calls.call.watches(old.calls) != calls.call.watches(s.phone.shown.calls)
+    if other || !sees(s, .Camera) { s.phone.theirs = .None }
+    if other || !sees(s, .Screen) { s.phone.screen = .None }
+    if other || (!sees(s, .Camera) && !sees(s, .Screen)) { s.phone.large = false }
+    if other || !seen(s) { s.phone.mine = .None }
+    if !s.phone.shown.dark.is_empty() && s.phone.shown.dark != old.dark {
+        let why = x0x_base.text.clean_capped(s.phone.shown.dark, 200)
+        s.phone.note = .Some((if why.contains("does not let") { "$why $ALLOW." } else { why }, s.now_ms + NOTED_MS))
+    }
+    if s.phone.shown.calls.mine.clone() is .Some(m) {
+        // One that failed at once can come while the one before it is still said to be over.
+        let was = if old.calls.mine is .Some(b) { b.over.is_some() && b.over_at == m.over_at && b.agent == m.agent && b.id == m.id } else { false }
+        if m.over.is_some() && !was {
+            let text = if s.phone.shown.trouble.is_empty() { calls.words.say(m, name(s, m.agent), s.now_ms) } else { trouble(s.phone.shown.trouble) }
+            ended(mut s, m, if m.over is .Some(.Vanished) { m.last } else { m.over_at }, text)
+        }
+    } else if old.calls.mine is .Some(m) && m.over.is_none() {
+        // The exchange keeps a place for the end, so this should not happen. If it does, the call is not left standing.
+        ended(mut s, m, m.last, "Call ended")
+    }
+    if !s.phone.shown.note.is_empty() {
+        // Why, stands in the choice of devices. The bar has room for what is so now.
+        let (m, p) = (!old.microphone.is_empty() && s.phone.shown.microphone.is_empty(), !old.speaker.is_empty() && s.phone.shown.speaker.is_empty())
+        if m || p { s.phone.note = .Some((if m && p { "Microphone and speaker: now system default" } else if m { "Microphone: now system default" } else { "Speaker: now system default" }, s.now_ms + NOTED_MS)) }
+    }
+    let mine = if s.phone.shown.calls.mine is .Some(m) { m.id.clone() } else { "" }
+    for c in old.calls.callers {
+        if c.id == mine || s.phone.shown.calls.callers.any({ x => x.id == c.id }) { continue }
+        s.note(s.clock.clone(), "${name(s, c.agent)} called, and ${if s.phone.turned.contains(c.id) { "you declined" } else { "it was not answered here" }}.")
+        s.phone.turned.retain({ t => t != c.id })
+    }
+    look(mut s)
+}
+
+/// Says it in the bar for a while, and writes it down.
+fn ended(mut s: mootstone.shore.State, m: calls.call.Mine, stopped: u64, text: str) {
+    let who = name(s, m.agent)
+    // A long reason takes longer to read.
+    s.phone.last = .Some(Last { agent: m.agent.clone(), text: text.clone(), until: s.now_ms + std.num.max(4_000, text.len() * 75) })
+    s.note(s.clock.clone(), if calls.words.lasted(m, stopped) is .Some(t) { "You talked with $who for $t." } else if m.incoming { "$who called. $text" } else { "You called $who. $text" })
+}
+
+/// How long the bar says that.
+const NOTED_MS: u64 = 7_000
+
+const ALLOW: str = "Allow it in System Settings, under Privacy and Security"
+
+/// What the voice box said when it could not go on, and what would change it.
+fn trouble(why: str) -> str {
+    let text = x0x_base.text.clean_capped(why, 200)
+    if text.contains("does not let") { "$text $ALLOW, then call again." } else { "Call ended. $text" }
+}
+
+/// Notes who stands in the bar now, and lets go of what has been read.
+pub fn look(mut s: mootstone.shore.State) {
+    let now = s.now_ms
+    if s.phone.last is .Some(l) { if now >= l.until || calls.call.busy(s.phone.shown.calls) { s.phone.last = .None } }
+    if !calls.call.busy(s.phone.shown.calls) { s.phone.menu = false; s.phone.note = .None }
+    if s.phone.note is .Some(n) { if now >= n.1 { s.phone.note = .None } }
+    s.phone.offered = if shows(s, .Camera).is_none() { .None } else { .Some(s.phone.offered ?? now) }
+    s.phone.offered_screen = if shows(s, .Screen).is_none() { .None } else { .Some(s.phone.offered_screen ?? now) }
+    let all = strips(s)
+    let stood: Vec<Stood> = []
+    for place in 0..all.len() {
+        let (id, kind) = match all[place] {
+            .Asks { id, .. } => (id.clone(), Kind.Asks)
+            .Also { id, .. } => (id.clone(), Kind.Also)
+            .Other { id, .. } => (id.clone(), Kind.Other)
+            _ => continue
+        }
+        let since = now
+        for x in s.phone.stood { if x.id == id && x.kind == kind && x.place == place { since = x.since } }
+        stood.push(Stood { id, kind, place, since })
+    }
+    s.phone.stood = move stood
+}
+
+/// The window came to the front, perhaps by a press on the bar. Everybody in it has to stand again before that counts.
+pub fn again(mut s: mootstone.shore.State) {
+    s.phone.stood = []
+    s.phone.offered = .None
+    s.phone.offered_screen = .None
+    look(mut s)
+}
+
+/// What the bar shows, top to bottom.
+pub fn strips(s: mootstone.shore.State) -> Vec<Strip> {
+    let out: Vec<Strip> = []
+    let c = s.phone.shown.calls
+    let busy = calls.call.busy(c)
+    if c.mine is .Some(m) && busy {
+        let text = if calls.call.queued(c, s.now_ms) { "x0x is still busy with the last calls" } else { calls.words.say(m, name(s, m.agent), s.now_ms) }
+        let timed = calls.words.lasted(m, s.now_ms) == .Some(text.clone())
+        let (text, timed) = if s.phone.note is .Some(n) { (n.0.clone(), false) } else { (text, timed) }
+        out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted, camera: shows(s, .Camera), screen: shows(s, .Screen) })
+    } else if s.phone.last is .Some(l) { out.push(.Last { agent: l.agent.clone(), text: l.text.clone() }) }
+    for x in c.callers {
+        if out.len() >= 3 { break }
+        out.push(if !s.phone.shown.here { Strip.Calls { agent: x.agent.clone() } } else if busy { Strip.Also { id: x.id.clone(), agent: x.agent.clone() } } else { Strip.Asks { id: x.id.clone(), agent: x.agent.clone(), ready: ready(s, x.id) } })
+    }
+    if !busy { for o in c.others { if out.len() < 3 { out.push(.Other { id: o.id.clone(), agent: o.agent.clone() }) } } }
+    out
+}
+
+/// What is said under a person's house while something of a call goes on with them, or `""`.
+pub fn house(s: mootstone.shore.State, person: str) -> str {
+    let c = s.phone.shown.calls
+    for x in c.callers { if whose(s, x.agent).1 == person { return "is calling" } }
+    if c.mine is .Some(m) && m.over.is_none() && whose(s, m.agent).1 == person { return if m.is_accepted() { "in a call with you" } else { "ringing" } }
+    ""
+}
+
+// ---- The invented home
+
+fn play(mut s: mootstone.shore.State, move e: calls.call.Event, now: u64) {
+    let next = s.phone.shown.clone()
+    let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), e, now)
+    next.calls = move state
+    // Here nobody asks what is to be shared.
+    if shares(next.calls) != !(next.share is .Nothing) { next.share = if shares(next.calls) { .Window } else { .Nothing } }
+    hear(mut s, move next)
+}
+
+fn shares(c: calls.call.State) -> bool { calls.call.may_show(c, .Screen) }
+
+/// A moment later in an invented call: they go on talking.
+pub fn pretend(mut s: mootstone.shore.State) {
+    if s.phone.shown.calls.mine is .Some(m) {
+        if m.open_since().is_some() && m.over.is_none() {
+            let (muted, they) = (m.muted, m.they_muted)
+            let f = (s.now_ms % 60_000).to_f32() / 1000.0
+            let now = s.now_ms
+            play(mut s, .Heard { muted: they }, now)
+            let theirs = 0.55 + 0.25 * std.f32.sin(f * 7.0) + 0.15 * std.f32.sin(f * 17.0)
+            s.phone.shown.levels = voice_box.Levels { mine: if muted { 0.0 } else { 0.35 + 0.2 * std.f32.sin(f * 5.0) }, theirs: if they { 0.0 } else { theirs } }
+        }
+    }
+    let now = s.now_ms
+    play(mut s, .Tick, now)
+}
+
+/// Shows an invented call: `ringing`, `talking`, `muted`, `quiet`, `menu`, `incoming`, `second`, `refused`,
+/// `over`, `elsewhere`, `seen` when they are seen, `both` when you are, too,
+/// `only-me` when you alone are, `large` for the whole window, `screen` when they share theirs, `sharing` and
+/// `sharing-all` when you do, `choosing` before that, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
+/// without an owner that calls.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    let (rowan, isla, id) = ("a-rowan", "a-isla", "c-1")
+    let now = s.now_ms
+    let ringing = calls.call.Told { id: id.clone(), agent: rowan.clone(), incoming: false, stage: .Ringing }
+    s.phone.shown.devices = [
+        voice_box.Device { id: "d-1", name: "Desktop microphone", microphone: true, speaker: false, default_microphone: true, default_speaker: false }
+        voice_box.Device { id: "d-2", name: "Desktop speakers", microphone: false, speaker: true, default_microphone: false, default_speaker: true }
+        voice_box.Device { id: "d-3", name: "Osprey headset", microphone: true, speaker: true, default_microphone: false, default_speaker: false }
+    ]
+    s.phone.shown.here = how != "unable"
+    match how {
+        "incoming" | "unable" => play(mut s, .Told(calls.call.Told { incoming: true, ..ringing.clone() }), now)
+        "unlinked" => play(mut s, .Told(calls.call.Told { incoming: true, agent: "7be1d20c55aa", ..ringing.clone() }), now)
+        "elsewhere" => play(mut s, .Told(calls.call.Told { incoming: true, stage: .Accepted, ..ringing.clone() }), now)
+        _ => {
+            let long = if how == "over" || how == "refused" || how == "ringing" { 0 } else { std.num.min(now, 252_000) }
+            let then = now - long
+            play(mut s, .Call { agent: rowan.clone() }, then)
+            if how == "refused" { play(mut s, .Rang { n: 1, got: .Err(.Refused(.NotVerified)) }, then); return }
+            play(mut s, .Rang { n: 1, got: .Ok(ringing.clone()) }, then)
+            if how == "ringing" { return }
+            if how == "over" { play(mut s, .Told(calls.call.Told { stage: .Ended(.Missed), ..ringing.clone() }), now); return }
+            let pictures = match how { "seen" | "both" | "large" | "only-me" | "screen" | "sharing" | "sharing-all" | "choosing" => true, _ => false }
+            let shares: mootstone.exchange.Share = match how { "sharing" => .Window, "sharing-all" => .Whole, "choosing" => .Asked, _ => .Nothing }
+            s.phone.shown.camera = pictures
+            s.phone.shown.screen = pictures
+            play(mut s, .Told(calls.call.Told { stage: .Accepted, pictures, ..ringing.clone() }), then)
+            if pictures {
+                for of in calls.video.BOTH { play(mut s, .Pictures { id: id.clone(), of, open: true }, then) }
+                if how != "seen" && shares is .Nothing { play(mut s, .Show(.Camera, true), then) }
+                if !(shares is .Nothing) { play(mut s, .Show(.Screen, true), then); s.phone.shown.share = shares }
+                s.phone.shown.sees = how != "only-me"
+                s.phone.shown.sees_screen = how == "screen"
+            }
+            // The wish to open the socket has the number 2.
+            play(mut s, .Opened { n: 2 }, then)
+            play(mut s, .Listens { n: 2 }, then)
+            play(mut s, .Heard { muted: false }, then)
+            play(mut s, .Heard { muted: how == "quiet" }, now)
+            if how == "muted" { play(mut s, .Mute(true), now) }
+            s.phone.large = how == "large"
+            if how == "menu" { s.phone.menu = true }
+            if how == "gone" { s.phone.shown.microphone = "d-3"; let next = s.phone.shown.clone(); next.microphone = ""; next.note = "The chosen microphone is not there. The system's own is used now."; hear(mut s, move next) }
+            if how == "second" { play(mut s, .Told(calls.call.Told { id: "c-2", agent: isla.clone(), incoming: true, stage: .Ringing }), now) }
+        }
+    }
+    pretend(mut s)
+}
