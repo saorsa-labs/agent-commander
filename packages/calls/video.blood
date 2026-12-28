@@ -55,6 +55,7 @@ pub fn decode(raw: [u8]) -> Option<Frame> {
 /// What a request is about.
 @derive(Copy, Eq, Show)
 pub enum Source { Camera, Screen }
+pub const BOTH: [Source; 2] = [.Camera, .Screen]
 
 /// Every MootStone uses the same numbers, because x0x names no call and no source in what it carries.
 fn ssrc(s: Source) -> u32 { match s { .Camera => 0x4d53_0001, .Screen => 0x4d53_0002 } }
@@ -126,6 +127,8 @@ pub fn Watch.takes(mut w: Watch, f: Frame) -> bool {
         // One that was seen already changes nothing.
         if w.next is .Some(n) && n.wrapping_sub(f.seq) < 0x8000_0000 { return false }
         w.next = .None
+        // They show something now, so however seldom they were asked before, that is over.
+        w.pause = SOON_MS
         return false
     }
     w.next = .Some(f.seq.wrapping_add(1))

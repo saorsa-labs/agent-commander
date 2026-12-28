@@ -48,29 +48,42 @@ pub layer Box.Real: Box needs { voice_box.Native, std.sys.Process } {
 /// What the one that decides waits for: what the window asks, and what the workers tell.
 @derive(Eq, Show)
 pub enum Order {
-    /// `Call`, `Answer` and `Camera(true)` come from `mootstone.phone.press` alone.
+    /// `Call`, `Answer` and `Show(_, true)` come from `mootstone.phone.press` alone.
     Do(calls.call.Event)
     /// The microphone and the speaker, by id. Empty is whatever the system uses.
     Choose(str, str)
     /// Look which ones there are.
     Devices
-    /// The window is at work. While a camera is open it says so again and again.
+    /// The window is at work. While it shows something of this person it says so again and again.
     Here
     // From the workers, which also use `Do` for what became of a wish.
     Can(bool)
     Found(Vec<voice_box.Device>)
     /// The voice box closed itself, or did not open, and why. The number is that of the socket it was open for.
     Shut(u64, str)
-    /// Whether there is a camera that can be used.
-    Lens(bool)
-    /// The same of the camera as `Shut`. The number is that of its being turned on.
-    Dark(u64, str)
+    /// Whether there is a camera that can be used, and a screen that can be shared.
+    Lens(bool, bool)
+    /// The same of the camera or the screen as `Shut`. The number is that of its being turned on.
+    Dark(calls.video.Source, u64, str)
+    /// What is shared of the screen gives pictures now, and whether it is all of it. The number is that of its being turned on.
+    Shares(u64, bool)
     /// Whether a picture of theirs is there to be shown, in this call.
-    Sees(str, bool)
+    Sees(str, calls.video.Source, bool)
     /// The other side was told of an end.
     Back
     /// There is something urgent.
     Look
+}
+
+/// What the other side can see of this screen.
+@derive(Copy, Eq, Show)
+pub enum Share {
+    Nothing
+    /// Nothing yet: the system asks what it is to be.
+    Asked
+    Window
+    /// A whole screen, with all that comes up on it.
+    Whole
 }
 
 /// What the window is told.
@@ -91,9 +104,13 @@ pub struct Shown {
     pub speaker: str = ""
     /// There is a camera here that can be used. Whether this call takes pictures, `calls.call.watches` says.
     pub camera: bool = false
-    /// A picture of theirs is there.
+    /// The same of the screen.
+    pub screen: bool = false
+    pub share: Share = .Nothing
+    /// A picture of theirs is there, and one of what they share.
     pub sees: bool = false
-    /// Why the camera is off again, or `""`.
+    pub sees_screen: bool = false
+    /// Why the camera is off again, or the screen not shared any more, or `""`.
     pub dark: str = ""
 }
 
@@ -125,9 +142,20 @@ struct Switch {
     bell: bool = false
     /// The worker with the box is at work, and may open it.
     there: bool = false
-    /// The camera may be open. It has a new number each time that it is turned on, and 0 is off.
-    camera: u64 = 0
-    cameras: u64 = 0
+    /// Whether the camera may be open, and whether the screen may be shared.
+    camera: Lens = Lens {}
+    screen: Lens = Lens {}
+}
+
+/// It has a new number each time that it is turned on, and 0 is off.
+@derive(Copy)
+struct Lens { on: u64 = 0, count: u64 = 0 }
+
+fn Switch.lens(s: Switch, of: calls.video.Source) -> Lens { match of { .Camera => s.camera, .Screen => s.screen } }
+fn Switch.turn(mut s: Switch, of: calls.video.Source, on: bool) {
+    let count = s.lens(of).count + (if on { 1 } else { 0 })
+    let x = Lens { on: if on { count } else { 0 }, count }
+    match of { .Camera => s.camera = x, .Screen => s.screen = x }
 }
 
 /// What all workers share.
@@ -165,7 +193,7 @@ const LAST_MS: u64 = 4_000
 const TICK_MS: u64 = 100
 /// While nobody calls there is nothing to do.
 const CALM_MS: u64 = 5_000
-/// A camera does not stay open behind a window that does not answer.
+/// Neither the camera nor the screen is shown on behind a window that does not answer. One that is only behind others does.
 const STUCK_MS: u64 = 2_000
 /// So many states may wait for the window. `shown` has one place more, which is kept for the end of a call.
 pub const UNSEEN: u64 = 3
@@ -196,8 +224,12 @@ pub fn run(dir: str, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Sh
         let hands: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         for _ in 0..calls.call.HANDS { hands.push(fork { run_errands(dir, h, h.asks, orders) }); hands.push(fork { run_errands(dir, h, h.ends, orders) }) }
         decide(h, orders, shown, knock)
-        h.switch.with_mutex({ mut s => s.on = 0; s.camera = 0 })
-        Eyes.shut()
+        h.switch.with_mutex({ mut s => s.on = 0; s.turn(.Camera, false); s.turn(.Screen, false) })
+        // Both at the same time, and then both are waited for.
+        Eyes.end(.Camera)
+        Eyes.end(.Screen)
+        Eyes.shut(.Camera)
+        Eyes.shut(.Screen)
         std.tasks.Task.cancel(move news)
         std.tasks.Task.cancel(move eyes)
         std.tasks.Task.cancel(move wire)
@@ -248,8 +280,8 @@ fn grant(h: Hub, w: calls.call.Wish, mut going: u64, mut line: u64) needs { Box,
         })
         .Watch { id } => { let _ = h.looks.send(.Watch(id.clone())) }
         .Unwatch => { let _ = h.looks.send(.Unwatch) }
-        .OpenCamera => h.switch.with_mutex({ mut s => s.cameras += 1; s.camera = s.cameras })
-        .CloseCamera => { h.switch.with_mutex({ mut s => s.camera = 0 }); Eyes.shut() }
+        .Start(of) => h.switch.with_mutex({ mut s => s.turn(of, true) })
+        .Stop(of) => { h.switch.with_mutex({ mut s => s.turn(of, false) }); Eyes.end(of) }
         .StartRinging => { h.switch.with_mutex({ mut s => s.bell = true }); let _ = h.bell.send(()) }
         .StopRinging => h.switch.with_mutex({ mut s => s.bell = false })
     }
@@ -287,12 +319,13 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
         while h.urgent.try_recv() is .Ok(e) { todo.push(move e) }
         match move got {
             .Ok(o) => match move o {
-                .Do(e) => { if e is .Quit { quit = .Some(now) }; if e is .Camera(_) { see.dark = ""; here = now }; todo.push(e.clone()) }
+                .Do(e) => { if e is .Quit { quit = .Some(now) }; if e is .Show(_, _) { see.dark = ""; here = now }; todo.push(e.clone()) }
                 .Here => here = now
-                .Lens(yes) => see.camera = yes
-                // It may have been turned off and on since.
-                .Dark(n, why) => if n == h.switch.with_mutex({ mut s => s.cameras }) { see.dark = if why.is_empty() { "The camera closed itself." } else { move why }; todo.push(.Camera(false)) }
-                .Sees(id, yes) => if calls.call.watches(see.calls) == .Some(id.clone()) { see.sees = yes }
+                .Lens(camera, screen) => { see.camera = camera; see.screen = screen }
+                // It may have been turned off since, with a reason of its own, or off and on.
+                .Dark(of, n, why) => if calls.call.may_show(see.calls, of) && n == h.switch.with_mutex({ mut s => s.lens(of).count }) { see.dark = if why.is_empty() && of is .Camera { "The camera closed itself." } else { move why }; todo.push(.Show(of, false)) }
+                .Shares(n, whole) => if n == h.wants(.Screen) { see.share = if whole { .Whole } else { .Window } }
+                .Sees(id, of, yes) => if calls.call.watches(see.calls) == .Some(id.clone()) { match of { .Camera => see.sees = yes, .Screen => see.sees_screen = yes } }
                 .Choose(m, p) => {
                     see.microphone = m.clone()
                     see.speaker = p.clone()
@@ -310,15 +343,17 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
             .Err(_) => return
         }
         if now >= ticked + TICK_MS { ticked = now; todo.push(.Tick) }
-        if now >= here + STUCK_MS && calls.call.may_show(see.calls) { see.dark = "The camera went off, because this window did not answer for a moment."; todo.push(.Camera(false)) }
+        if now >= here + STUCK_MS { for of in calls.video.BOTH { if calls.call.may_show(see.calls, of) { see.dark = "${went(of)}, because this window did not answer for a moment."; todo.push(.Show(of, false)) } } }
         for e in todo {
             if e is .Call { .. } || e is .Answer { .. } { if !calls.call.busy(see.calls) { see.trouble = ""; see.dark = "" } }
-            let (watched, shows) = (calls.call.watches(see.calls), calls.call.may_show(see.calls))
+            let watched = calls.call.watches(see.calls)
+            let shows = if e is .Pictures { of, .. } { calls.call.may_show(see.calls, of) } else { false }
             let (s, wishes) = calls.call.step(std.mem.replace(mut see.calls, calls.call.start()), e, now)
             see.calls = move s
-            if e is .Pictures { .. } && shows && !calls.call.may_show(see.calls) { see.dark = "The camera went off, because its connection broke." }
+            if e is .Pictures { of, .. } && shows && !calls.call.may_show(see.calls, of) { see.dark = "${went(of)}, because its connection broke." }
+            if !calls.call.may_show(see.calls, .Screen) { see.share = .Nothing } else if see.share is .Nothing { see.share = .Asked }
             // What was seen in one call is not there in the next.
-            if calls.call.watches(see.calls) != watched { see.sees = false }
+            if calls.call.watches(see.calls) != watched { see.sees = false; see.sees_screen = false }
             if !calls.call.busy(see.calls) { h.switch.with_mutex({ mut s => s.live = 0 }) }
             for w in wishes { grant(h, w, mut going, mut line) }
         }
@@ -339,7 +374,7 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
         if !same && (shown.len() < UNSEEN || ends(told, see)) {
             if shown.try_send(see.clone()) is .Ok(_) {
                 // The window looks by itself while a call is there. How loud it is does not wake it.
-                if !(if told is .Some(t) { t.calls == see.calls && t.can == see.can } else { false }) { wake(knock) }
+                if !(if told is .Some(t) { t.calls == see.calls && t.can == see.can && t.share == see.share } else { false }) { wake(knock) }
                 told = .Some(see.clone())
                 same = true
             }
@@ -351,6 +386,8 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
         if std.tasks.scope_cancelled() { return }
     }
 }
+
+fn went(of: calls.video.Source) -> str { match of { .Camera => "The camera went off", .Screen => "Your screen is not shared any more" } }
 
 /// Whether the window has yet to be told that its call is over.
 fn ends(told: Option<Shown>, see: Shown) -> bool {

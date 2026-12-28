@@ -25,11 +25,18 @@ struct Person {
     can: bool = false
     sight: Option<calls.sight.Sight> = .None
     seeing: str = ""
-    camera: bool = false
-    cameras: u64 = 0
+    camera: Film = Film {}
+    screen: Film = Film {}
+}
+
+/// The pictures of the camera, or those of the screen, in both directions.
+struct Film {
+    on: bool = false
+    /// How often it was turned on.
+    turns: u64 = 0
     /// The number in the next picture of ours, and those in theirs.
     shot: u64 = 0
-    due_shot: u64 = 0
+    due: u64 = 0
     saw: Vec<u64> = []
     /// How many of them were whole ones.
     whole: u64 = 0
@@ -47,10 +54,10 @@ fn see(mut at: Option<calls.sight.Sight>, move x: Option<calls.sight.Sight>) nee
     if (move old) is .Some(s) { s.close() }
 }
 
-/// Pretended pictures: a mark, a number, and for a whole one more than any other has. Only after a whole one, and in
-/// their order, can they be read.
-fn drawn(n: u64, key: bool) -> Vec<u8> {
-    let out: Vec<u8> = [0, 0, 0, 1, if key { 0x67 } else { 0x41 }, (n >> 8).to_u8(), n.to_u8()]
+/// Pretended pictures: a mark, whose they are, a number, and for a whole one more than any other has. Only after a whole
+/// one, and in their order, can they be read.
+fn drawn(of: calls.video.Source, n: u64, key: bool) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 0, if of is .Camera { 1 } else { 2 }, if key { 0x67 } else { 0x41 }, (n >> 8).to_u8(), n.to_u8()]
     if key { for _ in 0..70_000 { out.push(n.to_u8()) } }
     out
 }
@@ -59,28 +66,39 @@ fn Person.looks(mut p: Person, mut events: Vec<calls.call.Event>) needs { http.C
     let Option.Some(x) = p.sight.take() else { return }
     for n in x.turn(std.sys.Clock.now() + 1_000_000) {
         match n {
-            .Picture(f) => {
-                let n = f.h264[5].to_u64() * 256 + f.h264[6].to_u64()
-                assert f.key == (f.h264[4] == 0x67) && f.h264.len() == (if f.key { 70_007 } else { 7 })
-                if f.key { p.whole += 1 } else { assert p.saw[p.saw.len() - 1] + 1 == n }
-                p.saw.push(n)
-                x.saw()
+            .Picture(of, f) => {
+                assert f.h264[3] == (if of is .Camera { 1 } else { 2 })
+                match of { .Camera => p.camera.sees(f), .Screen => p.screen.sees(f) }
+                x.saw(of)
             }
-            .Open(open) => events.push(.Pictures { id: p.seeing.clone(), open })
+            .Open(of, open) => events.push(.Pictures { id: p.seeing.clone(), of, open })
             .Barred => events.push(.Barred { id: p.seeing.clone() })
         }
     }
     x.ask()
-    p.shown = x.shows()
-    let now = ms()
-    if p.camera && now >= p.due_shot {
-        p.due_shot = now + 15
-        let key = x.key()
-        x.show(key, now % 100_000, drawn(p.shot, key))
-        p.shot += 1
-    }
+    p.camera.shows(.Camera, mut x)
+    p.screen.shows(.Screen, mut x)
     see(mut p.sight, .Some(move x))
 }
+
+fn Film.sees(mut m: Film, f: calls.video.Frame) {
+    let n = f.h264[5].to_u64() * 256 + f.h264[6].to_u64()
+    assert f.key == (f.h264[4] == 0x67) && f.h264.len() == (if f.key { 70_007 } else { 7 })
+    if f.key { m.whole += 1 } else { assert m.saw[m.saw.len() - 1] + 1 == n }
+    m.saw.push(n)
+}
+
+fn Film.shows(mut m: Film, of: calls.video.Source, mut x: calls.sight.Sight) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    m.shown = x.shows(of)
+    let now = ms()
+    if !m.on || now < m.due { return }
+    m.due = now + 15
+    let key = x.key(of)
+    x.show(of, key, now % 100_000, drawn(of, m.shot, key))
+    m.shot += 1
+}
+
+fn Film.turn(mut m: Film, on: bool) { m.on = on; if on { m.turns += 1 } }
 
 fn Person.does(mut p: Person, e: calls.call.Event) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let todo: Vec<calls.call.Event> = [e.clone()]
@@ -107,15 +125,18 @@ fn Person.does(mut p: Person, e: calls.call.Event) needs { http.Client, std.sys.
                 .Mute(on) => p.quiet = on
                 .Watch { id } => { p.seeing = id.clone(); see(mut p.sight, .Some(calls.sight.of(p.e, id))) }
                 .Unwatch => see(mut p.sight, .None)
-                .OpenCamera => { p.camera = true; p.cameras += 1; if p.sight.take() is .Some(x) { x.begins(); see(mut p.sight, .Some(move x)) } }
-                .CloseCamera => p.camera = false
+                .Start(of) => {
+                    match of { .Camera => p.camera.turn(true), .Screen => p.screen.turn(true) }
+                    if p.sight.take() is .Some(x) { x.begins(of); see(mut p.sight, .Some(move x)) }
+                }
+                .Stop(of) => match of { .Camera => p.camera.turn(false), .Screen => p.screen.turn(false) }
                 .StartRinging => p.rings = true
                 .StopRinging => p.rings = false
             }
         }
     }
     assert !p.mic || p.sound.is_some()
-    assert !p.camera || p.sight.is_some()
+    assert !(p.camera.on || p.screen.on) || p.sight.is_some()
     if p.s.mine is .Some(m) {
         let line = calls.words.say(m, "Rowan", ms())
         let line = if line.contains(":") && line.len() < 6 { "time" } else { line }
@@ -194,7 +215,7 @@ fn Two.until(mut t: Two, so: (Two) -> bool, for_ms: u64 = 5_000) -> bool needs {
     so(t)
 }
 
-enum Scene { Talk, Muted, Trouble, Busy, Withdrawn, NoVoice, Gate, Elsewhere, Missed, Declined, Broken, Shut, Mumbled, Seen, Blind, Unseen, Banned }
+enum Scene { Talk, Muted, Trouble, Busy, Withdrawn, NoVoice, Gate, Elsewhere, Missed, Declined, Broken, Shut, Mumbled, Seen, Blind, Unseen, Banned, Shared }
 
 fn said(p: Person) -> str { if p.bar.is_empty() { "" } else { p.bar[p.bar.len() - 1].clone() } }
 fn talks(p: Person) -> bool { calls.call.may_listen(p.s) && p.mic && p.heard.len() > 0 }
@@ -290,43 +311,61 @@ fn play(scene: Scene, mut t: Two, orders: std.sync.Shared<std.sync.Mutex<Orders>
             assert t.fern.mics == 2 && t.fern.refused.len() >= 1 && t.fern.refused.all({ r => r is .Busy })
         }
         .Unseen => {
-            t.fern.does(.Camera(true))
-            assert t.until({ t => t.fern.heard.len() >= 60 }) && t.fern.sight.is_none() && t.rowan.sight.is_none() && t.fern.cameras == 0
+            t.fern.does(.Show(.Camera, true))
+            assert t.until({ t => t.fern.heard.len() >= 60 }) && t.fern.sight.is_none() && t.rowan.sight.is_none() && t.fern.camera.turns == 0
         }
         .Seen => {
             // Nobody is seen who did not click, whoever called.
-            assert t.until({ t => t.fern.heard.len() >= 60 }) && t.fern.saw.is_empty() && t.rowan.saw.is_empty() && t.fern.sight.is_some() && t.rowan.sight.is_some()
-            t.fern.does(.Camera(true))
-            assert t.until({ t => t.rowan.saw.len() >= 100 }) && t.fern.saw.is_empty() && t.rowan.cameras == 0 && t.rowan.shown && !t.fern.shown
-            t.rowan.does(.Camera(true))
-            assert t.until({ t => t.fern.saw.len() >= 100 })
+            assert t.until({ t => t.fern.heard.len() >= 60 }) && t.fern.camera.saw.is_empty() && t.rowan.camera.saw.is_empty() && t.fern.sight.is_some() && t.rowan.sight.is_some()
+            t.fern.does(.Show(.Camera, true))
+            assert t.until({ t => t.rowan.camera.saw.len() >= 100 }) && t.fern.camera.saw.is_empty() && t.rowan.camera.turns == 0 && t.rowan.camera.shown && !t.fern.camera.shown
+            t.rowan.does(.Show(.Camera, true))
+            assert t.until({ t => t.fern.camera.saw.len() >= 100 })
             // It is off, and after a while the last picture is not shown any more. The sound goes on.
-            t.fern.does(.Camera(false))
+            t.fern.does(.Show(.Camera, false))
             let heard = t.fern.heard.len()
-            assert t.rowan.shown && t.until({ t => !t.rowan.shown }) && t.fern.shown && t.fern.heard.len() > heard + 100
-            let had = t.rowan.saw.len()
-            t.fern.does(.Camera(true))
-            assert t.until({ t => t.rowan.saw.len() > had + 20 }, 1_500) && t.rowan.shown && t.fern.cameras == 2
+            assert t.rowan.camera.shown && t.until({ t => !t.rowan.camera.shown }) && t.fern.camera.shown && t.fern.heard.len() > heard + 100
+            let had = t.rowan.camera.saw.len()
+            t.fern.does(.Show(.Camera, true))
+            assert t.until({ t => t.rowan.camera.saw.len() > had + 20 }, 1_500) && t.rowan.camera.shown && t.fern.camera.turns == 2
         }
         .Blind => {
-            t.fern.does(.Camera(true))
-            t.rowan.does(.Camera(true))
+            t.fern.does(.Show(.Camera, true))
+            t.rowan.does(.Show(.Camera, true))
             // Every 41st picture is dropped without a word, and each time a whole one is asked for.
-            assert t.until({ t => t.fern.saw.len() >= 100 && t.rowan.saw.len() >= 100 && t.fern.whole >= 3 && t.rowan.whole >= 3 }, 20_000)
-            // Both sockets of one side break, and the sound does not.
+            assert t.until({ t => t.fern.camera.saw.len() >= 100 && t.rowan.camera.saw.len() >= 100 && t.fern.camera.whole >= 3 && t.rowan.camera.whole >= 3 }, 20_000)
+            // All of the sockets for pictures of one side break, and the sound does not.
             std.sync.Shared.with_mutex(orders, { mut o => o.blind = [1011, 0] })
-            assert t.until({ t => !t.fern.camera }) && over(t.fern).is_none()
+            assert t.until({ t => !t.fern.camera.on }) && over(t.fern).is_none()
             // They come back, and nobody is seen before the next click.
-            assert t.until({ t => calls.call.can_show(t.fern.s) }) && !t.until({ t => t.fern.camera }, 500) && t.fern.cameras == 1
-            let had = t.rowan.saw.len()
-            t.fern.does(.Camera(true))
-            assert t.until({ t => t.fern.camera && t.rowan.saw.len() > had + 20 }) && t.fern.mics == 1 && t.fern.attached == 1
+            assert t.until({ t => calls.call.can_show(t.fern.s, .Camera) }) && !t.until({ t => t.fern.camera.on }, 500) && t.fern.camera.turns == 1
+            let had = t.rowan.camera.saw.len()
+            t.fern.does(.Show(.Camera, true))
+            assert t.until({ t => t.fern.camera.on && t.rowan.camera.saw.len() > had + 20 }) && t.fern.mics == 1 && t.fern.attached == 1
+        }
+        .Shared => {
+            // The one shares, and the other is seen at the same time.
+            assert t.until({ t => calls.call.can_show(t.fern.s, .Screen) && calls.call.can_show(t.rowan.s, .Camera) })
+            t.fern.does(.Show(.Screen, true))
+            t.rowan.does(.Show(.Camera, true))
+            assert t.until({ t => t.rowan.screen.saw.len() >= 60 && t.fern.camera.saw.len() >= 60 })
+            assert t.rowan.camera.saw.is_empty() && t.fern.screen.saw.is_empty() && t.rowan.screen.shown && !t.rowan.camera.shown && t.fern.camera.shown
+            // Both from one side, and what is lost of the one is asked for by itself.
+            t.fern.does(.Show(.Camera, true))
+            assert t.until({ t => t.rowan.camera.saw.len() >= 60 && t.rowan.screen.whole >= 3 && t.rowan.camera.whole >= 2 }, 20_000)
+            // The screen ends, and the camera does not.
+            t.fern.does(.Show(.Screen, false))
+            assert t.until({ t => !t.rowan.screen.shown }) && t.rowan.camera.shown && t.fern.camera.on
+            let had = t.rowan.screen.saw.len()
+            assert !t.until({ t => t.rowan.screen.saw.len() > had }, 300)
+            t.fern.does(.Show(.Screen, true))
+            assert t.until({ t => t.rowan.screen.saw.len() > had + 20 }, 3_000) && t.fern.screen.turns == 2 && t.fern.camera.turns == 1
         }
         .Banned => {
-            t.fern.does(.Camera(true))
-            assert t.until({ t => t.rowan.saw.len() > 3 })
+            t.fern.does(.Show(.Camera, true))
+            assert t.until({ t => t.rowan.camera.saw.len() > 3 })
             std.sync.Shared.with_mutex(orders, { mut o => o.blind = [1008, 0] })
-            assert t.until({ t => over(t.fern) == .Some(.Withdrawn) && over(t.rowan).is_some() }) && !t.fern.camera && !t.fern.mic && t.fern.sight.is_none()
+            assert t.until({ t => over(t.fern) == .Some(.Withdrawn) && over(t.rowan).is_some() }) && !t.fern.camera.on && !t.fern.mic && t.fern.sight.is_none()
             return
         }
         .Withdrawn => {
@@ -355,7 +394,7 @@ fn stage(scene: Scene, move orders: Orders) -> Vec<str> needs { http.HostLookup,
     defer std.sync.Shared.release_mutex(move shared)
     let theirs = std.sync.Shared.share(shared)
     defer std.sync.Shared.release_mutex(move theirs)
-    let pictures = scene is .Seen | .Blind | .Unseen | .Banned
+    let pictures = scene is .Seen | .Blind | .Unseen | .Banned | .Shared
     let doors: [i32; 2] = [0, 0]
     let people: Vec<x0x_base.daemon.Endpoint> = []
     for side in 0..2 {
@@ -419,9 +458,16 @@ test "two see each other: off at first, on by a click, and off again" {
     }
 }
 
-test "pictures in trouble: some are lost, and both sockets break" {
+test "pictures in trouble: some are lost, and their sockets break" {
     provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         let _ = stage(.Blind, move Orders { version: "0.72.0", skips: 41 })?
+    }
+}
+
+test "a screen goes beside the cameras, in its own socket" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        let saw = stage(.Shared, move Orders { version: "0.72.0", skips: 41 })?
+        assert saw.any({ s => s.contains("/media?type=screen") })
     }
 }
 
@@ -435,7 +481,7 @@ test "one side without pictures, or an older x0x: the sound alone" {
     provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         for version in ["0.72.0", "0.71.0"] {
             let saw = stage(.Unseen, move Orders { version: version.clone() })?
-            assert !saw.any({ s => s.contains("type=video") || s.contains("type=rtcp") })
+            assert !saw.any({ s => s.contains("type=video") || s.contains("type=screen") || s.contains("type=rtcp") })
         }
     }
 }

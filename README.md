@@ -97,7 +97,7 @@ Press the name *MootStone*, or its mark, for the short list. Typing what you wan
 - **Sharing** waits for your yes on a card that says exactly what is allowed, to whom and for how long. **Taking back** is one press, and says who still has to hear of it.
 - **Nothing is claimed that x0x has not said.** When no answer comes, the page says that nobody knows.
 - **What is kept** in the app's own folder is when you last read each talk, and your pictures. No message, command or output is written down there.
-- **Not here yet:** writing in a space, and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
+- **Not here yet:** writing in a space. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
 
 ### Calling somebody
 
@@ -111,7 +111,10 @@ The round button beside the message box calls the person of that page. It is the
 - **While macOS asks whether MootStone may use the microphone**, the other side waits, for two minutes at most.
 - **When they show themselves, you see them** under the bar, with x0x 0.72 on both sides. A click makes it as large as the window, and another one or Escape goes back. Three seconds after the last picture it is gone.
 - **Your own camera is off in every call until you turn it on there**, with a click of its own, on macOS and with x0x 0.72 on both sides. The other side, Fae and the keyboard cannot turn it on. Until the call is accepted it is not opened at all, not even for you to look at yourself.
-- **Off means that the camera is closed** and its light goes out: with a click, when the call ends, when the connection for the pictures breaks, when the computer sleeps, when its screen is locked or off, and when this window does not answer for two seconds. It never comes back on without another click. While it is on its button is filled on every page, and the screen does not go dark by itself.
+- **Off means that nothing more is sent at once, and that the camera is closed** right after, so its light goes out: with a click, when the call ends, when the connection for the pictures breaks, when the computer sleeps, when its screen is locked or off, and when this window does not answer for two seconds. It never comes back on without another click. While it is on its button is filled on every page, and the screen does not go dark by itself.
+- **When they share their screen, you see it** in the place of their picture, and their picture small in its corner.
+- **You can share a window or a whole screen**, on macOS 15.2 or newer and with x0x 0.72 on both sides. The button only opens macOS's own window, where you choose: MootStone never learns what else there was to choose from. Each time you choose anew. As with the camera, only your own click does it, and the call, the lock, sleep, a broken connection and a window that does not answer end it.
+- **As long as anything is shared the bar says so on every page**, with *Stop sharing* beside it, and says when it is a whole screen, because then every message that comes up is seen, too. macOS shows a sign of its own in the menu bar, which can also end it, for when MootStone is behind other windows. Closing the window that you share ends it.
 - **MootStone records nothing.** Whether the other side does, nobody can tell. Fae's page says that a call took place and for how long, until the app closes.
 
 ### Linking your own machines
@@ -167,7 +170,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 ```bash
 ./build/mootstone --demo                          # an invented home; nothing is read
 ./build/mootstone --picture home.png --dark       # a picture, always of the invented home
-./build/mootstone --picture call.png --open Rowan --call incoming   # or ringing, talking, muted, quiet, menu, seen, both, large, second, refused, over, elsewhere
+./build/mootstone --picture call.png --open Rowan --call incoming   # or ringing, talking, muted, quiet, menu, seen, both, large, screen, choosing, sharing, sharing-all, second, refused, over, elsewhere
 ```
 
 **Workspace layout:**

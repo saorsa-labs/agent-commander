@@ -13,7 +13,8 @@ pub enum Press {
     /// Ends a call that is open, but not in this window.
     HangUpOther(str)
     Mute(bool)
-    Camera(bool)
+    /// Shows the camera to the other side, or lets this person choose what of their screen, or ends that.
+    Show(calls.video.Source, bool)
     /// Their picture over the whole window, or beside the page again.
     Large(bool)
     /// Opens the choice of microphone and speaker, or closes it.
@@ -49,14 +50,19 @@ pub struct Phone {
     pub turned: Vec<str> = []
     pub menu: bool = false
     pub theirs: Option<View> = .None
+    /// What they share of their screen.
+    pub screen: Option<View> = .None
     pub mine: Option<View> = .None
     pub large: bool = false
-    /// Since when the camera can be turned on. A click that was meant for what stood there before does not do it.
+    /// Since when the camera can be turned on, and the screen be shared. A click that was meant for what stood there before
+    /// does neither.
     pub offered: Option<u64> = .None
+    pub offered_screen: Option<u64> = .None
     /// When the exchange was told last that this window is at work.
     pub here: u64 = 0
     pub last: Option<Last> = .None
-    /// What the bar says for a moment instead of the time: that a chosen device is gone, or why the camera went off.
+    /// What the bar says for a moment instead of the time: that a chosen device is gone, or why the camera went off or the screen is not
+    /// shared any more.
     pub note: Option<(str, u64)> = .None
 }
 
@@ -70,7 +76,7 @@ pub enum Strip {
     /// Somebody calls while you talk.
     Also { id: str, agent: str }
     /// The text stands under the name.
-    Mine { agent: str, text: str, timed: bool, muted: bool, camera: Option<bool> }
+    Mine { agent: str, text: str, timed: bool, muted: bool, camera: Option<bool>, screen: Option<bool> }
     Last { agent: str, text: str }
     /// A call that is open elsewhere.
     Other { id: str, agent: str }
@@ -158,8 +164,8 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .HangUp => order(mut s, .HangUp)
         .HangUpOther(id) => if ready(s, id) { order(mut s, .HangUpOther { id }) }
         .Mute(on) => order(mut s, .Mute(on))
-        .Camera(on) => if !on || (camera(s).is_some() && s.phone.offered is .Some(t) && mootstone.pages.ripe(s, t)) { order(mut s, .Camera(on)) }
-        .Large(on) => s.phone.large = on && s.phone.theirs.is_some()
+        .Show(of, on) => if !on || (shows(s, of).is_some() && (if of is .Camera { s.phone.offered } else { s.phone.offered_screen }) is .Some(t) && mootstone.pages.ripe(s, t)) { order(mut s, .Show(of, on)) }
+        .Large(on) => s.phone.large = on && s.phone.looks()
         .Menu => { s.phone.menu = !s.phone.menu; if s.phone.menu && !s.demo { s.phone.orders.push(.Devices) } }
         .Microphone(id) => choose(mut s, id, s.phone.shown.speaker.clone())
         .Speaker(id) => choose(mut s, s.phone.shown.microphone.clone(), id)
@@ -167,19 +173,35 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
     look(mut s)
 }
 
-/// Whether the camera is on, or nothing when there is none to turn on in this call.
-pub fn camera(s: mootstone.shore.State) -> Option<bool> {
-    if !s.phone.shown.camera || !calls.call.can_show(s.phone.shown.calls) { return .None }
-    if s.phone.shown.calls.mine is .Some(m) { .Some(m.camera) } else { .None }
+/// Whether the camera is on, or the screen is shared or asked for. Nothing when that is not possible in this call.
+pub fn shows(s: mootstone.shore.State, of: calls.video.Source) -> Option<bool> {
+    let here = match of { .Camera => s.phone.shown.camera, .Screen => s.phone.shown.screen }
+    if !here || !calls.call.can_show(s.phone.shown.calls, of) { return .None }
+    if s.phone.shown.calls.mine is .Some(m) { .Some(m.side(of).on) } else { .None }
 }
 
 /// Whether a picture of theirs is there to be shown. The call may be over before the last picture is known to be gone.
-pub fn sees(s: mootstone.shore.State) -> bool { s.phone.shown.sees && calls.call.watches(s.phone.shown.calls).is_some() }
+pub fn sees(s: mootstone.shore.State, of: calls.video.Source) -> bool {
+    (match of { .Camera => s.phone.shown.sees, .Screen => s.phone.shown.sees_screen }) && calls.call.watches(s.phone.shown.calls).is_some()
+}
 
 /// Whether this person can be seen.
-pub fn seen(s: mootstone.shore.State) -> bool { camera(s) == .Some(true) }
+pub fn seen(s: mootstone.shore.State) -> bool { shows(s, .Camera) == .Some(true) }
 
-/// How often the window says that it is at work, while a camera is open.
+/// Whether the window has a picture of theirs.
+pub fn Phone.looks(p: Phone) -> bool { p.theirs.is_some() || p.screen.is_some() }
+
+/// What the bar says for as long as the screen is shared, on every page, or `""`.
+pub fn shared(s: mootstone.shore.State) -> str {
+    match s.phone.shown.share {
+        .Nothing => ""
+        .Asked => "Nothing is shared yet. Choose what they will see."
+        .Window => "You are sharing a window."
+        .Whole => "You are sharing your whole screen, with every message that comes up on it."
+    }
+}
+
+/// How often the window says that it is at work, while it shows something of this person.
 const HERE_MS: u64 = 500
 
 fn choose(mut s: mootstone.shore.State, microphone: str, speaker: str) {
@@ -196,7 +218,7 @@ fn order(mut s: mootstone.shore.State, move e: calls.call.Event) {
 
 /// Hands on what was pressed, and takes in what came back. True when there was something.
 pub fn turn(mut s: mootstone.shore.State, orders: std.sync.Channel<mootstone.exchange.Order>, shown: std.sync.Channel<mootstone.exchange.Shown>) -> bool {
-    if seen(s) && s.now_ms >= s.phone.here + HERE_MS && !s.demo { s.phone.here = s.now_ms; s.phone.orders.push(.Here) }
+    if (seen(s) || shows(s, .Screen) == .Some(true)) && s.now_ms >= s.phone.here + HERE_MS && !s.demo { s.phone.here = s.now_ms; s.phone.orders.push(.Here) }
     for o in move std.mem.take(mut s.phone.orders) { let _ = orders.send(move o) }
     let news = false
     while shown.try_recv() is .Ok(got) { news = true; hear(mut s, move got) }
@@ -207,7 +229,9 @@ pub fn turn(mut s: mootstone.shore.State, orders: std.sync.Channel<mootstone.exc
 pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
     let old = std.mem.replace(mut s.phone.shown, move now)
     let other = calls.call.watches(old.calls) != calls.call.watches(s.phone.shown.calls)
-    if other || !sees(s) { s.phone.theirs = .None; s.phone.large = false }
+    if other || !sees(s, .Camera) { s.phone.theirs = .None }
+    if other || !sees(s, .Screen) { s.phone.screen = .None }
+    if other || (!sees(s, .Camera) && !sees(s, .Screen)) { s.phone.large = false }
     if other || !seen(s) { s.phone.mine = .None }
     if !s.phone.shown.dark.is_empty() && s.phone.shown.dark != old.dark {
         let why = x0x_base.text.clean_capped(s.phone.shown.dark, 200)
@@ -263,7 +287,8 @@ pub fn look(mut s: mootstone.shore.State) {
     if s.phone.last is .Some(l) { if now >= l.until || calls.call.busy(s.phone.shown.calls) { s.phone.last = .None } }
     if !calls.call.busy(s.phone.shown.calls) { s.phone.menu = false; s.phone.note = .None }
     if s.phone.note is .Some(n) { if now >= n.1 { s.phone.note = .None } }
-    s.phone.offered = if camera(s).is_none() { .None } else { .Some(s.phone.offered ?? now) }
+    s.phone.offered = if shows(s, .Camera).is_none() { .None } else { .Some(s.phone.offered ?? now) }
+    s.phone.offered_screen = if shows(s, .Screen).is_none() { .None } else { .Some(s.phone.offered_screen ?? now) }
     let all = strips(s)
     let stood: Vec<Stood> = []
     for place in 0..all.len() {
@@ -284,6 +309,7 @@ pub fn look(mut s: mootstone.shore.State) {
 pub fn again(mut s: mootstone.shore.State) {
     s.phone.stood = []
     s.phone.offered = .None
+    s.phone.offered_screen = .None
     look(mut s)
 }
 
@@ -296,7 +322,7 @@ pub fn strips(s: mootstone.shore.State) -> Vec<Strip> {
         let text = if calls.call.queued(c, s.now_ms) { "x0x is still busy with the last calls" } else { calls.words.say(m, name(s, m.agent), s.now_ms) }
         let timed = calls.words.lasted(m, s.now_ms) == .Some(text.clone())
         let (text, timed) = if s.phone.note is .Some(n) { (n.0.clone(), false) } else { (text, timed) }
-        out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted, camera: camera(s) })
+        out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted, camera: shows(s, .Camera), screen: shows(s, .Screen) })
     } else if s.phone.last is .Some(l) { out.push(.Last { agent: l.agent.clone(), text: l.text.clone() }) }
     for x in c.callers {
         if out.len() >= 3 { break }
@@ -320,8 +346,12 @@ fn play(mut s: mootstone.shore.State, move e: calls.call.Event, now: u64) {
     let next = s.phone.shown.clone()
     let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), e, now)
     next.calls = move state
+    // Here nobody asks what is to be shared.
+    if shares(next.calls) != !(next.share is .Nothing) { next.share = if shares(next.calls) { .Window } else { .Nothing } }
     hear(mut s, move next)
 }
+
+fn shares(c: calls.call.State) -> bool { calls.call.may_show(c, .Screen) }
 
 /// A moment later in an invented call: they go on talking.
 pub fn pretend(mut s: mootstone.shore.State) {
@@ -341,7 +371,8 @@ pub fn pretend(mut s: mootstone.shore.State) {
 
 /// Shows an invented call: `ringing`, `talking`, `muted`, `quiet`, `menu`, `incoming`, `second`, `refused`,
 /// `over`, `elsewhere`, `seen` when they are seen, `both` when you are, too,
-/// `only-me` when you alone are, `large` for the whole window, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
+/// `only-me` when you alone are, `large` for the whole window, `screen` when they share theirs, `sharing` and
+/// `sharing-all` when you do, `choosing` before that, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
 /// without an owner that calls.
 pub fn pose(mut s: mootstone.shore.State, how: str) {
     let (rowan, isla, id) = ("a-rowan", "a-isla", "c-1")
@@ -365,13 +396,17 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
             play(mut s, .Rang { n: 1, got: .Ok(ringing.clone()) }, then)
             if how == "ringing" { return }
             if how == "over" { play(mut s, .Told(calls.call.Told { stage: .Ended(.Missed), ..ringing.clone() }), now); return }
-            let pictures = match how { "seen" | "both" | "large" | "only-me" => true, _ => false }
+            let pictures = match how { "seen" | "both" | "large" | "only-me" | "screen" | "sharing" | "sharing-all" | "choosing" => true, _ => false }
+            let shares: mootstone.exchange.Share = match how { "sharing" => .Window, "sharing-all" => .Whole, "choosing" => .Asked, _ => .Nothing }
             s.phone.shown.camera = pictures
+            s.phone.shown.screen = pictures
             play(mut s, .Told(calls.call.Told { stage: .Accepted, pictures, ..ringing.clone() }), then)
             if pictures {
-                play(mut s, .Pictures { id: id.clone(), open: true }, then)
-                if how != "seen" { play(mut s, .Camera(true), then) }
+                for of in calls.video.BOTH { play(mut s, .Pictures { id: id.clone(), of, open: true }, then) }
+                if how != "seen" && shares is .Nothing { play(mut s, .Show(.Camera, true), then) }
+                if !(shares is .Nothing) { play(mut s, .Show(.Screen, true), then); s.phone.shown.share = shares }
                 s.phone.shown.sees = how != "only-me"
+                s.phone.shown.sees_screen = how == "screen"
             }
             // The wish to open the socket has the number 2.
             play(mut s, .Opened { n: 2 }, then)

@@ -2,7 +2,8 @@
 ///
 /// The rule that everything here serves: the microphone is open only while this person clicked call or answer in this
 /// window, x0x has told this window that the call is its own and accepted, and the socket for the sound is open. The
-/// camera needs one click more, which is its own, and the socket for the pictures instead of the one for the sound.
+/// camera and the screen need one click more each, which is their own, and the socket for their pictures instead of the
+/// one for the sound.
 namespace calls.call
 
 /// How far x0x says that a call is.
@@ -79,8 +80,8 @@ pub enum Event {
     /// Ends one that is open elsewhere.
     HangUpOther { id: str }
     Mute(bool)
-    /// The camera, which is off when a call begins, whatever the other side wants.
-    Camera(bool)
+    /// The camera, or what is shared of the screen. Both are off when a call begins, whatever the other side wants.
+    Show(calls.video.Source, bool)
     // What x0x tells.
     Told(Told)
     /// All the calls it knew when it was asked: at the start, and whenever some of its news may have been missed.
@@ -93,8 +94,8 @@ pub enum Event {
     Closed { n: u64, code: u16 }
     /// The microphone is open for the socket with this number.
     Listens { n: u64 }
-    /// The socket for the pictures of this call is open, or it is not. The sound goes on without it.
-    Pictures { id: str, open: bool }
+    /// The socket for these pictures of this call is open, or it is not. The sound goes on without it.
+    Pictures { id: str, of: calls.video.Source, open: bool }
     /// x0x closed that one because it does not let this person through any more.
     Barred { id: str }
     /// Whose calls ring here. Until this is said, everybody's do.
@@ -120,11 +121,12 @@ pub enum Wish {
     OpenMicrophone { muted: bool }
     CloseMicrophone
     Mute(bool)
-    /// Open the socket for the pictures and keep it open, or let go of it.
+    /// Open the sockets for the pictures and keep them open, or let go of them.
     Watch { id: str }
     Unwatch
-    OpenCamera
-    CloseCamera
+    /// Begin to show this to the other side, or end it.
+    Start(calls.video.Source)
+    Stop(calls.video.Source)
     /// The sound that says that somebody calls.
     StartRinging
     StopRinging
@@ -162,16 +164,26 @@ pub struct Mine {
     pub they_muted: bool = false
     /// Whether pictures can go both ways.
     pub pictures: bool = false
-    /// This person wants to be seen.
-    pub camera: bool = false
-    /// The socket for the pictures is open.
-    priv way: bool = false
+    pub camera: Side = Side {}
+    pub screen: Side = Side {}
     /// When the first and the last sound of theirs was played.
     pub first: Option<u64> = .None
     pub last: u64 = 0
     pub over: Option<Why> = .None
     pub over_at: u64 = 0
 }
+
+/// The camera of a call, or what is shared of the screen.
+@derive(Copy, Eq, Show)
+pub struct Side {
+    /// This person wants to show it.
+    pub on: bool = false
+    /// The socket for its pictures is open.
+    priv way: bool = false
+}
+
+pub fn Mine.side(m: Mine, of: calls.video.Source) -> Side { match of { .Camera => m.camera, .Screen => m.screen } }
+fn Mine.turn(mut m: Mine, of: calls.video.Source, x: Side) { match of { .Camera => m.camera = x, .Screen => m.screen = x } }
 
 /// x0x has answered our own request, so the call went out, or our answer did.
 pub fn Mine.is_ours(m: Mine) -> bool { m.ours }
@@ -256,11 +268,11 @@ pub fn watches(s: State) -> Option<str> {
     .None
 }
 
-/// Whether pictures can go out now, so that a click may turn the camera on.
-pub fn can_show(s: State) -> bool { if s.mine is .Some(m) { watches(s).is_some() && m.way } else { false } }
+/// Whether these pictures can go out now, so that a click may turn them on.
+pub fn can_show(s: State, of: calls.video.Source) -> bool { if s.mine is .Some(m) { watches(s).is_some() && m.side(of).way } else { false } }
 
-/// The rule for the camera. Nothing else opens it.
-pub fn may_show(s: State) -> bool { if s.mine is .Some(m) { can_show(s) && m.camera } else { false } }
+/// The rule for the camera and for the screen. Nothing else opens either.
+pub fn may_show(s: State, of: calls.video.Source) -> bool { if s.mine is .Some(m) { can_show(s, of) && m.side(of).on } else { false } }
 
 fn rings(s: State) -> bool { !s.quit && !s.callers.is_empty() && !busy(s) }
 
@@ -280,7 +292,8 @@ fn places(s: State) -> Vec<str> { if busy(s) { [] } else { s.callers.map({ c => 
 
 pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
     let (listened, rang) = (may_listen(s), rings(s))
-    let (showed, watched) = (may_show(s), watches(s))
+    let showed = [may_show(s, .Camera), may_show(s, .Screen)]
+    let watched = watches(s)
     let muted = if s.mine is .Some(m) { m.muted } else { false }
     let stood = places(s)
     let does: Vec<Wish> = []
@@ -289,9 +302,9 @@ pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
     let stands = places(s)
     for i in 0..stands.len() { if i >= stood.len() || stood[i] != stands[i] { s.callers[i].stands = now } }
     let (listens, ringing) = (may_listen(s), rings(s))
-    let (shows, watching) = (may_show(s), watches(s))
+    let watching = watches(s)
     let out: Vec<Wish> = []
-    if showed && !shows { out.push(.CloseCamera) }
+    for i in 0..2 { let of = calls.video.BOTH[i]; if showed[i] && !may_show(s, of) { out.push(.Stop(of)) } }
     if listened && !listens { out.push(.CloseMicrophone) }
     if watched.is_some() && watching != watched { out.push(.Unwatch) }
     if rang && !ringing { out.push(.StopRinging) }
@@ -302,7 +315,7 @@ pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
         else if listens && m.muted != muted { out.push(.Mute(m.muted)) }
     }
     if watching is .Some(id) { if watching != watched { out.push(.Watch { id: id.clone() }) } }
-    if shows && !showed { out.push(.OpenCamera) }
+    for i in 0..2 { let of = calls.video.BOTH[i]; if !showed[i] && may_show(s, of) { out.push(.Start(of)) } }
     (s, out)
 }
 
@@ -330,10 +343,10 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
         .HangUp => end(mut s, .You, now, mut out)
         .HangUpOther { id } => if s.others.any({ o => o.id == id }) { drop(mut s, id, mut out) }
         .Mute(on) => change(mut s, { mut m => m.muted = on })
-        .Camera(on) => { let can = can_show(s); change(mut s, { mut m => m.camera = on && can }) }
-        .Pictures { id, open } => if watches(s) == .Some(id.clone()) {
+        .Show(of, on) => { let can = can_show(s, of); change(mut s, { mut m => m.turn(of, Side { on: on && can, ..m.side(of) }) }) }
+        .Pictures { id, of, open } => if watches(s) == .Some(id.clone()) {
             // It does not come back with the socket: that needs a click of its own again.
-            change(mut s, { mut m => m.way = open; if !open { m.camera = false } })
+            change(mut s, { mut m => m.turn(of, Side { on: open && m.side(of).on, way: open }) })
         }
         .Barred { id } => if watches(s) == .Some(id.clone()) { end(mut s, .Withdrawn, now, mut out) }
         .Told(t) => told(mut s, t, now, mut out)
@@ -450,7 +463,7 @@ fn end(mut s: State, why: Why, now: u64, mut out: Vec<Wish>) {
 /// The same when x0x knows it already.
 fn over(mut s: State, why: Why, now: u64, mut out: Vec<Wish>) {
     if s.mine is .Some(m) { if m.line.number() is .Some(n) { out.push(.Detach { n }) } }
-    change(mut s, { mut m => m.line = .Shut; m.camera = false; m.way = false; m.over_at = now; m.over = .Some(why) })
+    change(mut s, { mut m => m.line = .Shut; m.camera = Side {}; m.screen = Side {}; m.over_at = now; m.over = .Some(why) })
 }
 
 fn drop(mut s: State, id: str, mut out: Vec<Wish>) {
