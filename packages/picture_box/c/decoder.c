@@ -1,6 +1,7 @@
 // H.264 from strangers to pictures, with the system's own decoder. parse.c has looked at all that comes here.
 #include "engine.h"
 #include <VideoToolbox/VideoToolbox.h>
+#include <sys/sysctl.h>
 
 // The door and the desk are as in encoder.c. Here a call waits for the decoder, so nothing ever queues.
 typedef struct {
@@ -48,9 +49,17 @@ static void stop_locked(Decoder *d) {
     d->format = NULL;
 }
 
+// All programs of a virtual Mac share one decoder, and what is damaged in one makes it refuse what is good in the others.
+static bool virtual_mac(void) {
+    int yes = 0;
+    size_t len = sizeof yes;
+    return !sysctlbyname("kern.hv_vmm_present", &yes, &len, NULL, 0) && yes;
+}
+
 static VTDecompressionSessionRef start(CMVideoFormatDescriptionRef format) {
     CFDictionaryRef out = engine_video_form();
-    CFDictionaryRef kind = engine_one(kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, engine_software ? kCFBooleanFalse : kCFBooleanTrue);
+    bool software = engine_software || virtual_mac();
+    CFDictionaryRef kind = engine_one(kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, software ? kCFBooleanFalse : kCFBooleanTrue);
     VTDecompressionOutputCallbackRecord to = {decoded, NULL};
     VTDecompressionSessionRef s = NULL;
     OSStatus status = VTDecompressionSessionCreate(NULL, format, kind, out, &to, &s);
