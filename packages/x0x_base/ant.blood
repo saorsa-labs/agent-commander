@@ -482,7 +482,8 @@ pub fn probe_program_with_env(
     let out = match try std.sys.Process.run_status(cmd) {
         .Ok(o) => o
         .Err(std.sys.IoError { kind: .NotFound, .. }) => return AntStatus.NotInstalled("ant CLI not found in PATH")
-        .Err(std.sys.IoError { kind: .Denied, .. }) => return AntStatus.Trouble("ant CLI is not executable (permission denied)")
+        .Err(std.sys.IoError { kind: .Denied, .. })
+        | .Err(std.sys.IoError { kind: .NotPermitted, .. }) => return AntStatus.Trouble("ant CLI is not executable (permission denied)")
         .Err(_) => return AntStatus.Trouble("failed to launch ant CLI")
     }
     if out.timed_out {
