@@ -8,6 +8,9 @@ priv enum Reading {
     Trouble(home.wire.Trouble)
     /// What x0x keeps of your talks, and who is waiting to be let in.
     Said(Vec<home.letters.Talk>, Vec<home.act.Caller>)
+    /// Agents that x0x is asked to look for, and one that it has looked for.
+    Seeking(Vec<str>)
+    Sought(str)
 }
 
 struct Options {
@@ -144,15 +147,31 @@ priv fn less_motion() -> bool needs { std.sys.Process } {
     } catch { _ => false }
 }
 
-/// Reads x0x every five seconds until it is cancelled.
-priv fn watch(dir: str, feed: std.sync.Channel<Reading>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
+/// Has x0x look for the agents it is given, one after another.
+priv fn seek(dir: str, quest: std.sync.Channel<str>, feed: std.sync.Channel<Reading>) needs { std.sys.Fs, std.tasks.Tasks, http.Client } {
+    loop {
+        let agent = try { quest.recv()? } catch { _ => return }
+        try { home.wire.seek(home.wire.find(dir)?, agent) } catch { _ => {} }
+        let _ = feed.send(.Sought(agent))
+    }
+}
+
+/// Reads x0x every five seconds until it is cancelled. Whom it has not heard goes into `quest`.
+priv fn watch(dir: str, feed: std.sync.Channel<Reading>, quest: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
     let last: Option<home.wire.Raw> = .None
     let talks: Vec<home.letters.Talk> = []
     let callers: Vec<home.act.Caller> = []
+    let asks = home.model.Asks {}
     loop {
         let got = read_once(dir, mut last)
         let whose = if got is .Home(h) { home.letters.whose(h) } else { [] }
+        let good = got is .Home(_)
         let _ = feed.try_send(move got)
+        if good && last is .Some(raw) {
+            let lost = asks.next(raw)
+            if !lost.is_empty() { let _ = feed.try_send(.Seeking(lost.clone())) }
+            for a in lost { if quest.try_send(a.clone()) is .Err(_) { let _ = feed.try_send(.Sought(a.clone())) } }
+        }
         if !whose.is_empty() {
             // Messages are read a little after the home, so a slow talk never holds the home up.
             try {
@@ -372,6 +391,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let counted = false
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
+        let quest = std.sync.Channel.new<str>(16)
+        defer std.sync.Channel.release(move quest)
         let news = std.sync.Channel.new<mootstone.desk.News>(64)
         defer std.sync.Channel.release(move news)
         let desk0 = std.sync.Channel.new<mootstone.desk.Job>(64)
@@ -422,7 +443,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
             let looked: u64 = 0
-            let reader = fork { if !opts.demo { watch(opts.dir, feed) } }
+            let reader = fork { if !opts.demo { watch(opts.dir, feed, quest) } }
+            let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
             // A picture is painted without a window on the screen.
             let r = if opts.picture.is_empty() { ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, mootstone.shore.Msg>() }
             defer r.close()
@@ -466,6 +488,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                                     // One answer that does not come may only be late, and x0x may only be restarting.
                                     if usual && ((why is .Absent && s.home.is_none()) || gone > 1) && mootstone.about.x0x_well(s) && s.tend.is_empty() { s.tend.push(.Look) }
                                 }
+                                .Seeking(who) => for a in who { s.sought.push((a.clone(), true)) }
+                                .Sought(a) => for i in 0..s.sought.len() { if s.sought[i].0 == a { s.sought[i].1 = false } }
                                 .Said(talks, callers) => mootstone.pages.listen(mut s, move talks, move callers)
                             }
                         }
@@ -631,6 +655,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let _ = try std.tasks.sleep(std.time.millis(50))
             }
             std.tasks.Task.cancel(move reader)
+            std.tasks.Task.cancel(move seeker)
             std.tasks.Task.cancel(move tender)
             std.tasks.Task.cancel(move looker)
             std.tasks.Task.cancel(move giver)

@@ -317,6 +317,34 @@ priv fn is_known(trust: str) -> bool { let t = trust.lower(); t == "trusted" || 
 /// A contact that you blocked, or whose key was withdrawn. It is drawn nowhere and says nothing about anybody.
 priv fn is_out(c: home.wire.Contact) -> bool { c.trust_level.lower() == "blocked" || c.dm_standing.lower() == "revoked" }
 
+/// How many agents x0x is asked for in all, after each start of it.
+const MOST_ASKED: u64 = 8
+
+/// Whom x0x was asked for since it started, and whom it had heard at the last reading.
+pub struct Asks { asked: Vec<str> = [], heard: Vec<str> = [] }
+
+/// The agents you know that x0x has not heard since it started, and that were not asked for yet. Those that had an
+/// owner before come first.
+pub fn Asks.next(mut q: Asks, raw: home.wire.Raw) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.missing.contains(home.wire.WHO) { return out }
+    let now: Vec<str> = []
+    for s in raw.seen { if !s.remembered && !s.is_hollow() { now.push(s.agent_id.clone()) } }
+    // x0x forgets nobody while it runs, so it has started again.
+    if raw.seen.any({ s => s.remembered && q.heard.contains(s.agent_id) }) { q.asked = [] }
+    q.heard = move now
+    for turn in 0..2 {
+        for c in raw.contacts {
+            let had = raw.seen.any({ s => s.agent_id == c.agent_id && s.user_id.is_some() })
+            if had != (turn == 0) || q.asked.len() == MOST_ASKED || q.asked.contains(c.agent_id) { continue }
+            if !is_known(c.trust_level) || is_out(c) || is_mine(raw, c.agent_id, "") || q.heard.contains(c.agent_id) { continue }
+            q.asked.push(c.agent_id.clone())
+            out.push(c.agent_id.clone())
+        }
+    }
+    out
+}
+
 priv fn is_barred_agent(raw: home.wire.Raw, agent: str) -> bool { raw.contacts.any({ c => c.agent_id == agent && is_out(c) }) }
 
 /// Somebody with a blocked agent, and none that you know. To keep somebody out, a hint of whose it is is enough.

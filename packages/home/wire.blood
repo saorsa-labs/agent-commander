@@ -71,6 +71,9 @@ pub struct Seen {
     pub remembered: bool = false
 }
 
+/// x0x knows only a way to reach it, and nothing about it. That is no answer to who it is.
+pub fn Seen.is_hollow(s: Seen) -> bool { s.user_id.is_none() && s.self_name.is_none() && std.bytes.of_str(s.machine_id).all({ b => b == '0' }) }
+
 @derive(std.Json)
 pub struct Grantee { pub user: Option<str>, pub agent: Option<str> }
 
@@ -234,7 +237,7 @@ pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Tro
     match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
     match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }
     match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, "people") { raw.contacts = move was.contacts; raw.contacts_read = known } }
-    match try discovered(d) { .Ok(x) => raw.seen = move x.agents, .Err(t) => { let _ = missed(mut raw, t, "who is about") } }
+    match try discovered(d) { .Ok(x) => raw.seen = move x.agents, .Err(t) => { let _ = missed(mut raw, t, WHO) } }
     match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what you share") { raw.lent = move was.lent } }
     match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
     match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
@@ -262,6 +265,19 @@ priv fn inside(mut raw: Raw, d: Door, was: [Inside]) needs { http.Client } {
     }
 }
 
+/// The part that says whose agents are, as it is named when it is missing.
+pub const WHO: str = "who is about"
+
+/// Has x0x look for one agent on the network, which takes it up to ten seconds. What it finds comes with the next
+/// reading, so there is one way only for a proof to get here.
+pub fn seek(d: Door, agent: str) needs { http.Client } {
+    if !home.act.is_id(agent) || (try meet(d)) is .Err(_) { return }
+    try {
+        let req = http.ClientRequest.get("${d.base}/agents/discovered/$agent?wait=true").with_bearer(d.key)?
+        let _ = http.Client.execute((move req).with_timeout(http.ClientTimeout { connect_ms: 2_000, headers_ms: 15_000, total_ms: 15_000, idle_ms: 15_000 }))?
+    } catch { _ => return }
+}
+
 /// Whom x0x has heard. Unfiltered, because the plain list forgets who an agent belongs to 15 minutes after it was
 /// heard. Asked twice when need be: without it nobody has a proven owner.
 priv fn discovered(d: Door) -> Discovered needs { http.Client } fails { Trouble } {
@@ -273,7 +289,8 @@ priv fn discovered(d: Door) -> Discovered needs { http.Client } fails { Trouble 
 /// until they are heard again, so that nobody loses a name. It no longer says whose they are.
 priv fn remember(mut raw: Raw, before: [Seen]) {
     for s in before {
-        if raw.seen.any({ x => x.agent_id == s.agent_id }) { continue }
+        if raw.seen.any({ x => x.agent_id == s.agent_id && !x.is_hollow() }) { continue }
+        raw.seen.retain({ x => x.agent_id != s.agent_id })
         if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) { raw.seen.push(Seen { remembered: true, ..s.clone() }) }
     }
 }

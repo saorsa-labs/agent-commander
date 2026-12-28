@@ -173,3 +173,23 @@ test "somebody whom a share names keeps the name they had" {
     let .Some(p) = during.who("u-rowan") else { assert false; return }
     assert home.names.alone(p.name) == "Rowan" && home.words.mark(p) == "~" && home.words.proof(p) == "x0x has not heard an agent of theirs yet, so only their id is sure."
 }
+
+test "x0x is asked once for whom it has not heard, and again only after another start" {
+    let r = two("Lantern")
+    r.contacts.push(known("cc33", ""))
+    r.contacts.push(known("dd44", ""))
+    r.contacts[3].trust_level = "blocked"
+    r.contacts.push(known("a-claude", ""))
+    // Away for good. They must not take the place of somebody who had an owner a moment ago.
+    for i in 10..40 { r.contacts.push(known("e$i", "")) }
+    let q = home.model.Asks {}
+    let first = q.next(r)
+    assert first.len() == home.model.MOST_ASKED && first[0] == "cc33" && !first.contains("dd44") && !first.contains("a-claude")
+    assert q.next(r).is_empty()
+    r.missing = [home.wire.WHO]
+    r.seen[0].remembered = true
+    assert q.next(r).is_empty()
+    r.missing = []
+    let again = q.next(r)
+    assert again.len() == home.model.MOST_ASKED && again[0] == "aa11" && q.next(r).is_empty()
+}
