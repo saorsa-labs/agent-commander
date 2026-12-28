@@ -505,7 +505,6 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
             // A picture is painted without a window on the screen.
             let r = if opts.picture.is_empty() { ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, mootstone.shore.Msg>() }
-            defer r.close()
             r.font(mootstone.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
             let painted: Option<loch.Scene> = .None
             let slots: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
@@ -718,6 +717,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
             // Whoever closes the window hangs up. The microphone closes at once, and the program stays until x0x knows.
             if calls_here { let _ = orders.send(.Do(.Quit)) }
+            // The window goes away before the rest is done, which can take a while when Fae is still sending.
+            r.close()
+            // macOS takes a closed window off the screen only when it is asked for events again.
+            if opts.picture.is_empty() { ui.WindowHost.wait(1) }
             // What you pressed just before the window closed is still handed to x0x, which answers at once unless
             // something is wrong. A command goes on by itself.
             let until = now_ms() + CLOSING_MS
