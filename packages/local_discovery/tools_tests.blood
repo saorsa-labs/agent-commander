@@ -34,12 +34,11 @@ test "a tool is found by a program that can be run" {
         let win = find(.Windows, [b.clone()])
         put("${t.path()}/.nvm/versions/node/v24.0.0/bin/junie", 0o755)?
         assert look(.Linux, "", t.path(), "").any({ x => x.name == "Junie" })
-        assert got == [
-            Tool { name: "Claude Code", x0x: "claude", lacks: true }
-            Tool { name: "Gemini", x0x: "gemini" }
-            Tool { name: "Codex", x0x: "codex", lacks: true }
-            Tool { name: "Pi", x0x: "pi" }
-        ]
-        assert none.is_empty() && win == [Tool { name: "Goose" }]
+        let seen: Vec<(str, bool)> = []
+        for x in got { seen.push((x.name.clone(), x.lacks)) }
+        assert seen == [("Claude Code", true), ("Gemini", false), ("Codex", true), ("Pi", false)]
+        // How each is asked for work: itself, its helper, or not at all.
+        assert got[1].run == ["$b/gemini", "--acp"] && got[1].maker == "Google" && got[1].at > 0 && got[3].run == ["$b/pi-acp"] && got[0].run.is_empty()
+        assert none.is_empty() && win.len() == 1 && win[0].name == "Goose" && win[0].run == ["$b/goose.exe", "acp"]
     }
 }

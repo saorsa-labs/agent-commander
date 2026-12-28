@@ -1,0 +1,336 @@
+/// Small apps, made for you by an agent that Fae chooses. You say what you want, see who would be asked and what
+/// they are told, and answer what they ask. What they make opens on a page of its own, in the sandbox.
+namespace mootstone.making
+
+/// The card that asks before your words go to anybody.
+@derive(Eq, Show)
+pub struct Card { pub wish: str, pub id: str, pub since: u64 }
+
+/// What is being made now.
+pub struct Now {
+    pub id: str
+    pub by: str
+    pub doing: str = ""
+    pub asks: Vec<acp.talk.Asked> = []
+    /// Since when the first of its questions has stood here.
+    pub since: u64 = 0
+    /// The number of the last question that you answered.
+    pub answered: u64 = 0
+    pub stopping: bool = false
+}
+
+pub struct Making {
+    pub apps: Vec<mootstone.workshop.App> = []
+    pub read: bool = false
+    pub card: Option<Card> = .None
+    /// The name of the agent that you chose instead.
+    pub other: str = ""
+    pub now: Option<Now> = .None
+    /// It is ready, and you have not looked at it yet.
+    pub news: str = ""
+    /// You pressed Delete, and it asks once more.
+    pub dropping: bool = false
+    /// The number in the id of the newest one, so that none gets the id of one that is being deleted.
+    pub last: u64 = 0
+    /// The window hands these on.
+    pub orders: Vec<mootstone.workshop.Order> = []
+    pub answers: Vec<acp.work.Order> = []
+}
+
+@derive(Eq, Show)
+pub enum Press {
+    Open(str)
+    /// The number of a question, the answer, and whether it holds for the same command again.
+    Answer(u64, bool, bool)
+    Stop
+    Delete
+    Really(str)
+    Keep
+}
+
+const MOST_SHOWN: u64 = 6_000
+
+fn tabs(l: str) -> str { l.replace("\t", "    ") }
+
+/// Several lines without anything that cannot be seen.
+pub fn plain(s: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for l in s.lines() {
+        if n > 0 { out.push("\n") }
+        let l = tabs(l)
+        for b in std.bytes.of_str(l) { if b != ' ' { break }; out.push(" ") }
+        out.push(x0x_base.text.clean(l, most))
+        n += 1
+        if out.len() >= most { break }
+    }
+    if out.len() > most { "${out[0..out.floor_char_boundary(most)]}..." } else { out }
+}
+
+/// Whether `plain` shows all of it as it is.
+fn open_book(s: str) -> bool { s.len() <= MOST_SHOWN && s.lines().all({ l => { let l = tabs(l); x0x_base.text.clean(l, MOST_SHOWN) == l.trim() } }) }
+
+pub fn say(why: acp.talk.Why, who: str) -> str {
+    match why {
+        .SignIn => "$who asks you to sign in first. Open it once by itself, and then ask again."
+        .Refused(w) => "$who answered: ${plain(w, 300)}"
+        .Garbled => "What $who said could not be understood."
+        .Ended(last) => { let l = plain(last, 300).trim(); "$who ended before it was done. ${if l.is_empty() { "Open it once by itself to see whether it works." } else { "Its last words: $l" }}" }
+        .Cut(_) => "$who stopped before it was done."
+        .WontStart => "$who could not be started."
+        .TooLong => "$who took too long, so it was stopped."
+        .Stopped => "You stopped it."
+    }
+}
+
+/// Such an app runs only where there is a sandbox for it.
+pub fn can() -> bool { !(std.os.target() is .Windows) }
+
+/// Who can be asked, whom Fae would ask first, and why. She knows by plain rules: who made your last app, who is an
+/// agent of yours already, who needs no second program, and who is kept up to date.
+pub fn hands(s: mootstone.shore.State) -> Vec<(local_discovery.tools.Tool, str)> {
+    let all: Vec<(u64, local_discovery.tools.Tool, str)> = []
+    let .Some(tools) = s.tools else { return [] }
+    for t in tools {
+        if t.run.is_empty() { continue }
+        let last = s.making.apps.find({ a => a.by == t.name && (a.went is .Well || a.went is .Badly) })
+        let linked = !t.x0x.is_empty() && s.home is .Some(h) && h.machines.any({ m => m.this && m.agents.any({ a => a.tool.lower() == t.x0x }) })
+        let (rank, why): (u64, str) = if last is .Some(a) && a.went is .Well { (0u64, "made an app for you before") } else if last.is_some() { (4, "could not do it the last time") } else if linked { (1, "is one of your agents already") } else if t.run.len() > 1 { (2, "was updated last of those that can be asked directly") } else { (3, "is on this computer") }
+        all.push((rank, t.clone(), why.clone()))
+    }
+    all.sort_by({ a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { b.1.at.cmp(a.1.at) } })
+    let out: Vec<(local_discovery.tools.Tool, str)> = []
+    let one = all.len() == 1
+    for (rank, t, why) in move all { out.push((move t, if one && rank > 1 { "is the only one here that can" } else { why })) }
+    out
+}
+
+/// Who would be asked now, and why: whom you chose, or else whom Fae would.
+pub fn chosen(s: mootstone.shore.State) -> Option<(local_discovery.tools.Tool, str)> {
+    let all = hands(s)
+    if all.is_empty() { return .None }
+    if all.find({ x => x.0.name == s.making.other }) is .Some(x) { if x.0.name != all[0].0.name { return .Some((x.0.clone(), "")) } }
+    .Some(all[0].clone())
+}
+
+/// You choose somebody else on the card, which then has to stand again.
+pub fn choose(mut s: mootstone.shore.State, who: str) {
+    s.making.other = who.clone()
+    if std.mem.take(mut s.making.card) is .Some(c) { c.since = s.now_ms; s.making.card = .Some(move c) }
+}
+
+/// What the card says besides your own words.
+pub fn terms(s: mootstone.shore.State) -> str {
+    let .Some((t, why)) = chosen(s) else { return "There is nobody here to ask." }
+    let to = if t.maker.is_empty() { "whoever runs the model set up in it" } else { t.maker }
+    "${if why.is_empty() { "You chose ${t.name}." } else { "Fae would ask ${t.name}, because it $why." }} These words go to $to, and so does what ${t.name} reads while it works on this computer. It can do what you can, and its settings say when it asks you."
+}
+
+/// The first few words of what you asked for.
+pub fn name(a: mootstone.workshop.App) -> str {
+    let out = ""
+    for w in x0x_base.text.clean(a.wishes[0], 200).split_whitespace() {
+        if out.len() + w.len() > 20 { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(w)
+    }
+    if out.is_empty() { "An app" } else { out }
+}
+
+pub fn app(s: mootstone.shore.State, id: str) -> Option<mootstone.workshop.App> { if s.making.apps.find({ a => a.id == id }) is .Some(a) { .Some(a.clone()) } else { .None } }
+
+fn busy(s: mootstone.shore.State, id: str) -> bool { s.making.now is .Some(n) && n.id == id }
+
+/// Whether these words, said to Fae, ask for an app.
+pub fn wished(text: str) -> bool {
+    let t = text.trim().lower()
+    if t.starts_with("please ") { t = t[7..].clone() }
+    for verb in ["make", "build", "create"] { for me in ["", " me"] { for what in ["an app", "a small app", "a little app"] { for next in ["that", "to", "for", "which", "where"] { if t.starts_with("$verb$me $what $next ") { return true } } } } }
+    false
+}
+
+/// Opens the pages of apps with everything that they need to know.
+pub fn enter(mut s: mootstone.shore.State) {
+    s.making.dropping = false
+    if s.demo { return }
+    if s.tools.is_none() && !s.jobs.any({ j => j is .Tools }) { s.jobs.push(.Tools) }
+    if !s.making.read { s.making.read = true; s.jobs.push(.App(.Look)) }
+}
+
+/// Opens the card for what is in the box.
+pub fn ask(mut s: mootstone.shore.State, wish: str) {
+    if chosen(s).is_none() { s.notice = "Still looking for somebody to ask. Try again in a moment."; return }
+    s.close_cards()
+    s.making.card = .Some(Card { wish: wish.clone(), id: if s.topic is .Made(id) { id.clone() } else { "" }, since: s.now_ms })
+}
+
+pub fn ready(s: mootstone.shore.State) -> bool { s.making.now.is_none() && s.making.card is .Some(c) && mootstone.pages.ripe(s, c.since) && chosen(s).is_some() }
+
+/// Two that are made within a second still have a folder each.
+fn unused(mut s: mootstone.shore.State) -> str {
+    s.making.last = if s.unix_ms > s.making.last { s.unix_ms } else { s.making.last + 1 }
+    "app-${s.making.last}"
+}
+
+pub fn agree(mut s: mootstone.shore.State, yes: bool) {
+    if !yes { s.making.card = .None; return }
+    if !ready(s) { return }
+    let .Some(c) = std.mem.take(mut s.making.card) else { return }
+    let .Some((tool, _)) = chosen(s) else { return }
+    s.clear()
+    if s.demo { s.notice = "This home is invented, so nobody is asked."; return }
+    let a = if !c.id.is_empty() && app(s, c.id) is .Some(old) { old } else { mootstone.workshop.App { id: unused(mut s), wishes: [] } }
+    a.wishes.push(c.wish.clone())
+    a.by = tool.name.clone()
+    a.went = .Begun
+    a.said = ""
+    s.making.now = .Some(Now { id: a.id.clone(), by: tool.name.clone() })
+    s.making.news = ""
+    if s.panel.id == a.id { s.panel.shut() }
+    let id = a.id.clone()
+    s.making.apps.retain({ x => x.id != id })
+    let _ = try s.making.apps.insert(0, a.clone())
+    s.making.orders.push(mootstone.workshop.Order { app: move a, run: tool.run.clone() })
+    s.go_to(.Made(id))
+}
+
+pub fn press(mut s: mootstone.shore.State, move p: Press) {
+    match move p {
+        .Open(id) => {
+            let .Some(a) = app(s, id) else { return }
+            if !a.ready || busy(s, id) || s.demo { return }
+            s.panel.open(name(a), id)
+            s.jobs.push(.App(.Open(id, s.panel.n)))
+            s.go_to(.Panel)
+        }
+        .Answer(n, yes, again) => {
+            let .Some(w) = std.mem.take(mut s.making.now) else { return }
+            // One that has only just appeared under the pointer was not read.
+            if !w.asks.is_empty() && w.asks[0].n == n && mootstone.pages.ripe(s, w.since) {
+                let _ = try w.asks.remove(0)
+                w.since = s.now_ms
+                w.answered = n
+                s.making.answers.push(.Answer { n, yes, again })
+            }
+            s.making.now = .Some(move w)
+        }
+        .Stop => if std.mem.take(mut s.making.now) is .Some(w) { if !w.stopping { w.stopping = true; w.asks = []; s.making.answers.push(.Stop) }; s.making.now = .Some(move w) }
+        .Delete => s.making.dropping = true
+        .Keep => s.making.dropping = false
+        .Really(id) => {
+            if !s.making.dropping || busy(s, id) { return }
+            s.making.dropping = false
+            if s.panel.id == id { s.panel.shut() }
+            s.making.apps.retain({ x => x.id != id })
+            if s.making.news == id { s.making.news = "" }
+            if !s.demo { s.jobs.push(.App(.Drop(id))) }
+            s.go_to(.Making)
+        }
+    }
+}
+
+/// Takes in what the agent does and asks.
+pub fn hear(mut s: mootstone.shore.State, move said: acp.work.Said) {
+    let .Some(w) = std.mem.take(mut s.making.now) else { return }
+    match move said {
+        .Doing(what) => w.doing = x0x_base.text.clean(what, 120)
+        .Asks(all) => if !w.stopping {
+            let before = if w.asks.is_empty() { 0 } else { w.asks[0].n }
+            w.asks = move all
+            // This may have been said before it heard your answer.
+            let done = w.answered
+            w.asks.retain({ a => a.n > done })
+            if !w.asks.is_empty() && w.asks[0].n != before { w.since = s.now_ms }
+        }
+    }
+    s.making.now = .Some(move w)
+}
+
+/// It is over, and this is what became of it.
+pub fn over(mut s: mootstone.shore.State, move a: mootstone.workshop.App) {
+    let .Some(w) = std.mem.take(mut s.making.now) else { return }
+    s.making.answers = []
+    s.note(s.clock, if a.went is .Stopped { "You stopped ${w.by}, which was making \"${name(a)}\"." } else if a.went is .Well { "${w.by} is done with \"${name(a)}\"." } else { "${w.by} did not finish \"${name(a)}\"." })
+    if !(a.went is .Stopped) && s.topic != .Made(a.id.clone()) { s.making.news = a.id.clone() }
+    s.making.apps.retain({ x => x.id != a.id })
+    let _ = try s.making.apps.insert(0, move a)
+}
+
+/// Takes in what is in the folders. That was read a moment ago, so what is known of the newest one since then counts more.
+pub fn found(mut s: mootstone.shore.State, move all: Vec<mootstone.workshop.App>) {
+    if !s.making.apps.is_empty() {
+        let a = s.making.apps[0].clone()
+        let old = all.find({ x => x.id == a.id })
+        let mine = if s.making.now is .Some(w) { w.id == a.id } else { !(a.went is .Begun) && (old is .None || old is .Some(x) && x.went is .Begun) }
+        if mine { all.retain({ x => x.id != a.id }); let _ = try all.insert(0, move a) }
+    }
+    s.making.apps = move all
+}
+
+/// What the button on Fae's page says, and what it opens.
+pub fn pill(s: mootstone.shore.State) -> (str, home.words.Topic) {
+    if s.making.now is .Some(w) { return (if w.asks.is_empty() { "Your app is being made" } else { "${w.by} asks you" }, .Made(w.id.clone())) }
+    if !s.making.news.is_empty() { return ("See your app", .Made(s.making.news.clone())) }
+    ("Make an app", .Making)
+}
+
+pub fn list(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    if !can() { out.push(.Say("Such apps need a sandbox, and there is none for this system yet.")); return }
+    if s.tools.is_some() && chosen(s).is_none() {
+        out.push(.Say("A small app is written by a coding agent, and none that can be asked was found on this computer. Gemini, Grok, OpenCode or Goose would do, or Claude Code with its helper for other apps."))
+    } else {
+        out.push(.Say("Say what it should do, in your own words. Fae picks an agent on this computer to write it, and you see whom before anything is sent."))
+        if s.making.apps.is_empty() { out.push(.Hint("It can show text and buttons, and remember things. Try: a tally of the birds I see from the window.")) }
+    }
+    for a in s.making.apps {
+        let (line, wants): (str, bool) = if s.making.now is .Some(w) && w.id == a.id { if w.asks.is_empty() { ("being made", false) } else { ("${w.by} asks you something", true) } } else { (if a.ready { "made by ${a.by}" } else { "not finished" }, false) }
+        out.push(.One { name: name(a), line, topic: .Made(a.id.clone()), tick: "", on: false, wants })
+    }
+}
+
+pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(a) = app(s, id) else { return }
+    out.push(.Mine(plain(a.wishes[a.wishes.len() - 1], 2_000), ""))
+    if s.making.now is .Some(w) && w.id == id {
+        if w.stopping { out.push(.Hint("Stopping.")); return }
+        if w.asks.is_empty() { out.push(.Say("${w.by} is working on it.")); if !w.doing.is_empty() { out.push(.Hint(w.doing.clone())) } } else { question(w, mut out) }
+        out.push(.Press([("Stop", .Making(.Stop))]))
+        return
+    }
+    if !a.said.is_empty() { out.push(.Theirs(plain(a.said, 4_000), a.by.clone())) } else { out.push(.Say("${a.by} did not finish it.")) }
+    if !a.ready { out.push(.Say("There is no app in its folder yet. Write below to go on, with the same agent or another.")) }
+    if s.making.dropping { out.push(.Say("Delete this app, and all that it remembers?")); out.push(.Press([("Delete it", .Making(.Really(a.id.clone()))), ("Keep it", .Making(.Keep))])); return }
+    let all: Vec<(str, mootstone.shore.Deed)> = []
+    if a.ready { all.push(("Open it", .Making(.Open(a.id.clone())))) }
+    all.push(("Delete", .Making(.Delete)))
+    out.push(.Press(move all))
+}
+
+/// One thing that the agent may not do without you. It is shown whole, or it cannot be agreed to.
+fn question(w: Now, mut out: Vec<mootstone.shore.Block>) {
+    let a = w.asks[0]
+    let what = if !a.command.is_empty() { a.command.clone() } else if !a.raw.is_empty() { a.raw.clone() } else if !a.places.is_empty() { std.text.join(a.places, "\n") } else { a.title.clone() }
+    let shown = plain(what, MOST_SHOWN)
+    out.push(.Say(if !a.command.is_empty() { "${w.by} wants to run this on your computer:" } else if a.edits { if a.places.is_empty() { "${w.by} wants to change a file, and does not say which:" } else { "${w.by} wants to change this:" } } else if a.reads { "${w.by} wants to read this:" } else { "${w.by} asks for your yes. This is all it says:" }))
+    if !shown.is_empty() { out.push(.Code(shown.clone())) }
+    if !a.at.is_empty() { out.push(.Say("In this folder: ${plain(a.at, MOST_SHOWN)}")) }
+    let title = x0x_base.text.clean(a.title, 200)
+    if !title.is_empty() && title != shown { out.push(.Hint("In its own words: $title")) }
+    let all: Vec<(str, mootstone.shore.Deed)> = []
+    if !open_book(what) || !open_book(a.at) { out.push(.Say("It is too long to show, or holds something that cannot be seen, so it cannot be allowed here.")) } else if shown.is_empty() { out.push(.Say("It does not say for what, so it cannot be allowed here.")) } else {
+        all.push(("Yes, once", .Making(.Answer(a.n, true, false))))
+        if !a.command.is_empty() && !a.exact.is_empty() { all.push(("Yes, each time", .Making(.Answer(a.n, true, true)))) }
+    }
+    all.push(("No", .Making(.Answer(a.n, false, false))))
+    out.push(.Press(move all))
+}
+
+/// Invented ones, for the invented home: `list`, `card`, `work`, `asks` or `done`.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    s.making.apps = [mootstone.workshop.App { id: "app-2", wishes: ["A tally of the birds I see from the window"], by: "Gemini", went: .Well, said: "Your bird tally is ready. Press a bird to count it. It remembers the numbers until you start again.", ready: true }]
+    if how == "list" || how == "card" { s.go_to(.Making) }
+    if how == "card" { s.draft.edit("Who brings what to the picnic on Sunday", .Pasted); let w = s.draft.text.clone(); ask(mut s, w) }
+    if how == "work" { s.making.now = .Some(Now { id: "app-2", by: "Gemini", doing: "Writing the tally" }) }
+    if how == "asks" { s.making.now = .Some(Now { id: "app-2", by: "Gemini", asks: [acp.talk.Asked.invented("Test the tally", "blood test")] }) }
+    if how == "work" || how == "asks" || how == "done" { s.go_to(.Made("app-2")) }
+}

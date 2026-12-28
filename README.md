@@ -70,6 +70,12 @@ Ask her about a space, from its page or by its name, and she flies to its island
 
 x0x says who is a member of a space, and that is all this shows. What the Fae say to each other there cannot be read here yet. `./build/mootstone --gather` shows it with an invented home.
 
+### An app of your own
+
+Press *Make an app*, or tell Fae "make me an app that ...", and say what it should do. Fae picks a coding agent that is already on this computer, says why, and lets you choose another. Nothing is sent before you agree. The agent writes the app in [Blood](https://github.com/anomalyco/blood), unless you name another language. It works as you do on this computer: its own settings say when it asks first, and you answer that here. The app opens on a page inside MootStone, in the sandbox: it has no network, and keeps its own things in one folder. Write what should change, and it is changed.
+
+How such an app is made is in [`docs/apps.md`](docs/apps.md), which the agent reads too. Agents that work on MootStone itself start with [`AGENTS.md`](AGENTS.md). It needs macOS or Linux, because there is no sandbox for Windows yet.
+
 ### x0x, and new versions
 
 - **x0x** is what MootStone runs on. On a machine that never had it, MootStone fetches the version it knows from the makers' releases, checks it against a checksum it was built with and against their signature, and starts it. It says so while it does, and you can stop it. An x0x that is there and does not run is only started when you press the button. x0x keeps itself up to date.

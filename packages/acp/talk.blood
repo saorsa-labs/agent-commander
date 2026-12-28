@@ -1,0 +1,272 @@
+/// The app's side of a talk with a coding agent, in the Agent Client Protocol (ACP), version 1: JSON-RPC, one message
+/// a line. It does nothing itself: bytes come in, bytes and what the agent wants come out.
+///
+/// The agent works with its own tools, as when its owner starts it. This app offers it none. Whatever it asks
+/// permission for waits here until somebody answers.
+namespace acp.talk
+
+/// A tool may report a whole file in one line.
+const MOST_LINE: u64 = 8 * 1024 * 1024
+/// What is kept of what it says, and of its questions.
+const MOST_WORDS: u64 = 8 * 1024
+const MOST_ASKED: u64 = 16
+const MOST_CALLS: u64 = 64
+
+@derive(Eq, Show)
+pub enum Why {
+    /// Its owner has to sign in with it first.
+    SignIn
+    /// It answered with an error. The words are its own.
+    Refused(str)
+    /// It said something that cannot be read.
+    Garbled
+    /// It ended by itself. The words are the last that it wrote for whoever looks after it.
+    Ended(str)
+    /// It stopped before it was done: why, in the words of the protocol.
+    Cut(str)
+    WontStart
+    TooLong
+    Stopped
+}
+
+/// Something that the agent may not do without a yes.
+@derive(Eq, Show)
+pub struct Asked {
+    /// Its number here. An answer to another one counts for nothing.
+    pub n: u64
+    /// What it is about, in the agent's own words.
+    pub title: str
+    /// The exact command, or `""` when it is not one.
+    pub command: str = ""
+    /// It only changes files, and says which.
+    pub edits: bool = false
+    /// It only reads files, and says which.
+    pub reads: bool = false
+    pub places: Vec<str> = []
+    /// The folder that a command runs in, when it names one.
+    pub at: str = ""
+    /// Everything it gave its tool, as JSON, when none of the above says what it is about.
+    pub raw: str = ""
+    /// What has to be the same for the same yes to count again.
+    pub exact: str = ""
+    priv id: str
+    priv yes: str
+    priv no: str
+}
+
+/// What is known of one use of a tool. Agents tell it bit by bit, and often before they ask.
+struct Call { id: str, title: str = "", kind: str = "", input: str = "", places: Vec<str> = [] }
+
+/// One that nobody asked, for the invented home and for tests.
+pub fn Asked.invented(title: str, command: str) -> Asked { Asked { n: 1, title: title.clone(), command: command.clone(), exact: command.clone(), id: "", yes: "", no: "" } }
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Greeting, Opening, Working, Done }
+
+pub struct Talk {
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv out: str = ""
+    /// The number of the last request. There is never more than one without an answer.
+    priv open: u64 = 0
+    priv calls: Vec<Call> = []
+    priv cwd: str
+    priv prompt: str
+    priv session: str = ""
+    priv count: u64 = 0
+    /// Its last words. A new piece of work begins them anew, so in the end they are what it says at the end.
+    pub words: str = ""
+    priv worked: bool = false
+    /// What it is doing, in its own words.
+    pub doing: str = ""
+    pub asked: Vec<Asked> = []
+    pub stage: Stage = .Greeting
+    pub over: Option<Why> = .None
+}
+
+fn quoted(s: str) -> str { std.json.encode(s) }
+
+pub fn Talk.new(cwd: str, prompt: str) -> Talk {
+    let t = Talk { cwd: cwd.clone(), prompt: prompt.clone() }
+    t.request("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mootstone\",\"title\":\"MootStone\",\"version\":\"1\"}}")
+    t
+}
+
+fn Talk.request(mut t: Talk, method: str, params: str) {
+    t.open += 1
+    t.out.push("{\"jsonrpc\":\"2.0\",\"id\":${t.open},\"method\":\"$method\",\"params\":$params}\n")
+}
+
+/// What is to go to it now.
+pub fn Talk.take_out(mut t: Talk) -> str { std.mem.take(mut t.out) }
+
+/// The first reason stays.
+pub fn Talk.end(mut t: Talk, move why: Why) { if t.over.is_none() { t.over = .Some(move why); t.asked = [] } }
+
+pub fn Talk.hear(mut t: Talk, chunk: [u8]) {
+    let from: u64 = 0
+    for i in 0..chunk.len() {
+        if t.over.is_some() || t.stage is .Done { return }
+        if chunk[i] != '\n' { continue }
+        t.line.push_bytes(chunk[from..i])
+        from = i + 1
+        let whole = std.mem.take(mut t.line)
+        t.weigh(whole.view_of())
+    }
+    t.line.push_bytes(chunk[from..])
+    if t.line.len() > MOST_LINE { t.end(.Garbled) }
+}
+
+fn Talk.weigh(mut t: Talk, line: [u8]) {
+    // Some print a greeting before they begin. It is no message, so it is passed over.
+    let v = try { std.json.Value.parse_bytes(line)? } catch { _ => return }
+    let method = word(v, "method")
+    let id: str = if v.get_view("id") is .Some(x) && !x.is_null() { x.encode() } else { "" }
+    if method.is_empty() { if id == "${t.open}" { t.answer(v) }; return }
+    match method {
+        "session/update" => if v.get_view("params") is .Some(p) && p.get_view("update") is .Some(u) { t.update(u) }
+        "session/request_permission" => if !id.is_empty() { t.ask(id, v) }
+        _ => if !id.is_empty() { t.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"not offered\"}}\n") }
+    }
+}
+
+fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn Talk.answer(mut t: Talk, v: std.json.Value) {
+    if v.get_view("error") is .Some(e) {
+        let code = if e.get_view("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+        t.end(if code == -32000 { .SignIn } else { .Refused(short(word(e, "message"), 300)) })
+        return
+    }
+    let .Some(r) = v.get_view("result") else { t.end(.Garbled); return }
+    match t.stage {
+        .Greeting => {
+            if !(r.get_view("protocolVersion") is .Some(n) && n.as_i64() is .Some(1)) { t.end(.Garbled); return }
+            t.stage = .Opening
+            t.request("session/new", "{\"cwd\":${quoted(t.cwd)},\"mcpServers\":[]}")
+        }
+        .Opening => {
+            t.session = word(r, "sessionId")
+            if t.session.is_empty() { t.end(.Garbled); return }
+            t.stage = .Working
+            t.request("session/prompt", "{\"sessionId\":${quoted(t.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted(t.prompt)}}]}")
+        }
+        .Working => { let why = word(r, "stopReason"); if why == "end_turn" { t.stage = .Done; t.asked = [] } else { t.end(.Cut(short(why, 60))) } }
+        .Done => {}
+    }
+}
+
+fn Talk.update(mut t: Talk, u: std.json.Value) {
+    match word(u, "sessionUpdate") {
+        "agent_message_chunk" => if u.get_view("content") is .Some(c) && word(c, "type") == "text" {
+            if t.worked { t.words = ""; t.worked = false }
+            t.words.push(word(c, "text"))
+            if t.words.len() > MOST_WORDS { t.words = t.words[t.words.floor_char_boundary(t.words.len() - MOST_WORDS)..].clone() }
+        }
+        "tool_call" | "tool_call_update" => {
+            t.worked = true
+            let c = t.learn(u)
+            if !c.title.is_empty() { t.doing = short(c.title, 200) }
+        }
+        _ => {}
+    }
+}
+
+fn short(s: str, most: u64) -> str { s[0..s.floor_char_boundary(std.num.min(s.len(), most))].clone() }
+
+/// Adds what this says to what is known of the same use of a tool, and gives all of it.
+fn Talk.learn(mut t: Talk, u: std.json.Value) -> Call {
+    let id = word(u, "toolCallId")
+    let c = Call { id: id.clone() }
+    if !id.is_empty() && t.calls.find_index({ x => x.id == id }) is .Some(i) { if (try t.calls.remove(i)) is .Ok(old) { c = old } }
+    for (key, now) in [("title", word(u, "title")), ("kind", word(u, "kind"))] { if !now.is_empty() { if key == "title" { c.title = short(now, MOST_WORDS) } else { c.kind = now.clone() } } }
+    if u.get_view("rawInput") is .Some(x) && !x.is_null() {
+        let now = x.encode()
+        // One without anything in it does not take back what was said before.
+        if now != "{}" { c.input = move now }
+        t.named(mut c, x, false, 0)
+    }
+    if u.get_view("locations") is .Some(ls) { for i in 0..ls.len() { if ls.at_view(i) is .Some(l) { t.place(mut c, word(l, "path")) } } }
+    if u.get_view("content") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(x) && word(x, "type") == "diff" { t.place(mut c, word(x, "path")) } } }
+    if !id.is_empty() {
+        if t.calls.len() >= MOST_CALLS { let _ = try t.calls.remove(0) }
+        t.calls.push(c.clone())
+    }
+    c
+}
+
+/// The files that it names in what it gives its tool, however deep. `file` says that this value stands for one.
+fn Talk.named(t: Talk, mut c: Call, v: std.json.Value, file: bool, deep: u64) {
+    // Too deep to follow, so it counts as a place that is nobody's to allow but yours.
+    if deep > 8 { t.place(mut c, "/"); return }
+    match v {
+        .Str { value } => if file { t.place(mut c, value) }
+        .List { .. } => for i in 0..v.len() { if v.at_view(i) is .Some(x) { t.named(mut c, x, file, deep + 1) } }
+        .Object { keys, .. } => for i in 0..v.len() {
+            let k: str = keys[i].clone()
+            let low = k.lower()
+            let is_file = low.ends_with("path") || low.ends_with("paths") || low.ends_with("file") || low.ends_with("files") || low.ends_with("filename") || low == "destination" || low == "target"
+            if v.get_view(k) is .Some(x) { t.named(mut c, x, is_file, deep + 1) }
+        }
+        _ => {}
+    }
+}
+
+fn Talk.place(t: Talk, mut c: Call, file: str) {
+    if file.is_empty() { return }
+    let whole = if file.starts_with("/") { file.clone() } else { "${t.cwd}/$file" }
+    if !c.places.contains(whole) { c.places.push(whole) }
+}
+
+fn Talk.ask(mut t: Talk, id: str, v: std.json.Value) {
+    let .Some(p) = v.get_view("params") else { t.reply(id, ""); return }
+    let (yes, no, never) = ("", "", "")
+    if p.get_view("options") is .Some(os) {
+        for i in 0..os.len() {
+            let .Some(o) = os.at_view(i) else { continue }
+            // Only once: what "always" means, and for how long, is the agent's own affair.
+            match word(o, "kind") { "allow_once" => if yes.is_empty() { yes = word(o, "optionId") }, "reject_once" => if no.is_empty() { no = word(o, "optionId") }, "reject_always" => never = word(o, "optionId"), _ => {} }
+        }
+    }
+    // Without either of them it is told that nothing was chosen, which some take for the end of the work.
+    if no.is_empty() { no = move never }
+    if yes.is_empty() || t.asked.len() >= MOST_ASKED || !(t.stage is .Working) { t.reply(id, no); return }
+    let c = if p.get_view("toolCall") is .Some(x) { t.learn(x) } else { Call { id: "" } }
+    t.count += 1
+    let a = Asked { n: t.count, title: c.title.clone(), places: c.places.clone(), id: id.clone(), yes: move yes, no: move no }
+    if (try std.json.Value.parse_bytes(std.bytes.of_str(c.input))) is .Ok(raw) {
+        for key in ["command", "cmd", "script"] {
+            let .Some(x) = raw.get_view(key) else { continue }
+            if x.as_str() is .Some(s) { a.command = s } else {
+                for i in 0..x.len() { if x.at_view(i) is .Some(w) { if i > 0 { a.command.push(" ") }; let s = w.as_str() ?? w.encode(); a.command.push(if s.contains(" ") { "\"$s\"" } else { s }) } }
+            }
+            if !a.command.is_empty() { break }
+        }
+        for key in ["cwd", "workdir", "working_directory", "directory", "dir_path"] { if a.at.is_empty() { a.at = word(raw, key) } }
+    }
+    a.edits = c.kind == "edit" && a.command.is_empty()
+    a.reads = c.kind == "read" && a.command.is_empty()
+    if a.command.is_empty() && (a.places.is_empty() || !(a.edits || a.reads)) { a.raw = c.input.clone() }
+    a.exact = c.input.clone()
+    t.asked.push(move a)
+}
+
+fn Talk.reply(mut t: Talk, id: str, option: str) {
+    let how = if option.is_empty() { "{\"outcome\":\"cancelled\"}" } else { "{\"outcome\":\"selected\",\"optionId\":${quoted(option)}}" }
+    t.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$how}}\n")
+}
+
+/// Answers the question with this number. False when it is not asked any more.
+pub fn Talk.settle(mut t: Talk, n: u64, yes: bool) -> bool {
+    let .Some(i) = t.asked.find_index({ a => a.n == n }) else { return false }
+    let (id, option) = (t.asked[i].id.clone(), if yes { t.asked[i].yes.clone() } else { t.asked[i].no.clone() })
+    let _ = try t.asked.remove(i)
+    t.reply(id, option)
+    true
+}
+
+/// Tells it to leave off. It is ended soon after, whether or not it heard.
+pub fn Talk.stop(mut t: Talk) {
+    for a in std.mem.take(mut t.asked) { t.reply(a.id, "") }
+    if !t.session.is_empty() { t.out.push("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${quoted(t.session)}}}\n") }
+    t.end(.Stopped)
+}

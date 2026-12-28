@@ -1,0 +1,210 @@
+/// Tests of having a small app made. The agent is a pretend one, a few lines of shell: no real one is ever asked here.
+namespace mootstone.shore
+
+fn tool(name: str, x0x: str, words: u64, at: i64) -> local_discovery.tools.Tool {
+    let t = local_discovery.tools.Tool { name: name.clone(), x0x: x0x.clone(), at, maker: "Harbour Labs" }
+    for i in 0..words { t.run.push("w$i") }
+    t
+}
+
+fn bench() -> State {
+    let s = State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    s.tools = .Some([tool("Plain", "", 2, 5), tool("Newer", "", 2, 9), tool("Mute", "", 0, 99)])
+    s
+}
+
+fn wish(mut s: State, text: str) {
+    s.draft.edit(text.clone(), .Pasted)
+    press(mut s, .Go)
+}
+
+fn yes(mut s: State) { s.now_ms += DWELL_MS; press(mut s, .Agree(true)) }
+
+fn first(s: State) -> str { let all = mootstone.making.hands(s); if all.is_empty() { "" } else { all[0].0.name.clone() } }
+
+test "Fae chooses by what is known" {
+    let s = bench()
+    // Nothing known: the one that is kept up to date. One that cannot be asked is never named.
+    assert mootstone.making.hands(s).len() == 2 && first(s) == "Newer"
+    let .Some(h) = s.home else { assert false; return }
+    let mine = h.machines[0].agents[0].tool.lower()
+    s.tools = .Some([tool("Plain", "", 2, 5), tool("Newer", "", 2, 9), tool("Mine", mine, 1, 1)])
+    assert first(s) == "Mine"
+    // Who made one well goes before, and who failed last goes behind.
+    s.making.apps = [mootstone.workshop.App { id: "app-3", wishes: ["b"], by: "Mine", went: .Badly }, mootstone.workshop.App { id: "app-2", wishes: ["a"], by: "Plain", went: .Well }]
+    let all = mootstone.making.hands(s)
+    assert all[0].0.name == "Plain" && all[1].0.name == "Newer" && all[2].0.name == "Mine"
+    // One that you stopped is no failure.
+    s.making.apps = [mootstone.workshop.App { id: "app-3", wishes: ["b"], by: "Mine", went: .Stopped }]
+    assert first(s) == "Mine"
+}
+
+test "nothing goes to anybody before you say so" {
+    let s = bench()
+    press(mut s, .Open(.Making))
+    wish(mut s, "A tally of boats")
+    assert s.card_open() && s.making.orders.is_empty() && s.making.now.is_none()
+    assert mootstone.making.terms(s).contains("Fae would ask Newer") && mootstone.making.terms(s).contains("Harbour Labs")
+    // Too early to have been read.
+    press(mut s, .Agree(true))
+    assert s.making.orders.is_empty() && s.card_open()
+    // Somebody else, and the card has to stand again.
+    s.now_ms += DWELL_MS
+    press(mut s, .Choose(.Hand("Plain")))
+    press(mut s, .Agree(true))
+    assert s.making.orders.is_empty() && mootstone.making.terms(s).contains("You chose Plain")
+    press(mut s, .Agree(false))
+    assert !s.card_open() && s.making.orders.is_empty() && s.draft.text == "A tally of boats"
+    press(mut s, .Go)
+    yes(mut s)
+    assert s.making.orders.len() == 1 && s.making.orders[0].app.by == "Plain" && s.making.orders[0].app.wishes == ["A tally of boats"]
+    assert s.topic is .Made(_) && s.draft.text.is_empty() && s.to() is .Nobody(_)
+}
+
+test "a wish said to Fae opens the card, and other words do not" {
+    let s = bench()
+    s.go_to(.Fae)
+    wish(mut s, "Please make me an app that counts boats")
+    assert s.topic is .Making && s.card_open() && s.making.orders.is_empty()
+    for x in ["make me a cup of tea", "what makes an app good?", "an app", "write an app store text for my game", "make an app store text"] { assert !mootstone.making.wished(x) }
+}
+
+fn asked(command: str) -> acp.talk.Asked { acp.talk.Asked.invented("Look around", command) }
+
+test "what an agent asks is shown whole, and waits for you" {
+    let s = bench()
+    press(mut s, .Open(.Making))
+    wish(mut s, "A tally of boats")
+    yes(mut s)
+    mootstone.making.hear(mut s, .Asks([asked("blood test\n  && ls")]))
+    assert says(page(s), "wants to run this on your computer") && says(page(s), "blood test\n  && ls")
+    assert mootstone.making.pill(s).0 == "Newer asks you"
+    // A press that was already on its way to something else does not count, nor one for another question.
+    press(mut s, .Do(.Making(.Answer(1, true, false))))
+    s.now_ms += DWELL_MS
+    press(mut s, .Do(.Making(.Answer(2, true, false))))
+    assert s.making.answers.is_empty()
+    press(mut s, .Do(.Making(.Answer(1, true, true))))
+    assert s.making.answers.len() == 1 && s.making.answers[0] is .Answer { n, yes, again } && n == 1 && yes && again
+    // It asked before it heard the answer, and is not shown again.
+    mootstone.making.hear(mut s, .Asks([asked("blood test")]))
+    assert !says(page(s), "wants to run this")
+    if std.mem.take(mut s.making.now) is .Some(w) { w.answered = 0; s.making.now = .Some(move w) }
+    // What cannot be seen, or read to its end, can only be refused.
+    let long = ""
+    for _ in 0..7_000 { long.push("x") }
+    for bad in ["ls \u{202e}fdp", move long] {
+        mootstone.making.hear(mut s, .Asks([asked(bad)]))
+        assert says(page(s), "cannot be allowed here") && !page(s).any({ b => b is .Press(l) && l.any({ x => x.0.starts_with("Yes") }) })
+    }
+    // One that says it only in its title shows all of that, too.
+    let c = acp.talk.Asked.invented("fetch the weather", "")
+    mootstone.making.hear(mut s, .Asks([move c]))
+    assert says(page(s), "This is all it says") && page(s).any({ b => b is .Code(t) && t == "fetch the weather" })
+    press(mut s, .Do(.Making(.Stop)))
+    assert s.making.answers.len() == 2 && s.making.answers[1] is .Stop && says(page(s), "Stopping.")
+    let a = s.making.apps[0].clone()
+    a.went = .Stopped
+    let before = a.clone()
+    before.went = .Begun
+    mootstone.making.over(mut s, move a)
+    assert s.making.news.is_empty() && !says(page(s), "Stopping.")
+    // A list that was read before it was over, or before it had a folder, takes nothing back.
+    mootstone.pages.hear(mut s, .App(.Apps([move before])))
+    assert s.making.apps[0].went is .Stopped
+    mootstone.pages.hear(mut s, .App(.Apps([])))
+    assert s.making.now.is_none() && s.making.apps.len() == 1
+}
+
+test "an app is opened, changed and deleted" {
+    let s = bench()
+    s.making.read = true
+    s.making.apps = [mootstone.workshop.App { id: "app-1", wishes: ["A tally of boats"], by: "Plain", went: .Well, said: "It counts.", ready: true }]
+    press(mut s, .Open(.Made("app-1")))
+    assert says(page(s), "It counts.")
+    press(mut s, .Do(.Making(.Open("app-1"))))
+    assert s.topic is .Panel && s.panel.id == "app-1" && s.jobs.any({ j => j is .App(.Open(_, _)) })
+    let n = s.panel.n
+    mootstone.pages.hear(mut s, .App(.Ready(n + 1, .Err("another"))))
+    assert s.panel.how.is_none()
+    mootstone.pages.hear(mut s, .App(.Ready(n, .Err("no"))))
+    assert s.panel.how is .Some(.Err(_))
+    // A change ends what runs of it, and tells the agent what it was for.
+    press(mut s, .Back)
+    press(mut s, .Open(.Made("app-1")))
+    wish(mut s, "Count birds too")
+    yes(mut s)
+    assert !s.panel.is_on() && s.making.orders[0].app.id == "app-1" && s.making.orders[0].app.wishes.len() == 2
+    let told = mootstone.workshop.brief(s.making.orders[0].app, "/w", mootstone.workshop.BLOOD)
+    assert told.starts_with("Count birds too\n") && told.contains("A tally of boats") && told.contains(mootstone.workshop.BLOOD) && told.contains("unless another language")
+    // Not while it is worked on, and only when asked twice.
+    press(mut s, .Do(.Making(.Delete)))
+    press(mut s, .Do(.Making(.Really("app-1"))))
+    assert s.making.apps.len() == 1
+    let now = s.making.apps[0].clone()
+    now.went = .Well
+    now.ready = true
+    s.go_to(.Fae)
+    mootstone.making.over(mut s, move now)
+    assert mootstone.making.pill(s) == ("See your app", home.words.Topic.Made("app-1"))
+    s.go_to(.Made("app-1"))
+    assert mootstone.making.pill(s).0 == "Make an app"
+    s.making.dropping = false
+    press(mut s, .Do(.Making(.Really("app-1"))))
+    assert s.making.apps.len() == 1
+    press(mut s, .Do(.Making(.Delete)))
+    press(mut s, .Do(.Making(.Really("app-1"))))
+    assert s.making.apps.is_empty() && s.jobs.any({ j => j is .App(.Drop(_)) }) && s.topic is .Making
+}
+
+const PRETEND: str = r#"#!/bin/sh
+read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r b; echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
+read -r c; printf '%s\n' "$c" > told
+[ "$1" = none ] || { mkdir -p bin; printf '#!/bin/sh\n' > bin/panel; chmod +x bin/panel; }
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It counts boats."}}}}'
+echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+sleep 5
+"#
+
+test "it is made in a folder of its own, kept, found again and deleted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "${std.sys.Fs.resolve("/tmp")?}/making-test-$seed"
+        std.sys.Fs.make_dir_all(own)?
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        std.sys.Fs.write_atomic("$own/pretend", std.bytes.of_str(PRETEND))?
+        let around = mootstone.desk.Around { homes: x0x_base.places.Homes { home: own.clone() }, path: "/usr/bin:/bin", env: [] }
+        let orders = std.sync.Channel.new<mootstone.workshop.Order>(4)
+        defer std.sync.Channel.release(move orders)
+        let answers = std.sync.Channel.new<acp.work.Order>(4)
+        defer std.sync.Channel.release(move answers)
+        let tell = std.sync.Channel.new<acp.work.Said>(64)
+        defer std.sync.Channel.release(move tell)
+        let made = std.sync.Channel.new<mootstone.workshop.App>(4)
+        defer std.sync.Channel.release(move made)
+        for (id, mode) in [("app-1", "made"), ("app-2", "none"), ("app-1", "made")] { let _ = orders.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: id.clone(), wishes: ["A tally of boats"], by: "Pretend" }, run: ["/bin/sh", "$own/pretend", mode.clone()] }) }
+        let over: Vec<mootstone.workshop.App> = []
+        scope {
+            let t = fork { mootstone.workshop.run(own, around, orders, answers, tell, made) }
+            while over.len() < 3 { match try made.recv() { .Ok(a) => over.push(a), .Err(_) => break } }
+            std.tasks.Task.cancel(move t)
+        }
+        // The last was to be a new one with the id of another, and is refused.
+        assert over.len() == 3 && over[0].went is .Well && over[0].ready && over[1].went is .Badly && over[2].went is .Badly
+        let got = mootstone.workshop.chore(own, .Look)
+        let .Apps(all) = got else { assert false; return }
+        // The newest first. One that left no program cannot be opened, whatever was said.
+        assert all.len() == 2 && all[0].id == "app-2" && !all[0].ready && all[0].went is .Badly
+        assert all[1].ready && all[1].went is .Well && all[1].said == "It counts boats." && all[1].by == "Pretend"
+        assert std.sys.Fs.read_text("${mootstone.workshop.folder(own, "app-1")}/told")?.contains("A tally of boats")
+        // Its page finds it by its id. One that is not there, or no id at all, is refused.
+        assert mootstone.workshop.chore(own, .Open("app-1", 7)) is .Ready(n, .Ok(_)) && n == 7
+        assert mootstone.workshop.chore(own, .Open("app-2", 8)) is .Ready(_, .Err(_)) && mootstone.workshop.chore(own, .Open("../made", 9)) is .Ready(_, .Err(_))
+        let _ = mootstone.workshop.chore(own, .Drop("../made"))
+        let left = mootstone.workshop.chore(own, .Drop("app-1"))
+        assert left is .Apps(l) && l.len() == 1 && !(std.sys.Fs.exists("$own/made/app-1")?)
+    }
+}

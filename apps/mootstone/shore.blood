@@ -86,6 +86,8 @@ pub enum Deed {
     NoStep
     /// A button on the page of a program apart: the number of its view, and the name of the button.
     Panel(u64, str)
+    /// Something about the small apps that are made for you.
+    Making(mootstone.making.Press)
     /// Something about models that are lent.
     Model(mootstone.lends.Wish)
     /// Chooses a picture for this thing, or goes back to the drawing.
@@ -122,6 +124,8 @@ pub enum Choice {
     What(str)
     Can(May)
     Days(u64)
+    /// The agent that is to make an app.
+    Hand(str)
     /// A model, by its server and its name.
     Model(str, str)
     /// Requests for one day.
@@ -164,6 +168,8 @@ pub enum To {
     Here
     /// Nobody: it is the address of a model server on this machine.
     Address
+    /// The agent that makes small apps, whichever it will be.
+    Maker
     /// The ticked ones.
     Several(home.words.Kind)
     /// Nobody, and why.
@@ -218,6 +224,7 @@ pub struct State {
     pub slow: bool = false
     pub talk: fae_client.talk.Talk = fae_client.talk.Talk.new()
     pub panel: mootstone.panel.Panel = mootstone.panel.Panel {}
+    pub making: mootstone.making.Making = mootstone.making.Making {}
     /// She has never been awake here, so her folder will be made.
     pub fae_new: bool = false
     pub fae_folder: str = ""
@@ -419,6 +426,8 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.notice = ""
     s.unstow()
     s.hold()
+    if s.topic is .Made(id) && s.making.news == id { s.making.news = "" }
+    if s.topic is .Making || s.topic is .Made(_) { mootstone.making.enter(mut s) }
     if s.topic is .Machine(_) && mootstone.pages.at_home(s) { s.jobs.push(.Gate) }
 }
 
@@ -428,10 +437,11 @@ pub fn State.close_cards(mut s: State) {
     s.many = .None
     s.linking = .None
     s.lends.card = .None
+    s.making.card = .None
     s.naming = .None
 }
 
-pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() }
+pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() || s.making.card.is_some() }
 
 /// Whose the box's text is. A person's stays theirs, whichever x0x agent of theirs it would go to.
 fn State.whose(s: State) -> To {
@@ -584,7 +594,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Name(i, text) => mootstone.naming.typed(mut s, i, move text)
         .Typed(text, how) => { if s.draft.text.is_empty() && s.to() is .Person(_, a) { s.bound = a.clone() }; s.draft.edit(move text, how); s.notice = ""; s.many = .None }
         .Go => match s.to() {
-            .Fae => if s.talk.awake() { ask(mut s) } else { go(mut s) }
+            .Fae => if mootstone.making.wished(s.draft.text) && mootstone.making.can() && s.home.is_some() {
+                // She has no hands for it herself, so it goes to where such things are made, and is asked there.
+                let wish = s.draft.text.trim().clone()
+                s.clear()
+                s.go_to(.Making)
+                s.draft.edit(move wish, .Pasted)
+                if s.tools.is_some() { mootstone.pages.go(mut s) }
+            } else if s.talk.awake() { ask(mut s) } else { go(mut s) }
             .About(what) => ask_about(mut s, what)
             _ => mootstone.pages.go(mut s)
         }
@@ -609,7 +626,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Woken => {}
         .Back => {
             if s.phone.menu { s.phone.menu = false } else if s.phone.large { s.phone.large = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
-                let up: home.words.Topic = if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
+                let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Making { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
             } else if s.words { s.words = false } else { s.sight = .Loch }
@@ -758,6 +775,8 @@ pub fn title(s: State) -> Option<(str, str)> {
     let .Some(h) = s.home else { return .None }
     match s.topic {
         .Fae | .App | .Can | .Panel => .None
+        .Making => .Some(("Your apps", ""))
+        .Made(id) => if mootstone.making.app(s, id) is .Some(a) { .Some((mootstone.making.name(a), "")) } else { .None }
         .Models => .Some(("Models", "on ${h.machines[0].name}"))
         .You => .Some((h.me.clone(), if s.naming.is_some() { "other people see these names" } else { "you" }))
         .Machine(id) => {

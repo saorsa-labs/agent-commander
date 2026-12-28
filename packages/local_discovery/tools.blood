@@ -9,29 +9,34 @@ struct Known {
     x0x: str = ""
     /// The program that speaks the Agent Client Protocol (ACP) for it, or `""` when it does so itself.
     by: str = ""
+    /// The words after its own name that make it speak ACP by itself. When these and `by` are both empty, nobody here
+    /// knows how to ask it for work.
+    talk: str = ""
+    /// The company that its words go to, or `""` when that depends on the model that is set up in it.
+    maker: str = ""
 }
 
 /// From the public ACP registry, December 2026. The older ones of these may not speak it yet.
 const KNOWN: [Known; 20] = [
-    Known { name: "Claude Code", bin: "claude", x0x: "claude", by: "claude-agent-acp" },
-    Known { name: "Gemini", bin: "gemini", x0x: "gemini" },
-    Known { name: "Antigravity", bin: "agy", x0x: "agy" },
-    Known { name: "Grok", bin: "grok", x0x: "grok" },
-    Known { name: "Codex", bin: "codex", x0x: "codex", by: "codex-acp" },
-    Known { name: "GitHub Copilot", bin: "copilot" },
-    Known { name: "Cursor", bin: "cursor-agent" },
-    Known { name: "OpenCode", bin: "opencode" },
-    Known { name: "Goose", bin: "goose" },
+    Known { name: "Claude Code", bin: "claude", x0x: "claude", by: "claude-agent-acp", maker: "Anthropic" },
+    Known { name: "Gemini", bin: "gemini", x0x: "gemini", talk: "--acp", maker: "Google" },
+    Known { name: "Antigravity", bin: "agy", x0x: "agy", talk: "acp", maker: "Google" },
+    Known { name: "Grok", bin: "grok", x0x: "grok", talk: "agent stdio", maker: "xAI" },
+    Known { name: "Codex", bin: "codex", x0x: "codex", by: "codex-acp", maker: "OpenAI" },
+    Known { name: "GitHub Copilot", bin: "copilot", talk: "--acp", maker: "GitHub" },
+    Known { name: "Cursor", bin: "cursor-agent", talk: "acp", maker: "Cursor" },
+    Known { name: "OpenCode", bin: "opencode", talk: "acp" },
+    Known { name: "Goose", bin: "goose", talk: "acp" },
     Known { name: "Pi", bin: "pi", x0x: "pi", by: "pi-acp" },
-    Known { name: "Amp", bin: "amp", x0x: "amp", by: "amp-acp" },
-    Known { name: "Droid", bin: "droid", x0x: "droid" },
-    Known { name: "Kimi", bin: "kimi" },
-    Known { name: "Qwen Code", bin: "qwen" },
-    Known { name: "Mistral Vibe", bin: "vibe", by: "vibe-acp" },
-    Known { name: "Cline", bin: "cline" },
-    Known { name: "Auggie", bin: "auggie" },
-    Known { name: "Kiro", bin: "kiro-cli" },
-    Known { name: "Junie", bin: "junie" },
+    Known { name: "Amp", bin: "amp", x0x: "amp", by: "amp-acp", maker: "Amp" },
+    Known { name: "Droid", bin: "droid", x0x: "droid", maker: "Factory" },
+    Known { name: "Kimi", bin: "kimi", talk: "acp", maker: "Moonshot AI" },
+    Known { name: "Qwen Code", bin: "qwen", talk: "--acp", maker: "Alibaba" },
+    Known { name: "Mistral Vibe", bin: "vibe", by: "vibe-acp", maker: "Mistral AI" },
+    Known { name: "Cline", bin: "cline", talk: "--acp" },
+    Known { name: "Auggie", bin: "auggie", talk: "--acp", maker: "Augment Code" },
+    Known { name: "Kiro", bin: "kiro-cli", talk: "acp", maker: "Amazon" },
+    Known { name: "Junie", bin: "junie", maker: "JetBrains" },
     Known { name: "Kilo", bin: "kilo" },
 ]
 
@@ -42,6 +47,12 @@ pub struct Tool {
     pub x0x: str = ""
     /// It works with other apps only through a second program, which is not here.
     pub lacks: bool = false
+    /// The program and its words that make it speak ACP, or nothing when it cannot be asked for work.
+    pub run: Vec<str> = []
+    /// The company that its words go to, or `""`.
+    pub maker: str = ""
+    /// When its program was last changed.
+    pub at: i64 = 0
 }
 
 /// Where to look. An app that was not started from a terminal is told of few folders, so the usual ones are added.
@@ -49,7 +60,7 @@ fn folders(os: std.os.Os, path: str, home: str, appdata: str) -> Vec<str> {
     let win = os is .Windows
     let all: Vec<str> = []
     for d in path.split(if win { ";" } else { ":" }) { all.push(d.trim().clone()) }
-    if !home.is_empty() { for d in [".local/bin", ".cargo/bin", ".bun/bin", ".npm-global/bin", ".volta/bin", "Library/pnpm", ".local/share/pnpm", ".local/share/fnm/aliases/default/bin", ".opencode/bin", ".grok/bin", ".kimi-code/bin"] { all.push("$home/$d") } }
+    if !home.is_empty() { for d in [".local/bin", ".cargo/bin", ".bun/bin", ".npm-global/bin", ".volta/bin", "Library/pnpm", ".local/share/pnpm", ".local/share/fnm/aliases/default/bin", ".opencode/bin", ".grok/bin", ".kimi-code/bin", ".blood/bin"] { all.push("$home/$d") } }
     if win { if !appdata.is_empty() { all.push("$appdata/npm") } } else { for d in ["/opt/homebrew/bin", "/usr/local/bin"] { all.push(d.clone()) } }
     let out: Vec<str> = []
     for d in all { if (if win { d.len() > 2 && d.byte(1) == ':' && (d.byte(2) == '\\' || d.byte(2) == '/') } else { d.starts_with("/") }) && !out.contains(d) { out.push(d.clone()) } }
@@ -65,30 +76,43 @@ fn of_nvm(home: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-/// The tools on this computer.
-pub fn look(os: std.os.Os, path: str, home: str, appdata: str) -> Vec<Tool> needs { std.sys.Fs } {
+fn all_folders(os: std.os.Os, path: str, home: str, appdata: str) -> Vec<str> needs { std.sys.Fs } {
     let dirs = folders(os, path, home, appdata)
     dirs.append_move(of_nvm(home))
-    find(os, dirs)
+    dirs
 }
 
-/// Whether a program of this name is in one of the folders, and can be run.
-fn here(os: std.os.Os, dirs: [str], bin: str) -> bool needs { std.sys.Fs } {
+/// The tools on this computer.
+pub fn look(os: std.os.Os, path: str, home: str, appdata: str) -> Vec<Tool> needs { std.sys.Fs } { find(os, all_folders(os, path, home, appdata)) }
+
+/// The PATH for a tool that is started from here, so that it finds what its owner has.
+pub fn path(os: std.os.Os, path: str, home: str, appdata: str) -> str needs { std.sys.Fs } { std.text.join(all_folders(os, path, home, appdata), if os is .Windows { ";" } else { ":" }) }
+
+/// The first program of this name in the folders that can be run, and when it was changed.
+fn here(os: std.os.Os, dirs: [str], bin: str) -> Option<(str, i64)> needs { std.sys.Fs } {
     let ends: Vec<str> = if os is .Windows { [".exe", ".cmd"] } else { [""] }
     for d in dirs {
         for end in ends {
-            if match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$d/$bin$end")) { .Ok(st) => st.kind is .File && (os is .Windows || st.mode & 0o111 != 0), .Err(_) => false } { return true }
+            let file = "$d/$bin$end"
+            if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))) is .Ok(st) { if st.kind is .File && (os is .Windows || st.mode & 0o111 != 0) { return .Some((file, st.modified.ns)) } }
         }
     }
-    false
+    .None
 }
 
 /// The tools that are here, in the order of the list.
 fn find(os: std.os.Os, dirs: [str]) -> Vec<Tool> needs { std.sys.Fs } {
     let out: Vec<Tool> = []
     for k in KNOWN {
-        if !here(os, dirs, k.bin) { continue }
-        out.push(Tool { name: k.name.clone(), x0x: k.x0x.clone(), lacks: !k.by.is_empty() && !here(os, dirs, k.by) })
+        let .Some((file, at)) = here(os, dirs, k.bin) else { continue }
+        let t = Tool { name: k.name.clone(), x0x: k.x0x.clone(), maker: k.maker.clone(), at }
+        if !k.by.is_empty() {
+            if here(os, dirs, k.by) is .Some(x) { t.run.push(x.0.clone()) } else { t.lacks = true }
+        } else if !k.talk.is_empty() {
+            t.run.push(file)
+            for w in k.talk.split(" ") { t.run.push(w.clone()) }
+        }
+        out.push(move t)
     }
     out
 }
