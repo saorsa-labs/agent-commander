@@ -186,10 +186,56 @@ test "x0x is asked once for whom it has not heard, and again only after another 
     let first = q.next(r)
     assert first.len() == home.model.MOST_ASKED && first[0] == "cc33" && !first.contains("dd44") && !first.contains("a-claude")
     assert q.next(r).is_empty()
-    r.missing = [home.wire.WHO]
+    // Silence is no restart, however long it is.
+    r.proofs = [home.proof.Proof { agent: "aa11", user: "9f21", now: true }]
     r.seen[0].remembered = true
+    assert q.next(r).is_empty()
+    r.run += 1
+    r.missing = [home.wire.WHO]
     assert q.next(r).is_empty()
     r.missing = []
     let again = q.next(r)
     assert again.len() == home.model.MOST_ASKED && again[0] == "aa11" && q.next(r).is_empty()
+}
+
+test "a share is somebody's only when every agent in it is proven to be theirs" {
+    let r = two("Lantern")
+    let g = home.wire.Grant { grant_id: "g", owner: "9f21", grantee: home.wire.Grantee { user: .Some("u-fern"), agent: .None }, agents: ["aa11"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + 90_000, status: "active" }
+    // Its own agent; that and one without an owner; one that x0x does not know; none at all.
+    let agents: Vec<Vec<str>> = [["aa11"], ["aa11", "bb22"], ["zz99"], []]
+    for i in 0..4 {
+        r.borrowed = [home.wire.Grant { agents: agents[i].clone(), ..g.clone() }]
+        let h = home.model.make(r, NOW)
+        assert (h.shares.len() == 1) == (i == 0) && (h.strangers == 1) == (i > 0)
+    }
+}
+
+test "a machine with an agent of somebody you do not know belongs to nobody" {
+    let r = two("Lantern")
+    r.seen.push(seen("ff66", "m1", "Heron", "u-else"))
+    let h = home.model.make(r, NOW)
+    assert h.people[0].machines.is_empty() && h.common.len() == 1 && h.common[0].others == 1
+    // One without an owner takes nothing away.
+    r.seen[2].user_id = .None
+    assert home.model.make(r, NOW).people[0].machines.len() == 1
+}
+
+test "nobody can take a name that this app gives, or either of your own" {
+    for name in ["The Fae", "your fae", "Unlinked agents", "Unlinked Agents", "Fern", "Fern at sea"] {
+        let r = two(name)
+        r.me.display_name = .Some("Fern at sea")
+        let drawn = names(home.model.make(r, NOW).unlinked)[0].clone()
+        assert drawn.ends_with(" · bb22 ~")
+    }
+}
+
+test "the names of your own machines and of spaces keep their signs" {
+    let r = empty()
+    r.me.machine_name = .Some("dev~box")
+    r.groups[0].name = "Tea · toast"
+    r.harnesses[0].label = "Kes~trel\u{202e}"
+    let h = home.model.make(r, NOW)
+    assert h.machines[0].name == "dev~box" && h.machines[0].agents[0].name == "Kes~trel" && h.spaces.any({ s => s.name == "Tea · toast" })
+    r.groups[0].name = "Rowan ✓"
+    assert home.model.make(r, NOW).spaces.any({ s => s.name == "Rowan" })
 }

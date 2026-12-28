@@ -75,6 +75,8 @@ pub struct Node {
     pub whose: str = ""
     /// `✓` or `~`, for somebody you know.
     pub mark: str = ""
+    /// The same in words.
+    pub proof: str = ""
     /// Which one of a person's machines it is, and how many they have. They are drawn side by side.
     pub nth: u64 = 0
     pub of: u64 = 1
@@ -141,9 +143,9 @@ pub fn make(raw: Raw, h: home.model.Home, last: Option<Net>, now_ms: u64) -> Net
     for m in h.machines { if !m.this { net.nodes.push(Node { machine: m.id.clone(), name: m.name.clone(), role: .Yours, topic: .Some(.Machine(m.id.clone())) }) } }
     for p in h.people {
         let of = p.machines.len()
-        for i in 0..of { net.nodes.push(Node { machine: p.machines[i].id.clone(), name: if of == 1 { p.name.clone() } else { "${p.name}'s ${p.machines[i].name}" }, whose: p.name.clone(), mark: home.words.mark(p), nth: i, of, role: .Theirs, topic: .Some(.Person(p.id.clone())) }) }
+        for i in 0..of { net.nodes.push(Node { machine: p.machines[i].id.clone(), name: if of == 1 { p.name.clone() } else { "${p.name}'s ${p.machines[i].name}" }, whose: p.name.clone(), mark: home.words.mark(p), proof: p.proof.clone(), nth: i, of, role: .Theirs, topic: .Some(.Person(p.id.clone())) }) }
     }
-    for m in h.common { net.nodes.push(Node { machine: m.id.clone(), name: m.name.clone(), whose: home.model.join(m.owners.map({ o => home.words.person_name(h, o) })), role: .Common }) }
+    for m in h.common { net.nodes.push(Node { machine: m.id.clone(), name: m.name.clone(), whose: home.words.several(h, m), role: .Common }) }
     let lone = std.num.min(h.unlinked.len(), ARC)
     for i in 0..lone {
         // The last place stands for all that have none.
@@ -151,16 +153,22 @@ pub fn make(raw: Raw, h: home.model.Home, last: Option<Net>, now_ms: u64) -> Net
         let p = h.unlinked[i]
         let machine = ""
         for (agent, at) in h.where { if p.agents.contains(agent) { machine = at.clone() } }
-        net.nodes.push(Node { linked: !me.is_empty() && machine == me, machine, name: p.name.clone(), mark: home.words.mark(p), role: .Unlinked, topic: .Some(.Person(p.id.clone())) })
+        net.nodes.push(Node { linked: !me.is_empty() && machine == me, machine, name: p.name.clone(), mark: home.words.mark(p), proof: p.proof.clone(), role: .Unlinked, topic: .Some(.Person(p.id.clone())) })
     }
     for s in SEEDS { if about(raw, s.machine) && !net.nodes.any({ x => x.machine == s.machine }) { net.nodes.push(Node { machine: s.machine.clone(), name: s.name.clone(), role: .Seed }) } }
+    // The machines of agents you know, which are not strangers even when they are not drawn.
+    let agents = Map.new<str, bool>()
+    for p in h.people { for a in p.agents { agents.insert(a.clone(), true) } }
+    for p in h.unlinked { for a in p.agents { agents.insert(a.clone(), true) } }
+    let known = Map.new<str, bool>()
+    for (agent, at) in h.where { if agents.contains(agent) { known.insert(at.clone(), true) } }
     let faint: u64 = 0
     // Those we are connected to come first, so that they are drawn when not all can be.
     for turn in 0..2 {
         let ids: Vec<str> = []
         if turn == 0 { for w in raw.wires { ids.push(w.peer_id.clone()) } } else { for m in raw.machines { ids.push(m.machine_id.clone()) } }
         for id in ids {
-            if id == me || net.nodes.any({ x => x.machine == id }) || h.where.any({ x => x.1 == id && h.with(x.0).is_some() }) { continue }
+            if id == me || net.nodes.any({ x => x.machine == id }) || known.contains(id) { continue }
             net.strangers += 1
             if faint == FAINT_MAX { continue }
             faint += 1

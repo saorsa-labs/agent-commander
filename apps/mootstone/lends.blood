@@ -404,9 +404,12 @@ pub fn says(s: mootstone.shore.State) -> std.Result<str, str> {
         .None => .Err("")
         .Some(.Lend(c)) => {
             let .Some(p) = h.who(c.person) else { return .Err("Choose who it is for.") }
+            if !p.can_get() { return .Err("x0x has to hear ${p.name} first, to be sure that it is them.") }
             if c.model.is_empty() { return .Err("Choose a model.") }
             let to = mootstone.pages.address(s, h, p)
             if to.is_empty() { return .Err("x0x has not told us where ${p.name} can be reached.") }
+            // The offer goes to one agent, so it is that one which has to be theirs.
+            if !p.lone && !p.sure.contains(to) { return .Err("x0x has to hear ${p.name}'s agent ${home.model.short(to)} first, to be sure that it is theirs.") }
             if s.lends.book is .Some(b) { if b.loans.any({ l => p.agents.contains(l.agent) && home.lend.nice(l.model) == home.lend.nice(c.model) }) { return .Err("${p.name} may use it already.") } }
             .Ok("Lend ${home.lend.nice(c.model)} to ${p.name} until ${day(s, s.unix_ms / 1000 + c.days * 86_400)}? ${p.name} can use it for anything, up to ${c.requests} requests a day. It uses this computer's power and may slow your own work. You could read what ${p.name} sends, and ${p.name} is told so. Stop whenever you like.\n\nIt goes to their agent ${home.model.short(to)}.")
         }

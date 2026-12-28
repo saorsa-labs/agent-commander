@@ -673,6 +673,7 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
             .Hers(text) => v.col_at("hers", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.hers) }
             .Wake => v.col_at("wake", i, ui.Box { pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v => v.button_box("b", "Wake Fae", .Hug, .Fixed(42.0), k.press, .Wake) }
             .Head(text) => v.col_at("head", i, ui.Box {}) { mut v => { v.text("t", text, k.head); v.describe_heading() } }
+            .Hint(text) => v.col_at("hint", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.under) }
             .Small(text) => v.col_at("small", i, ui.Box {}) { mut v => v.text_box("t", x0x_base.text.clean_capped(text, 240), .Fill, .Hug, k.tiny) }
             .Fact(when, text) => v.row_at("fact", i, ui.Box { gap: 12.0 }) { mut v =>
                 v.text("w", when, k.time)
@@ -709,7 +710,7 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
                 v.row("c", ui.Box { gap: 10.0, align: .Center, style: if wants { k.lit } else { k.plate } }) { mut v =>
                     v.on_click(.Open(topic.clone()))
                     let who: Option<home.model.Person> = if topic is .Person(id) && s.home is .Some(h) { h.who(id) } else { .None }
-                    v.describe(0u8, if who is .Some(p) { "$name, $line. ${home.words.proof(p)}" } else { "$name, $line" })
+                    v.describe(0u8, if who is .Some(p) { "$name, $line. ${p.proof}" } else { "$name, $line" })
                     let key = match topic { .Person(id) => id.clone(), .Machine(id) => id.clone(), .Agent(id) => id.clone(), .Space(id) => id.clone(), _ => "" }
                     if who is .Some(p) { face(s, mut v, p, 30.0) } else if s.picture(key) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 30.0, .Circle) }
                     v.row("nm", ui.Box { w: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
@@ -857,7 +858,7 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 if c is .Lend(l) && s.home is .Some(h) {
                     v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
                         if !l.fixed_what && s.lends.book is .Some(b) { choices(mut v, k, "What", { mut out => for x in b.servers { for m in x.models { out.push((home.lend.nice(m), x.url == l.server && m == l.model, mootstone.shore.Choice.Model(x.url.clone(), m.clone()))) } } }) }
-                        if !l.fixed_who { choices(mut v, k, "To", { mut out => for x in h.everyone() { out.push(("${x.name} ${home.words.marks(x)}", x.id == l.person, mootstone.shore.Choice.Who(x.id.clone()))) } }) }
+                        if !l.fixed_who { choices(mut v, k, "To", { mut out => for x in h.everyone() { if x.can_get() { out.push(("${x.name} ${home.words.marks(x)}", x.id == l.person, mootstone.shore.Choice.Who(x.id.clone()))) } } }) }
                         choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == l.days, mootstone.shore.Choice.Days(d))) } })
                         choices(mut v, k, "Requests", { mut out => for n in mootstone.lends.DAILY { out.push(("$n a day", n == l.requests, mootstone.shore.Choice.Daily(n))) } })
                     } }
@@ -875,7 +876,7 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 v.text("h", "Share", ask)
                 v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
                     if !o.fixed_what { choices(mut v, k, "What", { mut out => for x in home.deed.things(h) { out.push((if x.machine { "${x.name}, the machine" } else { "${x.name} on ${x.host}" }, x.id == o.terms.thing, mootstone.shore.Choice.What(x.id.clone()))) } }) }
-                    if !o.fixed_who { choices(mut v, k, "With", { mut out => for x in h.everyone() { out.push(("${x.name} ${home.words.marks(x)}", x.id == o.terms.person, mootstone.shore.Choice.Who(x.id.clone()))) } }) }
+                    if !o.fixed_who { choices(mut v, k, "With", { mut out => for x in h.everyone() { if x.can_get() { out.push(("${x.name} ${home.words.marks(x)}", x.id == o.terms.person, mootstone.shore.Choice.Who(x.id.clone()))) } } }) }
                     choices(mut v, k, "They may", { mut out => { out.push(("message it", o.terms.message, mootstone.shore.Choice.Can(.Message))); out.push(("call it", o.terms.call, mootstone.shore.Choice.Can(.Call))) } })
                     choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == o.terms.days, mootstone.shore.Choice.Days(d))) } })
                 } }

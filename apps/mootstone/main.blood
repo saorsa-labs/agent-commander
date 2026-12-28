@@ -40,6 +40,8 @@ struct Options {
     kind: home.words.Kind = .All
     /// The sharing card is open.
     share: bool = false
+    /// x0x has started again, and has not heard the first Rowan since.
+    restarted: bool = false
     /// The page about this app is open.
     about: bool = false
     name: bool = false
@@ -55,7 +57,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --name, --link HOW,\n                    --models HOW, --gift HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -68,6 +70,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--words" => out.words = true
             "--question" => out.question = true
             "--share" => out.share = true
+            "--restarted" => out.restarted = true
             "--about" => out.about = true
             "--name" => out.name = true
             "--can" => out.can = true
@@ -132,12 +135,19 @@ priv fn from_utc() -> i64 needs { std.sys.Clock } {
     (near + if near < 0 { -450 } else { 450 }) / 900 * 900
 }
 
-priv fn read_once(dir: str, mut last: Option<home.wire.Raw>) -> Reading needs { std.sys.Fs, std.sys.Clock, http.Client } {
+priv fn read_once(dir: str, own: str, mut last: Option<home.wire.Raw>, mut book: home.proof.Book) -> Reading needs { std.sys.Fs, std.sys.Clock, http.Client } {
     try {
+        // Taken before x0x is asked how long it has been running, which is the first thing. On a Mac and on Linux this
+        // clock stands still while the computer sleeps, and so does x0x's.
+        let clock = now_ms() / 1000
         let raw = home.wire.read(home.wire.find(dir)?, last)?
-        let now = Reading.Home(home.model.make(raw, unix_now()))
+        let now = unix_now()
+        if book.me != raw.me.agent_id { book = mootstone.desk.open_book(own, raw.me.agent_id, book.run) }
+        book.learn(mut raw, clock, now)
+        mootstone.desk.keep_book(own, mut book, now)
+        let seen = Reading.Home(home.model.make(raw, now))
         last = .Some(move raw)
-        now
+        seen
     } catch { t => Reading.Trouble(t.clone()) }
 }
 
@@ -159,13 +169,14 @@ priv fn seek(dir: str, quest: std.sync.Channel<str>, feed: std.sync.Channel<Read
 }
 
 /// Reads x0x every five seconds until it is cancelled. Whom it has not heard goes into `quest`.
-priv fn watch(dir: str, feed: std.sync.Channel<Reading>, quest: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
+priv fn watch(dir: str, own: str, feed: std.sync.Channel<Reading>, quest: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
     let last: Option<home.wire.Raw> = .None
     let talks: Vec<home.letters.Talk> = []
     let callers: Vec<home.act.Caller> = []
     let asks = home.model.Asks {}
+    let book = home.proof.Book {}
     loop {
-        let got = read_once(dir, mut last)
+        let got = read_once(dir, own, mut last, mut book)
         let whose = if got is .Home(h) { home.letters.whose(h) } else { [] }
         let good = got is .Home(_)
         let _ = feed.try_send(move got)
@@ -445,7 +456,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
             let looked: u64 = 0
-            let reader = fork { if !opts.demo { watch(opts.dir, feed, quest) } }
+            let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest) } }
             let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
             // A picture is painted without a window on the screen.
             let r = if opts.picture.is_empty() { ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, mootstone.shore.Msg>() }
@@ -680,7 +691,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 /// Fills the window with the invented home.
 priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
-    s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.model.make(home.demo.full(), home.demo.NOW) }, "20:41")
+    s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.model.make(if opts.restarted { home.demo.restarted() } else { home.demo.full() }, home.demo.NOW) }, "20:41")
     s.note("20:58", "Wren stopped answering. It may still be running.")
     s.theme = if opts.dark { .Dark } else { .Light }
     mootstone.shore.pretend(mut s, opts.question)

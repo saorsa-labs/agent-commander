@@ -181,15 +181,18 @@ test "a port of the program that lends models is a model, and any other is a ser
     }
 }
 
-test "a model from an agent you know is theirs, though the network does not say whose agent it is" {
+test "a share from somebody unknown is not drawn as an agent's that you know, whoever signed it" {
     let r = home.demo.raw()
     r.contacts.push(home.wire.Contact { agent_id: "a-moor", trust_level: "known", label: .Some("Moor") })
     let g = home.wire.Grant { grant_id: "g9", owner: "u-moor", grantee: home.wire.Grantee { user: .Some("u-fern"), agent: .None }, agents: ["a-moor"], caps: std.json.decode<Vec<std.json.Value>>(r#"[{"connect":{"ports":[28001]}}]"#)?, expiry: home.demo.NOW + 90_000, status: "active" }
     r.borrowed = [g.clone()]
     let h = home.model.make(r, home.demo.NOW)
-    assert h.strangers == 0 && h.shares.any({ x => x.id == "g9" && x.person == "a-moor" })
+    assert h.strangers == 1 && !h.shares.any({ x => x.id == "g9" })
     assert h.unlinked.len() == 1 && h.unlinked[0].lone && !h.people.any({ p => p.id == "a-moor" })
-    // Anything else needs an owner that x0x vouches for, and an agent you do not know stays a stranger.
+    // With the owner that x0x names it is theirs.
+    r.seen.push(home.wire.Seen { agent_id: "a-moor", self_name: .None, user_id: .Some("u-moor") })
+    assert home.model.make(r, home.demo.NOW).shares.any({ x => x.id == "g9" && x.person == "u-moor" })
+    let _ = r.seen.pop()?
     r.borrowed = [home.wire.Grant { caps: std.json.decode<Vec<std.json.Value>>(r#"["dm"]"#)?, ..g.clone() }, home.wire.Grant { agents: ["a-nobody"], ..g.clone() }]
     assert home.model.make(r, home.demo.NOW).strangers == 2
 }

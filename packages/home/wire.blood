@@ -57,6 +57,11 @@ pub struct Contact {
     pub owner_label: Option<str> = .None
 }
 
+pub fn Contact.is_known(c: Contact) -> bool { let t = c.trust_level.lower(); t == "trusted" || t == "known" }
+
+/// A contact that you blocked, or whose key was withdrawn. It is drawn nowhere and says nothing about anybody.
+pub fn Contact.is_out(c: Contact) -> bool { c.trust_level.lower() == "blocked" || c.dm_standing.lower() == "revoked" }
+
 /// An agent heard on the network. The daemon has checked the owner; the name is what it calls itself.
 @derive(std.Json)
 pub struct Seen {
@@ -148,8 +153,12 @@ pub struct Raw {
     pub inside: Vec<Inside> = []
     pub petnames: Vec<Petname> = []
     pub pins: Vec<Pin> = []
-    /// Which x0x this is.
+    /// Which x0x this is, and for how long it has been running.
     pub version: str = ""
+    pub uptime: Option<u64> = .None
+    /// Which start of x0x this is, and what it said of owners that still stands. `home.proof` fills them in.
+    pub run: u64 = 0
+    pub proofs: Vec<home.proof.Proof> = []
     /// What could not be read, in plain words; empty when all of it was.
     pub missing: Vec<str> = []
 }
@@ -228,22 +237,22 @@ pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Tro
     let me = get<Me>(d, "/agent")?
     let was = Raw { me: me.clone() }
     if last is .Some(l) { if l.me.agent_id == me.agent_id { was = l.clone() } }
-    let before = was.seen.clone()
+    let (before, proofs) = (was.seen.clone(), was.proofs.clone())
     let known = last is .Some(l) && l.contacts_read && l.me.agent_id == me.agent_id
     // Without an owner x0x may keep no shares at all, and then it says that it is not ready to answer.
     let owned = me.user_id.is_some()
-    let raw = Raw { me: move me, version: who.version ?? "" }
+    let raw = Raw { me: move me, version: who.version ?? "", uptime: who.uptime_secs }
     match try get<Machines>(d, "/owner/machines") { .Ok(x) => raw.machines = move x.machines, .Err(t) => if missed(mut raw, t, "your other machines") { raw.machines = move was.machines } }
     match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
     match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }
     match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, "people") { raw.contacts = move was.contacts; raw.contacts_read = known } }
     match try discovered(d) { .Ok(x) => raw.seen = move x.agents, .Err(t) => { let _ = missed(mut raw, t, WHO) } }
-    match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what you share") { raw.lent = move was.lent } }
+    match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, LENT) { raw.lent = move was.lent } }
     match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
     match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
     if !raw.borrowed.is_empty() { inside(mut raw, d, was.inside) }
-    match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, "names") { raw.petnames = move was.petnames; raw.pins = move was.pins } }
-    remember(mut raw, before)
+    match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, NAMES) { raw.petnames = move was.petnames; raw.pins = move was.pins } }
+    remember(mut raw, before, proofs)
     raw
 }
 
@@ -268,6 +277,10 @@ priv fn inside(mut raw: Raw, d: Door, was: [Inside]) needs { http.Client } {
 /// The part that says whose agents are, as it is named when it is missing.
 pub const WHO: str = "who is about"
 
+/// The parts that say who else has to do with you.
+pub const LENT: str = "what you share"
+pub const NAMES: str = "names"
+
 /// Has x0x look for one agent on the network, which takes it up to ten seconds. What it finds comes with the next
 /// reading, so there is one way only for a proof to get here.
 pub fn seek(d: Door, agent: str) needs { http.Client } {
@@ -278,20 +291,21 @@ pub fn seek(d: Door, agent: str) needs { http.Client } {
     } catch { _ => return }
 }
 
-/// Whom x0x has heard. Unfiltered, because the plain list forgets who an agent belongs to 15 minutes after it was
-/// heard. Asked twice when need be: without it nobody has a proven owner.
+/// Whom x0x has heard in the last 15 minutes or so. Unfiltered, because the plain list leaves out who has been silent
+/// a little shorter than that. Asked twice when need be: without it nobody new has a proven owner.
 priv fn discovered(d: Door) -> Discovered needs { http.Client } fails { Trouble } {
     let path = "/agents/discovered?unfiltered=true"
     try { get<Discovered>(d, path)? } catch { _ => get<Discovered>(d, path)? }
 }
 
-/// x0x forgets whom it has heard when it restarts. What was heard last of your contacts and your own agents stays
-/// until they are heard again, so that nobody loses a name. It no longer says whose they are.
-priv fn remember(mut raw: Raw, before: [Seen]) {
+/// x0x forgets whom it has not heard for 15 minutes. What was heard last of your contacts, your own agents and those
+/// with an owner in `proofs` stays until they are heard again, so that nobody loses a name or a machine. By itself it
+/// no longer says whose they are.
+priv fn remember(mut raw: Raw, before: [Seen], proofs: [home.proof.Proof]) {
     for s in before {
         if raw.seen.any({ x => x.agent_id == s.agent_id && !x.is_hollow() }) { continue }
         raw.seen.retain({ x => x.agent_id != s.agent_id })
-        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) { raw.seen.push(Seen { remembered: true, ..s.clone() }) }
+        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) || proofs.any({ p => p.agent == s.agent_id }) { raw.seen.push(Seen { remembered: true, ..s.clone() }) }
     }
 }
 
@@ -335,6 +349,8 @@ fn act<T: std.Json>(d: Door, move req: http.ClientRequest) -> std.Result<T, Outc
     let said = try { got.json<Said>()? } catch { _ => Said { error: .None, code: .None } }
     if coded(said.code ?? "") is .Some(why) { return .Err(.Refused(why)) }
     let why = x0x_base.text.clean_capped(said.error ?? "", 300)
+    // `name_store` has other reasons too, and after one of those the name can be there all the same.
+    if said.code == .Some("name_store") && why.contains("table is full") { return .Err(.Refused("x0x's list of names is full, and nothing was changed there.")) }
     .Err(match got.status {
         400 | 403 | 409 | 422 | 429 if !why.is_empty() => .Refused(because(why))
         400 | 409 | 422 | 429 => .Refused("x0x refused.")

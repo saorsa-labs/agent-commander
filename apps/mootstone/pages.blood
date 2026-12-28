@@ -40,14 +40,15 @@ pub fn waiting(s: mootstone.shore.State, p: home.model.Person) -> Option<home.ac
     home.letters.waiting(alone(h, p), s.talks, s.kept.read, s.kept.since)
 }
 
-/// Which of a person's x0x agents a message goes to: the one they wrote from last, or the first one known. What
-/// they lent you is written to only when they have nothing else.
+/// Which of a person's x0x agents a message goes to: the one they wrote from last, or the first one known. One that x0x
+/// has heard since it started comes before the others. What they lent you is written to only when they have nothing else.
 pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Person) -> str {
     let who = alone(h, p)
     let own = who.clone()
     own.agents.retain({ a => !h.shares.any({ x => x.theirs && x.person == p.id && x.agents.contains(a) }) })
     if !own.agents.is_empty() { who = move own }
     if !s.draft.text.is_empty() && who.agents.contains(s.bound) { return s.bound.clone() }
+    if who.agents.any({ a => p.sure.contains(a) }) { who.agents.retain({ a => p.sure.contains(a) }) }
     let (best, at) = ("", 0u64)
     for t in s.talks { if who.agents.contains(t.agent) { for l in t.lines { if !l.mine && l.to.is_empty() && l.at_ms > at { best = t.agent.clone(); at = l.at_ms } } } }
     if !best.is_empty() { return best }
@@ -346,6 +347,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         .SaveNames(too) => mootstone.naming.save(mut s, too)
         .NoNames => s.naming = .None
         .NoClaim => { s.kept.no_claim = true; s.keep = true }
+        .NoOwner => { s.kept.no_owner = true; s.keep = true }
         .Picture(key) => {
             // One file window at a time.
             if !s.choosing.is_empty() { return }
@@ -516,7 +518,13 @@ pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
     let .Some(h) = s.home else { return out }
     let key = match s.topic {
         .You => { out.push(("Share something", .Offer("", ""))); "you" }
-        .Person(id) => { out.push(("Share something", .Offer(id.clone(), ""))); if mootstone.lends.any(s) { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) }; id.clone() }
+        .Person(id) => {
+            if h.who(id) is .Some(p) && p.can_get() {
+                out.push(("Share something", .Offer(id.clone(), "")))
+                if mootstone.lends.any(s) { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) }
+            }
+            id.clone()
+        }
         .Agent(id) => { out.push(("Share", .Offer("", id.clone()))); id.clone() }
         .Machine(id) => {
             if h.machines.find({ m => m.id == id }) is .Some(m) { if !m.own.is_empty() { out.push(("Share", .Offer("", m.own.clone()))) } }
@@ -697,7 +705,6 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
         }
         .Person(id) => {
             let .Some(p) = h.who(id) else { return }
-            out.push(.Say(home.words.proof(p)))
             if !p.proven && p.agents.any({ a => s.sought.any({ x => x.0 == a }) }) { out.push(.Say("Waiting for x0x to hear again whose this is.")) }
             if !p.lone { out.push(.Row("${p.name}'s Fae", .FaeOf(id.clone()))); has(h, p, mut out) }
             mootstone.shore.shares(h, mut out, "Shared with you", { x => x.theirs && x.person == id })
@@ -851,7 +858,7 @@ fn has(h: home.model.Home, p: home.model.Person, mut out: Vec<mootstone.shore.Bl
     if there.is_empty() && both.is_empty() { return }
     out.push(.Head("Theirs"))
     for m in there { out.push(.Say("${m.name}, with ${home.model.join(m.agents.map({ a => a.name.clone() }))} on it.")) }
-    for m in both { out.push(.Say("${m.name}, where ${home.model.join(m.owners.map({ o => home.words.person_name(h, o) }))} have agents. x0x cannot tell whose machine it is.")) }
+    for m in both { out.push(.Say("${m.name}, where ${home.words.several(h, m)} have agents. x0x cannot tell whose machine it is.")) }
 }
 
 /// One kind as a list, with what wants you first.

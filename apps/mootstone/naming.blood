@@ -120,7 +120,11 @@ pub fn took(mut s: mootstone.shore.State, who: str) {
     if f.who != YOU { return }
     s.naming = .None
     let .Some(h) = std.mem.take(mut s.home) else { return }
-    for i in 0..f.lines.len() { h.mine[i] = tidy(f.lines[i].now) }
+    let mine = h.mine.clone()
+    for i in 0..f.lines.len() { mine[i] = tidy(f.lines[i].now) }
+    h.rename(mine)
+    // Somebody may be called what you are called now.
+    h.call(given(s))
     s.home = .Some(move h)
 }
 
@@ -138,11 +142,12 @@ fn said(x: mootstone.desk.Slip) -> str {
     if x.open() { "Asking x0x." } else if x.stage is .Refused(why) && x.said.is_empty() { why.clone() } else { x.said.clone() }
 }
 
-/// The fields, while they are open, and what came of the last change. They stand under the name, however long the page
-/// is.
+/// What stands under the name however long the page is: whose it is, what came of the last change, and the fields while
+/// they are open.
 pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     let .Some(h) = s.home else { return }
     let who = match s.topic { .Person(id) => id.clone(), .You => YOU.clone(), _ => return }
+    if h.who(who) is .Some(p) { out.push(.Hint(p.proof.clone())) }
     let mine = s.slips.filter({ x => x.sort is .Name && x.key == who })
     for x in mine { out.push(.Say(said(x))) }
     let .Some(n) = s.naming else { return }
@@ -152,11 +157,12 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     if h.who(who) is .Some(p) {
         let own = if p.petname.is_empty() { p.calls.clone() } else { p.petname.clone() }
         field(n.lines[0], 0, if p.lone { "You call it" } else { "You call them" }, own, "Then $own is shown again.", mut out)
-        for i in 1..n.lines.len() { field(n.lines[i], i, "Their agent", "Its own name", "Then its own name is shown again.", mut out) }
+        let which = agents(h, n.lines)
+        for i in 1..n.lines.len() { field(n.lines[i], i, which[i - 1], "Its own name", "Then its own name is shown again.", mut out) }
         let label = for_x0x(h, p, n.lines[0].now)
         if !label.is_empty() {
-            out.push(.Small("Only you see this name. x0x would write it $label${if p.petname.is_empty() { "" } else { ", beside ${p.petname}" }}."))
-            does.push(("Use it in x0x too", .SaveNames(true)))
+            out.push(.Hint("Only you see this name. x0x can keep it too, for the other programs on this computer that use x0x. There it is $label${if p.petname.is_empty() { "" } else { ", beside ${p.petname}" }}."))
+            does.push(("Show it there too", .SaveNames(true)))
         }
     }
     if !n.why.is_empty() { out.push(.Say(n.why.clone())) }
@@ -164,19 +170,30 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     out.push(.Press(does))
 }
 
+/// What each of somebody's agents calls itself, with a piece of its id where that does not tell which one it is.
+fn agents(h: home.model.Home, lines: [Line]) -> Vec<str> {
+    let list: Vec<home.names.Named> = []
+    for i in 1..lines.len() { list.push(home.names.Named { id: lines[i].id.clone(), name: h.titles.get_cloned(lines[i].id) ?? "Agent" }) }
+    home.names.apart(list, ["Agent"])
+}
+
 /// One field, and what follows when you empty it.
 fn field(x: Line, i: u64, what: str, hint: str, gone: str, mut out: Vec<mootstone.shore.Block>) {
     out.push(.Entry(i, what.clone(), hint.clone()))
-    if !x.was.is_empty() && x.now.trim().is_empty() { out.push(.Small(gone.clone())) }
+    if !x.was.is_empty() && x.now.trim().is_empty() { out.push(.Hint(gone.clone())) }
 }
 
-/// One quiet line on your page while x0x does not know your name or whose this machine is, until you say not now.
+/// One quiet line on your page while x0x does not know your name, and after that one while it does not know whose this
+/// machine is. Each stays away once you have said not now.
 pub fn claim(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
-    let nameless = h.mine[0].is_empty()
-    let ownerless = h.link is .NoOwner
-    if s.kept.no_claim || s.naming.is_some() || !(nameless || ownerless) { return }
-    out.push(.Say("Claim your human identity, so that people know who you are."))
-    // The owner is made on the machine's page, by you and in a terminal.
-    if ownerless { out.push(.Row("Say whose this machine is", .Machine(h.machines[0].id.clone()))) }
-    out.push(.Press(if nameless { [("Give your name", .Rename(YOU.clone())), ("Not now", .NoClaim)] } else { [("Not now", .NoClaim)] }))
+    if s.naming.is_some() { return }
+    if h.mine[0].is_empty() && !s.kept.no_claim {
+        out.push(.Say("Add your name, so that people know who you are."))
+        out.push(.Press([("Add your name", .Rename(YOU.clone())), ("Not now", .NoClaim)]))
+    } else if h.link is .NoOwner && !s.kept.no_owner {
+        // The owner is made on the machine's page, by you and in a terminal.
+        out.push(.Say("Say whose this machine is, so that your machines know each other."))
+        out.push(.Row("This machine", .Machine(h.machines[0].id.clone())))
+        out.push(.Press([("Not now", .NoOwner)]))
+    }
 }

@@ -79,7 +79,7 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size:
                 if x.topic is .Some(t) { v.on_click(.Open(t.clone())) }
                 let far = if x.role is .Common { "several people's" } else if x.of > 1 { home.words.count(x.of, "machine") } else if x.topic is .Some(.Unlinked) { "" } else { how(x) }
                 let title = if x.role is .Theirs { x.whose.clone() } else { x.name.clone() }
-                v.describe(0u8, if x.role is .Common { "${x.name}, ${how(x)}. ${x.whose} have agents on it." } else if x.topic is .Some(.Unlinked) { "$title unlinked agents" } else { "$title, ${if x.of > 1 { "$far, ${if linked { "connected" } else { "not connected" }}" } else { far.clone() }}${proof(s, x)}" })
+                v.describe(0u8, if x.role is .Common { "${x.name}, ${how(x)}. ${x.whose} have agents on it." } else if x.topic is .Some(.Unlinked) { "$title unlinked agents" } else { "$title, ${if x.of > 1 { "$far, ${if linked { "connected" } else { "not connected" }}" } else { far.clone() }}${if x.proof.is_empty() { "" } else { ". ${x.proof}" }}" })
                 let drawn = std.num.min(mates.len(), DRAWN)
                 v.canvas_static("c", ui.Size { w: 22.0 + BESIDE * (drawn - 1).to_f32(), h: 22.0 }) { mut c => for i in 0..drawn { mark(mut c, mates[i], p, 11.0 + BESIDE * i.to_f32()) } }
                 v.row("nm", ui.Box { w: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
@@ -103,9 +103,6 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size:
 
 /// How something is reached, in a word or two.
 fn how(x: home.net.Node) -> str { if x.machine.is_empty() { "machine not known" } else if !x.linked { "not connected" } else if x.rtt is .Some(ms) { home.net.far(ms) } else { "connected" } }
-
-/// What is proven about somebody you know, for a screen reader.
-fn proof(s: mootstone.shore.State, x: home.net.Node) -> str { if x.topic is .Some(.Person(id)) && s.home is .Some(h) && h.who(id) is .Some(p) { ". ${home.words.proof(p)}" } else { "" } }
 
 /// The arc of the unlinked agents, dashed.
 fn arc(mut c: ui.canvas.Ctx, f: Frame, k: ui.Color) {

@@ -12,6 +12,15 @@ test "a name loses the marks of this app and every dot that could look like a pi
     assert home.names.clean("Ro\u{200d}w\u{ad}an\u{2066}") == .Some("Rowan")
 }
 
+test "nothing that looks like a mark comes through, and a letter keeps its own tilde" {
+    for sign in ["√", "≈", "〜", "⁓", "∽", "✍", "\u{1F589}", "\u{1F58A}", "\u{1F58B}", "\u{1F58C}", "\u{1F58D}", "✗", "・", "･", "⸱", "ꞏ", "●", "\u{303}", "-\u{303}", "\u{200b}\u{303}"] {
+        let left = home.names.clean("Rowan $sign") ?? ""
+        assert left == "Rowan" || left == "Rowan -"
+    }
+    assert home.names.clean("\u{303}Rowan") == .Some("Rowan") && home.names.clean(" \u{303}").is_none()
+    assert home.names.clean("Nuño") == .Some("Nuño") && home.names.clean("Nun\u{303}o") == .Some("Nun\u{303}o")
+}
+
 test "names that look the same are alike" {
     for (a, b) in [("Rowan", "rowan"), ("Rowan", "R o w a n"), ("Rowan", "Rоwаn"), ("Rowan", "Rοwan"), ("Tam", "Τаm"), ("Isla", "lsla"), ("Isla", "1s1a"), ("Rowan", "Rówan"), ("Rowan", "Ro\u{301}wan"), ("Rowan", "Ｒｏｗａｎ"), ("Rowan", "𝐑𝐨𝐰𝐚𝐧"), ("Tam", "Tarn"), ("Fae", "Faе"), ("Desktop", "Desktop."), ("Rowan of the Harbour", "Rowan of the Lantern"), ("Zoe", "Zoё"), ("Isla", "İsla"), ("Isla", "Їsla"), ("Rowan", "ℛowaℕ"), ("Yow", "Ўoώ"), ("Hal", "Ήaℓ")] {
         if !home.names.alike(a, b) { assert home.names.fold(a) == home.names.fold(b) }

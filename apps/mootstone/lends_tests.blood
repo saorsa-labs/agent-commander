@@ -210,7 +210,14 @@ test "a card that comes to mean another agent of the same person has to stand ag
         if h.people.find_index({ p => p.id == "u-rowan" }) is .Some(i) { h.people[i].agents.push("b-rowan") }
         s.home = .Some(move h)
     }
-    s.talks.push(home.letters.Talk { agent: "b-rowan", newest: 9, lines: [home.act.Line { id: 9, mine: false, to: "", text: "hello", at_ms: s.unix_ms, state: "" }] })
+    // x0x has not heard that one since it started, so nothing goes to it.
+    let talk = home.letters.Talk { agent: "b-rowan", newest: 9, lines: [home.act.Line { id: 9, mine: false, to: "", text: "hello", at_ms: s.unix_ms, state: "" }] }
+    assert (says(s).ok() ?? "").contains("their agent a-rowan.")
+    if std.mem.take(mut s.home) is .Some(h) {
+        if h.people.find_index({ p => p.id == "u-rowan" }) is .Some(i) { h.people[i].sure.push("b-rowan") }
+        s.home = .Some(move h)
+    }
+    s.talks.push(move talk)
     mootstone.pages.agree(mut s, true)
     assert s.jobs.is_empty() && s.lends.card.is_some()
     s.now_ms += mootstone.shore.DWELL_MS

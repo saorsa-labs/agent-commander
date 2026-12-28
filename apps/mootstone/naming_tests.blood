@@ -26,7 +26,7 @@ fn shown(s: mootstone.shore.State) -> Vec<mootstone.shore.Block> {
 
 fn says(s: mootstone.shore.State, part: str) -> bool {
     for b in shown(s) {
-        if (match b { .Say(t) => t, .Small(t) => t, .Row(t, _) => t, _ => "" }).contains(part) { return true }
+        if (match b { .Say(t) => t, .Small(t) => t, .Hint(t) => t, .Row(t, _) => t, _ => "" }).contains(part) { return true }
     }
     false
 }
@@ -57,7 +57,21 @@ test "only the names you changed are sent, and an emptied one only after the pag
     mootstone.pages.hear(mut s, .Came(n + 1, .Done { waiting: 0 }))
     assert s.naming.is_none() && says(s, "Your names are changed.")
     let .Some(h) = s.home else { assert false; return }
-    assert h.mine[1] == "Fern's desk" && h.mine[2].is_empty()
+    assert h.mine[1] == "Fern's desk" && h.mine[2].is_empty() && h.machines[0].name == "This machine" && h.machines[0].unnamed
+}
+
+test "a new name of yours is shown at once, everywhere" {
+    let s = posed(YOU, "0.71.0")
+    press(mut s, .Rename(YOU.clone()))
+    assert mootstone.shore.title(s) == .Some(("Fern", "other people see these names"))
+    typed(mut s, 0, "Rowan")
+    typed(mut s, 2, "Heron")
+    press(mut s, .SaveNames(false))
+    let .Rename(n, _) = s.jobs[0] else { assert false; return }
+    mootstone.pages.hear(mut s, .Came(n, .Done { waiting: 0 }))
+    assert says(s, "Rowan, on Heron.")
+    let .Some(h) = s.home else { assert false; return }
+    assert h.me == "Rowan" && h.machines[0].name == "Heron"
 }
 
 test "an answer that comes late does not close the field of somebody else" {
@@ -85,7 +99,7 @@ test "x0x is not asked for a name it has already" {
     typed(mut s, 0, "Heron Bay")
     assert !offers(s, .SaveNames(true))
     typed(mut s, 0, "Heron")
-    assert offers(s, .SaveNames(true)) && says(s, "heron, beside bay")
+    assert offers(s, .SaveNames(true)) && says(s, "There it is heron, beside bay.")
 }
 
 test "your own names are not sent when nothing changed, when they are too long, or when there is nothing to see" {
@@ -171,10 +185,15 @@ test "you are asked once who you are, and not after you said not now" {
     let s = mootstone.shore.State {}
     s.take(home.model.make(raw, home.demo.NOW), "20:41")
     s.go_to(.You)
-    assert says(s, "Claim your human identity") && offers(s, .Rename(YOU.clone()))
+    assert says(s, "Add your name") && offers(s, .Rename(YOU.clone()))
+    if std.mem.take(mut s.home) is .Some(h) { h.link = .NoOwner; s.home = .Some(move h) }
+    // One question at a time, and an answer to one is none to the other.
+    assert says(s, "Add your name") && !says(s, "whose this machine is")
     press(mut s, .NoClaim)
-    assert !says(s, "Claim your human identity") && s.keep && s.kept.no_claim
-    assert !says(posed(YOU, "0.71.0"), "Claim your human identity")
+    assert !says(s, "Add your name") && says(s, "whose this machine is") && s.keep && s.kept.no_claim && !s.kept.no_owner
+    press(mut s, .NoOwner)
+    assert !says(s, "whose this machine is") && s.kept.no_owner
+    assert !says(posed(YOU, "0.71.0"), "Add your name")
 }
 
 test "leaving the page, or going back, puts the fields away" {
@@ -198,5 +217,56 @@ test "the fields draw, wide and narrow" {
         let sh = ui.FakeShell {}
         let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut edit, mut view) })
         assert sc.slab.v.node_count() > 20
+    }
+}
+
+test "each field says whose name it is, and the proof stays in sight" {
+    let raw = home.demo.full()
+    for i in 0..raw.seen.len() { if raw.seen[i].agent_id == NOBODY || raw.seen[i].agent_id == "c3098ef1a4b7" { raw.seen[i].user_id = .Some(ROWAN.clone()) } }
+    let s = mootstone.shore.State {}
+    for id in [NOBODY, "c3098ef1a4b7"] { s.kept.names.insert(id.clone(), "Heron Bay") }
+    for (name, first, second) in [("Osprey", "Lantern", "Osprey"), ("Lantern", "Lantern · 7be1", "Lantern · c309")] {
+        for i in 0..raw.seen.len() { if raw.seen[i].agent_id == "c3098ef1a4b7" { raw.seen[i].self_name = .Some(name.clone()) } }
+        s.take(home.model.make(raw, home.demo.NOW), "20:41")
+        s.go_to(.Person(ROWAN))
+        press(mut s, .Rename(ROWAN.clone()))
+        let out: Vec<mootstone.shore.Block> = []
+        fill(s, mut out)
+        let what: Vec<str> = []
+        for b in out { if b is .Entry(_, w, _) { what.push(w.clone()) } }
+        assert what.len() == 3 && what.contains(first) && what.contains(second)
+        assert out[0] is .Hint(t) && t.starts_with("x0x has checked whose this is.")
+    }
+}
+
+test "after a restart nothing that needs proof is offered, and writing goes on" {
+    let s = mootstone.shore.State {}
+    s.take(home.model.make(home.demo.restarted(), home.demo.NOW), "20:41")
+    s.go_to(.Person(ROWAN))
+    assert says(s, "x0x had checked whose this is. It has not heard them since it started.") && mootstone.shore.marks(s) == "~"
+    assert !mootstone.pages.deeds(s).any({ d => d.1 is .Offer(_, _) || d.1 is .Model(_) })
+    assert mootstone.pages.to(s) is .Person(_, _)
+    press(mut s, .Rename(ROWAN.clone()))
+    typed(mut s, 0, "Heron Bay")
+    assert !offers(s, .SaveNames(true))
+    press(mut s, .Offer(ROWAN, "a-kestrel"))
+    s.now_ms += 60_000
+    assert !mootstone.pages.can_share(s)
+}
+
+test "a book is kept for each agent of yours, and never for the invented home" {
+    provide { std.sys.MemFs } {
+        let me = "aaaaaaaa11111111"
+        let b = home.proof.open(me, [home.proof.Proof { agent: "aa11", user: "9f21", heard: 5, at: 6, ends: .Some(9), known: true, now: true }], 3)
+        // Something has to be new.
+        b.proofs[0].ends = .Some(10)
+        mootstone.desk.keep_book("/app", mut b, 1000)
+        let back = mootstone.desk.open_book("/app", me, 3)
+        assert back.run == 3 && back.proofs == [home.proof.Proof { agent: "aa11", user: "9f21", heard: 5, at: 6, ends: .Some(10), known: true, now: false }]
+        assert mootstone.desk.open_book("/app", "bbbbbbbb22222222", 3).proofs.is_empty()
+        assert mootstone.desk.open_book("/app", "../home", 3).proofs.is_empty() && mootstone.desk.open_book("", me, 3).proofs.is_empty()
+        // A file that was put in the place of another says nothing.
+        std.sys.write_text("/app/whose-bbbbbbbb22222222.json", std.sys.Fs.read_text("/app/whose-$me.json")?)?
+        assert mootstone.desk.open_book("/app", "bbbbbbbb22222222", 3).proofs.is_empty()
     }
 }

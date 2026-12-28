@@ -205,6 +205,8 @@ pub struct Kept {
     pub names: Map<str, str> = Map.new<str, str>()
     /// You do not want to be asked for your name.
     pub no_claim: bool = false
+    /// You do not want to be asked whose this machine is.
+    pub no_owner: bool = false
     /// New versions of this app are only looked for when you ask.
     pub by_hand: bool = false
     /// You do not want to be reminded that this machine is not linked.
@@ -243,4 +245,26 @@ pub fn save(dir: str, k: Kept) needs { std.sys.Fs } {
     if dir.is_empty() { return }
     let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
     let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "home.json"), std.bytes.of_str(std.json.encode(k)))
+}
+
+/// What x0x said of owners, for one agent of yours. Another x0x with another agent has a file of its own.
+@derive(std.Json)
+struct Page { me: str, proofs: Vec<home.proof.Proof> = [] }
+
+fn page_of(dir: str, me: str) -> str { if dir.is_empty() || !home.act.is_id(me) { "" } else { std.path.join(dir, "whose-$me.json") } }
+
+/// The book for `me`, as it was kept. `run` is that of the one before.
+pub fn open_book(dir: str, me: str, run: u64) -> home.proof.Book needs { std.sys.Fs } {
+    let path = page_of(dir, me)
+    let old = if path.is_empty() { Page { me: "" } } else { try { std.json.decode<Page>(std.sys.Fs.read_text(path)?)? } catch { _ => Page { me: "" } } }
+    home.proof.open(me, if old.me == me { move old.proofs } else { [] }, run)
+}
+
+/// Writes down what there is to write in the book.
+pub fn keep_book(dir: str, mut b: home.proof.Book, now: u64) needs { std.sys.Fs } {
+    let path = page_of(dir, b.me)
+    if path.is_empty() { return }
+    let .Some(proofs) = b.due(now) else { return }
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(Page { me: b.me.clone(), proofs })))
 }

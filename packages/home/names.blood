@@ -12,12 +12,31 @@ pub const LEAST: u64 = 13
 const BETWEEN: str = " · "
 
 /// The marks of this app, and what looks like them. A name with one in it would vouch for itself.
-const OURS: str = "✓✔✅☑🗸✎✏✐~∼～˜·•‧∙⋅"
+const OURS: str = "✓✔✅☑🗸🗹√✗✘✎✏✐✍🖉🖊🖋🖌🖍📝~∼～˜≈≋≃∽∿〜〰⁓·•‧∙⋅・･⸱ꞏ●"
+
+/// Ticks alone.
+const TICKS: str = "✓✔✅☑🗸🗹"
+
+/// The name of a space. Nothing is marked there, so it keeps its signs, but others chose it, and a tick is ours.
+pub fn space(raw: str) -> Option<str> {
+    let bare = ""
+    for c in raw.chars() { if !has(TICKS, c) { std.text.push_scalar(mut bare, c) } }
+    let out = x0x_base.text.clean_capped(bare, MAX)
+    if out.is_empty() { .None } else { .Some(out) }
+}
 
 /// A name from the network, or one that you typed, made safe to draw. `.None` when nothing is left of it.
 pub fn clean(raw: str) -> Option<str> {
     let bare = ""
-    for c in raw.chars() { if !has(OURS, c) { std.text.push_scalar(mut bare, c) } }
+    let letter = false
+    // What cannot be seen goes first, so that it does not stand for a letter.
+    for c in x0x_base.text.clean_capped(raw, MAX * 4).chars() {
+        // A tilde over a letter belongs to it. One over a space or a dash is only a tilde.
+        let over = x0x_base.text.is_mark(c)
+        if has(OURS, c) || (over && !letter) { continue }
+        if !over { letter = !is_sign(c) }
+        std.text.push_scalar(mut bare, c)
+    }
     let out = x0x_base.text.clean_capped(bare, MAX)
     if out.is_empty() { .None } else { .Some(out) }
 }
