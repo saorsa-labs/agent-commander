@@ -431,7 +431,8 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
         // Every so many are lost, and it goes on after a moment.
         assert t.pictures(c, c.ra, 60_000, 80).len() == 80 && o.with_mutex({ mut o => o.pictures >= 80 })
         o.with_mutex({ mut o => o.blind = [1011, 0] })
-        assert t.until(c, { _ => !painted(c.fc).0 }) && t.fern.says().contains("connection broke")
+        // The camera closes first, and the window hears why a moment later.
+        assert t.until(c, { _ => !painted(c.fc).0 }) && t.until(c, { t => t.fern.says().contains("connection broke") })
         // It comes back, and the camera only with another click.
         assert t.until(c, { t => mootstone.phone.shows(t.fern.s, .Camera) == .Some(false) }) && !t.until(c, { _ => painted(c.fc).0 }, 700) && painted(c.fc).1 == 1
         t.fern.click(.Show(.Camera, true))
