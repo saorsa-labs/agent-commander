@@ -58,13 +58,14 @@ pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Perso
 
 pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     if s.topic is .App { return .Nobody("This page is about the app itself.") }
+    if s.topic is .Panel { return .Nobody("This page belongs to another program.") }
     if s.topic is .Models { return if s.lends.book is .Some(b) && !b.here { .Nobody("There is nothing to look for.") } else { .Address } }
     let .Some(h) = s.home else { return .Fae }
     if s.topic is .Fae || s.topic is .Can { return .Fae }
     let name = if mootstone.shore.title(s) is .Some(t) { t.0.clone() } else { "" }
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
-        .Fae | .App | .Can | .Models => .Fae
+        .Fae | .App | .Can | .Models | .Panel => .Fae
         .You => .Nobody("This is you.")
         .Unlinked => .Nobody("Open one of them to write.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
@@ -345,6 +346,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         // The one on the page, whatever comes later.
         .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
         .NoStep => { s.errand = .None; s.lends.wanted = false }
+        .Panel(number, id) => mootstone.panel.press(mut s, number, id)
         .Rename(who) => mootstone.naming.open(mut s, who)
         .SaveNames(too) => mootstone.naming.save(mut s, too)
         .NoNames => s.naming = .None
@@ -667,7 +669,7 @@ const NOT_YET: str = "Voice, video and screen sharing are not here yet."
 
 pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
     match s.topic {
-        .Fae | .App | .Can => {}
+        .Fae | .App | .Can | .Panel => {}
         .Models => mootstone.lends.own(s, h, mut out)
         .You => {
             mootstone.naming.claim(s, h, mut out)

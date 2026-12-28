@@ -1,0 +1,165 @@
+/// These run `fixtures/panel-probe` for real, in the sandbox of this system. Where there is none they show that
+/// nothing is started.
+namespace ext_host
+
+/// Goes on as the window does, until `done` says so, and returns how long the slowest turn took.
+fn go_on(mut a: Apart, most_ms: u64, done: |Apart| -> bool) -> u64 needs { std.sys.Clock, std.sys.Process } {
+    let until = ext_host.bench.now() + most_ms
+    let slowest: u64 = 0
+    while ext_host.bench.now() < until && !done(a) {
+        let before = ext_host.bench.now()
+        let _ = a.turn(before)
+        slowest = std.num.max(slowest, ext_host.bench.now() - before)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    slowest
+}
+
+/// Whether a process with this number is still there.
+fn alive(pid: u32) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid.to_u64(), 0)).is_ok() }
+
+fn gone(a: Apart) -> bool { a.stands() is .Gone(_) }
+
+/// Runs it until it is gone, and checks that this app did not wait and that nothing is left of it.
+fn ends(mode: str, why: |ext_wire.session.Why| -> bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return }
+    let b = ext_host.bench.make(mode)?
+    defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+    let a = ext_host.bench.begin(b, mode)?
+    if a.kid.is_empty() { std.test.fail_msg("$mode did not start: ${std.text.show(a.stands())}"); let _ = a.end(0); return }
+    let pid = a.kid[0].pid()
+    // Pressed as soon as there is something to press, for the one that ends there.
+    let slowest = go_on(mut a, 9_000, { a => gone(a) || (mode == "crash" && a.shows.is_some()) })
+    if a.shows is .Some(v) { let n = v.number; let until = ext_host.bench.now() + 2_000; while ext_host.bench.now() < until && !a.press(n, "more", ext_host.bench.now()) { let _ = a.turn(ext_host.bench.now()); std.sys.Clock.sleep(std.time.millis(5)) } }
+    slowest = std.num.max(slowest, go_on(mut a, 9_000, { a => gone(a) }))
+    match a.stands() { .Gone(w) => if !why(w) { std.test.fail_msg("$mode ended with ${std.text.show(w)}") }, x => std.test.fail_msg("$mode is ${std.text.show(x)}") }
+    // Generous, for a machine that has much else to do, and still less than any wait for an answer.
+    if slowest > 1_000 { std.test.fail_msg("$mode held the window for $slowest ms") }
+    assert a.shows.is_none() && a.kid.is_empty() && !alive(pid)
+    assert !a.press(1, "more", ext_host.bench.now()) && !a.turn(ext_host.bench.now())
+    let _ = a.end(0)
+    // On Linux the process above is only the sandbox, so the program itself is looked at too.
+    let last = ext_host.bench.beat(b)
+    assert (mode == "hang" || mode == "mute" || mode == "half") == !last.is_empty() || mode == "huge" || mode == "frame" || mode == "version" || mode == "wrong"
+    std.sys.Clock.sleep(std.time.millis(250))
+    assert ext_host.bench.beat(b) == last
+}
+
+test "it is started, shown, pressed and stopped" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        let b = ext_host.bench.make("good")?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        // It is the sandbox that is started, and the program only inside it.
+        let how = prepare(std.os.target(), b.dir, b.keep)
+        assert how is .Ok(c) && (c.program == x0x_base.sandbox.MACOS_SANDBOX_EXEC || c.program == x0x_base.sandbox.LINUX_BWRAP_PRIMARY || c.program == x0x_base.sandbox.LINUX_BWRAP_FALLBACK)
+        let a = ext_host.bench.begin(b, "good")?
+        let pid = a.kid[0].pid()
+        let _ = go_on(mut a, 5_000, { a => a.shows.is_some() })
+        let .Some(v) = a.shows else { std.test.fail_msg("nothing was shown: ${std.text.show(a.stands())} ${a.complaint}"); let _ = a.end(0); return }
+        assert v.title == "Counter" && v.nodes.len() == 2
+        let first = v.number
+        assert a.press(first, "more", ext_host.bench.now())
+        let _ = go_on(mut a, 3_000, { a => a.shows is .Some(v) && v.number != first })
+        assert a.shows is .Some(v) && v.nodes[0] == fae_ext_v1.ExtNode.Text { value: "Pressed 1 times." }
+        // It is still there after it was asked a few more times.
+        let _ = go_on(mut a, 2_500, { a => gone(a) })
+        assert a.stands() is .Up
+        // This app was busy for longer than an answer may take. That is not its fault.
+        std.sys.Clock.sleep(std.time.millis(ext_wire.session.ANSWER_MS.to_i64() + 300))
+        let _ = go_on(mut a, 200, { a => gone(a) })
+        assert a.stands() is .Up
+        let before = ext_host.bench.now()
+        assert a.end(ext_host.bench.now()) == .Gone(.Stopped) && !alive(pid) && ext_host.bench.now() - before < 1_500
+    }
+}
+
+test "one that ends, or cannot be read, is let go of" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        ends("crash", { w => w is .Ended })?
+        ends("junk", { w => w is .Garbled(_) })?
+        ends("huge", { w => w is .Garbled(_) })?
+        ends("frame", { w => w is .Garbled(_) })?
+        ends("version", { w => w == .Version(2) })?
+        ends("wrong", { w => w is .Unasked })?
+    }
+}
+
+test "one that floods is let go of" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        ends("flood", { w => w is .Unasked })?
+        ends("pushy", { w => w is .Pushy })?
+    }
+}
+
+test "one that hangs is let go of" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } { ends("hang", { w => w is .NoAnswer })? }
+}
+
+test "one that never finishes its words is let go of" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } { ends("half", { w => w is .NoAnswer })? }
+}
+
+test "one that never says that it is ready is let go of" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } { ends("mute", { w => w is .SlowStart })? }
+}
+
+test "one that will not stop is ended, and a loud one is only kept short" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        let b = ext_host.bench.make("deaf")?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let a = ext_host.bench.begin(b, "deaf")?
+        let pid = a.kid[0].pid()
+        let _ = go_on(mut a, 5_000, { a => a.shows.is_some() })
+        assert a.shows.is_some()
+        let before = ext_host.bench.now()
+        let _ = a.end(ext_host.bench.now())
+        assert !alive(pid) && ext_host.bench.now() - before < 1_500
+        let l = ext_host.bench.make("loud")?
+        defer { let _ = try std.sys.Fs.remove_tree(l.root) }
+        let a = ext_host.bench.begin(l, "loud")?
+        let _ = go_on(mut a, 5_000, { a => a.shows.is_some() })
+        assert a.shows.is_some() && !a.complaint.is_empty() && a.complaint.len() <= KEPT
+        let _ = a.end(ext_host.bench.now())
+    }
+}
+
+test "one that never reads cannot make this app wait" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        let b = ext_host.bench.make("mute")?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let a = ext_host.bench.begin(b, "mute")?
+        // Asked again and again, as one is that guesses the numbers of its answers.
+        let (times, slowest) = (0u64, 0u64)
+        while !gone(a) && times < 5_000 {
+            a.talk = ext_wire.session.Session.new(0)
+            let before = ext_host.bench.now()
+            a.send()
+            slowest = std.num.max(slowest, ext_host.bench.now() - before)
+            times += 1
+        }
+        assert times > 10 && times < 5_000 && slowest < 1_000 && a.stands() == .Gone(.NoAnswer)
+        let _ = a.end(0)
+    }
+}
+
+test "nothing is started without a sandbox, a program or a folder" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let b = if std.os.target() is .Windows { ext_host.bench.Bench { root: ".", dir: ".", keep: "." } } else { ext_host.bench.make("none")? }
+        defer { if b.root != "." { let _ = try std.sys.Fs.remove_tree(b.root) } }
+        assert prepare(.Windows, b.dir, b.keep) is .Err(why) && why == NO_SANDBOX
+        assert prepare(std.os.target(), b.keep, b.keep).is_err()
+        assert prepare(std.os.target(), std.path.join(b.root, "not-here"), b.keep).is_err()
+        assert prepare(std.os.target(), b.dir, "").is_err()
+    }
+}
+
+test "what cannot be seen is not drawn" {
+    let v = tidy(ext_wire.session.View { number: 7, title: "Pan\u{202e}el", nodes: [.Text { value: "one\n\u{200b}\ntwo\u{7}" }, .Button { action_id: "a", label: "\u{200b}" }, .Button { action_id: "b", label: "Go" }] })
+    assert v == ext_wire.session.View { number: 7, title: "Panel", nodes: [.Text { value: "one" }, .Text { value: "two" }, .Button { action_id: "b", label: "Go" }] }
+    let many = ""
+    for _ in 0..4_000 { many.push("a\n") }
+    assert tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Text { value: move many }] }).nodes.len() == MOST_LINES
+}

@@ -1,0 +1,66 @@
+namespace ext_wire.frame
+
+fn body(s: str) -> Vec<u8> { std.bytes.of_str(s).view_of().to_vec() }
+
+fn head(b: [u8]) -> std.Result<Vec<Piece>, Broken> {
+    let j = Joiner.new(100)
+    try j.feed(b)
+}
+
+fn piece(n: u32, s: str) -> Vec<u8> { cut(n, body(s), MOST_FROM) ?? [] }
+
+test "pieces come together however they are torn" {
+    let all = piece(1, "one")
+    for b in piece(4_000_000_000, "and two") { all.push(b) }
+    for step in 1..all.len() + 1 {
+        let j = Joiner.new(MOST_FROM)
+        let got: Vec<Piece> = []
+        let at: u64 = 0
+        while at < all.len() {
+            let to = std.num.min(at + step, all.len())
+            for p in move j.feed(all[at..to])? { got.push(move p) }
+            at = to
+        }
+        assert got.len() == 2 && got[0] == Piece { number: 1, body: body("one") } && got[1] == Piece { number: 4_000_000_000, body: body("and two") }
+        assert j.waiting() == 0
+    }
+}
+
+test "a head that is not ours ends it, before its body comes" {
+    assert head(['X']) == .Err(.NotOurs)
+    assert head(['M', 'X']) == .Err(.NotOurs)
+    assert head(['M', 'S', 2]) == .Err(.Version(2))
+    assert head(['M', 'S', 1, 9]) == .Err(.Format(9))
+    assert head(['M', 'S', 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]) == .Err(.Empty)
+    assert head(['M', 'S', 1, 1, 0, 0, 0, 0, 0, 0, 0, 101]) == .Err(.TooLong(101))
+    assert head(['M', 'S', 1, 1, 0, 0, 0, 0, 255, 255, 255, 255]) == .Err(.TooLong(4_294_967_295))
+    assert head(['M', 'S', 1, 1, 0, 0, 0, 0, 0, 0, 0, 100]) == .Ok([])
+    // The piece before it does not save it.
+    let after = piece(1, "one")
+    after.push('?')
+    assert head(after) == .Err(.NotOurs)
+}
+
+test "nothing too long is sent" {
+    assert cut(1, [], 10).is_none()
+    assert cut(1, body("eleven long"), 10).is_none()
+    assert cut(1, body("just as ten"[0..10]), 10).is_some()
+}
+
+test "every message comes back as it was" {
+    let all: Vec<fae_ext_v1.ExtInput> = [.Hello { version: 1 }, .RenderRequest, .Action { action_id: "a.b-1" }, .Stop]
+    for m in all { assert ext_wire.words.read_input(ext_wire.words.write_input(m))? == m }
+    let back: Vec<fae_ext_v1.ExtOutput> = [.Ready, .ViewUpdate { title: "Go \"now\"", nodes: [.Text { value: "one\ntwo" }, .Button { action_id: "x", label: "Press" }] }, .Proposal { summary: "Do it?" }, .Health { ok: true }, .Stopped]
+    for m in back { assert ext_wire.words.read_output(ext_wire.words.write_output(m))?.what == m }
+    assert ext_wire.words.read_output(ext_wire.words.write_output(.Ready))?.version == fae_ext_v1.PROTOCOL_VERSION
+}
+
+test "what is not exactly a message is refused" {
+    for s in ["", "{}", "[]", "null", "{\"type\":\"view\"}", "{\"type\":\"approve\"}", "{\"type\":\"stopped\",\"more\":1}", "{\"type\":\"stopped\"}x", "{\"type\":\"health\",\"ok\":true,\"ok\":false}", "{\"type\":\"view\",\"title\":\"a\",\"nodes\":[{\"type\":\"image\"}]}", "{\"type\":\"ready\",\"version\":70000}"] {
+        assert (try ext_wire.words.read_output(body(s))).is_err()
+    }
+    assert (try ext_wire.words.read_output([255, 254])).is_err()
+    let deep = ""
+    for _ in 0..20_000 { deep.push("[") }
+    assert (try ext_wire.words.read_output(body(deep))).is_err()
+}

@@ -37,11 +37,11 @@ priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) 
     if t is .Unlinked && s.topic is .Person(id) && h.unlinked.any({ p => p.id == id }) { return true }
     if s.topic is .Together || t is .Together {
         let other = if s.topic is .Together { t } else { s.topic }
-        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Fae | .App | .Can | .Models | .You | .Together => true, _ => false }
+        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Fae | .App | .Can | .Models | .Panel | .You | .Together => true, _ => false }
     }
     if s.topic is .FaeOf(id) { return t == s.topic || (t is .Person(p) && p == id) }
-    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || (s.topic is .Person(p) && p == id) }
-    if s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || t == s.topic { return true }
+    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .Panel || s.topic is .Can || s.topic is .Models || s.topic is .You || (s.topic is .Person(p) && p == id) }
+    if s.topic is .Fae || s.topic is .App || s.topic is .Panel || s.topic is .Can || s.topic is .Models || s.topic is .You || t == s.topic { return true }
     for x in h.shares {
         let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
         let host = h.machines.find({ m => mootstone.shore.about_machine(m, x) })
@@ -686,6 +686,7 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
                 v.on_click(.Open(topic.clone()))
             }
             .Press(list) => buttons(k, mut v, i, wide, list)
+            .Framed(inside) => v.col_at("framed", i, ui.Box { gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(s.palette().surface)), border_w: 1.0, border: .Some(ink(s.palette().line_ui)), radius: 14.0, pad: ui.Insets { left: 18.0, top: 4.0, right: 18.0, bottom: 18.0 } }) }) { mut v => blocks(s, k, wide - 36.0, mut v, inside) }
             .Bar(part) => v.row_at("bar", i, ui.Box { h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ink(s.palette().line)), radius: 2.0 }) }) { mut v =>
                 v.describe(0u8, "${(std.num.clamp(part, 0.0, 1.0) * 100.0).to_u64()}%")
                 v.col("f", ui.Box { w: .Fixed(std.num.clamp(part, 0.0, 1.0) * wide), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ink(s.palette().accent)), radius: 2.0 }) }) { _ => {} }
@@ -1073,7 +1074,7 @@ priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
                 // The mark in its own colours, on the plate it has on mootstone.com.
                 v.row("about", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
                     v.on_click(.Open(.Can))
-                    v.describe(if s.topic is .Can || s.topic is .App { ui.SELECTED } else { 0u8 }, "MootStone. Opens what you can do.")
+                    v.describe(if s.topic is .Can || s.topic is .App || s.topic is .Panel { ui.SELECTED } else { 0u8 }, "MootStone. Opens what you can do.")
                     v.stack("plate", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(ink(p.crest_plate)), border_w: 1.0, border: .Some(ink(p.crest_plate_border)), radius: 7.0 }) }) { mut v =>
                         v.canvas_static("m", ui.Size { w: 28.0, h: 28.0 }) { mut c => mootstone.mark.draw(mut c, 14.0, 4.0, 20.0, mootstone.mark.BRAND) }
                     }

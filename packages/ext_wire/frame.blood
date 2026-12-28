@@ -1,0 +1,88 @@
+/// How MootStone and a program that runs apart from it cut their words into pieces on a pipe.
+///
+/// A piece is a head of 12 bytes and a body. The head says how the body is written, but nothing here looks into it,
+/// so another way of writing can come later.
+///
+///     "MS"  version  format  number (4 bytes)  length (4 bytes)  body
+///
+/// Numbers are written with the largest byte first. An answer carries the number of what it answers, and what was
+/// not asked for carries 0.
+namespace ext_wire.frame
+
+pub const HEAD: u64 = 12
+pub const VERSION: u8 = 1
+pub const JSON: u8 = 1
+
+/// The largest body that a program apart may send.
+pub const MOST_FROM: u64 = 65_536
+/// The largest body that it is sent. It fits into any empty pipe.
+pub const MOST_TO: u64 = 1_024
+
+@derive(Eq, Show)
+pub struct Piece {
+    pub number: u32
+    pub body: Vec<u8>
+}
+
+/// Why nothing more is read. There is no way back: where the next piece would start is not known.
+@derive(Eq, Show)
+pub enum Broken {
+    NotOurs
+    Version(u8)
+    Format(u8)
+    Empty
+    TooLong(u64)
+}
+
+fn put(mut out: Vec<u8>, n: u32) { for by in [24u32, 16, 8, 0] { out.push(((n >> by) & 255).to_u8()) } }
+
+fn get(from: [u8], at: u64) -> u32 {
+    let n: u32 = 0
+    for i in 0..4 { n = (n << 8) | from[at + i].to_u32() }
+    n
+}
+
+/// One piece as bytes, or nothing when the body is empty or longer than `most`.
+pub fn cut(number: u32, body: [u8], most: u64) -> Option<Vec<u8>> {
+    if body.len() == 0 || body.len() > most { return .None }
+    let out: Vec<u8> = ['M', 'S', VERSION, JSON]
+    put(mut out, number)
+    put(mut out, body.len().to_u32())
+    for b in body { out.push(b) }
+    .Some(out)
+}
+
+/// Puts pieces together again from whatever part of them has come.
+pub struct Joiner {
+    priv held: Vec<u8> = []
+    priv most: u64
+}
+
+pub fn Joiner.new(most: u64) -> Joiner { Joiner { most } }
+
+/// How much is waiting for its rest. Never more than one piece and what came with its end.
+pub fn Joiner.waiting(j: Joiner) -> u64 { j.held.len() }
+
+/// Takes in what came and returns the pieces that are whole now. A head is judged as soon as it is there, so
+/// nobody waits for the body of a bad one, and no body longer than the limit is gathered.
+pub fn Joiner.feed(mut j: Joiner, chunk: [u8]) -> Vec<Piece> fails { Broken } {
+    let out: Vec<Piece> = []
+    for b in chunk { j.held.push(b) }
+    let at: u64 = 0
+    loop {
+        let left = j.held.len() - at
+        if left >= 1 && j.held[at] != 'M' || left >= 2 && j.held[at + 1] != 'S' { fail Broken.NotOurs }
+        if left >= 3 && j.held[at + 2] != VERSION { fail Broken.Version(j.held[at + 2]) }
+        if left >= 4 && j.held[at + 3] != JSON { fail Broken.Format(j.held[at + 3]) }
+        if left < HEAD { break }
+        let len = get(j.held, at + 8).to_u64()
+        if len == 0 { fail Broken.Empty }
+        if len > j.most { fail Broken.TooLong(len) }
+        if left < HEAD + len { break }
+        let from = at + HEAD
+        out.push(Piece { number: get(j.held, at + 4), body: j.held[from..from + len].to_vec() })
+        at = from + len
+    }
+    if at > 0 { j.held = j.held[at..].to_vec() }
+    out
+}
