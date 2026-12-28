@@ -213,8 +213,30 @@ priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.C
     }
 }
 
+/// Puts the newest pictures of a call into the window. It has two slots for them, for all calls.
+priv fn show(mut s: mootstone.shore.State, album: std.sync.Shared<std.sync.Mutex<mootstone.exchange.Album>>, mut slots: [ui.ImageId; 2], mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { ui.WindowHost } {
+    // One of an earlier call is not for this one, and one that comes before the window knows of it waits.
+    let Option.Some(id) = calls.call.watches(s.phone.shown.calls) else { return }
+    let (sees, seen) = (mootstone.phone.sees(s), mootstone.phone.seen(s))
+    let (theirs, mine): (Option<picture_box.Picture>, Option<picture_box.Picture>) = album.with_mutex({ mut a => if a.of == id { (if sees { a.theirs.take() } else { .None }, if seen { a.mine.take() } else { .None }) } else { (.None, .None) } })
+    if theirs.is_none() && mine.is_none() { return }
+    if theirs is .Some(p) { s.phone.theirs = .Some(hung(mut slots[0], p, mut r)) }
+    if mine is .Some(p) { s.phone.mine = .Some(hung(mut slots[1], p, mut r)) }
+    r.invalidate(ui.app.MAIN)
+}
+
+priv fn hung(mut id: ui.ImageId, p: picture_box.Picture, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) -> mootstone.phone.View needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, p.pixels, p.w, p.h) })
+    mootstone.phone.View { id, w: p.w, h: p.h }
+}
+
+priv fn invented(dark: f32, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) -> mootstone.phone.View needs { std.tasks.Tasks, ui.WindowHost } {
+    let of = loch.Scene { w: 640.0, h: 360.0, scale: 2.0, dark, horizon: home.place.horizon(360.0), shore: home.place.shore(360.0) }
+    hung(mut ui.ImageId.none(), picture_box.Picture { w: of.px_w(), h: of.px_h(), pixels: loch.paint(of) }, mut r)
+}
+
 /// Hands the window's pictures to the graphics card: Fae's, and the ones you chose.
-priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { std.sys.Fs, ui.WindowHost } {
+priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost } {
     if s.art.lit.is_none() {
         let done: Vec<ui.ImageId> = []
         for p in [mootstone.figure.Pose.Lit, .Pale] {
@@ -232,6 +254,11 @@ priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app
         let id = ui.ImageId.none()
         let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, px, mootstone.faces.SIDE, mootstone.faces.SIDE) })
         if !id.is_none() { s.pictures.push((key.clone(), id)) }
+    }
+    // In the invented home the pictures of a call are of a loch, by day and by night.
+    if s.demo {
+        if mootstone.phone.sees(s) { s.phone.theirs = .Some(invented(0.0, mut r)) }
+        if mootstone.phone.seen(s) { s.phone.mine = .Some(invented(1.0, mut r)) }
     }
     r.invalidate_all()
 }
@@ -365,7 +392,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let opts = options()
     if opts.help { let _ = try std.sys.Stdio.write_out(HELP); return 0 }
     let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, mootstone.exchange.Box.Real } {
+    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real } {
         if opts.classic { return classic() }
         let s = mootstone.shore.State { words: opts.words }
         s.now_ms = now_ms()
@@ -436,6 +463,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move orders)
         let shown = std.sync.Channel.new<mootstone.exchange.Shown>(mootstone.exchange.UNSEEN + 1)
         defer std.sync.Channel.release(move shown)
+        let album = std.sync.Shared.new_mutex<mootstone.exchange.Album>(mootstone.exchange.Album {})
+        defer std.sync.Shared.release_mutex(move album)
         let calls_here = !opts.demo
         // A byte into the one end wakes the window at the other, so that a caller is seen at once. Without these it
         // looks by itself, once a second.
@@ -467,7 +496,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand1 = fork { hand(opts.dir, own, around, desk1, news) }
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
-            let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, knocks) } }
+            let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
             let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest) } }
             let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
@@ -476,6 +505,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             defer r.close()
             r.font(mootstone.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
             let painted: Option<loch.Scene> = .None
+            let slots: [ui.ImageId; 2] = [ui.ImageId.none(), ui.ImageId.none()]
             let wanted: Option<loch.Scene> = .None
             let ticks: u64 = 0
             let resting = false
@@ -559,6 +589,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if win.focused && !front { mootstone.pages.again(mut s) }
                 front = win.focused
                 if mootstone.phone.turn(mut s, orders, shown) { r.invalidate(ui.app.MAIN) }
+                if !opts.demo { show(mut s, album, mut slots, mut r) }
                 s.front = win.focused || !opts.picture.is_empty()
                 let loading = thinks.stands is .Loading
                 let running = loading || thinks.stands is .Ready(_)

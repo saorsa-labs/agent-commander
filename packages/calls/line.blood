@@ -1,4 +1,4 @@
-/// An open socket to the local x0x: the one for the sound of a call, or the one for its news.
+/// An open socket to the local x0x: those for the sound and the pictures of a call, or the one for its news.
 namespace calls.line
 
 /// Unlike `http.WsConn` this keeps what x0x answers when it will not open the socket, because that says why.
@@ -8,7 +8,8 @@ pub struct Line {
     priv came: Vec<http.WsEvent>
     priv code: u16
     /// Nothing can be sent any more. What x0x said last can still be read, and only that tells whether it was 1008.
-    priv broken: bool
+    /// Until when that is waited for, however much else still comes.
+    priv broken: Option<u64>
 }
 
 @derive(Eq, Show)
@@ -27,9 +28,12 @@ const REASON_NS: u64 = 500_000_000
 const REASON_MOST: u64 = 16_384
 
 /// Opens the socket for the sound of an accepted call.
-pub fn sound(e: x0x_base.daemon.Endpoint, id: str) -> Line needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { calls.call.No } {
+pub fn sound(e: x0x_base.daemon.Endpoint, id: str) -> Line needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { calls.call.No } { media(e, id, "audio")? }
+
+/// Opens one for something else of it: `video` for its pictures, `rtcp` for what both sides ask of them.
+pub fn media(e: x0x_base.daemon.Endpoint, id: str, what: str) -> Line needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { calls.call.No } {
     if !x0x_base.dm.is_32_lower_hex(id) { fail .Gone }
-    dial(e, "/calls/$id/media?type=audio")?
+    dial(e, "/calls/$id/media?type=$what")?
 }
 
 /// Opens the socket for news. Ask for the list after it is open, or a call in between is missed.
@@ -50,7 +54,7 @@ fn dial(e: x0x_base.daemon.Endpoint, path: str) -> Line needs { http.Client, std
     let ws = http.WsClient.connect(host, path, nonce, [("Authorization", "Bearer ${e.token}")], .None, http.WsClientConfig { max_frame_bytes: 4_194_304 }) ?? fail .Key
     let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 2, nsec: 0 })) ?? fail .Silent
     let sock = http.Socket.from_fd(move fd) ?? fail .Silent
-    let l = Line { sock: move sock, ws: move ws, came: [], code: 0, broken: false }
+    let l = Line { sock: move sock, ws: move ws, came: [], code: 0, broken: .None }
     let why = open(mut l, until)
     if why is .Some(no) { l.abandon(); fail no }
     l
@@ -93,9 +97,10 @@ pub fn Line.next(mut l: Line, until: u64) -> Came needs { std.sys.Net, std.sys.P
             }
         }
         if l.code != 0 { return .Closed(l.code) }
+        if l.broken is .Some(end) && std.sys.Clock.now() >= end { l.came.push(.Closed(.Abnormal)); continue }
         let raw = std.bytes.Bytes.new()
-        let n = try { l.sock.read(mut raw, 65_536, if l.broken { std.sys.Clock.now() + 100_000_000 } else { until })? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } if !l.broken => return .Nothing
+        let n = try { l.sock.read(mut raw, 65_536, l.broken ?? until)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } if l.broken.is_none() => return .Nothing
             _ => { l.came.push(.Closed(.Abnormal)); continue }
         }
         if n == 0 { l.ws.on_eof(mut l.came); continue }
@@ -109,7 +114,7 @@ pub fn Line.next(mut l: Line, until: u64) -> Came needs { std.sys.Net, std.sys.P
 
 /// Sends one frame. `false` when it could not go out; then `next` says why.
 pub fn Line.send(mut l: Line, frame: [u8], until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    if l.broken { return false }
+    if l.broken.is_some() { return false }
     let m = mask() ?? return false
     (try l.ws.send_binary(frame, m)).is_ok() && flush(mut l, until)
 }
@@ -131,7 +136,7 @@ fn flush(mut l: Line, until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std
     if n == 0 { return true }
     let ok = try { l.sock.write_all(l.ws.tx_view(), until)?; true } catch { _ => false }
     l.ws.consume_tx(n)
-    if !ok { l.broken = true }
+    if !ok && l.broken.is_none() { l.broken = .Some(std.sys.Clock.now() + 100_000_000) }
     ok
 }
 

@@ -10,6 +10,10 @@ fn posed(how: str) -> mootstone.shore.State {
     s.phone.shown.here = true
     s.go_to(.Person("u-rowan"))
     if !how.is_empty() { mootstone.phone.pose(mut s, how) }
+    // As the window has them.
+    let x = mootstone.phone.View { id: ui.ImageId.none(), w: 1280, h: 720 }
+    if s.phone.shown.sees { s.phone.theirs = .Some(x) }
+    if mootstone.phone.camera(s) == .Some(true) { s.phone.mine = .Some(x) }
     // Long enough for every card to have stood.
     s.now_ms += 1_000
     mootstone.phone.look(mut s)
@@ -53,6 +57,11 @@ test "a click reaches each button of the bar, and there are no others" {
     // Whoever calls while you talk can only be declined.
     assert reach("second", false) == [.Mute(true), .HangUp, .Menu, .Decline("c-2")]
     assert reach("elsewhere", false) == [.HangUpOther("c-1")]
+    // The camera is there only when both sides can show pictures, and their picture can be made larger.
+    let (seen, both, mine) = (reach("seen", false), reach("both", false), reach("only-me", false))
+    assert seen.len() == 5 && seen.contains(.Camera(true)) && seen.contains(.Large(true)) && !seen.contains(.Camera(false))
+    assert both.len() == 5 && both.contains(.Camera(false)) && both.contains(.Large(true))
+    assert mine.len() == 4 && mine.contains(.Camera(false)) && !mine.contains(.Large(true))
     // Without a voice box it is only said that they call.
     assert reach("unable", false).is_empty() && reach("gone", false) == [.Mute(true), .HangUp, .Menu]
     assert reach("menu", false).contains(.Microphone("d-3")) && reach("menu", false).contains(.Speaker("d-2")) && !reach("menu", false).contains(.Microphone("d-2"))
@@ -242,7 +251,7 @@ test "a device that is gone is said once in the bar, and then the bar goes on as
 
 test "every state of a call draws on every kind of page, wide and narrow" {
     for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
-        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable", "unlinked"] {
+        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable", "unlinked", "seen", "both", "large", "only-me"] {
             let s = posed(how)
             s.now_ms -= 1_000
             s.theme = if size.0 > 1000.0 { .Dark } else { .Light }
@@ -293,4 +302,95 @@ test "Answer comes alive when the card has stood, though it was drawn waiting fi
         } }
         assert p.got.contains(.Answer("c-1")) == (later > 0) && p.got.contains(.Decline("c-1"))
     }
+}
+
+test "the camera needs a click of its own on a button that has stood, and no key turns it on" {
+    assert !reach("seen", true).contains(.Camera(true)) && reach("both", true).contains(.Camera(false))
+    let s = posed("seen")
+    assert does(s, .Camera(true))
+    mootstone.phone.again(mut s)
+    assert !does(s, .Camera(true)) && does(s, .Camera(false))
+    s.now_ms += mootstone.shore.DWELL_MS
+    assert does(s, .Camera(true))
+    // Another window is in front.
+    s.front = false
+    assert !does(s, .Camera(true))
+    // No camera, or nobody who could see it.
+    let s = posed("seen")
+    s.phone.shown.camera = false
+    assert !does(s, .Camera(true)) && !does(posed("talking"), .Camera(true))
+}
+
+/// The whole window.
+fn whole(p: Probe, mut v: ui.View<mootstone.shore.Msg>) { let edit: fae_client.draft.Edit = .Typed { inserted: 0 }; mootstone.shore_view.draw(p.s, mut edit, mut v) }
+
+fn does_(mut p: Probe, move m: mootstone.shore.Msg, move cmds: ui.Cmds<mootstone.shore.Msg>) -> ui.Cmds<mootstone.shore.Msg> {
+    if m is .Phone(x) { p.got.push(x.clone()) }
+    mootstone.shore.on(mut p.s, move m, mut cmds)
+    cmds
+}
+
+fn at(x: f32, y: f32) -> Vec<ui.Input> { [.Move { x, y }, .Down { x, y }, .Up { x, y }] }
+
+/// What is so after these, and what was pressed.
+fn all_(s: mootstone.shore.State, move press: Vec<ui.Input>) -> (mootstone.shore.State, Vec<mootstone.phone.Press>) {
+    let p = Probe { s: s.clone() }
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(p, mut sh, ui.OutlineText {}, { p, mut v => whole(p, mut v) })
+    for e in press { sc.input_with(mut p, e, { p, mut v => whole(p, mut v) }, { mut p, move m, move c => does_(mut p, move m, move c) }) }
+    (p.s.clone(), std.mem.take(mut p.got))
+}
+
+test "their picture over the whole window: hanging up and the camera stay in reach, and Escape or a click goes back" {
+    let s = posed("large")
+    assert s.phone.large
+    let (after, got) = all_(s, at(640.0, 500.0))
+    assert got == [.Large(false)] && !after.phone.large
+    let (after, _) = all_(s, [.Key { key: ui.KeyIn.Escape }])
+    assert !after.phone.large && after.topic == s.topic
+    let found: Vec<mootstone.phone.Press> = []
+    for i in 0..100 { let (_, got) = all_(s, at(330.0 + i.to_f32() * 6.4, 44.0)); for x in move got { if !found.contains(x) { found.push(move x) } } }
+    assert found.contains(.HangUp) && found.contains(.Camera(false)) && found.contains(.Mute(true))
+    // It goes back by itself when they are not seen any more.
+    let next = s.phone.shown.clone()
+    next.sees = false
+    mootstone.phone.hear(mut s, move next)
+    assert !s.phone.large && s.phone.theirs.is_none() && s.phone.mine.is_some()
+}
+
+/// One more thing happens to the calls of this window.
+fn happens(mut s: mootstone.shore.State, e: calls.call.Event) {
+    let next = s.phone.shown.clone()
+    let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), e, s.now_ms)
+    next.calls = move state
+    mootstone.phone.hear(mut s, move next)
+}
+
+test "whoever can be seen sees that and can end it while the sound is away, and nobody is told so when it is not true" {
+    let s = posed("both")
+    happens(mut s, .Closed { n: 2, code: 1011 })
+    let there = map(s, 620.0)
+    assert there.contains(.Some(.Camera(false))) && !there.any({ x => x is .Some(.Mute(_)) })
+    // The connection of the pictures breaks: the camera is off, and there is nothing to turn on before it is back.
+    let s = posed("both")
+    happens(mut s, .Pictures { id: "c-1", open: false })
+    assert !mootstone.phone.seen(s) && s.phone.mine.is_none() && s.phone.theirs.is_some() && !map(s, 620.0).any({ x => x is .Some(.Camera(_)) })
+    happens(mut s, .Pictures { id: "c-1", open: true })
+    assert !mootstone.phone.seen(s) && map(s, 620.0).contains(.Some(.Camera(true)))
+}
+
+test "a picture of one call is not there in the next" {
+    let s = posed("large")
+    // The window did not hear of the moment between them.
+    let next = posed("both").phone.shown.clone()
+    let (state, _) = calls.call.step(calls.call.start(), .Know(["a-rowan"]), 0)
+    for e in [calls.call.Event.Call { agent: "a-rowan" }, .Rang { n: 1, got: .Ok(calls.call.Told { id: "c-9", agent: "a-rowan", incoming: false, stage: .Accepted, pictures: true }) }] {
+        let (x, _) = calls.call.step(move state, e, s.now_ms)
+        state = move x
+    }
+    next.calls = move state
+    assert next.sees && calls.call.watches(next.calls) == .Some("c-9")
+    mootstone.phone.hear(mut s, move next)
+    assert s.phone.theirs.is_none() && s.phone.mine.is_none() && !s.phone.large
 }

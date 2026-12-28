@@ -97,7 +97,7 @@ Press the name *MootStone*, or its mark, for the short list. Typing what you wan
 - **Sharing** waits for your yes on a card that says exactly what is allowed, to whom and for how long. **Taking back** is one press, and says who still has to hear of it.
 - **Nothing is claimed that x0x has not said.** When no answer comes, the page says that nobody knows.
 - **What is kept** in the app's own folder is when you last read each talk, and your pictures. No message, command or output is written down there.
-- **Not here yet:** writing in a space, video and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
+- **Not here yet:** writing in a space, a camera of your own in a call, and showing your screen. An agent that somebody lent you and that runs behind their machine takes words from your agents, and not from you: x0x 0.69 allows no more.
 
 ### Calling somebody
 
@@ -109,7 +109,9 @@ The round button beside the message box calls the person of that page. It is the
 - **The bar is there on every page while you call or talk**: how long, their voice, mute, which microphone and speaker, and hang up.
 - **Who calls is said by your own MootStone**, with the name and the mark that they have everywhere here, never with a name that they send. Whoever you do not know does not ring.
 - **While macOS asks whether MootStone may use the microphone**, the other side waits, for two minutes at most.
-- **Nothing is recorded.** Fae's page says that a call took place and for how long, until the app closes.
+- **When they show themselves, you see them** under the bar, with x0x 0.72 on both sides. A click makes it as large as the window, and another one or Escape goes back. Three seconds after the last picture it is gone.
+- **Your own camera is not in this version.** What will turn it on is here and tried with made-up pictures: it is off in every call until a click of its own, it is never turned on by the other side, by Fae or by a key, it goes off with the call, when the connection for the pictures breaks, and when this window does not answer for two seconds, and it never comes back on without another click. Its button is filled on every page while it is on.
+- **MootStone records nothing.** Whether the other side does, nobody can tell. Fae's page says that a call took place and for how long, until the app closes.
 
 ### Linking your own machines
 
@@ -164,7 +166,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 ```bash
 ./build/mootstone --demo                          # an invented home; nothing is read
 ./build/mootstone --picture home.png --dark       # a picture, always of the invented home
-./build/mootstone --picture call.png --open Rowan --call incoming   # or ringing, talking, muted, quiet, menu, second, refused, over, elsewhere
+./build/mootstone --picture call.png --open Rowan --call incoming   # or ringing, talking, muted, quiet, menu, seen, both, large, second, refused, over, elsewhere
 ```
 
 **Workspace layout:**
@@ -172,7 +174,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 - `apps/fae_cli` — Blood `0.0.23` headless Fae CLI (`--jsonl` stdio server speaking `fae-io-v1`, `caps: [.Stdio]`). Currently mock-only until full security parity (scanner disguises, vetted Ed25519, persistent audit/replay, CSPRNG `ask_id`, `fae_vault`) lands; Rust `fae-cli` remains the default via `FAE_BIN` until then.
 - `packages/fae_io_v1`, `fae_membrane`, `fae_gate`, `fae_inference`, `fae_butler`, `fae_ext_v1`, `fae_x0x`, `fae_x0x_http`, `fae_inference_sidecar`, `fae_hex` — Blood-native Fae core, zero-cap security kernel (`caps: []`), closed 6-route loopback `x0xd` HTTP client (`caps: [.Net]`), `llama-server` / future `llama.blood` sidecar boundary, `fae_ext_v1` self-rewriting extension staging/rollback contract, and `anomalyco/hex` STT hotkey contract (`Option`/`Alt` global, `Control+Option`/`Ctrl+Alt` direct to Fae as `Via::Speech`).
 - `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them (`wire`, `model`, `words`), messages and commands (`act`, `letters`), sharing (`deed`) and the network (`net`). No drawing.
-- `packages/calls` and `packages/voice_box` — the calls: what x0x is asked and what follows from it, and the microphone, speaker and Opus. In the app, `exchange.blood` carries a call out, `phone.blood` says what a press does, and `phone_view.blood` draws it.
+- `packages/calls`, `packages/voice_box` and `packages/picture_box` — the calls: what x0x is asked and what follows from it, the microphone, speaker and Opus, and H.264 made and shown by macOS itself. In the app, `exchange.blood` carries a call out, `eyes.blood` its pictures, `phone.blood` says what a press does, and `phone_view.blood` draws it.
 - `packages/loch` — paints the loch, in daylight and at night.
 - `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.

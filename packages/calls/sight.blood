@@ -1,0 +1,144 @@
+/// Holds the two sockets that the pictures of a call need, and opens them again when they break. One carries the pictures,
+/// the other what each side asks of them. It knows no codec, and nothing that goes wrong here ends the sound.
+namespace calls.sight
+
+pub struct Sight {
+    priv e: x0x_base.daemon.Endpoint
+    priv id: str
+    priv pictures: Way
+    priv asks: Way
+    priv watch: calls.video.Watch
+    priv sender: calls.video.Sender
+}
+
+/// One socket, or when to try for it again.
+priv struct Way { what: str, line: Option<calls.line.Line> = .None, due: u64 = 0, tries: u64 = 0, since: u64 = 0 }
+
+@derive(Eq, Show)
+pub enum News {
+    /// The next one of theirs. The decoder can read it if it could read the one before.
+    Picture(calls.video.Frame)
+    /// Pictures can go out from now on, or no more.
+    Open(bool)
+    /// x0x does not let this person through any more, so the call has to end.
+    Barred
+}
+
+const PAUSE_MS: u64 = 400
+const SELDOM_MS: u64 = 5_000
+/// A socket that stayed open this long was good, so the tries are counted anew.
+const GOOD_MS: u64 = 10_000
+/// So many are read before something else has its turn. What x0x cannot hand over it drops.
+const AT_ONCE: u64 = 8
+
+fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// For the pictures of this accepted call. Opens nothing yet.
+pub fn of(e: x0x_base.daemon.Endpoint, id: str) -> Sight {
+    Sight { e: e.clone(), id: id.clone(), pictures: Way { what: "video" }, asks: Way { what: "rtcp" }, watch: calls.video.watch(), sender: calls.video.sender() }
+}
+
+/// What came until `until` (on `std.sys.Clock`). It returns with the first pictures, waits all the same when there is no
+/// socket for them, and can take a few seconds when x0x does not answer.
+pub fn Sight.turn(mut s: Sight, until: u64) -> Vec<News> needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let out: Vec<News> = []
+    // The one for what is asked comes first, so that the other side can ask as soon as it sees something.
+    let a = s.asks.open(s.e, s.id)
+    let b = s.pictures.open(s.e, s.id)
+    // Whatever was on its way through the old one is lost on both sides.
+    if a is .New || b is .New { s.sender.anew(); s.watch.anew() }
+    if b is .New { out.push(.Open(true)) }
+    if a is .Barred || b is .Barred { out.push(.Barred) }
+    // Asked for first, because the wait is for pictures.
+    for raw in s.asks.read(std.sys.Clock.now() + 500_000, mut out) { if calls.video.asks(raw, .Camera) { s.sender.anew() } }
+    let had = s.pictures.line.is_some()
+    for raw in s.pictures.read(until, mut out) { if calls.video.decode(raw) is .Some(f) { if s.watch.takes(f) { out.push(.Picture(f)) } } }
+    if had && s.pictures.line.is_none() { out.push(.Open(false)) }
+    // Nothing was waited for, and whoever calls this does so again at once.
+    if !had { let _: Option<()> = try std.tasks.sleep(std.time.nanos(until.saturating_sub(std.sys.Clock.now()))) }
+    out
+}
+
+@derive(Copy, Eq)
+enum Opened { New, Barred, Same }
+
+/// Opens it when it is time to.
+priv fn Way.open(mut w: Way, e: x0x_base.daemon.Endpoint, id: str) -> Opened needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let now = ms()
+    if w.line.is_some() { if now >= w.since + GOOD_MS { w.tries = 0 }; return .Same }
+    if now < w.due { return .Same }
+    w.tries += 1
+    w.wait()
+    match try calls.line.media(e, id, w.what) {
+        .Ok(l) => { w.hold(move l); w.since = ms(); .New }
+        // Only what x0x says of this person ends the call. A reason that is not known here is no reason to end the sound.
+        .Err(.Refused(.Unsaid)) => .Same
+        .Err(.Refused(_)) => .Barred
+        .Err(_) => .Same
+    }
+}
+
+/// What came until `until`, and never more than so much, or whoever floods one would keep the worker from the rest.
+priv fn Way.read(mut w: Way, until: u64, mut out: Vec<News>) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let got: Vec<Vec<u8>> = []
+    let Option.Some(l) = w.line.take() else { return got }
+    for i in 0..AT_ONCE {
+        match l.next(if i == 0 { until } else { std.sys.Clock.now() + 200_000 }) {
+            .Frame(raw) => got.push(raw)
+            .Closed(code) => {
+                if code == 1008 { out.push(.Barred) }
+                l.close()
+                w.wait()
+                return got
+            }
+            .Nothing => break
+            .Text(_) => {}
+        }
+    }
+    w.hold(move l)
+    got
+}
+
+/// Puts it back after it was used.
+priv fn Way.hold(mut w: Way, move l: calls.line.Line) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let old = std.mem.replace(mut w.line, .Some(move l))
+    if (move old) is .Some(x) { x.close() }
+}
+
+priv fn Way.wait(mut w: Way) needs { std.sys.Clock } { w.due = ms() + std.num.min(PAUSE_MS * std.num.max(w.tries, 1), SELDOM_MS) }
+
+/// Asks them for a whole picture when one is needed. Call it after the pictures of a turn went to the decoder.
+pub fn Sight.ask(mut s: Sight) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if s.pictures.line.is_none() { return }
+    if s.asks.line.take() is .Some(l) {
+        if s.watch.wants(ms()) { let _ = l.send(calls.video.ask(.Camera), std.sys.Clock.now() + 100_000_000) }
+        s.asks.hold(move l)
+    }
+}
+
+/// The decoder made a picture of the last one.
+pub fn Sight.saw(mut s: Sight) needs { std.sys.Clock } { s.watch.saw(ms()) }
+/// The decoder cannot go on without a whole one.
+pub fn Sight.lost(mut s: Sight) { s.watch.lost() }
+/// Whether what was seen last is still what there is to see.
+pub fn Sight.shows(s: Sight) -> bool needs { std.sys.Clock } { s.watch.shows(ms()) }
+
+/// The camera is open, and nothing of it went out yet.
+pub fn Sight.begins(mut s: Sight) { s.sender.anew() }
+/// Whether the next one of ours has to be a whole one.
+pub fn Sight.key(s: Sight) -> bool needs { std.sys.Clock } { s.sender.key(ms()) }
+
+/// Sends one of ours. What cannot go out now is dropped, and a whole one follows.
+pub fn Sight.show(mut s: Sight, key: bool, at_ms: u64, move h264: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Option.Some(l) = s.pictures.line.take() else { s.sender.anew(); return }
+    let went = if s.sender.next(key, at_ms, move h264, ms()) is .Some(raw) { l.send(raw, std.sys.Clock.now() + 200_000_000) } else { false }
+    if !went { s.sender.anew() }
+    s.pictures.hold(move l)
+}
+
+/// Lets go of both. Does not end the call.
+pub fn Sight.close(move s: Sight) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Sight { pictures: Way { line: a, .. }, asks: Way { line: b, .. }, .. } = move s
+    if (move a) is .Some(l) { l.close() }
+    if (move b) is .Some(l) { l.close() }
+}
