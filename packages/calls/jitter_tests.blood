@@ -196,3 +196,14 @@ test "nothing that comes in makes it keep more than 64, or stop" (seed: u64) {
         for i in 1..j.held.len() { assert j.held[i - 1].at < j.held[i].at }
     }
 }
+
+test "while it fills it keeps no more than 64 either, however far back the first ones come" {
+    let j = Jitter.new()
+    for i in 0..64 { j.put(f(1_063 - i.to_u32()), 1_000) }
+    assert j.held.len() == 64
+    for i in 0..200 { j.put(f(999 - i.to_u32()), 1_000); assert j.held.len() <= 64 }
+    // Each comes from the end of the room, so that the first one is always as far back as it may be.
+    let j = Jitter.new()
+    j.put(f(1_000), 1_000)
+    for back in [60u32, 120, 180] { j.put(f(1_000 - back), 1_000); assert j.held[j.held.len() - 1].at - j.next < 64 }
+}

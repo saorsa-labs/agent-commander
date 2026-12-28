@@ -61,8 +61,8 @@ pub fn Jitter.put(mut j: Jitter, move f: calls.frame.Frame, now: u64) {
     if j.phase is .Unused || (j.held.is_empty() && now.saturating_sub(j.heard) >= GAP) { j.start(f.seq) }
     j.heard = now
     let d = ahead(j.next.to_u32(), f.seq)
-    // Before the first one is played, an earlier one may still come.
-    if j.phase is .Filling && d < 0 && d > -ROOM { j.next += d; d = 0 }
+    // Before the first one is played, an earlier one may still come, if there is room up to the last one.
+    if j.phase is .Filling && d < 0 && d > -ROOM && (j.held.is_empty() || j.held[j.held.len() - 1].at - j.next - d < ROOM) { j.next += d; d = 0 }
     if d < 0 || d >= ROOM {
         let on = ahead(j.apart_at, f.seq)
         j.apart = if j.apart > 0 && on > 0 && on <= 3 { j.apart + 1 } else { 1 }

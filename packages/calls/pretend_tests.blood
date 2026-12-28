@@ -27,6 +27,8 @@ struct Orders {
     holds: str = ""
     /// Every so many frames one is dropped, doubled, or late by one.
     trouble: u64 = 0
+    /// Says of every frame that its microphone is muted, whatever is in it.
+    lies: bool = false
     /// Every request as `side method target`, with a mark for a wrong key or an `Origin`.
     saw: Vec<str> = []
     frames: u64 = 0
@@ -160,6 +162,8 @@ fn World.frame(mut w: World, i: u64, c: u64, raw: Vec<u8>, now: u64, mut o: Orde
     o.frames += 1
     if raw[1] & 4 != 0 { o.waiting += 1 } else if raw[1] & 2 != 0 && raw.len() != 13 { o.spilled += 1 }
     for s in 0..2 { if !w.calls[c].moved[s] { w.calls[c].moved[s] = true; w.tell(c, s, "call.state") } }
+    let raw = raw.clone()
+    if o.lies { raw[1] |= 2 }
     let send: Vec<Vec<u8>> = []
     match if o.trouble == 0 { 99 } else { o.frames % o.trouble } {
         0 => {}

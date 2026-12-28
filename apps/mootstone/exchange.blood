@@ -144,17 +144,16 @@ fn door(dir: str) -> Option<x0x_base.daemon.Endpoint> needs { std.sys.Fs } {
 /// How long the program stays, without a window, for a call that is ending. Whoever has not heard of the end by then
 /// gets no more sound and ends it too, and what still rings stops after half a minute.
 const LAST_MS: u64 = 4_000
-/// A computer that was away for longer than this has slept.
-const SLEPT_MS: u64 = 10_000
 const TICK_MS: u64 = 100
-/// While nobody calls there is nothing to do but to notice that the computer slept.
+/// While nobody calls there is nothing to do.
 const CALM_MS: u64 = 5_000
-/// As many of each kind as can wait for x0x at once.
-const HANDS: u64 = 3
+/// So many states may wait for the window. `shown` has one place more, which is kept for the end of a call.
+pub const UNSEEN: u64 = 3
 
 /// Runs until `Quit` was asked for and nobody is left in a call. `orders` and `shown` are the window's ends, and
 /// `knock` is one end of a pair of sockets: a byte there wakes the window. Without one it is -1.
 pub fn run(dir: str, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, knock: i32 = -1) needs { Box, http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    // In Blood 0 is no limit, so `send` never waits for whoever receives.
     let h = Hub {
         switch: std.sync.Shared.new_mutex<Switch>(Switch {})
         urgent: std.sync.Channel.new<calls.call.Event>(0)
@@ -172,7 +171,7 @@ pub fn run(dir: str, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Sh
         let voice = fork { speak(h, orders) }
         let bell = fork { ring(h) }
         let hands: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-        for _ in 0..HANDS { hands.push(fork { run_errands(dir, h, h.asks, orders) }); hands.push(fork { run_errands(dir, h, h.ends, orders) }) }
+        for _ in 0..calls.call.HANDS { hands.push(fork { run_errands(dir, h, h.asks, orders) }); hands.push(fork { run_errands(dir, h, h.ends, orders) }) }
         decide(h, orders, shown, knock)
         h.switch.with_mutex({ mut s => s.on = 0 })
         std.tasks.Task.cancel(move news)
@@ -215,7 +214,7 @@ fn grant(h: Hub, w: calls.call.Wish, mut going: u64, mut line: u64) needs { Box 
         }
         .CloseMicrophone => { h.switch.with_mutex({ mut s => s.on = 0 }); Box.close(); let _ = h.voice.send(()) }
         // Held, so that the worker that opens the box cannot put an older choice over this one, and so that nothing
-        // spoken before is still on its way out after it.
+        // spoken before still waits in the queue. One frame may be in the hand of `carry`, and that one goes out.
         .Mute(on) => h.switch.with_mutex({ mut s =>
             s.muted = on
             Box.mute(on)
@@ -244,8 +243,7 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
     let (s, _) = calls.call.step(calls.call.start(), .Know([]), 0)
     see.calls = move s
     let told: Option<Shown> = .None
-    let last = ms()
-    let ticked = last
+    let ticked = ms()
     // Ends that x0x has not delivered yet, and the number of the last socket that was asked for.
     let (going, line) = (0u64, 0u64)
     let quit: Option<u64> = .None
@@ -254,9 +252,6 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
         let todo: Vec<calls.call.Event> = []
         let got = orders.recv_timeout(wait * 1_000_000)
         let now = ms()
-        // The computer was asleep in between.
-        if now >= last + SLEPT_MS { todo.push(.Sleep) }
-        last = now
         while h.urgent.try_recv() is .Ok(e) { todo.push(move e) }
         match move got {
             .Ok(o) => match move o {
@@ -299,7 +294,7 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
             if stands is .Opening && !calls.call.may_listen(see.calls) { Box.close() }
         }
         let same = if told is .Some(t) { t == see } else { false }
-        if !same {
+        if !same && (shown.len() < UNSEEN || ends(told, see)) {
             if shown.try_send(see.clone()) is .Ok(_) {
                 // The window looks by itself while a call is there. How loud it is does not wake it.
                 if !(if told is .Some(t) { t.calls == see.calls && t.can == see.can } else { false }) { wake(knock) }
@@ -313,6 +308,12 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
         }
         if std.tasks.scope_cancelled() { return }
     }
+}
+
+/// Whether the window has yet to be told that its call is over.
+fn ends(told: Option<Shown>, see: Shown) -> bool {
+    let was = if told is .Some(t) { calls.call.busy(t.calls) } else { false }
+    was && !calls.call.busy(see.calls)
 }
 
 /// A chosen device that is gone is no longer chosen, so the system's own is ticked again. It stays that way when the
@@ -424,17 +425,24 @@ fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, s
             if std.sys.Clock.now() >= until { break }
         }
         if gone { l.close(); continue }
-        // Held, so that a mute comes before a frame or after it, and never while one is in hand here.
-        h.switch.with_mutex({ mut s =>
-            while h.out.try_recv() is .Ok(raw) { let _ = l.send(raw, std.sys.Clock.now() + 100_000_000) }
-            // While the system asks about the microphone, the other side has to know that somebody is there.
-            let now = ms()
-            if !(s.stands is .Open) && now >= due {
-                due = std.num.max(due + 20, now)
-                if calls.frame.encode(calls.frame.waiting(s.seq)) is .Some(raw) { let _ = l.send(raw, std.sys.Clock.now() + 100_000_000) }
-                s.seq = s.seq.wrapping_add(1)
-            }
-        })
+        // No more than the queue holds, so that a slow socket does not keep this from what comes in.
+        for _ in 0..8 {
+            // One at a time, so that a mute finds all the others still in the queue. Sent without holding the switch,
+            // because nobody who mutes or hangs up may wait for a slow socket.
+            let next: Option<Vec<u8>> = h.switch.with_mutex({ mut s =>
+                let now = ms()
+                if h.out.try_recv() is .Ok(raw) { .Some(raw) }
+                else if s.stands is .Open || now < due { .None }
+                else {
+                    // While the system asks about the microphone, the other side has to know that somebody is there.
+                    due = if now < due + 20 { due + 20 } else { now + 20 }
+                    s.seq = s.seq.wrapping_add(1)
+                    calls.frame.encode(calls.frame.waiting(s.seq.wrapping_sub(1)))
+                }
+            })
+            let .Some(raw) = next else { break }
+            if !l.send(raw, std.sys.Clock.now() + 100_000_000) { break }
+        }
         shut(std.mem.replace(mut open, .Some((n, l))))
     }
     shut(move open)
@@ -464,7 +472,8 @@ fn Speaker.feed(mut p: Speaker, h: Hub, tell: std.sync.Channel<Order>) needs { B
                     p.muted = f.muted
                     let _ = tell.send(.Do(.Heard { muted: f.muted }))
                 }
-                Box.give(f.opus)
+                // "Muted" stands in the bar, so nothing is heard, whatever they sent.
+                if f.muted { Box.silence() } else { Box.give(f.opus) }
             }
             .Lost => Box.lost()
             .Silence => Box.silence()
@@ -503,7 +512,7 @@ fn speak(h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock, std.
             h.switch.with_mutex({ mut s => s.stands = .Open; s.opened = chosen })
             have = on
             turn = chosen
-            let _ = tell.send(.Do(.Listens))
+            let _ = tell.send(.Do(.Listens { n: on }))
             // What came while it opened is late.
             while h.came.try_recv() is .Ok(_) {}
             p = Speaker { jitter: calls.jitter.Jitter.new(), at: ms() }
@@ -511,7 +520,7 @@ fn speak(h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock, std.
         if have == 0 { continue }
         let gone = false
         for _ in 0..16 {
-            // Held from the box to the queue, so that nothing taken before a mute goes out after it.
+            // Held from the box to the queue, so that nothing taken before a mute comes into the queue after it.
             let more = h.switch.with_mutex({ mut s =>
                 match Box.take() {
                     .Packet(opus) => {

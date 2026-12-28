@@ -52,7 +52,6 @@ pub enum Why {
     TooLate
     /// x0x stopped letting this person through while we talked.
     Withdrawn
-    Slept
     /// The way for the sound broke, and could not be opened again.
     Broken
     /// Nothing came from them any more, and x0x itself never ends a call for that.
@@ -82,8 +81,8 @@ pub enum Event {
     Opened { n: u64 }
     NotOpened { n: u64, why: No }
     Closed { n: u64, code: u16 }
-    /// The microphone is open.
-    Listens
+    /// The microphone is open for the socket with this number.
+    Listens { n: u64 }
     /// Whose calls ring here. Until this is said, everybody's do.
     Know(Vec<str>)
     /// Frames of theirs come in, played or not. Now and then is often enough, here too.
@@ -91,8 +90,6 @@ pub enum Event {
     /// A frame of theirs was played. `muted` is what they say of their microphone. Now and then is often enough.
     Heard { muted: bool }
     Tick
-    /// The computer goes to sleep, or is locked.
-    Sleep
     Quit
 }
 
@@ -165,7 +162,13 @@ pub fn Mine.is_ending(m: Mine) -> bool { m.line is .Ending { .. } }
 
 /// Somebody is calling, and nobody has answered.
 @derive(Eq, Show)
-pub struct Caller { pub id: str, pub agent: str, pub since: u64 }
+pub struct Caller {
+    pub id: str
+    pub agent: str
+    pub since: u64
+    /// Since when they can be answered, at the same place among all who call.
+    priv stands: u64 = 0
+}
 
 /// A call that is open, but not through this window. All it is good for is to be hung up.
 @derive(Eq, Show)
@@ -180,7 +183,7 @@ pub struct State {
     priv strangers: Vec<Caller> = []
     priv known: Option<Vec<str>> = .None
     priv n: u64 = 0
-    /// Rings that were called off before x0x named them.
+    /// Rings that were called off before x0x answered them. The id is `""` until x0x has named the call.
     priv unnamed: Vec<Unnamed> = []
     /// Calls that this window ended. Late news of them is not a new call.
     priv done: Vec<str> = []
@@ -197,6 +200,10 @@ const RINGS_MS: u64 = 35_000
 /// x0x may take 55 s to tell whether it could ring, and then 30 s are left.
 const HOPELESS_MS: u64 = 90_000
 const SHOWN_MS: u64 = 4_000
+/// So many rings and answers wait for x0x at once. What comes after them has to wait for one of these.
+pub const HANDS: u64 = 3
+/// Before this nobody wonders why it does not ring.
+const QUEUED_MS: u64 = 3_000
 /// A muted side sends frames, too, and so does one whose system still asks about the microphone. So whoever sends nothing
 /// for this long is not there any more.
 const GONE_MS: u64 = 30_000
@@ -226,12 +233,23 @@ pub fn busy(s: State) -> bool { if s.mine is .Some(m) { m.over.is_none() } else 
 /// Nothing is left to wait for, so the program may end. Before that somebody could be left with a call that nobody ends.
 pub fn may_end(s: State) -> bool { !busy(s) && !s.unnamed.any({ u => u.id.is_empty() }) }
 
+/// The call waits for rings that were called off, which x0x still tries to deliver.
+pub fn queued(s: State, now: u64) -> bool {
+    if s.mine is .Some(m) { m.over.is_none() && !m.ours && s.unnamed.len() >= HANDS && now >= m.began + QUEUED_MS } else { false }
+}
+
+/// Who can be answered, in their order.
+fn places(s: State) -> Vec<str> { if busy(s) { [] } else { s.callers.map({ c => c.id.clone() }) } }
+
 pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
     let (listened, rang) = (may_listen(s), rings(s))
     let muted = if s.mine is .Some(m) { m.muted } else { false }
+    let stood = places(s)
     let does: Vec<Wish> = []
     happen(mut s, e, now, mut does)
     settle(mut s, now, mut does)
+    let stands = places(s)
+    for i in 0..stands.len() { if i >= stood.len() || stood[i] != stands[i] { s.callers[i].stands = now } }
     let (listens, ringing) = (may_listen(s), rings(s))
     let out: Vec<Wish> = []
     if listened && !listens { out.push(.CloseMicrophone) }
@@ -256,7 +274,7 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
         .Answer { id } => {
             if s.quit || busy(s) { return }
             let .Some(i) = s.callers.find_index({ c => c.id == id }) else { return }
-            if now < s.callers[i].since + TOO_SOON_MS { return }
+            if now < s.callers[i].stands + TOO_SOON_MS { return }
             s.mine = .Some(Mine { agent: s.callers[i].agent.clone(), incoming: true, id: id.clone(), began: now })
             s.callers.retain({ c => c.id != id })
             out.push(.Accept { id: id.clone() })
@@ -306,7 +324,7 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
                 _ => again(mut s, .Broken, now, mut out)
             }
         }
-        .Listens => change(mut s, { mut m => m.listens = true })
+        .Listens { n } => if uses(s, n) { change(mut s, { mut m => m.listens = true }) }
         .Know(agents) => {
             s.known = .Some(agents.clone())
             let all = std.mem.take(mut s.callers)
@@ -323,7 +341,6 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
             }
         })
         .Tick => {}
-        .Sleep => end(mut s, .Slept, now, mut out)
         .Quit => { end(mut s, .You, now, mut out); s.quit = true }
     }
 }

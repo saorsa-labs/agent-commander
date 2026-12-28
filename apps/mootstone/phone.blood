@@ -23,14 +23,21 @@ pub enum Press {
 @derive(Eq, Show)
 pub struct Last { pub agent: str, pub text: str, pub until: u64 }
 
+/// The buttons that a line of the bar has.
+@derive(Copy, Eq, Show)
+pub enum Kind { Asks, Also, Other }
+
+/// Since when somebody has stood in the same place of the bar with the same buttons.
+@derive(Eq, Show)
+pub struct Stood { pub id: str, pub kind: Kind, pub place: u64, pub since: u64 }
+
 pub struct Phone {
     pub shown: mootstone.exchange.Shown = mootstone.exchange.Shown {}
     /// Whose calls ring here, as the exchange was told last.
     pub known: Vec<str> = []
     /// For the exchange. The window hands them on.
     pub orders: Vec<mootstone.exchange.Order> = []
-    /// Since when each caller has stood in front of you.
-    pub stood: Vec<(str, u64)> = []
+    pub stood: Vec<Stood> = []
     /// Who was turned away here, so that it is not said to be missed.
     pub turned: Vec<str> = []
     pub menu: bool = false
@@ -120,12 +127,8 @@ pub fn lively(s: mootstone.shore.State) -> bool {
 /// Whether this program can be closed for a moment without taking anybody's call away.
 pub fn idle(s: mootstone.shore.State) -> bool { s.phone.orders.is_empty() && calls.call.may_end(s.phone.shown.calls) && s.phone.shown.calls.callers.is_empty() }
 
-/// An answer counts only when the card has stood in front of you for a moment.
-fn ready(s: mootstone.shore.State, id: str) -> bool {
-    if since(s, id) is .Some(t) { mootstone.pages.ripe(s, t) } else { false }
-}
-
-fn since(s: mootstone.shore.State, id: str) -> Option<u64> { for x in s.phone.stood { if x.0 == id { return .Some(x.1) } }; .None }
+/// A click counts only when what it is on has stood there for a moment. Otherwise it was meant for what stood there before.
+fn ready(s: mootstone.shore.State, id: str) -> bool { s.phone.stood.any({ x => x.id == id && mootstone.pages.ripe(s, x.since) }) }
 
 /// What a click does.
 pub fn press(mut s: mootstone.shore.State, move p: Press) {
@@ -139,12 +142,13 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .Answer(id) => if s.phone.shown.here && ready(s, id) && !calls.call.busy(s.phone.shown.calls) { s.phone.last = .None; order(mut s, .Answer { id }) }
         .Decline(id) => if ready(s, id) { s.phone.turned.push(id.clone()); order(mut s, .Decline { id }) }
         .HangUp => order(mut s, .HangUp)
-        .HangUpOther(id) => order(mut s, .HangUpOther { id })
+        .HangUpOther(id) => if ready(s, id) { order(mut s, .HangUpOther { id }) }
         .Mute(on) => order(mut s, .Mute(on))
         .Menu => { s.phone.menu = !s.phone.menu; if s.phone.menu && !s.demo { s.phone.orders.push(.Devices) } }
         .Microphone(id) => choose(mut s, id, s.phone.shown.speaker.clone())
         .Speaker(id) => choose(mut s, s.phone.shown.microphone.clone(), id)
     }
+    look(mut s)
 }
 
 fn choose(mut s: mootstone.shore.State, microphone: str, speaker: str) {
@@ -170,17 +174,16 @@ pub fn turn(mut s: mootstone.shore.State, orders: std.sync.Channel<mootstone.exc
 /// Takes in how the calls stand now, and writes down what has ended.
 pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
     let old = std.mem.replace(mut s.phone.shown, move now)
-    let at = s.clock.clone()
     if s.phone.shown.calls.mine.clone() is .Some(m) {
         // One that failed at once can come while the one before it is still said to be over.
         let was = if old.calls.mine is .Some(b) { b.over.is_some() && b.over_at == m.over_at && b.agent == m.agent && b.id == m.id } else { false }
         if m.over.is_some() && !was {
-            let who = name(s, m.agent)
-            let text = if s.phone.shown.trouble.is_empty() { calls.words.say(m, who, s.now_ms) } else { trouble(s.phone.shown.trouble) }
-            // A long reason takes longer to read.
-            s.phone.last = .Some(Last { agent: m.agent.clone(), text: text.clone(), until: s.now_ms + std.num.max(4_000, text.len() * 75) })
-            s.note(at, if calls.words.lasted(m, if m.over is .Some(.Vanished) { m.last } else { m.over_at }) is .Some(t) { "You talked with $who for $t." } else if m.incoming { "$who called. $text" } else { "You called $who. $text" })
+            let text = if s.phone.shown.trouble.is_empty() { calls.words.say(m, name(s, m.agent), s.now_ms) } else { trouble(s.phone.shown.trouble) }
+            ended(mut s, m, if m.over is .Some(.Vanished) { m.last } else { m.over_at }, text)
         }
+    } else if old.calls.mine is .Some(m) && m.over.is_none() {
+        // The exchange keeps a place for the end, so this should not happen. If it does, the call is not left standing.
+        ended(mut s, m, m.last, "Call ended")
     }
     if !s.phone.shown.note.is_empty() {
         // Why, stands in the choice of devices. The bar has room for what is so now.
@@ -190,10 +193,18 @@ pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
     let mine = if s.phone.shown.calls.mine is .Some(m) { m.id.clone() } else { "" }
     for c in old.calls.callers {
         if c.id == mine || s.phone.shown.calls.callers.any({ x => x.id == c.id }) { continue }
-        s.note(at, "${name(s, c.agent)} called, and ${if s.phone.turned.contains(c.id) { "you declined" } else { "it was not answered here" }}.")
+        s.note(s.clock.clone(), "${name(s, c.agent)} called, and ${if s.phone.turned.contains(c.id) { "you declined" } else { "it was not answered here" }}.")
         s.phone.turned.retain({ t => t != c.id })
     }
     look(mut s)
+}
+
+/// Says it in the bar for a while, and writes it down.
+fn ended(mut s: mootstone.shore.State, m: calls.call.Mine, stopped: u64, text: str) {
+    let who = name(s, m.agent)
+    // A long reason takes longer to read.
+    s.phone.last = .Some(Last { agent: m.agent.clone(), text: text.clone(), until: s.now_ms + std.num.max(4_000, text.len() * 75) })
+    s.note(s.clock.clone(), if calls.words.lasted(m, stopped) is .Some(t) { "You talked with $who for $t." } else if m.incoming { "$who called. $text" } else { "You called $who. $text" })
 }
 
 /// How long the bar says that a device is gone.
@@ -208,14 +219,23 @@ fn trouble(why: str) -> str {
 /// Notes who stands in the bar now, and lets go of what has been read.
 pub fn look(mut s: mootstone.shore.State) {
     let now = s.now_ms
-    let stood: Vec<(str, u64)> = []
-    for c in s.phone.shown.calls.callers {
-        stood.push((c.id.clone(), since(s, c.id) ?? now))
-    }
-    s.phone.stood = move stood
     if s.phone.last is .Some(l) { if now >= l.until || calls.call.busy(s.phone.shown.calls) { s.phone.last = .None } }
     if !calls.call.busy(s.phone.shown.calls) { s.phone.menu = false; s.phone.note = .None }
     if s.phone.note is .Some(n) { if now >= n.1 { s.phone.note = .None } }
+    let all = strips(s)
+    let stood: Vec<Stood> = []
+    for place in 0..all.len() {
+        let (id, kind) = match all[place] {
+            .Asks { id, .. } => (id.clone(), Kind.Asks)
+            .Also { id, .. } => (id.clone(), Kind.Also)
+            .Other { id, .. } => (id.clone(), Kind.Other)
+            _ => continue
+        }
+        let since = now
+        for x in s.phone.stood { if x.id == id && x.kind == kind && x.place == place { since = x.since } }
+        stood.push(Stood { id, kind, place, since })
+    }
+    s.phone.stood = move stood
 }
 
 /// The window came to the front, perhaps by a press on the bar. Everybody in it has to stand again before that counts.
@@ -230,7 +250,7 @@ pub fn strips(s: mootstone.shore.State) -> Vec<Strip> {
     let c = s.phone.shown.calls
     let busy = calls.call.busy(c)
     if c.mine is .Some(m) && busy {
-        let text = calls.words.say(m, name(s, m.agent), s.now_ms)
+        let text = if calls.call.queued(c, s.now_ms) { "x0x is still busy with the last calls" } else { calls.words.say(m, name(s, m.agent), s.now_ms) }
         let timed = calls.words.lasted(m, s.now_ms) == .Some(text.clone())
         let (text, timed) = if s.phone.note is .Some(n) { (n.0.clone(), false) } else { (text, timed) }
         out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted })
@@ -304,7 +324,7 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
             play(mut s, .Told(calls.call.Told { stage: .Accepted, ..ringing.clone() }), then)
             // The wish to open the socket has the number 2.
             play(mut s, .Opened { n: 2 }, then)
-            play(mut s, .Listens, then)
+            play(mut s, .Listens { n: 2 }, then)
             play(mut s, .Heard { muted: false }, then)
             play(mut s, .Heard { muted: how == "quiet" }, now)
             if how == "muted" { play(mut s, .Mute(true), now) }

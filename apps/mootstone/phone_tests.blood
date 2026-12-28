@@ -185,7 +185,7 @@ fn window(name: str, agent: str) -> Window {
     Window { s }
 }
 
-enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell, Crowded, Undelivered, Late, Unable, Hushed, Slow, Stranger }
+enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell, Crowded, Undelivered, Late, Unable, Hushed, Slow, Stranger, Unseen }
 
 fn see(w: std.sync.Shared<std.sync.Mutex<Seen>>) -> Seen { w.with_mutex({ mut s => Seen { tone: s.tone, opens: s.opens, open: s.open, muted: s.muted, unasked: s.unasked, rings: s.rings, lost: s.lost, gap: s.gap } }) }
 
@@ -265,7 +265,7 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     assert woken(c)
     let id = t.rowan.caller()
     // An answer that comes as the card appears was meant for something else.
-    t.rowan.s.phone.stood = [(id.clone(), ms())]
+    mootstone.phone.again(mut t.rowan.s)
     t.rowan.click(.Answer(id.clone()))
     assert !t.until(c, { t => t.rowan.mine().is_some() }, 350)
     assert see(f).opens == 0 && see(r).opens == 0 && see(r).rings > 0
@@ -287,6 +287,9 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
         t.rowan.s.phone.orders.push(.Do(.Found { asked: 0, all: [calls.call.Told { id: id.clone(), agent: FERN, incoming: true, stage: .Accepted }] }))
         assert t.until(c, { t => mootstone.phone.strips(t.rowan.s) == [mootstone.phone.Strip.Other { id: id.clone(), agent: FERN }] })
         assert see(r).opens == 0
+        // Decline stood where this stands now.
+        t.rowan.click(.HangUpOther(id.clone()))
+        assert t.rowan.s.phone.orders.is_empty() && !t.until(c, { t => t.fern.over() }, 500)
         t.rowan.click(.HangUpOther(id))
         assert t.until(c, { t => t.fern.over() }) && see(f).opens == 0
         return
@@ -355,6 +358,20 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
             assert o.with_mutex({ mut o => o.spilled }) == 0
             return
         }
+        .Unseen => {
+            // Fern's window does not look, and the sound goes up and down. The end is not lost for that.
+            t.rowan.click(.HangUp)
+            let since = ms()
+            while ms() < since + 5_500 {
+                // Rowan hangs up only when all the places are taken.
+                if ms() > since + 1_000 { t.rowan.lives(c.ro, c.rs) }
+                let _: Option<()> = try std.tasks.sleep(std.time.millis(5))
+            }
+            let seen = 0u64
+            while c.fs.try_recv() is .Ok(x) { if x.calls.mine is .Some(m) { if m.over == .Some(.X0x(.TheyHungUp)) { seen += 1 } }; mootstone.phone.hear(mut t.fern.s, move x) }
+            assert seen > 0 && t.fern.says() == "Call ended" && t.fern.s.record.filter({ x => x.text.starts_with("You talked with Rowan") }).len() == 1
+            return
+        }
         .Fell => {
             // The voice box closes itself, as when the screen is locked.
             r.with_mutex({ mut s => s.open = false })
@@ -372,6 +389,11 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
             assert t.until(c, { t => t.rowan.says() == "is muted" && t.fern.s.phone.shown.levels.mine < 0.01 && see(f).tone < 0.01 }) && see(f).muted && see(f).open
             t.fern.click(.Mute(false))
             assert t.until(c, { t => t.rowan.says().starts_with("0:0") && see(f).tone > 0.2 })
+            // Whoever says that they are muted is not heard, even if they send something.
+            o.with_mutex({ mut o => o.lies = true })
+            assert t.until(c, { t => t.fern.says() == "is muted" && see(f).tone < 0.01 }) && !t.until(c, { _ => see(f).tone > 0.01 }, 200)
+            o.with_mutex({ mut o => o.lies = false })
+            assert t.until(c, { t => t.fern.says().starts_with("0:0") && see(f).tone > 0.2 })
             // Another microphone: it opens again, and the call goes on.
             t.fern.click(.Microphone("pretend-microphone"))
             assert t.until(c, { t => see(f).opens == 2 && see(f).tone > 0.2 && t.fern.s.phone.shown.microphone == "pretend-microphone" })
@@ -407,8 +429,8 @@ fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, 
     let f = std.sync.Shared.new_mutex<Seen>(Seen {})
     let r = std.sync.Shared.new_mutex<Seen>(Seen { none: scene is .Unable })
     let c = Ways {
-        fo: std.sync.Channel.new<mootstone.exchange.Order>(0), fs: std.sync.Channel.new<mootstone.exchange.Shown>(4)
-        ro: std.sync.Channel.new<mootstone.exchange.Order>(0), rs: std.sync.Channel.new<mootstone.exchange.Shown>(4)
+        fo: std.sync.Channel.new<mootstone.exchange.Order>(0), fs: std.sync.Channel.new<mootstone.exchange.Shown>(mootstone.exchange.UNSEEN + 1)
+        ro: std.sync.Channel.new<mootstone.exchange.Order>(0), rs: std.sync.Channel.new<mootstone.exchange.Shown>(mootstone.exchange.UNSEEN + 1)
         hears: std.os.into_raw(move hears)
     }
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
@@ -453,6 +475,7 @@ test "two windows talk: a tone goes out and comes back, is muted, and ends" {
         stage(.Talk, move Orders {})?
         stage(.Quit, move Orders {})?
         stage(.Hushed, move Orders {})?
+        stage(.Unseen, move Orders {})?
     }
 }
 

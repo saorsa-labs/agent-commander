@@ -21,7 +21,7 @@ fn talking() -> Run {
     assert r.does(.Rang { n: 1, got: .Ok(out("c1", .Ringing)) }).is_empty()
     assert r.does(.Told(out("c1", .Accepted))) == [.Attach { n: 2, id: "c1" }]
     assert r.does(.Opened { n: 2 }) == [.OpenMicrophone { muted: false }] && waits(r)
-    assert r.does(.Listens).is_empty() && !waits(r)
+    assert r.does(.Listens { n: 2 }).is_empty() && !waits(r)
     r
 }
 
@@ -38,6 +38,50 @@ test "a question about the microphone that nobody answers ends the call after tw
     let _ = r.does(.Opened { n: 3 })
     for _ in 0..2 { assert r.waits(25_000).is_empty() && r.does(.Came).is_empty() }
     assert r.waits(20_000).contains(.CloseMicrophone) && why(r) == .Some(.Unanswered)
+}
+
+test "that the microphone opened for the call before does not lift the two minutes of this one" {
+    let r = talking()
+    let _ = r.does(.HangUp)
+    let _ = r.does(.Call { agent: "rowan" })
+    let _ = r.does(.Rang { n: 3, got: .Ok(out("c2", .Accepted)) })
+    assert r.does(.Opened { n: 4 }) == [.OpenMicrophone { muted: false }]
+    let _ = r.does(.Listens { n: 2 })
+    assert waits(r)
+    for _ in 0..5 { let _ = r.waits(24_500); let _ = r.does(.Came) }
+    assert why(r) == .Some(.Unanswered)
+}
+
+test "whoever can be answered only now, or moved to another place, has to stand there first" {
+    let r = talking()
+    let _ = r.does(.Told(in_("c2", .Ringing)))
+    let _ = r.does(.Told(in_("c4", .Ringing)))
+    let _ = r.waits(1_000)
+    // The call ends as you press Decline, and Answer comes.
+    let _ = r.does(.Told(out("c1", .Ended(.TheyHungUp))))
+    assert r.does(.Answer { id: "c2" }).is_empty()
+    let _ = r.waits(500)
+    // The first goes, and the second comes into its place.
+    let _ = r.does(.Told(in_("c2", .Ended(.TheyHungUp))))
+    assert r.does(.Answer { id: "c4" }).is_empty()
+    let _ = r.waits(380)
+    assert r.does(.Answer { id: "c4" }).contains(.Accept { id: "c4" })
+}
+
+test "a call that waits for three others says so, and only then" {
+    let r = Run {}
+    for n in 1u64..4 {
+        let _ = r.does(.Call { agent: "rowan" })
+        let _ = r.waits(5_000)
+        assert !queued(r.s, r.now)
+        let _ = r.does(.HangUp)
+    }
+    let _ = r.does(.Call { agent: "rowan" })
+    assert !queued(r.s, r.now)
+    let _ = r.waits(3_000)
+    assert queued(r.s, r.now)
+    let _ = r.does(.Rang { n: 1, got: .Err(.Undelivered) })
+    assert !queued(r.s, r.now)
 }
 
 test "somebody whose calls do not ring here makes no sound and cannot be answered, until they are known" {
@@ -185,8 +229,8 @@ test "busy is tried a few times, with a pause, and then it is over" {
     assert tries == 5 && r.now - took > 5_000 && r.now - took < 10_000 && why(r) == .Some(.No(.Busy))
 }
 
-test "sleep and quitting close the microphone and hang up" {
-    for e in [Event.Sleep, Event.Quit, Event.HangUp] {
+test "hanging up and quitting close the microphone" {
+    for e in [Event.Quit, Event.HangUp] {
         let r = talking()
         assert r.does(e) == [.CloseMicrophone, .Detach { n: 2 }, .HangUp { id: "c1" }]
         assert may_end(r.s)
@@ -346,7 +390,7 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
                 15 => { let all: Vec<Told> = []; for _ in 0..r.below(5) { all.push(some(mut r)) }; .Found { asked: now - r.below(now + 1) / 4, all: move all } }
                 16 => .Closed { n: r.below(attached + 2), code: CODES[r.below(8)] }
                 17 => .Opened { n: r.below(attached + 2) }
-                18 => if r.below(6) == 0 { .Sleep } else { .Tick }
+                18 => .Listens { n: r.below(attached + 2) }
                 19 => .Heard { muted: r.below(2) == 0 }
                 20 => .Came
                 21 => if i + 40 > steps { .Quit } else { .Tick }
@@ -384,7 +428,7 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
         if t.microphone {
             let .Some(x) = t.socket.clone() else { assert false; return (0, 0) }
             assert x.2 && t.ours.contains(x.1) && t.accepted.contains(x.1) && !t.ended.contains(x.1) && !t.hung.contains(x.1) && !t.quit
-            assert !(e is .Sleep) && !(e is .HangUp)
+            assert !(e is .HangUp)
             listened += 1
         }
         assert may_listen(s) == t.microphone
