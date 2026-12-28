@@ -98,3 +98,15 @@ test "a flight starts at home, ends on the island, and rises on its way" {
     let (a, b) = ((100.0f32, 140.0f32), (360.0f32, 300.0f32))
     assert flight(a, b, 0.0) == a && flight(a, b, 1.0) == b && flight(a, b, 0.2).1 < a.1
 }
+
+test "the mooring post stands on the bank only when there are unlinked agents, clear of the houses" {
+    assert place(home.demo.make(), 735.0, 800.0).post.is_none()
+    let h = home.model.make(home.demo.full(), home.demo.NOW)
+    for i in 0..5 { h.people.push(home.model.Person { id: "z$i", name: "Zed $i", standing: .Here }) }
+    for w in [375.0f32, 460.0, 600.0, 735.0, 1100.0] {
+        let p = place(h, w, 640.0)
+        let .Some((x, y)) = p.post else { assert false; return }
+        assert x + POST_W / 2.0 <= w && y == p.people[0].y
+        for s in p.people { assert s.x + 66.0 <= x - POST_W / 2.0 + 12.0 }
+    }
+}

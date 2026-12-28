@@ -41,12 +41,40 @@ pub fn raw() -> home.wire.Raw {
 
 pub fn make() -> home.model.Home { home.model.make(raw(), NOW) }
 
-/// The invented home, where Rowan has shared a Fae as well.
-pub fn with_fae() -> home.model.Home {
+priv fn fae_raw() -> home.wire.Raw {
     let r = raw()
     r.borrowed.push(grant("g6", "u-rowan", "u-fern", "a-rowan-fae", "dm", 60))
     r.seen.push(seen("a-rowan-fae", "m-heron", 20, "Fae", "u-rowan"))
-    home.model.make(r, NOW)
+    r
+}
+
+/// The invented home, where Rowan has shared a Fae as well.
+pub fn with_fae() -> home.model.Home { home.model.make(fae_raw(), NOW) }
+
+/// Whose the two people called Rowan are in `full`.
+const ROWAN: str = "9f21c07be4a8"
+const OTHER_ROWAN: str = "4c0a77d1f093"
+
+/// The same with more about: a second Rowan, whose second machine is Tam's as well, and two agents that nobody has proven
+/// an owner for.
+pub fn full() -> home.wire.Raw {
+    let r = fae_raw()
+    for i in 0..r.seen.len() { if r.seen[i].user_id == .Some("u-rowan") { r.seen[i].user_id = .Some(ROWAN.clone()) } }
+    for i in 0..r.lent.len() { if r.lent[i].grantee.user == .Some("u-rowan") { r.lent[i].grantee.user = .Some(ROWAN.clone()) } }
+    for i in 0..r.borrowed.len() { if r.borrowed[i].owner == "u-rowan" { r.borrowed[i].owner = ROWAN.clone() } }
+    r.contacts[0].label = .None
+    r.seen[0].self_name = .Some("Rowan")
+    r.contacts.push(person("a-rowan2", .None))
+    r.seen.push(seen("a-rowan2", "m-rowan2", 60, "Rowan", OTHER_ROWAN))
+    r.contacts.push(person("a-rowan3", .None))
+    r.seen.push(seen("a-rowan3", "m-shed", 60, "Lark", OTHER_ROWAN))
+    r.contacts.push(person("a-tam2", .None))
+    r.seen.push(seen("a-tam2", "m-shed", 60, "Tam", "u-tam"))
+    for (agent, machine, name) in [("7be1d20c55aa", "m-lone", "Lantern"), ("c3098ef1a4b7", "", "Osprey")] {
+        r.contacts.push(person(agent, .None))
+        r.seen.push(home.wire.Seen { agent_id: agent.clone(), machine_id: machine.clone(), last_seen: NOW - 200, self_name: .Some(name.clone()), user_id: .None })
+    }
+    r
 }
 
 /// The same, where Isla, Rowan and Tam have each shared a Fae, and all of them are in Harbour with yours.
@@ -109,7 +137,7 @@ pub const READ: u64 = NOW - 3600
 /// The invented network. `more` adds to what has gone through, so that two readings have a speed.
 pub fn net(more: u64) -> home.net.Raw {
     let wires: Vec<home.net.Wire> = []
-    let near: [(str, u64, u64, f64); 5] = [("m-laptop", 4, 18_000, 0.0), ("m-heron", 31, 260_000, 0.0), ("m-osprey", 84, 900, 0.09), (home.net.SEEDS[0].machine, 88, 700, 0.0), (home.net.SEEDS[2].machine, 176, 400, 0.0)]
+    let near: [(str, u64, u64, f64); 7] = [("m-laptop", 4, 18_000, 0.0), ("m-heron", 31, 260_000, 0.0), ("m-osprey", 84, 900, 0.09), ("m-rowan2", 52, 40, 0.0), ("m-lone", 120, 90, 0.0), (home.net.SEEDS[0].machine, 88, 700, 0.0), (home.net.SEEDS[2].machine, 176, 400, 0.0)]
     for (id, ms, rate, loss) in near { wires.push(home.net.Wire { peer_id: id.clone(), generation: 1, udp_rx_bytes: rate * more, udp_tx_bytes: rate * more / 3, rtt_ms: .Some(ms), packet_loss_rate: .Some(loss), connected: .Some(true) }) }
     let machines: Vec<home.net.Known> = [home.net.Known { machine_id: home.net.SEEDS[1].machine.clone() }, home.net.Known { machine_id: home.net.SEEDS[3].machine.clone() }]
     for i in 0..46 { machines.push(home.net.Known { machine_id: "m-far-${i * 7919}" }) }

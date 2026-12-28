@@ -18,6 +18,9 @@ pub const ISLE_H: f32 = 100.0
 @derive(Copy, Eq, Show)
 pub struct Spot { pub at: u64, pub x: f32, pub y: f32 }
 
+/// What the post and its words take up on the bank.
+pub const POST_W: f32 = 112.0
+
 /// The near shore's right end, kept for you and your Fae.
 pub const YOURS_W: f32 = 160.0
 
@@ -25,6 +28,8 @@ pub struct Places {
     pub horizon: f32 = 0.0
     pub shore: f32 = 0.0
     pub people: Vec<Spot> = []
+    /// The mooring post that all unlinked agents share: its middle, and its top.
+    pub post: Option<(f32, f32)> = .None
     pub machines: Vec<Spot> = []
     pub spaces: Vec<Spot> = []
     pub shares: Vec<Spot> = []
@@ -111,8 +116,10 @@ priv fn free(taken: [Taken], x: f32, y: f32) -> bool {
 /// Places the home in a loch of `w` by `h` points.
 pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
     let p = Places { horizon: horizon(h), shore: shore(h) }
-    let people = chosen_people(home, std.num.min(MAX_PEOPLE, slots(w)))
-    for i in 0..people.len() { p.people.push(Spot { at: people[i], x: even(w, people.len(), i, 12.0), y: p.horizon - 37.0 }) }
+    // The post stands at the end of the bank, apart from the houses.
+    let bank = if home.unlinked.is_empty() { w } else { p.post = .Some((w - POST_W / 2.0 - 8.0, p.horizon - 37.0)); w - POST_W }
+    let people = chosen_people(home, std.num.min(MAX_PEOPLE, slots(bank)))
+    for i in 0..people.len() { p.people.push(Spot { at: people[i], x: even(bank, people.len(), i, 12.0), y: p.horizon - 37.0 }) }
 
     let sand = w - YOURS_W
     let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, slots(sand)))
@@ -158,8 +165,7 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         if home.shares[i].is_fae() { faes += 1; continue }
         if p.shares.len() == MAX_SHARES { continue }
         // A stone whose person is not drawn would float with nobody behind it.
-        let .Some(who) = p.people.find({ s => home.people[s.at].id == home.shares[i].person }) else { continue }
-        let near = who.x
+        let near = if p.people.find({ s => home.people[s.at].id == home.shares[i].person }) is .Some(who) { who.x } else if p.post is .Some(at) && home.unlinked.any({ x => x.id == home.shares[i].person }) { at.0 } else { continue }
         let spot: Option<Spot> = .None
         // Under its person when there is room, otherwise the nearest open water.
         for step in 0..24 {

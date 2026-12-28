@@ -1,5 +1,5 @@
 /// The network as this machine sees it: who it is connected to, how fast, and who else is about.
-/// Only you, your machines, people you know and x0x's own seeds have names. Everybody else is counted.
+/// Only you, your machines, whom you know and x0x's own seeds have names. Everybody else is counted.
 namespace home.net
 
 struct Seed { name: str, machine: str }
@@ -54,13 +54,30 @@ pub fn read(d: home.wire.Door) -> Raw needs { http.Client } fails { home.wire.Tr
 }
 
 @derive(Copy, Eq, Show)
-pub enum Role { Yours, Theirs, Seed, Other }
+pub enum Role {
+    Yours
+    /// A machine of a person, who can have several.
+    Theirs
+    /// One with agents of several people, so it is nobody's.
+    Common
+    /// An agent without a proven owner.
+    Unlinked
+    Seed
+    Other
+}
 
 /// A machine on the map. `x` and `y` are from the middle, where you are, and go from -1 to 1.
 pub struct Node {
     pub machine: str
     pub name: str
     pub role: Role
+    /// Whose it is: a person, or several for a common one.
+    pub whose: str = ""
+    /// `✓` or `~`, for somebody you know.
+    pub mark: str = ""
+    /// Which one of a person's machines it is, and how many they have. They are drawn side by side.
+    pub nth: u64 = 0
+    pub of: u64 = 1
     /// The page it opens, when it is somebody known here.
     pub topic: Option<home.words.Topic> = .None
     pub linked: bool = false
@@ -87,6 +104,14 @@ pub struct Net {
     samples: Vec<Sample> = []
 }
 
+/// The most unlinked agents that are drawn. The last place says how many more there are.
+pub const ARC: u64 = 3
+
+/// Where their arc is, from the middle, and from which angle to which. Down is a quarter turn.
+pub const ARC_R: f32 = 0.74
+pub const ARC_FROM: f32 = 2.05
+pub const ARC_TO: f32 = 3.2
+
 /// The most strangers that are drawn.
 pub const FAINT_MAX: u64 = 90
 
@@ -100,24 +125,33 @@ priv fn hash(id: str) -> u64 {
 
 const TURN: f32 = 6.2831853
 
+/// The point at the angle `t` and `r` from the middle.
+pub fn polar(r: f32, t: f32) -> (f32, f32) { (r * std.f32.cos(t), r * std.f32.sin(t)) }
+
 /// The `i`th of `n` places on a ring.
-priv fn ring(i: u64, n: u64, r: f32, from: f32) -> (f32, f32) {
-    let a = from + TURN * i.to_f32() / std.num.max(n, 1).to_f32()
-    (r * std.f32.cos(a), r * std.f32.sin(a))
-}
+priv fn ring(i: u64, n: u64, r: f32, from: f32) -> (f32, f32) { polar(r, from + TURN * i.to_f32() / std.num.max(n, 1).to_f32()) }
+
+/// The same, on the part of the ring that the arc of the unlinked agents leaves free.
+priv fn beside_arc(i: u64, n: u64, r: f32) -> (f32, f32) { polar(r, ARC_TO + 0.25 + (TURN - ARC_TO + ARC_FROM - 0.5) * (i.to_f32() + 0.5) / n.to_f32()) }
 
 /// Makes the map. `last` gives the speeds something to be measured against.
-pub fn make(raw: Raw, h: home.model.Home, seen: [(str, str)], last: Option<Net>, now_ms: u64) -> Net {
+pub fn make(raw: Raw, h: home.model.Home, last: Option<Net>, now_ms: u64) -> Net {
     let net = Net { status: raw.status.clone(), at_ms: now_ms }
     let me = if h.machines.is_empty() { "" } else { h.machines[0].id.clone() }
     for m in h.machines { if !m.this { net.nodes.push(Node { machine: m.id.clone(), name: m.name.clone(), role: .Yours, topic: .Some(.Machine(m.id.clone())) }) } }
     for p in h.people {
-        let n: u64 = 0
-        for (agent, machine) in seen {
-            if !p.agents.contains(agent) || machine.is_empty() || net.nodes.any({ x => x.machine == machine }) || machine == me { continue }
-            n += 1
-            net.nodes.push(Node { machine: machine.clone(), name: if n == 1 { p.name.clone() } else { "${p.name} $n" }, role: .Theirs, topic: .Some(.Person(p.id.clone())) })
-        }
+        let of = p.machines.len()
+        for i in 0..of { net.nodes.push(Node { machine: p.machines[i].id.clone(), name: if of == 1 { p.name.clone() } else { "${p.name}'s ${p.machines[i].name}" }, whose: p.name.clone(), mark: home.words.mark(p), nth: i, of, role: .Theirs, topic: .Some(.Person(p.id.clone())) }) }
+    }
+    for m in h.common { net.nodes.push(Node { machine: m.id.clone(), name: m.name.clone(), whose: home.model.join(m.owners.map({ o => home.words.person_name(h, o) })), role: .Common }) }
+    let lone = std.num.min(h.unlinked.len(), ARC)
+    for i in 0..lone {
+        // The last place stands for all that have none.
+        if i + 1 == ARC && h.unlinked.len() > ARC { net.nodes.push(Node { machine: "", name: "${h.unlinked.len() - i} more", mark: "~", role: .Unlinked, topic: .Some(.Unlinked) }); continue }
+        let p = h.unlinked[i]
+        let machine = ""
+        for (agent, at) in h.where { if p.agents.contains(agent) { machine = at.clone() } }
+        net.nodes.push(Node { linked: !me.is_empty() && machine == me, machine, name: p.name.clone(), mark: home.words.mark(p), role: .Unlinked, topic: .Some(.Person(p.id.clone())) })
     }
     for s in SEEDS { if about(raw, s.machine) && !net.nodes.any({ x => x.machine == s.machine }) { net.nodes.push(Node { machine: s.machine.clone(), name: s.name.clone(), role: .Seed }) } }
     let faint: u64 = 0
@@ -126,7 +160,7 @@ pub fn make(raw: Raw, h: home.model.Home, seen: [(str, str)], last: Option<Net>,
         let ids: Vec<str> = []
         if turn == 0 { for w in raw.wires { ids.push(w.peer_id.clone()) } } else { for m in raw.machines { ids.push(m.machine_id.clone()) } }
         for id in ids {
-            if id == me || net.nodes.any({ x => x.machine == id }) { continue }
+            if id == me || net.nodes.any({ x => x.machine == id }) || h.where.any({ x => x.1 == id && h.with(x.0).is_some() }) { continue }
             net.strangers += 1
             if faint == FAINT_MAX { continue }
             faint += 1
@@ -145,12 +179,14 @@ pub fn make(raw: Raw, h: home.model.Home, seen: [(str, str)], last: Option<Net>,
         } }
         net.down += down
         net.up += up
-        let .Some(i) = net.nodes.find_index({ n => n.machine == w.peer_id }) else { continue }
-        net.nodes[i].linked = w.connected ?? true
-        net.nodes[i].rtt = w.rtt_ms
-        net.nodes[i].loss = w.packet_loss_rate ?? 0.0
-        net.nodes[i].down = down
-        net.nodes[i].up = up
+        for i in 0..net.nodes.len() {
+            if net.nodes[i].machine != w.peer_id { continue }
+            net.nodes[i].linked = w.connected ?? true
+            net.nodes[i].rtt = w.rtt_ms
+            net.nodes[i].loss = w.packet_loss_rate ?? 0.0
+            net.nodes[i].down = down
+            net.nodes[i].up = up
+        }
     }
     net
 }
@@ -166,18 +202,21 @@ pub fn many(nodes: [Node], r: Role) -> u64 {
 
 /// Gives everybody a place that does not change between two readings of the same machines.
 priv fn stand(mut nodes: Vec<Node>) {
-    let (yours, theirs, seeds) = (many(nodes, .Yours), many(nodes, .Theirs), many(nodes, .Seed))
-    let (a, b, c) = (0u64, 0u64, 0u64)
+    let (yours, seeds, lone) = (many(nodes, .Yours), many(nodes, .Seed), many(nodes, .Unlinked))
+    // A person is one group, however many machines they have.
+    let groups = many(nodes, .Common)
+    for x in nodes { if x.role is .Theirs && x.nth == 0 { groups += 1 } }
+    let (a, b, c, d) = (0u64, 0u64, 0u64, 0u64)
     for i in 0..nodes.len() {
         let at = match nodes[i].role {
             .Yours => { a += 1; ring(a - 1, yours, 0.34, 0.6) }
-            .Theirs => { b += 1; ring(b - 1, theirs, 0.62, -1.9) }
-            .Seed => { c += 1; ring(c - 1, seeds, 0.92, 0.25) }
+            .Theirs | .Common => { if nodes[i].nth == 0 { b += 1 }; let r: f32 = if groups > 6 && b % 2 == 0 { 0.8 } else { 0.62 }; if lone > 0 { beside_arc(b - 1, groups, r) } else { ring(b - 1, groups, r, -1.9) } }
+            .Unlinked => { d += 1; polar(ARC_R, ARC_FROM + (ARC_TO - ARC_FROM) * (d.to_f32() - 0.5) / lone.to_f32()) }
+            .Seed => { c += 1; if lone > 0 { beside_arc(c - 1, seeds, 0.92) } else { ring(c - 1, seeds, 0.92, 0.25) } }
             .Other => {
                 let k = hash(nodes[i].machine)
                 let r = 0.46 + 0.5 * (k % 1000).to_f32() / 1000.0
-                let t = TURN * ((k >> 20) % 4096).to_f32() / 4096.0
-                (r * std.f32.cos(t), r * std.f32.sin(t))
+                polar(r, TURN * ((k >> 20) % 4096).to_f32() / 4096.0)
             }
         }
         nodes[i].x = at.0
@@ -211,8 +250,13 @@ pub fn health(n: Net) -> Vec<str> {
     out.push("Connected to ${home.words.count(s.connected_peers, "machine")}.$speed")
     if s.can_receive_direct == .Some(false) { out.push("Others cannot open a connection to this machine, so it reaches out to them, or goes through a machine in between. That can be slower.") }
     if (s.relayed_connections ?? 0) > 0 { out.push("${home.words.count(s.relayed_connections ?? 0, "connection")} of these ${if s.relayed_connections == .Some(1) { "goes" } else { "go" }} through a machine in between.") }
-    let bad = n.nodes.filter({ x => x.linked && x.loss > 0.05 && x.role != .Other })
-    for x in bad { out.push("The connection with ${x.name} loses ${(x.loss * 100.0 + 0.5).to_u64()} of every 100 packets, so it is slow.") }
+    // Agents can share a machine, and it is one connection.
+    let bad: Vec<str> = []
+    for x in n.nodes {
+        if !x.linked || x.loss <= 0.05 || x.role == .Other || bad.contains(x.machine) { continue }
+        bad.push(x.machine.clone())
+        out.push("The connection with ${x.name} loses ${(x.loss * 100.0 + 0.5).to_u64()} of every 100 packets, so it is slow.")
+    }
     if s.is_relaying == .Some(true) { out.push("This machine is passing traffic on for others.") }
     out.push("Now ${size(n.down)} a second in, ${size(n.up)} a second out.")
     out
