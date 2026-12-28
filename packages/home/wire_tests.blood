@@ -68,13 +68,34 @@ test "an x0x with no owner yet has nothing missing" {
     }
 }
 
-test "after x0x restarts, an agent still belongs to whom it did" {
+test "after x0x restarts, what was heard before keeps a name and proves nothing" {
     let now = home.demo.raw()
     let before = now.seen.clone()
     now.seen = []
     remember(mut now, before)
     let h = home.model.make(now, home.demo.NOW)
-    assert h.people.len() == 3 && h.shares.len() == 4
+    // You share with Rowan and Tam by their own ids, so those two are still there, without an agent.
+    assert h.people.len() == 2 && h.people.all({ p => !p.proven && p.agents.is_empty() })
+    assert h.unlinked.map({ p => p.name.clone() }) == ["Isla", "Rowan", "Tam"] && h.unlinked.all({ p => p.lone && !p.proven })
+    assert h.unlinked[1].id == "a-rowan" && h.unlinked[1].standing.here()
+}
+
+test "without an answer nobody has a proven owner, and without contacts nobody is let through" {
+    let last = Raw { me: Me { agent_id: "aa", machine_id: "m0", machine_name: .None, human_name: .None, display_name: .None, user_id: .None, user_identity_consented: .None }, contacts: [Contact { agent_id: "bb", trust_level: "known", label: .None }], seen: [Seen { agent_id: "bb", user_id: .Some("u1"), self_name: .None }] }
+    for (contacts, seen, people) in [(200u16, 200u16, 1u64), (200, 500, 0), (500, 200, 1)] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.71.0"}"#)
+            http.ClientStubCtrl.on_get("/agent", 200, r#"{"agent_id":"aa","machine_id":"m0"}"#)
+            http.ClientStubCtrl.on_get("/contacts", contacts, r#"{"contacts":[{"agent_id":"bb","trust_level":"known","dm_standing":"trusted"}]}"#)
+            http.ClientStubCtrl.on_get("/agents/discovered", seen, r#"{"agents":[{"agent_id":"bb","user_id":"u1"}]}"#)
+            let door = Door { base: "http://127.0.0.1:1", key: "t" }
+            let raw = read(door, .Some(last.clone()))?
+            assert raw.seen.len() == 1 && raw.seen[0].remembered == (seen == 500)
+            assert home.model.make(raw, 100).people.len() == people
+            // Nothing to fall back on.
+            if contacts == 500 { let first = read(door, .None)?; first.lent = [Grant { grant_id: "g", grantee: Grantee { user: .Some("u1"), agent: .None }, expiry: 200, status: "active" }]; let h = home.model.make(first, 100); assert !first.contacts_read && h.people.len() == 1 && !h.people[0].proven && h.people[0].agents.is_empty() }
+        }
+    }
 }
 
 test "a failed answer about shares is named even when there is no owner" {

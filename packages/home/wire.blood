@@ -47,7 +47,14 @@ pub struct Harness {
 pub struct Contact {
     pub agent_id: str
     pub trust_level: str = "unknown"
+    /// What x0x calls it. It may have come with the other side's own card, so it is not a name that you gave.
     pub label: Option<str>
+    /// `revoked` when its key was withdrawn.
+    pub dm_standing: str = ""
+    // From x0x 0.72 on.
+    pub self_name: Option<str> = .None
+    pub user_id: Option<str> = .None
+    pub owner_label: Option<str> = .None
 }
 
 /// An agent heard on the network. The daemon has checked the owner; the name is what it calls itself.
@@ -58,6 +65,10 @@ pub struct Seen {
     pub last_seen: u64 = 0
     pub self_name: Option<str>
     pub user_id: Option<str>
+    /// When the owner's certificate ends, in Unix seconds. It is to come with x0x 0.72; none before says it.
+    pub cert_not_after: Option<u64> = .None
+    /// This app remembers it, and x0x does not say it now. It keeps a name and proves nothing.
+    pub remembered: bool = false
 }
 
 @derive(std.Json)
@@ -80,7 +91,12 @@ pub struct Group { pub group_id: str, pub name: str = "", pub member_count: u64 
 
 /// An agent in a space. One that was thrown out is still listed, with that as its `state`.
 @derive(std.Json)
-pub struct Member { pub agent_id: str, pub state: str = "" }
+pub struct Member {
+    pub agent_id: str
+    pub state: str = ""
+    // From x0x 0.72 on.
+    pub user_id: Option<str> = .None
+}
 
 /// Who is in one space.
 @derive(std.Json)
@@ -119,6 +135,8 @@ pub struct Raw {
     pub roster: Vec<Rostered> = []
     pub harnesses: Vec<Harness> = []
     pub contacts: Vec<Contact> = []
+    /// False when x0x has never told whom you know, so that nobody can say whom you blocked.
+    pub contacts_read: bool = true
     pub seen: Vec<Seen> = []
     pub lent: Vec<Grant> = []
     pub borrowed: Vec<Grant> = []
@@ -127,6 +145,8 @@ pub struct Raw {
     pub inside: Vec<Inside> = []
     pub petnames: Vec<Petname> = []
     pub pins: Vec<Pin> = []
+    /// Which x0x this is.
+    pub version: str = ""
     /// What could not be read, in plain words; empty when all of it was.
     pub missing: Vec<str> = []
 }
@@ -175,13 +195,14 @@ pub fn find(dir: str) -> Door needs { std.sys.Fs } fails { Trouble } {
 }
 
 /// Asks whoever listens there whether it is x0x, before it is given the key.
-fn meet(d: Door) needs { http.Client } fails { Trouble } {
+fn meet(d: Door) -> x0x_base.daemon.Health needs { http.Client } fails { Trouble } {
     let req = http.ClientRequest.get("${d.base}/health").with_timeout(x0x_base.daemon.default_limits())
     let who = try { http.Client.execute(req)?.filter_status_ok()?.json<x0x_base.daemon.Health>()? } catch {
         http.ClientError.Request { .. } => fail Trouble.Silent
         _ => fail Trouble.Odd("whether it is x0x")
     }
     if !x0x_base.daemon.looks_like_x0xd_health(who) { fail Trouble.Odd("whether it is x0x") }
+    who
 }
 
 fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Trouble } {
@@ -200,20 +221,20 @@ fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Troub
 /// Reads all of it. The profile must be there. A part that cannot be read is named in `missing`
 /// and stays as it was in `last`, so nothing looks gone because of one failed answer.
 pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Trouble } {
-    meet(d)?
+    let who = meet(d)?
     let me = get<Me>(d, "/agent")?
     let was = Raw { me: me.clone() }
     if last is .Some(l) { if l.me.agent_id == me.agent_id { was = l.clone() } }
     let before = was.seen.clone()
+    let known = last is .Some(l) && l.contacts_read && l.me.agent_id == me.agent_id
     // Without an owner x0x may keep no shares at all, and then it says that it is not ready to answer.
     let owned = me.user_id.is_some()
-    let raw = Raw { me: move me }
+    let raw = Raw { me: move me, version: who.version ?? "" }
     match try get<Machines>(d, "/owner/machines") { .Ok(x) => raw.machines = move x.machines, .Err(t) => if missed(mut raw, t, "your other machines") { raw.machines = move was.machines } }
     match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
     match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }
-    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, "people") { raw.contacts = move was.contacts } }
-    // Unfiltered, because the plain list forgets who an agent belongs to 15 minutes after it was heard.
-    match try get<Discovered>(d, "/agents/discovered?unfiltered=true") { .Ok(x) => raw.seen = move x.agents, .Err(t) => if missed(mut raw, t, "who is about") { raw.seen = move was.seen } }
+    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, "people") { raw.contacts = move was.contacts; raw.contacts_read = known } }
+    match try discovered(d) { .Ok(x) => raw.seen = move x.agents, .Err(t) => { let _ = missed(mut raw, t, "who is about") } }
     match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what you share") { raw.lent = move was.lent } }
     match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
     match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
@@ -241,12 +262,19 @@ priv fn inside(mut raw: Raw, d: Door, was: [Inside]) needs { http.Client } {
     }
 }
 
-/// x0x forgets whom it has heard when it restarts. Who your contacts' and your own agents belong to
-/// has not changed, so what was heard of them last stays until they are heard again.
+/// Whom x0x has heard. Unfiltered, because the plain list forgets who an agent belongs to 15 minutes after it was
+/// heard. Asked twice when need be: without it nobody has a proven owner.
+priv fn discovered(d: Door) -> Discovered needs { http.Client } fails { Trouble } {
+    let path = "/agents/discovered?unfiltered=true"
+    try { get<Discovered>(d, path)? } catch { _ => get<Discovered>(d, path)? }
+}
+
+/// x0x forgets whom it has heard when it restarts. What was heard last of your contacts and your own agents stays
+/// until they are heard again, so that nobody loses a name. It no longer says whose they are.
 priv fn remember(mut raw: Raw, before: [Seen]) {
     for s in before {
         if raw.seen.any({ x => x.agent_id == s.agent_id }) { continue }
-        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) { raw.seen.push(s.clone()) }
+        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) { raw.seen.push(Seen { remembered: true, ..s.clone() }) }
     }
 }
 

@@ -18,6 +18,8 @@ pub enum Topic {
     FaeOf(str)
     /// The Fae who came together, on an island of their own.
     Together
+    /// The agents you know that nobody has proven to be theirs.
+    Unlinked
     /// What you can do here, in a few lines.
     Can
     /// The models that run on this machine, or how to come by one.
@@ -40,7 +42,7 @@ pub fn Kind.name(k: Kind) -> str {
 pub fn Kind.holds(k: Kind, t: Topic) -> bool {
     match k {
         .All => true
-        .People => t is .Person(_) || t is .FaeOf(_) || t is .Together || t is .You
+        .People => t is .Person(_) || t is .FaeOf(_) || t is .Together || t is .Unlinked || t is .You
         .Agents => t is .Agent(_) || t is .Share(_)
         .Machines => t is .Machine(_) || t is .Share(_)
         .Spaces => t is .Space(_) || t is .Together
@@ -85,15 +87,25 @@ pub fn person_state(p: home.model.Person) -> str {
     }
 }
 
-/// `Rowan, here now.`, and a second sentence when you never gave the name.
-pub fn person_line(p: home.model.Person) -> str {
-    if p.yours { "${p.name}, ${person_state(p)}." } else { "${p.name}, ${person_state(p)}. You have not named them; this is what they call themselves." }
+/// Whose it is: `✓` when x0x has checked it, `~` when nobody has proven it. It says nothing about the name.
+pub fn mark(p: home.model.Person) -> str { if p.proven { "✓" } else { "~" } }
+
+/// The same with `✎` before it when you gave the name. Where a name comes from never hides whose it is.
+pub fn marks(p: home.model.Person) -> str { if p.yours { "✎${mark(p)}" } else { mark(p) } }
+
+/// What the marks mean, in words.
+pub fn proof(p: home.model.Person) -> str {
+    let whose = if p.proven { "x0x has checked whose this is." } else if p.lone { "Nobody has proven whose it is." } else { "x0x has not heard an agent of theirs yet, so only their id is sure." }
+    if p.lone && !p.yours && !p.heard.is_empty() && p.heard == p.calls { return "It calls itself this. $whose" }
+    let yours = if p.yours { " You gave this name." } else { "" }
+    let theirs = if p.lone { if p.heard.is_empty() { "" } else { " It calls itself ${p.heard}." } } else if p.calls == home.model.short(p.id) { "" } else if p.yours { " They call themselves ${p.calls}." } else if p.proven { " The name is their own choice." } else { "" }
+    "$whose$yours$theirs"
 }
 
-pub fn person_name(h: home.model.Home, id: str) -> str {
-    for p in h.people { if p.id == id { return p.name.clone() } }
-    home.model.short(id)
-}
+/// `Rowan, here now.`, and what is known of whose it is.
+pub fn person_line(p: home.model.Person) -> str { "${p.name}, ${if p.lone { "an unlinked agent, " } else { "" }}${person_state(p)}. ${proof(p)}" }
+
+pub fn person_name(h: home.model.Home, id: str) -> str { if h.who(id) is .Some(p) { p.name.clone() } else { home.model.short(id) } }
 
 pub fn share_line(h: home.model.Home, s: home.model.Share) -> str {
     let who = person_name(h, s.person)
@@ -142,6 +154,7 @@ priv fn plain(text: str) -> str {
 /// The first line of the record.
 pub fn opening(h: home.model.Home) -> str {
     let out = "x0x read: ${count(h.machines.len(), "machine")} of yours, ${count(h.people.len(), "person")} you know, ${count(h.spaces.len(), "space")}."
+    if !h.unlinked.is_empty() { out.push(" ${count(h.unlinked.len(), "agent")} that nobody has linked to a person.") }
     if !h.shares.is_empty() { out.push(" ${count(h.shares.len(), "share")} in force.") }
     out
 }
@@ -158,10 +171,11 @@ pub fn news(old: home.model.Home, new: home.model.Home) -> Vec<str> {
     }
     for m in old.machines { if !new.machines.any({ x => x.id == m.id }) { out.push("${m.name} is no longer one of your machines.") } }
     for s in new.shares {
-        if !old.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${person_name(new, s.person)} now lets you ${s.verb} ${s.name}." } else { "${person_name(new, s.person)} may ${s.verb} ${s.name} now." }) }
+        // x0x may only have found out again whose it is.
+        if !old.held.contains(s.id) && !old.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${person_name(new, s.person)} now lets you ${s.verb} ${s.name}." } else { "${person_name(new, s.person)} may ${s.verb} ${s.name} now." }) }
     }
     for s in old.shares {
-        if !new.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${s.name} is no longer shared with you." } else { "${person_name(old, s.person)}'s share of ${s.name} ended." }) }
+        if !new.held.contains(s.id) && !new.shares.any({ x => x.id == s.id }) { out.push(if s.theirs { "${s.name} is no longer shared with you." } else { "${person_name(old, s.person)}'s share of ${s.name} ended." }) }
     }
     for s in new.spaces {
         let before = if old.spaces.find({ x => x.id == s.id }) is .Some(x) { x.faes.clone() } else { [] }
@@ -171,7 +185,7 @@ pub fn news(old: home.model.Home, new: home.model.Home) -> Vec<str> {
         let left = before.filter({ p => !s.faes.contains(p) && has_fae(new, p) })
         if !left.is_empty() { out.push("${whose_fae(old, left)} left ${s.name}.") }
     }
-    if new.strangers > old.strangers { out.push("A share came from somebody this app cannot match to a person you know. It is not shown on the loch.") }
+    if new.held.any({ x => !old.held.contains(x) && !new.shares.any({ s => s.id == x }) }) { out.push("A share came from somebody this app cannot match to a person you know. It is not shown on the loch.") }
     out
 }
 
@@ -186,7 +200,8 @@ pub fn find(h: home.model.Home, text: str) -> Vec<(str, Topic)> {
         all.push((m.name.clone(), .Machine(m.id.clone())))
         for a in m.agents { all.push((a.name.clone(), .Agent(a.id.clone()))) }
     }
-    for p in h.people { all.push((p.name.clone(), .Person(p.id.clone()))) }
+    for p in h.everyone() { all.push((p.name.clone(), .Person(p.id.clone()))) }
+    if !h.unlinked.is_empty() { all.push(("Unlinked agents", .Unlinked)) }
     for s in h.shares { if s.theirs { all.push((s.name.clone(), .Share(s.id.clone()))) } }
     if !h.gathered().is_empty() { all.push(("The Fae", .Together)) }
     for s in h.spaces { all.push((s.name.clone(), .Space(s.id.clone()))) }

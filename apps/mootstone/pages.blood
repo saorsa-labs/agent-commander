@@ -65,11 +65,12 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     match s.topic {
         .Fae | .App | .Can | .Models => .Fae
         .You => .Nobody("This is you.")
+        .Unlinked => .Nobody("Open one of them to write.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
         .Space(_) => .Nobody("Writing in a space is not here yet.")
         .Together => .Nobody("Open one of them to write to her.")
         .Person(id) => {
-            let .Some(p) = h.people.find({ p => p.id == id }) else { return .Nobody("") }
+            let .Some(p) = h.who(id) else { return .Nobody("") }
             let a = address(s, h, p)
             if a.is_empty() { .Nobody("x0x has not told us where ${p.name} can be reached.") } else { .Person(p.name.clone(), a) }
         }
@@ -472,7 +473,7 @@ pub fn listen(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>, 
 pub fn wrote(mut s: mootstone.shore.State) {
     let .Some(h) = s.home else { return }
     let who: Vec<str> = []
-    for p in h.people { if waiting(s, p).is_some() { who.push(p.id.clone()) } }
+    for p in h.everyone() { if waiting(s, p).is_some() { who.push(p.id.clone()) } }
     let .Some(now) = std.mem.take(mut s.home) else { return }
     now.wrote = move who
     s.home = .Some(move now)
@@ -482,7 +483,7 @@ pub fn wrote(mut s: mootstone.shore.State) {
 pub fn sending(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.slips.any({ x => x.open() && x.about == t }) { return true }
     let .Person(id) = t else { return false }
-    let .Some(p) = h.people.find({ p => p.id == id }) else { return false }
+    let .Some(p) = h.who(id) else { return false }
     let lines = home.letters.with(alone(h, p), s.talks)
     if lines.is_empty() { return false }
     // What waits for somebody who is away is said on their page. The light is for what moves now.
@@ -495,7 +496,7 @@ pub fn look(mut s: mootstone.shore.State) {
     if !s.front || s.demo || s.to_fae { return }
     let .Some(h) = s.home else { return }
     let .Person(id) = s.topic else { return }
-    let .Some(p) = h.people.find({ p => p.id == id }) else { return }
+    let .Some(p) = h.who(id) else { return }
     let who = alone(h, p)
     if !home.letters.read(who, s.talks, mut s.kept.read) { return }
     s.keep = true
@@ -688,9 +689,9 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             out.push(.Small("Agent id: $id"))
         }
         .Person(id) => {
-            let .Some(p) = h.people.find({ p => p.id == id }) else { return }
-            if !p.yours { out.push(.Say("You have not named them. This is what they call themselves.")) }
-            out.push(.Row("${p.name}'s Fae", .FaeOf(id.clone())))
+            let .Some(p) = h.who(id) else { return }
+            out.push(.Say(home.words.proof(p)))
+            if !p.lone { out.push(.Row("${p.name}'s Fae", .FaeOf(id.clone()))); has(h, p, mut out) }
             mootstone.shore.shares(h, mut out, "Shared with you", { x => x.theirs && x.person == id })
             held(s, h, mut out, "Shared by you")
             mootstone.lends.slips(s, mut out)
@@ -699,7 +700,8 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             said(s, lines, p.name, mut out)
             let a = address(s, h, p)
             unsent(s, a, mut out)
-            if !a.is_empty() { out.push(.Small("Messages go to their agent ${home.model.short(a)}.")) }
+            if !a.is_empty() && !p.lone { out.push(.Small("Messages go to their agent ${home.model.short(a)}.")) }
+            out.push(.Small(if p.lone { "Agent id: $id" } else { "Person id: $id" }))
         }
         .FaeOf(id) => {
             let name = home.words.person_name(h, id)
@@ -735,6 +737,13 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             }
             // x0x's id of a share is also the key to a model behind it, so that one is not shown.
             out.push(.Small(if x.caps.contains("model") { "Offer id: ${home.lend.offer_of(id)}" } else { "Share id: $id" }))
+        }
+        .Unlinked => {
+            out.push(.Say("Nobody has proven whose these are, so they stand apart from people."))
+            let (first, rest): (Vec<mootstone.shore.Block>, Vec<mootstone.shore.Block>) = ([], [])
+            for p in h.unlinked { one(s, p, mut first, mut rest) }
+            out.append_move(move first)
+            out.append_move(move rest)
         }
         .Together => {
             for x in h.spaces {
@@ -818,6 +827,25 @@ fn spell(argv: [str]) -> str {
 
 fn fits(s: mootstone.shore.State, name: str) -> bool { s.seek.trim().is_empty() || name.lower().contains(s.seek.trim().lower()) }
 
+/// A line of a list for somebody you know, among the first ones when they wrote to you.
+fn one(s: mootstone.shore.State, p: home.model.Person, mut first: Vec<mootstone.shore.Block>, mut rest: Vec<mootstone.shore.Block>) {
+    if !fits(s, p.name) { return }
+    let news = waiting(s, p)
+    let line = if news is .Some(l) { "\"${x0x_base.text.clean_capped(l.text, 70)}\"" } else { home.words.person_state(p) }
+    let b = mootstone.shore.Block.One { name: p.name.clone(), line, topic: .Person(p.id.clone()), tick: "", on: false, wants: news.is_some() }
+    if news.is_some() { first.push(b) } else { rest.push(b) }
+}
+
+/// The machines of a person and what is on them, with those they share with somebody else.
+fn has(h: home.model.Home, p: home.model.Person, mut out: Vec<mootstone.shore.Block>) {
+    let there = p.machines.filter({ m => !m.unnamed || m.agents.len() > 1 })
+    let both = h.common.filter({ m => m.owners.contains(p.id) })
+    if there.is_empty() && both.is_empty() { return }
+    out.push(.Head("Theirs"))
+    for m in there { out.push(.Say("${m.name}, with ${home.model.join(m.agents.map({ a => a.name.clone() }))} on it.")) }
+    for m in both { out.push(.Say("${m.name}, where ${home.model.join(m.owners.map({ o => home.words.person_name(h, o) }))} have agents. x0x cannot tell whose machine it is.")) }
+}
+
 /// One kind as a list, with what wants you first.
 fn list(s: mootstone.shore.State, h: home.model.Home, k: home.words.Kind, mut out: Vec<mootstone.shore.Block>) {
     out.push(.Find("Find in ${k.name().lower()}"))
@@ -826,13 +854,8 @@ fn list(s: mootstone.shore.State, h: home.model.Home, k: home.words.Kind, mut ou
         .All => {}
         .People => {
             callers(s, mut out)
-            for p in h.people {
-                if !fits(s, p.name) { continue }
-                let news = waiting(s, p)
-                let line = if news is .Some(l) { "\"${x0x_base.text.clean_capped(l.text, 70)}\"" } else { home.words.person_state(p) }
-                let one = mootstone.shore.Block.One { name: p.name.clone(), line, topic: .Person(p.id.clone()), tick: "", on: false, wants: news.is_some() }
-                if news.is_some() { first.push(one) } else { rest.push(one) }
-            }
+            for p in h.people { one(s, p, mut first, mut rest) }
+            if !h.unlinked.is_empty() && s.seek.trim().is_empty() { rest.push(.Row("Unlinked agents: ${h.unlinked.len()}", .Unlinked)) }
         }
         .Agents => {
             for m in h.machines { for a in m.agents {

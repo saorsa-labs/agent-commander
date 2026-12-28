@@ -318,6 +318,8 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     // Two readings are compared only when the same parts are missing from both. One that
     // fails for a moment, or comes back, is not news about what is in it.
     let settled = if s.home is .Some(h) { h.missing == now.missing } else { true }
+    if s.home is .Some(h) { now.recall(h); s.follow(h, now) }
+    now.call([])
     match s.told {
         .None => { s.note(at, home.words.opening(now)); s.told = .Some(now.clone()) }
         .Some(old) => {
@@ -346,6 +348,16 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     mootstone.pages.offered(mut s)
     mootstone.lends.settle(mut s)
     mootstone.pages.wrote(mut s)
+}
+
+/// Stays on the open page of somebody when it turns out whose an agent is, or when that is no longer proven. What is
+/// typed there still goes to the same agent.
+priv fn State.follow(mut s: State, old: home.model.Home, now: home.model.Home) {
+    let .Person(id) = s.topic else { return }
+    if now.who(id).is_some() { return }
+    let .Some(p) = old.who(id) else { return }
+    let a = mootstone.pages.address(s, old, p)
+    if now.with(a) is .Some(q) { s.topic = .Person(q.id.clone()) }
 }
 
 /// Adds the shares of the open page that were not there before. None is taken away until the page is opened anew.
@@ -701,8 +713,8 @@ pub fn title(s: State) -> Option<(str, str)> {
             .None
         }
         .Person(id) => {
-            let .Some(p) = h.people.find({ p => p.id == id }) else { return .None }
-            .Some((p.name.clone(), home.words.person_state(p)))
+            let .Some(p) = h.who(id) else { return .None }
+            .Some((p.name.clone(), if p.lone { "unlinked agent, ${home.words.person_state(p)}" } else { home.words.person_state(p) }))
         }
         .Share(id) => {
             let .Some(x) = h.shares.find({ x => x.id == id }) else { return .None }
@@ -714,6 +726,7 @@ pub fn title(s: State) -> Option<(str, str)> {
             .Some((x.name.clone(), "a space"))
         }
         .Each(k) => .Some((k.name(), home.words.count(k.count(h), if k is .Spaces { "space" } else if k is .People { "person" } else if k is .Agents { "agent" } else { "machine" })))
+        .Unlinked => if h.unlinked.is_empty() { .None } else { .Some(("Unlinked agents", home.words.count(h.unlinked.len(), "agent"))) }
         .Together => {
             let n = h.gathered().len()
             if n == 0 { .None } else { .Some(("The Fae", "${if s.out() == .Some("") { n + 1 } else { n }} here")) }
@@ -812,6 +825,8 @@ pub fn ledger(s: State) -> Vec<Block> {
     out.push(.Head("People"))
     if h.people.is_empty() { out.push(.Say("Nobody yet. Somebody appears here when you mark them as known in x0x, or share something with them.")) }
     for p in h.people { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
+    if !h.unlinked.is_empty() { out.push(.Head("Unlinked agents")) }
+    for p in h.unlinked { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
     if !h.gathered().is_empty() { out.push(.Row("The Fae are together: ${home.words.whose_fae(h, h.gathered())}.", .Together)) }
     out.push(.Head("Spaces"))
     if h.spaces.is_empty() { out.push(.Say("None yet.")) }
