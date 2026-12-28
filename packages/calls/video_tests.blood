@@ -82,14 +82,16 @@ test "it asks at once, then seldom, and stops when a picture comes" {
 
 test "whoever shows begins with a whole picture, and sends one a second at most" {
     let s = Sender {}
-    assert s.key(5) && s.next(false, 0, [1], 5) is .None
-    assert decode(s.next(true, 0, [1], 5) ?? []) == .Some(Frame { seq: 0, key: true, h264: [1] })
+    // When this computer was started is nothing for them.
+    let up = 435_645_207u64
+    assert s.key(5) && s.next(false, up, [1], 5) is .None
+    assert decode(s.next(true, up, [1], 5) ?? []) == .Some(Frame { seq: 0, key: true, h264: [1] })
     assert !s.key(9)
     for _ in 0..50 { s.anew() }
     assert !s.key(1_004) && s.key(1_005)
-    assert decode(s.next(false, 33, [2], 900) ?? []) == .Some(Frame { seq: 1, at_ms: 33, h264: [2] }) && s.key(1_005)
-    assert s.next(true, 66, [3], 1_005) is .Some(_) && !s.key(9_000)
+    assert decode(s.next(false, up + 33, [2], 900) ?? []) == .Some(Frame { seq: 1, at_ms: 33, h264: [2] }) && s.key(1_005)
+    assert s.next(true, up + 66, [3], 1_005) is .Some(_) && !s.key(9_000)
     // One that is too large does not go out, takes no number, and the next begins anew.
-    assert s.next(false, 99, Vec.filled(MOST_SENT + 1, 1u8), 9_000) is .None && s.key(9_000)
-    assert decode(s.next(true, 99, [4], 9_000) ?? []) is .Some(f) && f.seq == 3
+    assert s.next(false, up + 99, Vec.filled(MOST_SENT + 1, 1u8), 9_000) is .None && s.key(9_000)
+    assert decode(s.next(true, up + 99, [4], 9_000) ?? []) is .Some(f) && f.seq == 3 && f.at_ms == 99
 }

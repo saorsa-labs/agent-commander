@@ -1,4 +1,4 @@
-/// Pictures to H.264 and back, for video calls. Nothing here opens a camera or looks at a screen.
+/// Pictures to H.264 and back, for video calls, and the camera. Only `camera_open` opens it, and nothing here looks at a screen.
 ///
 /// Encoded, one picture is one message: Annex B with start codes of 4 bytes, Constrained Baseline, no
 /// B-frames, and what a decoder has to know inside every keyframe. It is at most `ENCODED_MOST` bytes long.
@@ -33,6 +33,15 @@ pub shareable extern service Native {
     fn close_decoder(handle: i32) -> () = "picture_box_close_decoder"
     fn pattern(w: u32, h: u32, n: u64, mut pixels: [u8]) -> () = "picture_box_pattern"
     fn pattern_number(w: u32, h: u32, pixels: [u8]) -> i32 = "picture_box_pattern_number"
+    fn camera_here() -> u32 = "picture_box_camera_here"
+    fn camera_open(pretend: u32) -> () = "picture_box_camera_open"
+    fn camera_next(mut about: NextEncoded, key: u32) -> i32 = "picture_box_camera_next"
+    fn camera_take(mut bytes: [u8]) -> u32 = "picture_box_camera_take"
+    fn camera_mirror(mut size: NextPicture) -> u32 = "picture_box_camera_mirror"
+    fn camera_take_mirror(mut pixels: [u8]) -> u32 = "picture_box_camera_take_mirror"
+    fn camera_close() -> () = "picture_box_camera_close"
+    fn camera_why(mut text: [u8]) -> u64 = "picture_box_camera_why"
+    fn camera_pretend(w: u32, h: u32, pixels: [u8]) -> u32 = "picture_box_camera_pretend"
 }
 
 @derive(Eq, Show)
@@ -144,6 +153,62 @@ pub fn pattern_number(w: u64, h: u64, pixels: [u8]) -> Option<u64> needs { Nativ
     let n = Native.pattern_number(small(w), small(h), pixels)
     if n < 0 { .None } else { .Some(n.to_u64()) }
 }
+
+@derive(Eq, Show)
+pub enum Seen {
+    Picture(Encoded)
+    NotYet
+    /// `camera_why` says why, unless `camera_close` was called.
+    Closed
+}
+
+/// Whether there is a camera. Never opens it, and never makes the system ask.
+pub fn camera_here() -> bool needs { Native } { Native.camera_here() != 0 }
+
+/// Begins to open the camera that the system uses, and does not wait. If nobody was asked yet the system asks
+/// this person now, and until there is an answer `camera_take` says `.NotYet`. There is one camera in a program.
+///
+/// It closes itself, and `camera_why` says why, when nobody has called `camera_take` for 2 seconds, when it
+/// gives no more pictures, when the computer goes to sleep, and when its screen is locked or off. Nothing but
+/// another `camera_open` opens it again.
+///
+/// With `pretend` no device is touched, and `camera_pretend` gives it its pictures.
+pub fn camera_open(pretend: bool) needs { Native } { Native.camera_open(if pretend { 1 } else { 0 }) }
+
+/// The next picture, encoded and in order. With `key` a keyframe comes soon. Call it often: it keeps the camera open.
+pub fn camera_take(key: bool) -> Seen needs { Native } {
+    let next = NextEncoded { len: 0, at_ms: 0, key: 0 }
+    let any = Native.camera_next(mut next, if key { 1 } else { 0 })
+    if any < 0 { return .Closed }
+    if any == 0 { return .NotYet }
+    let bytes = std.bytes.Bytes.zeroed(next.len).into_vec()
+    if Native.camera_take(mut bytes[0..next.len]) == 0 { return .NotYet }
+    .Picture(Encoded { key: next.key != 0, at_ms: next.at_ms, bytes: move bytes })
+}
+
+/// The newest picture, once, the way round that a mirror shows it.
+pub fn camera_mirror() -> Option<Picture> needs { Native } {
+    let next = NextPicture { w: 0, h: 0 }
+    if Native.camera_mirror(mut next) == 0 { return .None }
+    let w = next.w.to_u64()
+    let h = next.h.to_u64()
+    let pixels = std.bytes.Bytes.zeroed(w * h * 4).into_vec()
+    if Native.camera_take_mirror(mut pixels[0..w * h * 4]) == 0 { return .None }
+    .Some(Picture { w: w, h: h, pixels: move pixels })
+}
+
+/// Safe at any time and from anywhere. Once it returns the camera is closed, and no picture of it is left here.
+pub fn camera_close() needs { Native } { Native.camera_close() }
+
+/// Why it closed itself or did not open, in words for the person, or `""`.
+pub fn camera_why() -> str needs { Native } {
+    let text = std.bytes.Bytes.zeroed(256).into_vec()
+    let len = Native.camera_why(mut text[0..256])
+    std.bytes.to_str(text[0..std.num.min(len, 256)]) ?? ""
+}
+
+/// One RGBA picture of the pretended camera. `false` when that is not open yet. Does nothing to a real one.
+pub fn camera_pretend(w: u64, h: u64, pixels: [u8]) -> bool needs { Native } { Native.camera_pretend(small(w), small(h), pixels) != 0 }
 
 /// What is too large for C is too large for all that asks, and must not become small.
 priv fn small(n: u64) -> u32 { std.num.min(n, 4294967295).to_u32() }

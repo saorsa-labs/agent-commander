@@ -19,7 +19,7 @@ pub const MOST_SENT: u64 = 900_000
 @derive(Eq, Show)
 pub struct Frame {
     pub seq: u32
-    /// Milliseconds since the call began, never the time of day.
+    /// Milliseconds since the first picture of the call, never a time that says something of the computer.
     pub at_ms: u64 = 0
     pub key: bool = false
     pub h264: Vec<u8>
@@ -165,6 +165,8 @@ pub struct Sender {
     priv seq: u32 = 0
     priv wants: bool = true
     priv keyed: Option<u64> = .None
+    /// When the first one was taken.
+    priv first: Option<u64> = .None
 }
 
 pub fn sender() -> Sender { Sender {} }
@@ -176,10 +178,13 @@ pub fn Sender.anew(mut s: Sender) { s.wants = true }
 pub fn Sender.key(s: Sender, now: u64) -> bool { s.wants && (if s.keyed is .Some(t) { now >= t + SOON_MS } else { true }) }
 
 /// The next one, ready to go. Nothing when it cannot go out, and then the next has to be a whole one.
+/// `at_ms` is by any clock that only goes forward. They are told no more of it than the time between the pictures.
 pub fn Sender.next(mut s: Sender, key: bool, at_ms: u64, move h264: Vec<u8>, now: u64) -> Option<Vec<u8>> {
     // Without the beginning they cannot read it.
     if s.keyed.is_none() && !key { return .None }
-    let out = encode(Frame { seq: s.seq, at_ms, key, h264: move h264 })
+    let first = s.first ?? at_ms
+    s.first = .Some(first)
+    let out = encode(Frame { seq: s.seq, at_ms: std.num.max(at_ms, first) - first, key, h264: move h264 })
     if out.is_none() { s.wants = true; return .None }
     s.seq = s.seq.wrapping_add(1)
     if key { s.wants = false; s.keyed = .Some(now) }

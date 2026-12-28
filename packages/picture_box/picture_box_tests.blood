@@ -1,4 +1,4 @@
-/// All pictures here are made up. Nothing opens a camera or looks at a screen.
+/// All pictures here are made up, and so is the camera. Nothing looks at a screen.
 namespace picture_box
 
 /// Encodes one picture and waits for it.
@@ -206,3 +206,41 @@ test "not possible on Linux yet" { provide { Native } { says_not_yet() } }
 
 @target(os: "windows")
 test "not possible on Windows yet" { provide { Native } { says_not_yet() } }
+
+priv fn filmed(n: u64) -> Encoded needs { Native, std.sys.Clock } fails { Refused } {
+    let shot = false
+    for _ in 0..3000 {
+        if !shot { shot = camera_pretend(320, 180, pattern(320, 180, n)) }
+        match camera_take(false) {
+            .Picture(p) => return move p
+            .NotYet => std.sys.Clock.sleep(std.time.millis(1))
+            .Closed => fail Refused { why: camera_why() }
+        }
+    }
+    fail Refused { why: "nothing came" }
+}
+
+test "a pretended camera gives its pictures until it is closed" {
+    provide { Native, std.sys.Clock.Live } {
+        assert camera_take(false) == .Closed && camera_mirror() == .None && !camera_pretend(320, 180, pattern(320, 180, 1))
+        if !can() {
+            camera_open(true)
+            assert camera_take(true) == .Closed && !camera_here()
+            return
+        }
+        for _ in 0..2 {
+            camera_open(true)
+            let d = open_decoder()?
+            for n in 5..9u64 {
+                let made = filmed(n)?
+                assert made.key == (n == 5) && decode(d, made.bytes) == .Picture && shown(d, 320, 180) == .Some(n)
+                let .Some(mine) = camera_mirror() else { fail Refused { why: "no mirror" } }
+                assert mine.w == 320 && mine.h == 180 && mine.pixels.len() == 320 * 180 * 4 && camera_mirror() == .None
+                std.sys.Clock.sleep(std.time.millis(35))
+            }
+            close_decoder(d)
+            camera_close()
+            assert camera_take(true) == .Closed && camera_mirror() == .None && camera_why() == "" && !camera_pretend(320, 180, pattern(320, 180, 1))
+        }
+    }
+}

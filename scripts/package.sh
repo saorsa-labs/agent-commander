@@ -100,6 +100,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>${APP_NAME} uses the microphone only while you are in a call.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>${APP_NAME} uses the camera only in a call, after you turn it on there.</string>
 </dict>
 </plist>
 PLIST

@@ -1,4 +1,4 @@
-// What Blood calls. Nothing here opens a camera or looks at a screen: pictures come in and go out through memory.
+// What Blood calls. Only what has `camera` in its name can reach a camera, and nothing here looks at a screen.
 //
 // A handle is above 0. All calls for one handle come from one thread at a time; different handles may be used at once.
 // A handle that is closed, or never was one, is safe everywhere: nothing happens.
@@ -48,3 +48,21 @@ void picture_box_close_decoder(int32_t handle);
 // A made-up picture, and which one it is: from 0 to 4095, or -1 when that cannot be read.
 void picture_box_pattern(uint32_t w, uint32_t h, uint64_t n, uint8_t *pixels, size_t len);
 int32_t picture_box_pattern_number(uint32_t w, uint32_t h, const uint8_t *pixels, size_t len);
+
+// The camera. There is one in a program. All of this can be called from any thread, and only closing waits.
+//
+// 1 when this system has one. Never opens it.
+uint32_t picture_box_camera_here(void);
+// Begins to open it, and asks for permission if nobody was asked yet. With `pretend` no device is touched.
+void picture_box_camera_open(uint32_t pretend);
+// 1 when there is an encoded picture, 0 when not yet, -1 when it is closed. It is also the sign of life that keeps it open.
+int32_t picture_box_camera_next(PictureBoxEncoded *about, uint32_t key);
+uint32_t picture_box_camera_take(uint8_t *bytes, size_t room);
+// The newest picture as this person sees it in a mirror: 1 when there is one that nobody took yet.
+uint32_t picture_box_camera_mirror(PictureBoxSize *size);
+uint32_t picture_box_camera_take_mirror(uint8_t *pixels, size_t len);
+// When it returns the camera is closed, and nothing of it is left.
+void picture_box_camera_close(void);
+size_t picture_box_camera_why(uint8_t *text, size_t room);
+// One picture of the pretended camera, RGBA. Does nothing to a real one.
+uint32_t picture_box_camera_pretend(uint32_t w, uint32_t h, const uint8_t *pixels, size_t len);

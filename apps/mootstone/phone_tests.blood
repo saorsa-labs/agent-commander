@@ -245,7 +245,7 @@ fn window(name: str, agent: str) -> Window {
     Window { s }
 }
 
-enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell, Crowded, Undelivered, Late, Unable, Hushed, Slow, Stranger, Unseen, Seen, Dark, Blind, Stuck }
+enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell, Crowded, Undelivered, Late, Unable, Hushed, Slow, Stranger, Unseen, Seen, Dark, Blind, Stuck, Shutter }
 
 fn see(w: std.sync.Shared<std.sync.Mutex<Seen>>) -> Seen { w.with_mutex({ mut s => Seen { tone: s.tone, opens: s.opens, open: s.open, muted: s.muted, unasked: s.unasked, rings: s.rings, lost: s.lost, gap: s.gap } }) }
 
@@ -263,6 +263,45 @@ fn Two.pictures(mut t: Two, c: Ways, from: std.sync.Shared<std.sync.Mutex<mootst
 
 fn painted(w: std.sync.Shared<std.sync.Mutex<Canvas>>) -> (bool, u64) { w.with_mutex({ mut p => (p.open, p.opens) }) }
 
+/// Holds made-up pictures before the camera of Fern, which is the real one but for the device, until Rowan has seen `most`.
+fn Two.films(mut t: Two, c: Ways, mut n: u64, most: u64) -> bool needs { picture_box.Native, std.sys.Clock, std.tasks.Tasks } {
+    let (end, last, got) = (ms() + 6_000, n, 0u64)
+    while ms() < end && got < most {
+        if picture_box.camera_pretend(640, 360, picture_box.pattern(640, 360, n + 1)) { n += 1 }
+        let due = ms() + 33
+        let _ = t.until(c, { _ => ms() >= due })
+        if c.ra.with_mutex({ mut a => a.theirs.take() }) is .Some(p) {
+            let m = picture_box.pattern_number(p.w, p.h, p.pixels) ?? 0
+            assert m > last && m <= n
+            last = m
+            got += 1
+        }
+    }
+    got == most
+}
+
+fn shutter(mut t: Two, c: Ways, f: std.sync.Shared<std.sync.Mutex<Seen>>) needs { picture_box.Native, std.sys.Clock, std.tasks.Tasks } {
+    let made = picture_box.pattern(640, 360, 7)
+    let n = 0u64
+    assert !picture_box.camera_pretend(640, 360, made)
+    t.fern.click(.Camera(true))
+    assert t.films(c, mut n, 30) && c.fa.with_mutex({ mut a => a.mine.is_some() })
+    // Off with one click, and on only with another.
+    t.fern.click(.Camera(false))
+    assert t.until(c, { t => mootstone.phone.camera(t.fern.s) == .Some(false) }) && !picture_box.camera_pretend(640, 360, made)
+    assert t.until(c, { _ => c.fa.with_mutex({ mut a => a.mine.is_none() }) }) && !t.until(c, { _ => c.fa.with_mutex({ mut a => a.mine.is_some() }) }, 300) && !picture_box.camera_pretend(640, 360, made)
+    t.fern.click(.Camera(true))
+    assert t.films(c, mut n, 10)
+    // One that sees nothing any more closes itself, says so, and stays closed. The sound goes on.
+    assert t.until(c, { t => t.fern.says().contains("stopped answering") && mootstone.phone.camera(t.fern.s) == .Some(false) }, 11_000)
+    assert !t.until(c, { _ => false }, 300) && !picture_box.camera_pretend(640, 360, made) && see(f).open && c.fa.with_mutex({ mut a => a.mine.is_none() })
+    // The end of the call closes it, too.
+    t.fern.click(.Camera(true))
+    assert t.films(c, mut n, 5)
+    t.rowan.click(.HangUp)
+    assert t.until(c, { t => t.fern.over() && !picture_box.camera_pretend(640, 360, made) && c.fa.with_mutex({ mut a => a.mine.is_none() }) })
+}
+
 /// In a call, where both have a camera that sees made-up pictures.
 fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Orders>>, f: std.sync.Shared<std.sync.Mutex<Seen>>) needs { picture_box.Native, std.sys.Clock, std.tasks.Tasks } {
     // Off on both sides, and there to be turned on.
@@ -272,6 +311,7 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     assert !t.until(c, { _ => painted(c.fc).1 > 0 }, 200)
     let since = ms()
     assert t.until(c, { _ => ms() > since + 500 }) && painted(c.fc) == (false, 0) && painted(c.rc) == (false, 0)
+    if scene is .Shutter { shutter(mut t, c, f); return }
     c.fc.with_mutex({ mut p => p.clicked = true })
     if scene is .Dark {
         c.fc.with_mutex({ mut p => p.refuses = "The system does not let this app use the camera." })
@@ -439,7 +479,7 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     if scene is .Refused { r.with_mutex({ mut s => s.refuses = "The system does not let this app use the microphone." }) }
     r.with_mutex({ mut s => s.clicked = true })
     t.rowan.click(.Answer(id))
-    if scene is .Seen | .Dark | .Blind | .Stuck { look(scene, mut t, c, o, f); return }
+    if scene is .Seen | .Dark | .Blind | .Stuck | .Shutter { look(scene, mut t, c, o, f); return }
     match scene {
         .Asked => {
             // The call ends while the system still asks. A yes that comes later must not leave it listening.
@@ -562,7 +602,7 @@ fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, 
         std.sys.write_text(std.path.join(dirs[side], "api.port"), "127.0.0.1:$port")?
         std.sys.write_text(std.path.join(dirs[side], "api-token"), KEYS[side])?
     }
-    let seeing = scene is .Seen | .Dark | .Blind | .Stuck
+    let seeing = scene is .Seen | .Dark | .Blind | .Stuck | .Shutter
     let (hears, knocks) = std.sys.Unix.pair_nonblocking()?
     let knock = std.os.into_raw(move knocks)
     let o = std.sync.Shared.new_mutex<Orders>(move first)
@@ -580,7 +620,10 @@ fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, 
         scope {
             let both = fork { serve(doors, o) }
             let sound = fork { card(f, stop) }
-            let a = fork { provide { Bare(move std.sync.Shared.share(f)), Painted(move std.sync.Shared.share(c.fc)) } { mootstone.exchange.run(dirs[0], c.fo, c.fs, c.fa) } }
+            let a = fork {
+                if scene is .Shutter { provide { Bare(move std.sync.Shared.share(f)), mootstone.exchange.Eyes.Real(true) } { mootstone.exchange.run(dirs[0], c.fo, c.fs, c.fa) } }
+                else { provide { Bare(move std.sync.Shared.share(f)), Painted(move std.sync.Shared.share(c.fc)) } { mootstone.exchange.run(dirs[0], c.fo, c.fs, c.fa) } }
+            }
             let b = fork { provide { Echo(move std.sync.Shared.share(r)), Painted(move std.sync.Shared.share(c.rc)) } { mootstone.exchange.run(dirs[1], c.ro, c.rs, c.ra, knock) } }
             let t = Two { fern: window("Rowan", ROWAN), rowan: window("Fern", FERN) }
             play(scene, mut t, c, o, f, r)
@@ -684,5 +727,13 @@ test "a camera that the system refuses, or behind a window that does not answer,
     provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         stage(.Dark, move Orders { version: "0.72.0" })?
         stage(.Stuck, move Orders { version: "0.72.0" })?
+    }
+}
+
+// Its device is pretended, and all else of it is what a real call uses.
+@target(os: "macos")
+test "the camera of this computer goes on with a click, and off by itself" {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        stage(.Shutter, move Orders { version: "0.72.0" })?
     }
 }
