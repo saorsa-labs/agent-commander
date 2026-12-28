@@ -55,6 +55,8 @@ pub enum Why {
     Slept
     /// The way for the sound broke, and could not be opened again.
     Broken
+    /// Nothing came from them any more, and x0x itself never ends a call for that.
+    Vanished
 }
 
 @derive(Eq, Show)
@@ -70,14 +72,16 @@ pub enum Event {
     Mute(bool)
     // What x0x tells.
     Told(Told)
-    /// All the calls it knows: at the start, and whenever some of its news may have been missed.
-    Found(Vec<Told>)
+    /// All the calls it knew when it was asked: at the start, and whenever some of its news may have been missed.
+    Found { asked: u64, all: Vec<Told> }
     // What became of the wishes with the same number or id.
     Rang { n: u64, got: Result<Told, No> }
     Accepted { id: str, got: Result<Told, No> }
     Opened { n: u64 }
     NotOpened { n: u64, why: No }
     Closed { n: u64, code: u16 }
+    /// Frames of theirs come in, played or not. Now and then is often enough, here too.
+    Came
     /// A frame of theirs was played. `muted` is what they say of their microphone. Now and then is often enough.
     Heard { muted: bool }
     Tick
@@ -121,6 +125,10 @@ pub struct Mine {
     /// x0x answered our own request with this id. News alone does not count: another program can call the same person.
     priv ours: bool = false
     priv accepted: bool = false
+    /// When x0x answered that request.
+    priv known: u64 = 0
+    /// When the last frame of theirs came, or when they could have begun to send some.
+    priv came: u64 = 0
     priv line: Line = .Shut
     priv tries: u64 = 0
     priv began: u64 = 0
@@ -173,6 +181,9 @@ const RINGS_MS: u64 = 35_000
 /// x0x may take 55 s to tell whether it could ring, and then 30 s are left.
 const HOPELESS_MS: u64 = 90_000
 const SHOWN_MS: u64 = 4_000
+/// A muted side sends frames, too. So whoever sends nothing for this long is not there any more,
+/// or leaves their system's question about the microphone unanswered.
+const GONE_MS: u64 = 30_000
 /// How long x0x has to tell why, once it closed the socket because the call is over.
 const REASON_MS: u64 = 2_000
 const TRIES: u64 = 6
@@ -241,12 +252,17 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
         .HangUpOther { id } => if s.others.any({ o => o.id == id }) { drop(mut s, id, mut out) }
         .Mute(on) => change(mut s, { mut m => m.muted = on })
         .Told(t) => told(mut s, t, now, mut out)
-        .Found(all) => {
+        .Found { asked, all } => {
             for t in all {
                 // It was to end, and x0x did not hear of it.
                 if s.done.contains(t.id) && !(t.stage is .Ended { .. }) { out.push(.HangUp { id: t.id.clone() }) } else { told(mut s, t, now, mut out) }
             }
             s.others.retain({ o => all.any({ t => t.id == o.id }) })
+            // What x0x told only after it was asked for the list need not be in there.
+            s.callers.retain({ c => c.since >= asked || all.any({ t => t.id == c.id }) })
+            if s.mine.clone() is .Some(m) {
+                if m.over.is_none() && m.ours && m.known < asked && !all.any({ t => t.id == m.id }) { over(mut s, .X0x(.Unsaid), now, mut out); finished(mut s, m.id) }
+            }
         }
         .Rang { n, got } => rang(mut s, n, got, now, mut out)
         .Accepted { id, got } => accepted(mut s, id, got, now, mut out)
@@ -271,8 +287,10 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
                 _ => again(mut s, .Broken, now, mut out)
             }
         }
+        .Came => change(mut s, { mut m => m.came = now })
         .Heard { muted } => change(mut s, { mut m =>
             if m.line is .Open { .. } {
+                m.came = now
                 m.they_muted = muted
                 m.last = now
                 if !muted && m.first.is_none() { m.first = .Some(now) }
@@ -296,6 +314,7 @@ fn settle(mut s: State, now: u64, mut out: Vec<Wish>) {
         if now >= m.began + HOPELESS_MS { end(mut s, .X0x(.Unsaid), now, mut out) }
         return
     }
+    if now >= m.came + GONE_MS { end(mut s, .Vanished, now, mut out); return }
     let attach = match m.line {
         .Shut => true
         .Again { at } => now >= at
@@ -360,7 +379,7 @@ fn told(mut s: State, t: Told, now: u64, mut out: Vec<Wish>) {
         if m.id == t.id && m.over.is_none() {
             match t.stage {
                 .Ended(e) => { over(mut s, .X0x(e), now, mut out); finished(mut s, t.id) }
-                .Accepted => change(mut s, { mut m => m.accepted = true })
+                .Accepted => change(mut s, { mut m => if !m.accepted { m.accepted = true; m.came = now } })
                 .Ringing => {}
             }
             return
@@ -409,7 +428,7 @@ fn rang(mut s: State, n: u64, got: Result<Told, No>, now: u64, mut out: Vec<Wish
             if m.id != t.id && m.accepted { elsewhere(mut s, m.id, m.agent) }
             let open = (m.id == t.id && m.accepted) || s.others.any({ o => o.id == t.id })
             s.others.retain({ o => o.id != t.id })
-            change(mut s, { mut m => m.id = t.id.clone(); m.ours = true; m.accepted = open })
+            change(mut s, { mut m => m.id = t.id.clone(); m.ours = true; m.accepted = open; m.known = now; m.came = now })
             if s.done.contains(t.id) && !(t.stage is .Ended { .. }) { over(mut s, .X0x(.Unsaid), now, mut out) } else { told(mut s, t, now, mut out) }
         }
         .Ok(t) => {
@@ -433,7 +452,7 @@ fn accepted(mut s: State, id: str, got: Result<Told, No>, now: u64, mut out: Vec
     if m.over.is_some() || !m.incoming || m.id != id { return }
     match got {
         .Err { .. } if m.ours => {}
-        .Ok(t) if t.id == id && !(t.stage is .Ended { .. }) => { change(mut s, { mut m => m.ours = true }); told(mut s, t, now, mut out) }
+        .Ok(t) if t.id == id && !(t.stage is .Ended { .. }) => { change(mut s, { mut m => m.ours = true; m.known = now; m.came = now }); told(mut s, t, now, mut out) }
         .Err(.NotNow) | .Err(.Gone) => {
             over(mut s, .TooLate, now, mut out)
             if m.accepted { elsewhere(mut s, id, m.agent) }

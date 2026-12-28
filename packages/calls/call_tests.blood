@@ -63,11 +63,55 @@ test "answered elsewhere: no microphone, no hanging up, a line of its own" {
 
 test "one that is there at the start is only offered to be hung up" {
     let r = Run {}
-    assert r.does(.Found([out("c1", .Accepted), in_("c2", .Ended(.Missed)), in_("c3", .Ringing)])) == [.StartRinging]
+    assert r.does(.Found { asked: r.now, all: [out("c1", .Accepted), in_("c2", .Ended(.Missed)), in_("c3", .Ringing)] }) == [.StartRinging]
     assert r.s.others.len() == 1 && r.s.callers.len() == 1 && r.s.mine.is_none()
-    assert r.does(.Found([])).is_empty() && r.s.others.is_empty() && r.s.callers.len() == 1
+    // Asked for before the call was known, so it says nothing of it.
+    let before = r.now
+    assert r.does(.Found { asked: before, all: [] }).is_empty() && r.s.others.is_empty() && r.s.callers.len() == 1
     // Nobody told that it stopped.
     assert r.waits(35_000) == [.StopRinging]
+}
+
+test "what x0x no longer knows is over: somebody who called, and a call of ours, but not one that is newer than the list" {
+    let r = Run {}
+    let _ = r.does(.Told(in_("c1", .Ringing)))
+    let _ = r.waits(100)
+    assert r.does(.Found { asked: r.now, all: [] }) == [.StopRinging] && r.s.callers.is_empty()
+    // It rings there, and x0x starts anew.
+    let r = Run {}
+    let _ = r.does(.Call { agent: "rowan" })
+    let asked = r.now
+    let _ = r.does(.Rang { n: 1, got: .Ok(out("c1", .Ringing)) })
+    assert r.does(.Found { asked, all: [] }).is_empty() && busy(r.s)
+    let _ = r.waits(100)
+    assert r.does(.Found { asked: r.now, all: [out("c1", .Ringing)] }).is_empty() && busy(r.s)
+    assert r.does(.Found { asked: r.now, all: [] }).is_empty() && why(r) == .Some(.X0x(.Unsaid)) && may_end(r.s)
+    // The same while they talk.
+    let r = talking()
+    let _ = r.waits(100)
+    assert r.does(.Found { asked: r.now, all: [] }) == [.CloseMicrophone, .Detach { n: 2 }]
+}
+
+test "somebody who is gone does not keep the call open, and somebody muted does" {
+    // Never a sound, although x0x says that they answered.
+    let r = talking()
+    assert r.waits(29_900).is_empty()
+    assert r.waits(200) == [.CloseMicrophone, .Detach { n: 2 }, .HangUp { id: "c1" }] && why(r) == .Some(.Vanished)
+    // It goes on for as long as something comes, heard or not.
+    let r = talking()
+    for i in 0u64..20 { let _ = r.waits(20_000); assert r.does(if i % 2 == 0 { .Came } else { .Heard { muted: true } }).is_empty() && may_listen(r.s) }
+    assert r.waits(29_900).is_empty() && r.waits(200).contains(.HangUp { id: "c1" })
+    // A socket that is opened again and again does not begin the wait anew.
+    let r = talking()
+    let n = 2u64
+    let began = r.now
+    while busy(r.s) {
+        let _ = r.waits(11_000)
+        let _ = r.does(.Closed { n, code: 1011 })
+        for w in r.waits(500) { if w is .Attach { n: x, .. } { n = x; let _ = r.does(.Opened { n }) } }
+        assert r.now < began + 40_000
+    }
+    assert why(r) == .Some(.Vanished)
 }
 
 test "a second call is shown and can be declined, but not answered, and makes no sound" {
@@ -210,6 +254,8 @@ struct Truth {
     accepted: Vec<str> = []
     ended: Vec<str> = []
     hung: Vec<str> = []
+    /// Not in a list of x0x.
+    gone: Vec<str> = []
     banned: Vec<str> = []
     /// The number and the call of the socket, and whether it is open.
     socket: Option<(u64, str, bool)> = .None
@@ -229,7 +275,7 @@ fn Truth.learn(mut t: Truth, x: Told) {
 fn Truth.saw(mut t: Truth, e: Event) {
     let (n, open) = match e {
         .Told(x) => { t.learn(x); return }
-        .Found(all) => { for x in all { t.learn(x) }; return }
+        .Found { all, .. } => { for x in all { t.learn(x) }; for id in t.ours { if !all.any({ x => x.id == id }) { t.gone.push(id.clone()) } }; return }
         .Rang { n, got: .Ok(x) } => { if t.rings.any({ r => r.0 == n && r.1 == x.agent }) && !x.incoming && !(x.stage is .Ended { .. }) { t.ours.push(x.id.clone()) }; t.learn(x); return }
         .Accepted { id, got: .Ok(x) } => { if t.answers.contains(id) && x.id == id && !(x.stage is .Ended { .. }) { t.ours.push(id.clone()) }; t.learn(x); return }
         .Quit => { t.quit = true; return }
@@ -267,11 +313,12 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
                 8 => .HangUpOther { id: "c${r.below(8)}" }
                 9 | 10 => .Mute(r.below(2) == 0)
                 11 | 12 | 13 | 14 => .Told(some(mut r))
-                15 => { let all: Vec<Told> = []; for _ in 0..r.below(5) { all.push(some(mut r)) }; .Found(move all) }
+                15 => { let all: Vec<Told> = []; for _ in 0..r.below(5) { all.push(some(mut r)) }; .Found { asked: now - r.below(now + 1) / 4, all: move all } }
                 16 => .Closed { n: r.below(attached + 2), code: CODES[r.below(8)] }
                 17 => .Opened { n: r.below(attached + 2) }
                 18 => if r.below(6) == 0 { .Sleep } else { .Tick }
-                19 | 20 => .Heard { muted: r.below(2) == 0 }
+                19 => .Heard { muted: r.below(2) == 0 }
+                20 => .Came
                 21 => if i + 40 > steps { .Quit } else { .Tick }
                 22 => { now += r.below(6_000); .Tick }
                 _ => .Tick
@@ -315,7 +362,7 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
     // Whatever was ours has ended, by us or by x0x, once the program is told to end.
     let (last, wishes) = step(move s, .Quit, now)
     for w in wishes { if w is .HangUp { id } { t.hung.push(id.clone()) } }
-    for id in t.ours { assert t.hung.contains(id) || t.ended.contains(id) }
+    for id in t.ours { assert t.hung.contains(id) || t.ended.contains(id) || t.gone.contains(id) }
     assert !may_listen(last) && !busy(last)
     (listened, attached)
 }

@@ -12,7 +12,7 @@ struct Said { error: Option<str> = .None, reason: Option<str> = .None }
 @derive(std.Json)
 struct Invite { agent_id: str, video: bool }
 
-/// Whether x0x here can carry the sound of a call.
+/// Whether x0x here carries the sound of a call for this app.
 @derive(Copy, Eq, Show)
 pub enum Sound { Can, Cannot, Unsure }
 
@@ -47,7 +47,8 @@ pub fn sound(e: x0x_base.daemon.Endpoint) -> Sound needs { http.Client } {
     let said = said(got.body)
     match got.status {
         404 => if said.error == .Some("call not found") { .Can } else { .Cannot }
-        405 | 501 => .Cannot
+        // A key that may not do this will not be allowed to in a moment either.
+        401 | 403 | 405 | 501 => .Cannot
         _ => .Unsure
     }
 }

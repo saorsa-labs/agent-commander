@@ -103,9 +103,9 @@ Press the name *MootStone*, or its mark, for the short list. Typing what you wan
 
 ![Somebody calls](docs/pictures/call.png)
 
-The round button beside the message box calls the person of that page. It is there only on macOS, with an x0x that can carry sound (0.71, built with voice), and for a person who has an agent of their own.
+The round button beside the message box calls the person of that page. It is there only on macOS, with an x0x that can carry sound (0.71, built with voice), and for a person who has an agent of their own. On Linux and Windows the bar only says who calls.
 
-- **The microphone opens only after a click in this window**, on the call button or on *Answer*, and only when the other side has accepted. It closes when the call ends, when the connection breaks, when the computer sleeps or its screen is locked, and when the window closes. No key answers, and *Answer* counts only once the card has stood in front of you for 400 ms. Fae cannot call, answer or listen.
+- **The microphone opens only after a click in this window**, on the call button or on *Answer*, and only when the other side has accepted. It closes when the call ends, when the connection breaks, when nothing came from the other side for 30 seconds, when the computer sleeps or its screen is locked, and when the window closes. No key answers, and *Answer* counts only once the card has stood in front of you for 400 ms. Fae cannot call, answer or listen.
 - **The bar is there on every page while you call or talk**: how long, their voice, mute, which microphone and speaker, and hang up.
 - **Nothing is recorded.** Fae's page says that a call took place and for how long, until the app closes.
 

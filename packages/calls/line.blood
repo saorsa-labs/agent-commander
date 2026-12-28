@@ -22,6 +22,9 @@ pub enum Came {
 }
 
 const PATIENCE_NS: u64 = 5_000_000_000
+/// How long x0x has for the reason, and how long that can be, once it has said no.
+const REASON_NS: u64 = 500_000_000
+const REASON_MOST: u64 = 16_384
 
 /// Opens the socket for the sound of an accepted call.
 pub fn sound(e: x0x_base.daemon.Endpoint, id: str) -> Line needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { calls.call.No } {
@@ -58,18 +61,19 @@ fn open(mut l: Line, until: u64) -> Option<calls.call.No> needs { std.sys.Net, s
     if !flush(mut l, until) { return .Some(.Silent) }
     let all = std.bytes.Bytes.new()
     let status: u16 = 0
+    let last = until
     loop {
         let before = all.len()
-        if (l.sock.read(mut all, 65_536, until) ?? 0) == 0 { break }
+        if (l.sock.read(mut all, 65_536, last) ?? 0) == 0 { break }
         if status == 0 {
             match try l.ws.receive(all.view_of()[before..], mut l.came) {
                 .Ok(_) => { if l.ws.phase() is .Handshaking { continue }; return .None }
-                .Err(.BadUpgrade { status: s, .. }) if s >= 400 => status = s
+                .Err(.BadUpgrade { status: s, .. }) if s >= 400 => { status = s; last = std.sys.Clock.now() + REASON_NS }
                 .Err(_) => return .Some(.Silent)
             }
         }
         // The reason stands in the body, which ends with the JSON.
-        if all.view_of()[all.len() - 1] == '}' { break }
+        if all.view_of()[all.len() - 1] == '}' || all.len() > REASON_MOST { break }
     }
     if status == 0 { return .Some(.Silent) }
     let raw = all.view_of()

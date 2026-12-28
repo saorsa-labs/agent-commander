@@ -7,6 +7,7 @@ fn posed(how: str) -> mootstone.shore.State {
     let s = mootstone.shore.State { theme: .Light, demo: true, front: true, now_ms: 400_000 }
     s.take(home.demo.make(), "20:41")
     s.phone.shown.can = true
+    s.phone.shown.here = true
     s.go_to(.Person("u-rowan"))
     if !how.is_empty() { mootstone.phone.pose(mut s, how) }
     // Long enough for every card to have stood.
@@ -52,6 +53,8 @@ test "a click reaches each button of the bar, and there are no others" {
     // Whoever calls while you talk can only be declined.
     assert reach("second", false) == [.Mute(true), .HangUp, .Menu, .Decline("c-2")]
     assert reach("elsewhere", false) == [.HangUpOther("c-1")]
+    // Without a voice box it is only said that they call.
+    assert reach("unable", false).is_empty() && reach("gone", false) == [.Mute(true), .HangUp, .Menu]
     assert reach("menu", false).contains(.Microphone("d-3")) && reach("menu", false).contains(.Speaker("d-2")) && !reach("menu", false).contains(.Microphone("d-2"))
 }
 
@@ -94,9 +97,34 @@ test "a call is written down once, with how it ended" {
     assert mootstone.phone.strips(s).is_empty() && mootstone.phone.idle(s)
 }
 
+test "a second call that fails at once says why, too" {
+    let s = posed("over")
+    let had = s.record.len()
+    // Both between two looks of the window, so that it never saw the second one ring.
+    let next = s.phone.shown.clone()
+    for (e, at) in [(calls.call.Event.Call { agent: "a-isla" }, 500u64), (.Rang { n: 2, got: .Err(.Refused(.NotVerified)) }, 520)] {
+        let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), e, s.now_ms + at)
+        next.calls = move state
+    }
+    s.now_ms += 600
+    mootstone.phone.hear(mut s, move next)
+    assert s.record.len() == had + 1 && s.record[had].text.contains("verified")
+    match mootstone.phone.strips(s)[0] { .Last { agent, text, .. } => assert agent == "a-isla" && text.contains("verified"), _ => assert false }
+}
+
+test "a device that is gone is said once in the bar, and then the bar goes on as before" {
+    let s = posed("gone")
+    match mootstone.phone.strips(s)[0] { .Mine { text, timed, .. } => assert !timed && text.contains("system default"), _ => assert false }
+    s.now_ms += 7_000
+    // It is said again and again by the voice box.
+    let same = s.phone.shown.clone()
+    mootstone.phone.hear(mut s, move same)
+    match mootstone.phone.strips(s)[0] { .Mine { text, .. } => assert !text.contains("system default"), _ => assert false }
+}
+
 test "every state of a call draws on every kind of page, wide and narrow" {
     for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
-        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere"] {
+        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable"] {
             let s = posed(how)
             s.now_ms -= 1_000
             s.theme = if size.0 > 1000.0 { .Dark } else { .Light }

@@ -45,6 +45,24 @@ test "one that is lost is made up once, and nothing after it is lost" {
     assert got[52] == -1 && got[51] == 49 && got[53] == 51 && heard(got).len() == 99
 }
 
+test "one that is lost while nothing else is there is made up once, too" {
+    // Nothing waits: each comes just when it is played, because the first ones took longer.
+    let came: Vec<(u64, u32)> = []
+    for i in 0u32..60 { if i != 40 { came.push((if i < 20 { i.to_u64() * 20 } else { i.to_u64() * 20 + 60 }, i)) } }
+    let got = play(came, 1_400, false)
+    assert got[45] >= 0
+    let at = got.find_index({ x => x == 39 }) ?? 0
+    assert got[at + 1] == -1 && got[at + 2] == 41
+}
+
+test "one that is only late is still played" {
+    let came = steady(0, 20)
+    came.push((480, 20))
+    for i in 0..20 { came.push((480 + i * 20, 21 + i.to_u32())) }
+    let got = play(came, 1_000, false)
+    assert got[20..26] == [18, 19, -1, -1, 20, 21]
+}
+
 test "doubled and swapped ones are played once and in order" {
     let came: Vec<(u64, u32)> = []
     for i in 0u32..100 { let at = i.to_u64() * 20; came.push((at, i ^ 1)); came.push((at, i ^ 1)); if i > 4 { came.push((at, i - 4)) } }
@@ -82,6 +100,15 @@ test "one wild number changes nothing" {
     came.insert(60, (1_180, 77_777))?
     let got = play(came, 2_040, false)
     assert heard(got).len() == 100 && !got.contains(-1)
+}
+
+test "one number that is far ahead does not throw away those in between" {
+    for far in [20u32, 40, 63] {
+        let came = steady(0, 100)
+        came.insert(51, (1_000, 50 + far))?
+        let got = heard(play(came, 2_400, false))
+        assert got.len() == 100
+    }
 }
 
 test "it makes up five at most and is then silent, and goes on when they come back" {

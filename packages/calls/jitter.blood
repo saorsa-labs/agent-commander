@@ -33,6 +33,8 @@ pub struct Jitter {
     priv past: u64 = 0
     priv phase: Phase = .Unused
     priv lost: u64 = 0
+    /// Of those, the ones made up while nothing was held.
+    priv blank: u64 = 0
     /// How long a frame should wait, and how long they do on average.
     priv depth: u64 = LEAST
     priv mean: f64 = 0.0
@@ -86,22 +88,24 @@ pub fn Jitter.put(mut j: Jitter, move f: calls.frame.Frame, now: u64) {
 pub fn Jitter.pull(mut j: Jitter, now: u64, quiet: bool) -> Piece {
     if j.depth > LEAST && now.saturating_sub(j.raised) >= 10_000 { j.depth -= STEP; j.raised = now }
     if !(j.phase is .Playing) {
-        if j.held.is_empty() || (j.waiting(j.held[0].at) < j.depth && now.saturating_sub(j.waits) < j.depth) { return .Silence }
+        if j.held.is_empty() || (j.waits_ms() < j.depth && now.saturating_sub(j.waits) < j.depth) { return .Silence }
         j.phase = .Playing
         j.lost = 0
+        j.blank = 0
         j.mean = j.depth.to_f64()
         j.skip_to(j.held[0].at)
     }
     if j.held.is_empty() {
         // Nobody knows yet whether it is late or lost, so its place is kept.
         j.lost += 1
+        j.blank += 1
         if j.lost == 1 { j.deepen(now) }
         if j.lost > MADE_UP { j.phase = .Paused; return .Silence }
         return .Lost
     }
-    let level = j.waiting(j.next)
+    let level = j.waits_ms()
     if level > j.depth + STALE {
-        j.skip_to(j.next + ((level - j.depth) / STEP).to_i64())
+        j.skip_to(j.held[(level - j.depth) / STEP].at)
         j.mean = j.depth.to_f64()
     } else { j.mean += (level.to_f64() - j.mean) / 50.0 }
     // The two clocks differ a little, and the depth changes: now and then a piece is left out or made up.
@@ -114,6 +118,9 @@ pub fn Jitter.pull(mut j: Jitter, now: u64, quiet: bool) -> Piece {
         return .Lost
     }
     if j.held.is_empty() { return .Lost }
+    // Now it is known that they were lost, and what was made up stands for them.
+    if j.blank > 0 && j.held[0].at != j.next { j.skip_to(std.num.min(j.held[0].at, j.next + j.blank.to_i64())) }
+    j.blank = 0
     if j.held[0].at != j.next {
         j.lost += 1
         if j.lost <= MADE_UP { j.step(false); return .Lost }
@@ -125,8 +132,8 @@ pub fn Jitter.pull(mut j: Jitter, now: u64, quiet: bool) -> Piece {
     .Packet(move h.frame)
 }
 
-/// Milliseconds of sound from `from` to the newest.
-priv fn Jitter.waiting(j: Jitter, from: i64) -> u64 { std.num.max(j.held[j.held.len() - 1].at + 1 - from, 0).to_u64() * STEP }
+/// Milliseconds of sound that are held. Holes do not count: one number far ahead is not much sound.
+priv fn Jitter.waits_ms(j: Jitter) -> u64 { j.held.len() * STEP }
 
 priv fn Jitter.step(mut j: Jitter, played: bool) {
     j.past = (j.past << 1) | (if played { 1 } else { 0 })
@@ -152,4 +159,5 @@ priv fn Jitter.start(mut j: Jitter, seq: u32) {
     j.past = 0
     j.phase = .Filling
     j.lost = 0
+    j.blank = 0
 }

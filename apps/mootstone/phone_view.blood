@@ -75,10 +75,14 @@ pub fn beside_message(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.M
     button(s, mut v, "call", quiet, "Call ${mootstone.phone.name(s, agent)}", false, .Call(agent), 54.0) { mut c => handset(mut c, 24.0, -PI * 0.75, ink(p.accent)) }
 }
 
+/// Narrower than this, a name does not fit into the box beside the button.
+const NARROW: f32 = 460.0
+
 /// What the empty box says. While the pointer is on the button beside it, that is what the button does.
 pub fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, line: ui.Id, usual: str) -> str {
-    if mootstone.phone.may_call(s) is .Some(agent) { if v.hover_within(line.child("call")) { return "Call ${mootstone.phone.name(s, agent)}" } }
-    usual.clone()
+    let .Some(agent) = mootstone.phone.may_call(s) else { return usual.clone() }
+    let (narrow, calls) = (v.vp().w < NARROW, v.hover_within(line.child("call")))
+    if narrow { if calls { "Call" } else { "Message" } } else if calls { "Call ${mootstone.phone.name(s, agent)}" } else { usual.clone() }
 }
 
 /// Their picture, or the first letter of their name.
@@ -116,6 +120,10 @@ pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: 
                             if !narrow { answers(s, mut v, id, ready, false) }
                         }
                         if narrow { v.row("below", ui.Box { gap: 8.0 }) { mut v => answers(s, mut v, id, ready, true) } }
+                    }
+                    .Calls { agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        face(s, mut v, agent)
+                        two(mut v, calls.words.calling(mootstone.phone.name(s, agent)), "Calls cannot be answered on this system yet.", name, soft)
                     }
                     .Also { id, agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         face(s, mut v, agent)
@@ -223,7 +231,7 @@ fn list(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, title: st
     let row = ui.Style { radius: 10.0, pad: ui.Insets.xy(10.0, 7.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(p.surface_hover)) }
     let off = v.style(row)
     let on = v.style(ui.Style { bg: .Some(ink(p.statement_bg)), ..row })
-    let names: Vec<(str, str)> = [("", "As the computer has it")]
+    let names: Vec<(str, str)> = [("", "System default")]
     for d in s.phone.shown.devices { if holds(d) { names.push((d.id.clone(), x0x_base.text.clean_capped(d.name, 48))) } }
     v.col(title, ui.Box { gap: 2.0 }) { mut v =>
         v.text("h", title, head)

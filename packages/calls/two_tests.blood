@@ -77,7 +77,8 @@ fn Person.lives(mut p: Person) needs { http.Client, std.sys.Net, std.sys.Poll, s
     if p.news is .None {
         if (try calls.line.news(p.e)) is .Ok(l) {
             keep(mut p.news, move l)
-            if (try calls.wire.list(p.e)) is .Ok(all) { events.push(.Found(all)) }
+            let asked = ms()
+            if (try calls.wire.list(p.e)) is .Ok(all) { events.push(.Found { asked, all }) }
         }
     }
     if p.news.take() is .Some(l) {
@@ -133,7 +134,7 @@ fn Two.until(mut t: Two, so: (Two) -> bool, for_ms: u64 = 5_000) -> bool needs {
     so(t)
 }
 
-enum Scene { Talk, Muted, Trouble, Busy, Withdrawn, NoVoice, Gate, Elsewhere, Missed, Declined, Broken, Shut }
+enum Scene { Talk, Muted, Trouble, Busy, Withdrawn, NoVoice, Gate, Elsewhere, Missed, Declined, Broken, Shut, Mumbled }
 
 fn said(p: Person) -> str { if p.bar.is_empty() { "" } else { p.bar[p.bar.len() - 1].clone() } }
 fn talks(p: Person) -> bool { calls.call.may_listen(p.s) && p.mic && p.heard.len() > 0 }
@@ -142,6 +143,13 @@ fn over(p: Person) -> Option<calls.call.Why> { if p.s.mine is .Some(m) { m.over 
 fn play(scene: Scene, mut t: Two, orders: std.sync.Shared<std.sync.Mutex<Orders>>) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     // Both have news before anything happens.
     assert t.until({ t => t.fern.news.is_some() && t.rowan.news.is_some() })
+    if scene is .Mumbled {
+        std.sync.Shared.with_mutex(orders, { mut o => o.mumbles = true })
+        let from = ms()
+        match try calls.line.sound(t.fern.e, "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c") { .Ok(l) => { l.close(); assert false }, .Err(no) => assert no == .Silent }
+        assert ms() < from + 2_000
+        return
+    }
     if scene is .Gate {
         assert calls.wire.sound(t.fern.e) == .Can
         t.fern.does(.Call { agent: ROWAN })
@@ -177,7 +185,7 @@ fn play(scene: Scene, mut t: Two, orders: std.sync.Shared<std.sync.Mutex<Orders>
         assert over(t.rowan) == .Some(.TooLate)
         assert t.until({ t => t.fern.mic && !t.rowan.rings }) && t.rowan.mics == 0 && t.rowan.attached == 0
         t.rowan.s = calls.call.start()
-        t.rowan.does(.Found(calls.wire.list(t.rowan.e) ?? []))
+        t.rowan.does(.Found { asked: ms(), all: calls.wire.list(t.rowan.e) ?? [] })
         assert t.rowan.s.others.len() == 1 && t.rowan.mics == 0
         t.rowan.does(.HangUpOther { id })
         assert t.until({ t => over(t.fern).is_some() }) && !t.fern.mic
@@ -288,6 +296,7 @@ test "a call that never opens: declined, missed, not trusted, without voice, ans
         let _ = stage(.NoVoice, move Orders { voice: 501 })?
         let _ = stage(.Shut, move Orders { media_gate: ["", "revoked"] })?
         let _ = stage(.Elsewhere, move Orders {})?
+        let _ = stage(.Mumbled, move Orders {})?
     }
 }
 
