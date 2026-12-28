@@ -21,10 +21,11 @@ const OWN: [(str, str); 3] = [("Your name", "What people call you"), ("This agen
 
 /// The names you have given, by id.
 pub fn given(s: mootstone.shore.State) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for (id, name) in s.kept.names.entries() { out.push((id.clone(), name.clone())) }
-    out
+    [(id.clone(), name.clone()) for (id, name) in s.kept.names.entries()]
 }
+
+/// Whether a receipt is for the names of `who`.
+fn is_for(x: mootstone.desk.Slip, who: str) -> bool { x.sort is .Name && x.key == who }
 
 pub fn open(mut s: mootstone.shore.State, who: str) {
     let .Some(h) = s.home else { return }
@@ -37,7 +38,7 @@ pub fn open(mut s: mootstone.shore.State, who: str) {
     }
     s.close_cards()
     // What came of an earlier change is put away.
-    s.slips.retain({ x => !(x.sort is .Name) || x.key != who || x.open() })
+    s.slips.retain({ x => !is_for(x, who) || x.open() })
     s.naming = .Some(Naming { who: who.clone(), lines: move lines })
 }
 
@@ -88,12 +89,12 @@ pub fn save(mut s: mootstone.shore.State, too: bool) {
 }
 
 fn save_own(mut s: mootstone.shore.State, f: Naming) {
-    if s.slips.any({ x => x.sort is .Name && x.key == YOU && x.open() }) { return }
+    if s.slips.any({ x => is_for(x, YOU) && x.open() }) { return }
     match wanted(f) {
         .Err(why) => refuse(mut s, why)
         .Ok(x) => {
             if x == (home.act.Selves {}) { s.naming = .None; return }
-            s.slips.retain({ x => !(x.sort is .Name) || x.key != YOU })
+            s.slips.retain({ x => !is_for(x, YOU) })
             let n = mootstone.pages.slip(mut s, .Name, "", YOU)
             mootstone.pages.put(mut s, n, .Rename(n, x))
         }
@@ -148,7 +149,7 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     let .Some(h) = s.home else { return }
     let who = match s.topic { .Person(id) => id.clone(), .You => YOU.clone(), _ => return }
     if h.who(who) is .Some(p) { out.push(.Hint(p.proof.clone())) }
-    let mine = s.slips.filter({ x => x.sort is .Name && x.key == who })
+    let mine = s.slips.filter({ x => is_for(x, who) })
     for x in mine { out.push(.Say(said(x))) }
     let .Some(n) = s.naming else { return }
     if n.who != who || mine.any({ x => x.open() }) { return }

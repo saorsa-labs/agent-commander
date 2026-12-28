@@ -103,8 +103,9 @@ pub fn Book.learn(mut b: Book, mut raw: home.wire.Raw, clock: u64, now: u64) {
         if s.remembered || s.is_hollow() { continue }
         let old = at.get_cloned(s.agent_id)
         if said.get_cloned(s.agent_id) is .Some(user) {
-            let new = Proof { agent: s.agent_id.clone(), user, heard: s.last_seen, at: now, ends: s.cert_not_after, known: false, now: true }
-            if old is .Some(i) { new.known = b.proofs[i].known && b.proofs[i].user == new.user; b.proofs[i] = move new } else { at.insert(s.agent_id.clone(), b.proofs.len()); b.proofs.push(move new) }
+            let known = old is .Some(i) && b.proofs[i].known && b.proofs[i].user == user
+            let new = Proof { agent: s.agent_id.clone(), user, heard: s.last_seen, at: now, ends: s.cert_not_after, known, now: true }
+            if old is .Some(i) { b.proofs[i] = move new } else { at.insert(s.agent_id.clone(), b.proofs.len()); b.proofs.push(move new) }
         } else if old is .Some(i) {
             if stale && s.user_id == .Some(b.proofs[i].user.clone()) && !past(s.cert_not_after, now) { continue }
             let since = clock

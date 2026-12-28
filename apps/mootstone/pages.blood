@@ -518,12 +518,13 @@ pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
     let out: Vec<(str, mootstone.shore.Deed)> = []
     let .Some(h) = s.home else { return out }
     let key = match s.topic {
-        .You => { out.push(("Share something", .Offer("", ""))); "you" }
+        .You => { out.push(("Share something", .Offer("", ""))); out.push(("Names", .Rename("you"))); "you" }
         .Person(id) => {
             if h.who(id) is .Some(p) && p.can_get() {
                 out.push(("Share something", .Offer(id.clone(), "")))
                 if mootstone.lends.any(s) { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) }
             }
+            out.push(("Name", .Rename(id.clone())))
             id.clone()
         }
         .Agent(id) => { out.push(("Share", .Offer("", id.clone()))); id.clone() }
@@ -534,7 +535,6 @@ pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
         .Space(id) => id.clone()
         _ => return out
     }
-    if s.topic is .You { out.push(("Names", .Rename(key.clone()))) } else if s.topic is .Person(_) { out.push(("Name", .Rename(key.clone()))) }
     out.push(("Picture", .Picture(key.clone())))
     if s.kept.pictures.contains(key) { out.push(("Use the drawing", .NoPicture(key))) }
     out

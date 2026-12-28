@@ -858,7 +858,7 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 if c is .Lend(l) && s.home is .Some(h) {
                     v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
                         if !l.fixed_what && s.lends.book is .Some(b) { choices(mut v, k, "What", { mut out => for x in b.servers { for m in x.models { out.push((home.lend.nice(m), x.url == l.server && m == l.model, mootstone.shore.Choice.Model(x.url.clone(), m.clone()))) } } }) }
-                        if !l.fixed_who { choices(mut v, k, "To", { mut out => for x in h.everyone() { if x.can_get() { out.push(("${x.name} ${home.words.marks(x)}", x.id == l.person, mootstone.shore.Choice.Who(x.id.clone()))) } } }) }
+                        if !l.fixed_who { choices(mut v, k, "To", { mut out => whom(h, l.person, mut out) }) }
                         choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == l.days, mootstone.shore.Choice.Days(d))) } })
                         choices(mut v, k, "Requests", { mut out => for n in mootstone.lends.DAILY { out.push(("$n a day", n == l.requests, mootstone.shore.Choice.Daily(n))) } })
                     } }
@@ -876,7 +876,7 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 v.text("h", "Share", ask)
                 v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
                     if !o.fixed_what { choices(mut v, k, "What", { mut out => for x in home.deed.things(h) { out.push((if x.machine { "${x.name}, the machine" } else { "${x.name} on ${x.host}" }, x.id == o.terms.thing, mootstone.shore.Choice.What(x.id.clone()))) } }) }
-                    if !o.fixed_who { choices(mut v, k, "With", { mut out => for x in h.everyone() { if x.can_get() { out.push(("${x.name} ${home.words.marks(x)}", x.id == o.terms.person, mootstone.shore.Choice.Who(x.id.clone()))) } } }) }
+                    if !o.fixed_who { choices(mut v, k, "With", { mut out => whom(h, o.terms.person, mut out) }) }
                     choices(mut v, k, "They may", { mut out => { out.push(("message it", o.terms.message, mootstone.shore.Choice.Can(.Message))); out.push(("call it", o.terms.call, mootstone.shore.Choice.Can(.Call))) } })
                     choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == o.terms.days, mootstone.shore.Choice.Days(d))) } })
                 } }
@@ -891,6 +891,11 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
             }
         }
     }
+}
+
+/// Everybody who can be given something, to choose from.
+priv fn whom(h: home.model.Home, chosen: str, mut out: Vec<(str, bool, mootstone.shore.Choice)>) {
+    for x in h.everyone() { if x.can_get() { out.push(("${x.name} ${home.words.marks(x)}", x.id == chosen, .Who(x.id.clone()))) } }
 }
 
 /// One line of the sharing card: what is being chosen, and what there is.

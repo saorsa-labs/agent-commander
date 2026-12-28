@@ -45,16 +45,16 @@ pub fn clean(raw: str) -> Option<str> {
 pub fn cut(name: str, max: u64) -> str {
     let at = name.rfind(BETWEEN) catch { NotFound => return x0x_base.text.clean_capped(name, max) }
     let tail = "${name[at..name.len()]}"
-    let room: u64 = 0
-    for _ in tail.chars() { room += 1 }
-    if room >= max {
+    let long: u64 = 0
+    for _ in tail.chars() { long += 1 }
+    if long >= max {
         // Only ids that begin the same for long get here, so it is the end of the piece that tells them apart.
         let out = ""
-        let skip = room - max
+        let skip = long - max
         for c in tail.chars() { if skip > 0 { skip -= 1 } else { std.text.push_scalar(mut out, c) } }
         return out
     }
-    "${x0x_base.text.clean_capped(name[0..at], max - room)}$tail"
+    "${x0x_base.text.clean_capped(name[0..at], max - long)}$tail"
 }
 
 /// The name without the piece of an id behind it.
@@ -163,10 +163,8 @@ pub struct Named {
 /// start of its id: `Rowan · 9f21`. So does one that looks like one of `taken`: your own name, your machines, `You`
 /// and `Fae`.
 pub fn apart(list: [Named], taken: [str]) -> Vec<str> {
-    let looks: Vec<Look> = []
-    for x in list { looks.push(look(x.name)) }
-    let held: Vec<Look> = []
-    for t in taken { held.push(look(t)) }
+    let looks = [look(x.name) for x in list]
+    let held = [look(t) for t in taken]
     let out: Vec<str> = []
     for i in 0..list.len() {
         let me = list[i]

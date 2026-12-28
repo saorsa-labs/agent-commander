@@ -235,24 +235,22 @@ fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Troub
 pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Trouble } {
     let who = meet(d)?
     let me = get<Me>(d, "/agent")?
-    let was = Raw { me: me.clone() }
+    let was = Raw { me: me.clone(), contacts_read: false }
     if last is .Some(l) { if l.me.agent_id == me.agent_id { was = l.clone() } }
-    let (before, proofs) = (was.seen.clone(), was.proofs.clone())
-    let known = last is .Some(l) && l.contacts_read && l.me.agent_id == me.agent_id
     // Without an owner x0x may keep no shares at all, and then it says that it is not ready to answer.
     let owned = me.user_id.is_some()
     let raw = Raw { me: move me, version: who.version ?? "", uptime: who.uptime_secs }
     match try get<Machines>(d, "/owner/machines") { .Ok(x) => raw.machines = move x.machines, .Err(t) => if missed(mut raw, t, "your other machines") { raw.machines = move was.machines } }
     match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
     match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }
-    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, PEOPLE) { raw.contacts = move was.contacts; raw.contacts_read = known } }
+    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, PEOPLE) { raw.contacts = move was.contacts; raw.contacts_read = was.contacts_read } }
     match try discovered(d) { .Ok(x) => raw.seen = move x.agents, .Err(t) => { let _ = missed(mut raw, t, WHO) } }
     match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, LENT) { raw.lent = move was.lent } }
     match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
     match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
     if !raw.borrowed.is_empty() { inside(mut raw, d, was.inside) }
     match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, NAMES) { raw.petnames = move was.petnames; raw.pins = move was.pins } }
-    remember(mut raw, before, proofs)
+    remember(mut raw, was.seen, was.proofs)
     raw
 }
 
