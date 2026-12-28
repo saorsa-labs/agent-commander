@@ -161,6 +161,8 @@ pub struct Home {
     /// Shares of yours that are still in force for somebody you blocked.
     pub barred: u64 = 0
     pub missing: Vec<str> = []
+    /// The agents that you marked as known and have not blocked.
+    pub contacts: Vec<str> = []
     /// Which machine each agent was last heard from.
     pub where: Vec<(str, str)> = []
     /// What the agents of `people` call themselves, by their id.
@@ -418,6 +420,7 @@ priv fn is_mine(raw: home.wire.Raw, agent: str, user: str) -> bool {
 priv fn people(mut h: Home, raw: home.wire.Raw, whose: Whose, now: u64) {
     let mine = raw.me.user_id ?? ""
     for c in raw.contacts {
+        if c.is_known() && !c.is_out() { h.contacts.push(c.agent_id.clone()) }
         let owner = whose.all.get_cloned(c.agent_id)
         if !c.is_known() || c.is_out() || is_mine(raw, c.agent_id, owner ?? "") { continue }
         put(mut h, c.agent_id, owner, c.trust_level.lower() == "trusted")

@@ -1,0 +1,559 @@
+/// Where calls are carried out: a worker for each thing that can wait, and one that decides. The window only puts
+/// `Order`s in and draws what `Shown` says.
+///
+/// The microphone is behind one switch, which only `calls.call` turns on. It turns nothing on without a click that came
+/// in here as `Call` or `Answer`.
+namespace mootstone.exchange
+
+/// The microphone, the speaker and the bell. A service, so that a test can put pretended ones there.
+pub shareable service Box {
+    /// Whether there is one on this system.
+    fn can() -> bool
+    fn open(microphone: str, speaker: str) -> Option<str>
+    fn take() -> voice_box.Taken
+    fn give(packet: [u8]) -> u32
+    fn lost() -> u32
+    fn silence() -> u32
+    fn mute(on: bool)
+    fn levels() -> voice_box.Levels
+    fn devices() -> Vec<voice_box.Device>
+    fn why() -> str
+    /// Whether the chosen microphone, and the chosen speaker, are not there and the system's own is used.
+    fn gone() -> (bool, bool)
+    fn close()
+    /// Sounds the bell once. It needs no microphone.
+    fn ring()
+}
+
+pub layer Box.Real: Box needs { voice_box.Native, std.sys.Process } {
+    fn can() -> bool { voice_box.possible() }
+    /// Why it did not open, if it did not.
+    fn open(microphone: str, speaker: str) -> Option<str> { try { voice_box.open(microphone, speaker, false)?; .None } catch { r => .Some(r.why.clone()) } }
+    fn take() -> voice_box.Taken { voice_box.take() }
+    fn give(packet: [u8]) -> u32 { voice_box.give(packet) }
+    fn lost() -> u32 { voice_box.lost() }
+    fn silence() -> u32 { voice_box.silence() }
+    fn mute(on: bool) { voice_box.mute(on) }
+    fn levels() -> voice_box.Levels { voice_box.levels() }
+    fn devices() -> Vec<voice_box.Device> { voice_box.devices(false) }
+    fn why() -> str { voice_box.why() }
+    fn gone() -> (bool, bool) { voice_box.gone() }
+    fn close() { voice_box.close() }
+    fn ring() {
+        if std.os.target() != .MacOs { return }
+        let _ = try std.sys.Process.run_status(x0x_base.ant.build_command("/usr/bin/afplay", ["-v", "0.5", "/System/Library/Sounds/Glass.aiff"], [], 4_000_000_000u64, true))
+    }
+}
+
+/// What the one that decides waits for: what the window asks, and what the workers tell.
+@derive(Eq, Show)
+pub enum Order {
+    /// `Call` and `Answer` come from `mootstone.phone.press` alone.
+    Do(calls.call.Event)
+    /// The microphone and the speaker, by id. Empty is whatever the system uses.
+    Choose(str, str)
+    /// Look which ones there are.
+    Devices
+    // From the workers, which also use `Do` for what became of a wish.
+    Can(bool)
+    Found(Vec<voice_box.Device>)
+    /// The voice box closed itself, or did not open, and why. The number is that of the socket it was open for.
+    Shut(u64, str)
+    /// The other side was told of an end.
+    Back
+    /// There is something urgent.
+    Look
+}
+
+/// What the window is told.
+@derive(Eq, Show)
+pub struct Shown {
+    /// Somebody can be called: this system has a voice box, and this x0x carries sound.
+    pub can: bool = false
+    /// This system has a voice box. Without one a call can neither begin nor be answered here.
+    pub here: bool = false
+    pub calls: calls.call.State = calls.call.start()
+    pub levels: voice_box.Levels = voice_box.Levels { mine: 0.0, theirs: 0.0 }
+    /// Why the voice box ended the call of this window, or `""`.
+    pub trouble: str = ""
+    /// What it says while it is open, such as that a chosen microphone has gone.
+    pub note: str = ""
+    pub devices: Vec<voice_box.Device> = []
+    pub microphone: str = ""
+    pub speaker: str = ""
+}
+
+/// The first of a ring and an answer is the number of the call that it is for.
+enum Errand { Ring(u64, u64, str), Accept(u64, str), Reject(str), HangUp(str), Devices }
+enum Wire { Attach(u64, str), Detach(u64) }
+
+@derive(Copy, Eq)
+enum Stands { Shut, Opening, Open }
+
+/// The switch of the microphone, and what the worker with the voice box says of itself.
+struct Switch {
+    /// The number of the socket that the microphone may be open for. 0 is off.
+    on: u64 = 0
+    /// Counts the calls, so that a ring or an answer for an old one does not go out.
+    call: u64 = 0
+    /// The call that is on its way or open now. 0 is none.
+    live: u64 = 0
+    muted: bool = false
+    /// The number of the next frame. Both workers count on from it, so that the other side takes none for an old one.
+    seq: u32 = 0
+    microphone: str = ""
+    speaker: str = ""
+    /// Counts the changes of the two.
+    turn: u64 = 0
+    /// The turn that the box was opened with.
+    opened: u64 = 0
+    stands: Stands = .Shut
+    bell: bool = false
+    /// The worker with the box is at work, and may open it.
+    there: bool = false
+}
+
+/// What all workers share.
+struct Hub {
+    switch: std.sync.Shared<std.sync.Mutex<Switch>>
+    /// That the socket for the sound is closed goes before everything that waits.
+    urgent: std.sync.Channel<calls.call.Event>
+    /// To call and to answer never waits behind an end that x0x cannot deliver.
+    asks: std.sync.Channel<Errand>
+    /// The devices are looked for by these, too.
+    ends: std.sync.Channel<Errand>
+    /// Wakes the worker with the box after a change of the switch, and the one with the bell.
+    voice: std.sync.Channel<()>
+    bell: std.sync.Channel<()>
+    wires: std.sync.Channel<Wire>
+    /// Frames on their way out, and in.
+    out: std.sync.Channel<Vec<u8>>
+    came: std.sync.Channel<calls.frame.Frame>
+}
+
+pub fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Waits a little. True when it is time to go.
+fn rest(t: u64) -> bool needs { std.tasks.Tasks } { try { std.tasks.sleep(std.time.millis(t.to_i64()))?; false } catch { _ => true } }
+
+fn door(dir: str) -> Option<x0x_base.daemon.Endpoint> needs { std.sys.Fs } {
+    let d = home.wire.find(dir) ?? return .None
+    .Some(x0x_base.daemon.Endpoint { base: d.base.clone(), token: d.key.clone() })
+}
+
+/// How long the program stays, without a window, for a call that is ending. Whoever has not heard of the end by then
+/// gets no more sound and ends it too, and what still rings stops after half a minute.
+const LAST_MS: u64 = 4_000
+const TICK_MS: u64 = 100
+/// While nobody calls there is nothing to do.
+const CALM_MS: u64 = 5_000
+/// So many states may wait for the window. `shown` has one place more, which is kept for the end of a call.
+pub const UNSEEN: u64 = 3
+
+/// Runs until `Quit` was asked for and nobody is left in a call. `orders` and `shown` are the window's ends, and
+/// `knock` is one end of a pair of sockets: a byte there wakes the window. Without one it is -1.
+pub fn run(dir: str, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, knock: i32 = -1) needs { Box, http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    // In Blood 0 is no limit, so `send` never waits for whoever receives.
+    let h = Hub {
+        switch: std.sync.Shared.new_mutex<Switch>(Switch {})
+        urgent: std.sync.Channel.new<calls.call.Event>(0)
+        asks: std.sync.Channel.new<Errand>(0)
+        ends: std.sync.Channel.new<Errand>(0)
+        voice: std.sync.Channel.new<()>(0)
+        bell: std.sync.Channel.new<()>(0)
+        wires: std.sync.Channel.new<Wire>(0)
+        out: std.sync.Channel.new<Vec<u8>>(8)
+        came: std.sync.Channel.new<calls.frame.Frame>(64)
+    }
+    scope {
+        let news = fork { listen(dir, orders) }
+        let wire = fork { carry(dir, h, orders) }
+        let voice = fork { speak(h, orders) }
+        let bell = fork { ring(h) }
+        let hands: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..calls.call.HANDS { hands.push(fork { run_errands(dir, h, h.asks, orders) }); hands.push(fork { run_errands(dir, h, h.ends, orders) }) }
+        decide(h, orders, shown, knock)
+        h.switch.with_mutex({ mut s => s.on = 0 })
+        std.tasks.Task.cancel(move news)
+        std.tasks.Task.cancel(move wire)
+        std.tasks.Task.cancel(move voice)
+        std.tasks.Task.cancel(move bell)
+        for t in move hands { std.tasks.Task.cancel(move t) }
+        // The worker with the box may only now begin to wait for the system's question, and nothing else calls that off.
+        loop {
+            Box.close()
+            if !h.switch.with_mutex({ mut s => s.there }) { break }
+            let _ = rest(20)
+        }
+    }
+    let Hub { switch, urgent, asks, ends, voice, bell, wires, out, came } = move h
+    std.sync.Shared.release_mutex(move switch)
+    std.sync.Channel.release(move urgent)
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move ends)
+    std.sync.Channel.release(move voice)
+    std.sync.Channel.release(move bell)
+    std.sync.Channel.release(move wires)
+    std.sync.Channel.release(move out)
+    std.sync.Channel.release(move came)
+}
+
+/// Carries out what `calls.call` wishes.
+fn grant(h: Hub, w: calls.call.Wish, mut going: u64, mut line: u64) needs { Box } {
+    match w {
+        .Ring { n, agent } => { let _ = h.asks.send(.Ring(begin(h), n, agent.clone())) }
+        .Accept { id } => { let _ = h.asks.send(.Accept(begin(h), id.clone())) }
+        .Reject { id } => { going += 1; let _ = h.ends.send(.Reject(id.clone())) }
+        .HangUp { id } => { going += 1; let _ = h.ends.send(.HangUp(id.clone())) }
+        .Attach { n, id } => { line = n; let _ = h.wires.send(.Attach(n, id.clone())) }
+        .Detach { n } => { let _ = h.wires.send(.Detach(n)) }
+        .OpenMicrophone { muted } => {
+            let n = line
+            h.switch.with_mutex({ mut s => s.muted = muted; s.on = n })
+            let _ = h.voice.send(())
+        }
+        .CloseMicrophone => { h.switch.with_mutex({ mut s => s.on = 0 }); Box.close(); let _ = h.voice.send(()) }
+        // Held, so that the worker that opens the box cannot put an older choice over this one, and so that nothing
+        // spoken before still waits in the queue. One frame may be in the hand of `carry`, and that one goes out.
+        .Mute(on) => h.switch.with_mutex({ mut s =>
+            s.muted = on
+            Box.mute(on)
+            if on { while h.out.try_recv() is .Ok(_) {} }
+        })
+        .StartRinging => { h.switch.with_mutex({ mut s => s.bell = true }); let _ = h.bell.send(()) }
+        .StopRinging => h.switch.with_mutex({ mut s => s.bell = false })
+    }
+}
+
+/// The number of a call that begins now.
+fn begin(h: Hub) -> u64 { h.switch.with_mutex({ mut s => s.call += 1; s.live = s.call; s.seq = 0; s.call }) }
+
+/// Wakes the window. Full means that it has not looked yet, and then it will.
+fn wake(knock: i32) needs { std.sys.Net } {
+    if knock < 0 { return }
+    let fd: std.os.Fd = std.os.from_raw(knock)
+    let _ = try std.sys.Net.send(fd, [1u8])
+    let _ = std.os.into_raw(move fd)
+}
+
+/// The only one that knows how the calls stand.
+fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, knock: i32) needs { Box, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let see = Shown { here: Box.can() }
+    // Nobody rings before the window has said whose calls do.
+    let (s, _) = calls.call.step(calls.call.start(), .Know([]), 0)
+    see.calls = move s
+    let told: Option<Shown> = .None
+    let ticked = ms()
+    // Ends that x0x has not delivered yet, and the number of the last socket that was asked for.
+    let (going, line) = (0u64, 0u64)
+    let quit: Option<u64> = .None
+    let wait = CALM_MS
+    loop {
+        let todo: Vec<calls.call.Event> = []
+        let got = orders.recv_timeout(wait * 1_000_000)
+        let now = ms()
+        while h.urgent.try_recv() is .Ok(e) { todo.push(move e) }
+        match move got {
+            .Ok(o) => match move o {
+                .Do(e) => { if e is .Quit { quit = .Some(now) }; todo.push(e.clone()) }
+                .Choose(m, p) => {
+                    see.microphone = m.clone()
+                    see.speaker = p.clone()
+                    h.switch.with_mutex({ mut s => s.microphone = m.clone(); s.speaker = p.clone(); s.turn += 1 })
+                    let _ = h.voice.send(())
+                }
+                .Devices => { let _ = h.ends.send(.Devices) }
+                .Can(yes) => see.can = yes && see.here
+                .Found(all) => see.devices = move all
+                .Shut(n, why) => if n == line && calls.call.may_listen(see.calls) { see.trouble = move why; todo.push(.HangUp) }
+                .Back => going = going.saturating_sub(1)
+                .Look => {}
+            }
+            .Err(.Timeout) => {}
+            .Err(_) => return
+        }
+        if now >= ticked + TICK_MS { ticked = now; todo.push(.Tick) }
+        for e in todo {
+            if e is .Call { .. } || e is .Answer { .. } { if !calls.call.busy(see.calls) { see.trouble = "" } }
+            let (s, wishes) = calls.call.step(std.mem.replace(mut see.calls, calls.call.start()), e, now)
+            see.calls = move s
+            if !calls.call.busy(see.calls) { h.switch.with_mutex({ mut s => s.live = 0 }) }
+            for w in wishes { grant(h, w, mut going, mut line) }
+        }
+        let stands = h.switch.with_mutex({ mut s => s.stands })
+        if calls.call.may_listen(see.calls) && stands is .Open {
+            if now == ticked {
+                see.levels = Box.levels()
+                see.note = Box.why()
+                if !see.note.is_empty() { settle(h, mut see) }
+            }
+        } else {
+            see.levels = voice_box.Levels { mine: 0.0, theirs: 0.0 }
+            see.note = ""
+            // It may be waiting for the system's question, and begin only now.
+            if stands is .Opening && !calls.call.may_listen(see.calls) { Box.close() }
+        }
+        let same = if told is .Some(t) { t == see } else { false }
+        if !same && (shown.len() < UNSEEN || ends(told, see)) {
+            if shown.try_send(see.clone()) is .Ok(_) {
+                // The window looks by itself while a call is there. How loud it is does not wake it.
+                if !(if told is .Some(t) { t.calls == see.calls && t.can == see.can } else { false }) { wake(knock) }
+                told = .Some(see.clone())
+                same = true
+            }
+        }
+        wait = if see.calls.mine.is_some() || !(stands is .Shut) || quit.is_some() { 10 } else if !see.calls.callers.is_empty() || !same { 60 } else { CALM_MS }
+        if quit is .Some(since) {
+            if (calls.call.may_end(see.calls) && going == 0) || now >= since + LAST_MS { return }
+        }
+        if std.tasks.scope_cancelled() { return }
+    }
+}
+
+/// Whether the window has yet to be told that its call is over.
+fn ends(told: Option<Shown>, see: Shown) -> bool {
+    let was = if told is .Some(t) { calls.call.busy(t.calls) } else { false }
+    was && !calls.call.busy(see.calls)
+}
+
+/// A chosen device that is gone is no longer chosen, so the system's own is ticked again. It stays that way when the
+/// device comes back, and nothing is opened anew for it.
+fn settle(h: Hub, mut see: Shown) needs { Box } {
+    h.switch.with_mutex({ mut s =>
+        // Otherwise something else was chosen since, and what is gone is the one before.
+        if s.turn == s.opened {
+            let (m, p) = Box.gone()
+            if m { s.microphone = ""; see.microphone = "" }
+            if p { s.speaker = ""; see.speaker = "" }
+        }
+    })
+}
+
+/// Does one errand after another. Each can take a minute, so there are several of these.
+fn run_errands(dir: str, h: Hub, from: std.sync.Channel<Errand>, tell: std.sync.Channel<Order>) needs { Box, http.Client, std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        let e = try { from.recv()? } catch { _ => return }
+        // A ring that has waited until its call was over does not go out any more, and neither does an answer.
+        let live = h.switch.with_mutex({ mut s => s.live })
+        let at = door(dir)
+        let nobody: std.Result<calls.call.Told, calls.call.No> = .Err(.Silent)
+        match move e {
+            .Ring(call, n, agent) => { let _ = tell.send(.Do(.Rang { n, got: if call != live { .Err(.NotNow) } else if at is .Some(x) { try calls.wire.ring(x, agent) } else { nobody } })) }
+            .Accept(call, id) => { let _ = tell.send(.Do(.Accepted { id: id.clone(), got: if call != live { .Err(.NotNow) } else if at is .Some(x) { try calls.wire.accept(x, id) } else { nobody } })) }
+            .Reject(id) => { if at is .Some(x) { let _ = try calls.wire.reject(x, id) }; let _ = tell.send(.Back) }
+            .HangUp(id) => { if at is .Some(x) { let _ = try calls.wire.hang_up(x, id) }; let _ = tell.send(.Back) }
+            .Devices => { let _ = tell.send(.Found(Box.devices())) }
+        }
+    }
+}
+
+/// Listens to what x0x tells of calls, as long as it is one that can carry sound.
+fn listen(dir: str, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let could = false
+    loop {
+        let at = door(dir)
+        let sound = if at is .Some(e) { calls.wire.sound(e) } else { calls.wire.Sound.Unsure }
+        let can = sound is .Can
+        if can != could { could = can; let _ = tell.send(.Can(can)) }
+        // One without sound is only another one after a while.
+        if !can { if rest(if sound is .Cannot { 30_000 } else { 3_000 }) { return }; continue }
+        let .Some(e) = at else { continue }
+        let l = match try calls.line.news(e) { .Ok(l) => l, .Err(_) => { if rest(1_000) { return }; continue } }
+        // After the news, so that no call falls between the two.
+        let behind = true
+        loop {
+            if behind {
+                let asked = ms()
+                match try calls.wire.list(e) {
+                    .Ok(all) => { behind = false; let _ = tell.send(.Do(.Found { asked, all })) }
+                    .Err(_) => {}
+                }
+            }
+            match l.next(std.sys.Clock.now() + (if behind { 500_000_000 } else { 20_000_000_000 })) {
+                .Text(t) => match calls.wire.news(t) { .Call(c) => { let _ = tell.send(.Do(.Told(c))) }, .Lost => behind = true, .Other => {} }
+                .Closed(_) => break
+                .Nothing | .Frame(_) => {}
+            }
+            if std.tasks.scope_cancelled() { break }
+        }
+        l.close()
+        if rest(300) { return }
+    }
+}
+
+/// Holds the socket for the sound.
+fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let open: Option<(u64, calls.line.Line)> = .None
+    let (told, due) = (0u64, 0u64)
+    loop {
+        if std.tasks.scope_cancelled() { break }
+        // While nothing is open it waits for something to do.
+        let next: Option<Wire> = if open.is_some() { h.wires.try_recv().ok() } else { try h.wires.recv() }
+        if next is .Some(w) {
+            match w {
+                .Attach(n, id) => {
+                    let got: std.Result<calls.line.Line, calls.call.No> = if door(dir) is .Some(e) { try calls.line.sound(e, id) } else { .Err(.Silent) }
+                    match move got {
+                        .Ok(l) => {
+                            // What the microphone said before belongs to another socket.
+                            while h.out.try_recv() is .Ok(_) {}
+                            shut(std.mem.replace(mut open, .Some((n, l))))
+                            let _ = tell.send(.Do(.Opened { n }))
+                        }
+                        .Err(why) => { let _ = tell.send(.Do(.NotOpened { n, why })) }
+                    }
+                }
+                .Detach(n) => if open is .Some((have, _)) && have == n { shut(std.mem.replace(mut open, .None)) }
+            }
+            continue
+        }
+        let .Some((n, l)) = std.mem.replace(mut open, .None) else { continue }
+        let gone = false
+        let until = std.sys.Clock.now() + 4_000_000
+        loop {
+            match l.next(until) {
+                .Frame(raw) => if calls.frame.decode(raw) is .Some(f) {
+                    let now = ms()
+                    // One without a microphone says no more than that they are there.
+                    if !f.waits { let _ = h.came.try_send(move f) }
+                    if now >= told + 1_000 { told = now; let _ = tell.send(.Do(.Came)) }
+                }
+                .Closed(code) => { let _ = h.urgent.send(.Closed { n, code }); let _ = tell.send(.Look); gone = true; break }
+                .Nothing => break
+                .Text(_) => {}
+            }
+            if std.sys.Clock.now() >= until { break }
+        }
+        if gone { l.close(); continue }
+        // No more than the queue holds, so that a slow socket does not keep this from what comes in.
+        for _ in 0..8 {
+            // One at a time, so that a mute finds all the others still in the queue. Sent without holding the switch,
+            // because nobody who mutes or hangs up may wait for a slow socket.
+            let next: Option<Vec<u8>> = h.switch.with_mutex({ mut s =>
+                let now = ms()
+                if h.out.try_recv() is .Ok(raw) { .Some(raw) }
+                else if s.stands is .Open || now < due { .None }
+                else {
+                    // While the system asks about the microphone, the other side has to know that somebody is there.
+                    due = if now < due + 20 { due + 20 } else { now + 20 }
+                    s.seq = s.seq.wrapping_add(1)
+                    calls.frame.encode(calls.frame.waiting(s.seq.wrapping_sub(1)))
+                }
+            })
+            let .Some(raw) = next else { break }
+            if !l.send(raw, std.sys.Clock.now() + 100_000_000) { break }
+        }
+        shut(std.mem.replace(mut open, .Some((n, l))))
+    }
+    shut(move open)
+}
+
+fn shut(move at: Option<(u64, calls.line.Line)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } { if (move at) is .Some((_, l)) { l.close() } }
+
+/// This much is kept waiting for the speaker.
+const AHEAD_MS: u64 = 40
+
+/// What waits to be heard, as far as is known: `at` is when the speaker last said it.
+struct Speaker { jitter: calls.jitter.Jitter, waits: u64 = 0, at: u64 = 0, told: u64 = 0, muted: bool = false }
+
+/// Gives the speaker what is next until enough waits there.
+fn Speaker.feed(mut p: Speaker, h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock } {
+    let now = ms()
+    while h.came.try_recv() is .Ok(f) { p.jitter.put(move f, now) }
+    p.waits = p.waits.saturating_sub(now - p.at)
+    p.at = now
+    let quiet = Box.levels().theirs < 0.05
+    for _ in 0..8 {
+        if p.waits >= AHEAD_MS { return }
+        p.waits = match p.jitter.pull(now, quiet) {
+            .Packet(f) => {
+                if now >= p.told + 250 || f.muted != p.muted {
+                    p.told = now
+                    p.muted = f.muted
+                    let _ = tell.send(.Do(.Heard { muted: f.muted }))
+                }
+                // "Muted" stands in the bar, so nothing is heard, whatever they sent.
+                if f.muted { Box.silence() } else { Box.give(f.opus) }
+            }
+            .Lost => Box.lost()
+            .Silence => Box.silence()
+        }.to_u64()
+    }
+}
+
+/// Has the voice box to itself.
+fn speak(h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock, std.tasks.Tasks } {
+    h.switch.with_mutex({ mut s => s.there = true })
+    // The socket and the choice that it is open for.
+    let (have, turn) = (0u64, 0u64)
+    let p = Speaker { jitter: calls.jitter.Jitter.new() }
+    loop {
+        if have == 0 { if (try h.voice.recv()) is .Err(_) { break } } else if rest(5) { break }
+        while h.voice.try_recv() is .Ok(_) {}
+        let (on, now_turn) = h.switch.with_mutex({ mut s => (s.on, s.turn) })
+        if on != have || (on != 0 && now_turn != turn) {
+            if on == 0 { Box.close(); have = 0; stand(h, .Shut); continue }
+            // If the switch is turned off just after this, the box may still open for a moment. Then it is closed
+            // below, or by `decide`, before anything was taken from it.
+            let want: Option<(str, str, u64)> = h.switch.with_mutex({ mut s =>
+                if s.on != on { Option.None } else { s.stands = .Opening; Box.mute(s.muted); .Some((s.microphone.clone(), s.speaker.clone(), s.turn)) }
+            })
+            let .Some((microphone, speaker, chosen)) = want else { continue }
+            let why = Box.open(microphone, speaker)
+            let still = h.switch.with_mutex({ mut s => s.on == on })
+            if !still || why.is_some() {
+                Box.close()
+                have = 0
+                stand(h, .Shut)
+                // Said once: it is not tried again until the switch is turned on anew.
+                if still { h.switch.with_mutex({ mut s => if s.on == on { s.on = 0 } }); let _ = tell.send(.Shut(on, why ?? "")) }
+                continue
+            }
+            h.switch.with_mutex({ mut s => s.stands = .Open; s.opened = chosen })
+            have = on
+            turn = chosen
+            let _ = tell.send(.Do(.Listens { n: on }))
+            // What came while it opened is late.
+            while h.came.try_recv() is .Ok(_) {}
+            p = Speaker { jitter: calls.jitter.Jitter.new(), at: ms() }
+        }
+        if have == 0 { continue }
+        let gone = false
+        for _ in 0..16 {
+            // Held from the box to the queue, so that nothing taken before a mute comes into the queue after it.
+            let more = h.switch.with_mutex({ mut s =>
+                match Box.take() {
+                    .Packet(opus) => {
+                        // What there is no room for is old by the time there is.
+                        if calls.frame.encode(calls.frame.Frame { seq: s.seq, at_ms: s.seq.to_u64() * 20, muted: s.muted, opus: move opus }) is .Some(raw) { let _ = h.out.try_send(raw) }
+                        s.seq = s.seq.wrapping_add(1)
+                        true
+                    }
+                    .NotYet => false
+                    .Closed => { gone = true; false }
+                }
+            })
+            if !more { break }
+        }
+        if gone {
+            let why = Box.why()
+            // The switch may have been turned off just now, and then this is no news.
+            let odd = h.switch.with_mutex({ mut s => s.stands = .Shut; if s.on == have { s.on = 0; true } else { false } })
+            if odd { let _ = tell.send(.Shut(have, why)) }
+            have = 0
+            continue
+        }
+        p.feed(h, tell)
+    }
+    Box.close()
+    h.switch.with_mutex({ mut s => s.there = false })
+}
+
+fn stand(h: Hub, how: Stands) { h.switch.with_mutex({ mut s => s.stands = how }) }
+
+/// The bell, every few seconds while somebody calls.
+fn ring(h: Hub) needs { Box, std.tasks.Tasks } {
+    loop {
+        if h.switch.with_mutex({ mut s => s.bell }) { Box.ring(); if rest(2_500) { return } } else if (try h.bell.recv()) is .Err(_) { return }
+    }
+}

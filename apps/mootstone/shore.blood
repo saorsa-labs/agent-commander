@@ -37,6 +37,10 @@ pub enum Msg {
     /// The number of the question that was pressed on.
     Approve(u64)
     Decline(u64)
+    /// A click on something of a call.
+    Phone(mootstone.phone.Press)
+    /// Something came of a call. It is taken in after every message, so nothing else is to be done.
+    Woken
     Back
     Quit
 }
@@ -322,6 +326,7 @@ pub struct State {
     pub look: Vec<upkeep.watch.Ask> = []
     /// You asked for the new version. The window closes once nothing is on its way.
     pub renew: bool = false
+    pub phone: mootstone.phone.Phone = mootstone.phone.Phone {}
 }
 
 pub fn State.dark(s: State) -> bool { x0x_base.palette.resolve_pref(s.theme, s.system_dark) is .Dark }
@@ -353,6 +358,7 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     s.home = .Some(move now)
     s.sought.retain({ x => x.1 })
     mootstone.links.settle(mut s)
+    mootstone.phone.know(mut s)
     if s.errand is .Opened(x) { if x.step is .Commands { s.jobs.push(.Gate) }; if x.step is .Ways { mootstone.lends.read(mut s) } }
     if s.topic != .Fae && title(s).is_none() {
         s.go_to(.Fae)
@@ -578,8 +584,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
+        .Phone(p) => mootstone.phone.press(mut s, move p)
+        .Woken => {}
         .Back => {
-            if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+            if s.phone.menu { s.phone.menu = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
                 let up: home.words.Topic = if s.topic is .App || s.topic is .Models { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)

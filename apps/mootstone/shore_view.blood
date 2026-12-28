@@ -132,7 +132,7 @@ priv fn moorings(mut c: ui.canvas.Ctx, dark: bool) {
 const TINTS: [u32; 5] = [0x245B5E, 0x8C4E51, 0x7A6046, 0x4A6468, 0x55704F]
 
 /// The picture you chose for somebody, or the first letters of their name in a colour that comes from their id.
-fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, p: home.model.Person, size: f32) {
+pub fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, p: home.model.Person, size: f32) {
     if s.picture(p.id) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, size, .Circle) } else { ui.kit.avatar_initials(mut v, "a", home.names.initials(p.name), size, ink(TINTS[home.names.hue(p.id, TINTS.len())]), ink(0xF9F7F3), .Circle) }
 }
 
@@ -491,10 +491,12 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         let spot = where.people[i]
         let who = h.people[spot.at]
         let letter = mootstone.pages.waiting(s, who).is_some()
+        let call = mootstone.phone.house(s, who.id)
+        if !call.is_empty() { v.col_at("call", i, ui.Box { w: .Hug, pad: at(spot.x - 75.0, spot.y - 32.0) }) { mut v => mootstone.phone_view.light(mut v, dark, s.still) } }
         if letter { v.col_at("chimney", i, ui.Box { w: .Hug, pad: at(spot.x - 31.0 + 5.0, spot.y - 41.0) }) { mut v => smoke(mut v, dark, s.still) } }
         thing(s, h, mut v, "person", i, spot.x, spot.y, 132.0, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
             v.stack("house", ui.Box { w: .Fixed(62.0), h: .Fixed(40.0) }) { mut v =>
-                v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => croft(mut c, dark, who.standing.here()) }
+                v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => croft(mut c, dark, who.standing.here() || !call.is_empty()) }
                 // In front of the right half, so that the chimney can still be seen.
                 if s.picture(who.id) is .Some(id) { v.col("own", ui.Box { w: .Hug, pad: at(30.0, 8.0) }) { mut v => ui.kit.avatar_image(mut v, "a", id, 32.0, .Circle) } }
             }
@@ -505,7 +507,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
                 v.text("n", bare, name)
                 v.text("m", "${all[bare.len()..all.len()]} ${home.words.mark(who)}".trim(), small)
             }
-            v.text("w", if letter { "wrote to you" } else { home.words.person_state(who) }, if letter { told } else { small })
+            v.text("w", if !call.is_empty() { call } else if letter { "wrote to you" } else { home.words.person_state(who) }, if letter || !call.is_empty() { told } else { small })
         }
         // Their Fae is always there once they have shared her. Otherwise she is only hinted at, on their own page.
         let known = mootstone.pages.their_fae(h, who.id).is_some()
@@ -789,7 +791,7 @@ pub fn end_visible(area: ui.Rect, text: ui.Rect) -> bool {
 }
 
 /// Swallows auto-repeat of the keys that press a focused button; a fresh press goes through.
-priv fn once(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+pub fn once(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
     match e.kind {
         .Key { key: ui.KeyIn.Enter, repeat: true } | .Key { key: ui.KeyIn.Space, repeat: true } => .Take
         _ => .Pass
@@ -966,11 +968,15 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
     let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(14.5, ui.FACE_REGULAR) })
     let (name, beside) = mootstone.shore.title(s) ?? ("Fae", "")
     v.col("page", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-        kinds(s, mut v, side)
+        mootstone.phone_view.bar(s, mut v, side, std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 684.0) - side * 2.0)
+        // A small window has no room for a call and the page at once, so the choice of devices has the place to itself.
+        let calling = !mootstone.phone.strips(s).is_empty()
+        if !wide && s.phone.menu && calling { return }
+        if wide || !calling { kinds(s, mut v, side) }
         let marks = mootstone.shore.marks(s)
         v.row("head", ui.Box { gap: 12.0, align: if marks.is_empty() { .Baseline } else { .Center }, pad: ui.Insets { left: side, top: if wide { 10.0 } else { 6.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
             if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(who) { face(s, mut v, who, 34.0) }
-            v.text("h", home.names.cut(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(29.0, SERIF) }))
+            v.text("h", home.names.cut(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(if v.vp().w < 460.0 { 23.0 } else { 29.0 }, SERIF) }))
             v.describe_heading()
             if !marks.is_empty() { v.text("m", marks, soft) }
             v.text_box("b", beside, .Fill, .Hug, soft)
@@ -1005,6 +1011,7 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
             if to is .Several(_) && s.many.is_none() { v.text_box("plan", mootstone.pages.plan(s), .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR), pad: ui.Insets { bottom: 8.0 } })) }
             if !s.notice.is_empty() { v.text_box("notice", s.notice, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { bottom: 8.0 } })) }
             v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let hint = mootstone.phone_view.hint(s, mut v, v.scope_id(), hint)
                 if !(to is .Fae) {
                     // Your Fae is at every box. Pressing her turns it to her, and says so.
                     let ring = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(if s.to_fae { p.heather } else { p.line_ui })), hover_border: .Some(ink(p.heather)), bg: .Some(ink(if s.to_fae { p.code_bg } else { p.surface })) })
@@ -1029,6 +1036,7 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
                         v.button_box("go", does, .Hug, .Fixed(42.0), k.press, .Go)
                     }
                 }
+                mootstone.phone_view.beside_message(s, mut v)
             }
         }
     }

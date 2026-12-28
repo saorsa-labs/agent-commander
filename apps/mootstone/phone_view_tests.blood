@@ -1,0 +1,296 @@
+/// What a pointer and a keyboard can reach in the bar of a call.
+namespace mootstone.phone_view
+
+struct Probe { s: mootstone.shore.State, got: Vec<mootstone.phone.Press> = [] }
+
+fn posed(how: str) -> mootstone.shore.State {
+    let s = mootstone.shore.State { theme: .Light, demo: true, front: true, now_ms: 400_000 }
+    s.take(home.demo.make(), "20:41")
+    s.phone.shown.can = true
+    s.phone.shown.here = true
+    s.go_to(.Person("u-rowan"))
+    if !how.is_empty() { mootstone.phone.pose(mut s, how) }
+    // Long enough for every card to have stood.
+    s.now_ms += 1_000
+    mootstone.phone.look(mut s)
+    s
+}
+
+fn paint_(p: Probe, mut v: ui.View<mootstone.shore.Msg>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        bar(p.s, mut v, 20.0, 560.0)
+        v.row("line", ui.Box { gap: 8.0 }) { mut v => beside_message(p.s, mut v) }
+    }
+}
+
+fn take_(mut p: Probe, move m: mootstone.shore.Msg, move cmds: ui.Cmds<mootstone.shore.Msg>) -> ui.Cmds<mootstone.shore.Msg> {
+    if (move m) is .Phone(x) { if !p.got.contains(x) { p.got.push(move x) } }
+    cmds
+}
+
+/// Everything that clicks all over it lead to, or that every key on every button does.
+fn reach(how: str, keys: bool) -> Vec<mootstone.phone.Press> {
+    let p = Probe { s: posed(how) }
+    let sc = ui.Scene.open<mootstone.shore.Msg>(512, 600.0, 1000.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(p, mut sh, ui.OutlineText {}, { p, mut v => paint_(p, mut v) })
+    let todo: Vec<ui.Input> = []
+    if keys {
+        for _ in 0..12 { for k in [ui.KeyIn.Tab, .Enter, .Space] { todo.push(.Key { key: k }) } }
+    } else {
+        for y in 0..124 { for x in 0..75 { let (x, y) = (x.to_f32() * 8.0 + 4.0, y.to_f32() * 8.0 + 4.0); todo.push(.Move { x, y }); todo.push(.Down { x, y }); todo.push(.Up { x, y }) } }
+    }
+    for e in todo { sc.input_with(mut p, e, { p, mut v => paint_(p, mut v) }, { mut p, move m, move c => take_(mut p, move m, move c) }) }
+    move p.got
+}
+
+test "a click reaches each button of the bar, and there are no others" {
+    assert reach("", false) == [.Call("a-rowan")]
+    assert reach("incoming", false) == [.Answer("c-1"), .Decline("c-1")]
+    assert reach("ringing", false) == [.HangUp]
+    assert reach("talking", false) == [.Mute(true), .HangUp, .Menu]
+    assert reach("muted", false) == [.Mute(false), .HangUp, .Menu]
+    // Whoever calls while you talk can only be declined.
+    assert reach("second", false) == [.Mute(true), .HangUp, .Menu, .Decline("c-2")]
+    assert reach("elsewhere", false) == [.HangUpOther("c-1")]
+    // Without a voice box it is only said that they call.
+    assert reach("unable", false).is_empty() && reach("gone", false) == [.Mute(true), .HangUp, .Menu]
+    assert reach("menu", false).contains(.Microphone("d-3")) && reach("menu", false).contains(.Speaker("d-2")) && !reach("menu", false).contains(.Microphone("d-2"))
+}
+
+/// What a click at each place of the bar leads to, 6 apart.
+fn map(s: mootstone.shore.State, wide: f32) -> Vec<Option<mootstone.phone.Press>> {
+    let p = Probe { s: s.clone() }
+    let sc = ui.Scene.open<mootstone.shore.Msg>(512, wide, 1000.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(p, mut sh, ui.OutlineText {}, { p, mut v => bar(p.s, mut v, 10.0, wide - 20.0) })
+    let out: Vec<Option<mootstone.phone.Press>> = []
+    for y in 0..60 { for x in 0..(wide / 6.0).to_u64() {
+        let (x, y) = (x.to_f32() * 6.0 + 3.0, y.to_f32() * 6.0 + 3.0)
+        p.got = []
+        for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { sc.input_with(mut p, e, { p, mut v => bar(p.s, mut v, 10.0, wide - 20.0) }, { mut p, move m, move c => take_(mut p, move m, move c) }) }
+        out.push(if p.got.is_empty() { .None } else { .Some(p.got[0].clone()) })
+    } }
+    out
+}
+
+/// What the exchange says next.
+fn then(mut s: mootstone.shore.State, id: str, agent: str, stage: calls.call.Stage) {
+    let next = s.phone.shown.clone()
+    let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), .Told(calls.call.Told { id: id.clone(), agent: agent.clone(), incoming: id != "c-1", stage }), s.now_ms)
+    next.calls = move state
+    mootstone.phone.hear(mut s, move next)
+}
+
+/// Whether anything is asked for by this press.
+fn does(s: mootstone.shore.State, p: mootstone.phone.Press) -> bool {
+    let s = s.clone()
+    s.demo = false
+    s.phone.orders = []
+    mootstone.phone.press(mut s, p.clone())
+    !s.phone.orders.is_empty()
+}
+
+test "a click that comes as the bar changes neither answers nor turns away anybody" {
+    for wide in [620.0f32, 360.0] {
+        // Rowan hangs up while Isla rings; the line about Rowan goes; Isla goes, and Tam comes into the place.
+        let s = posed("second")
+        then(mut s, "c-3", "a-tam", .Ringing)
+        s.now_ms += 1_000
+        mootstone.phone.look(mut s)
+        let before = map(s, wide)
+        assert before.any({ x => x == .Some(.Decline("c-2")) }) && before.any({ x => x == .Some(.Decline("c-3")) }) && !before.any({ x => x is .Some(.Answer(_)) })
+        for change in 0u64..3 {
+            match change {
+                0 => then(mut s, "c-1", "a-rowan", .Ended(.TheyHungUp))
+                1 => { s.now_ms += 5_000; mootstone.phone.look(mut s) }
+                _ => then(mut s, "c-2", "a-isla", .Ended(.TheyHungUp))
+            }
+            // Whatever comes does nothing yet.
+            for wait in [0u64, 390] {
+                s.now_ms += wait
+                mootstone.phone.look(mut s)
+                for x in map(s, wide) { if x is .Some(p) { assert !(p is .Answer(_)) && !does(s, p) } }
+            }
+            s.now_ms += 10
+            mootstone.phone.look(mut s)
+            let after = map(s, wide)
+            assert after.any({ x => x is .Some(.Answer(_)) })
+            for i in 0..after.len() {
+                let .Some(now) = after[i].clone() else { continue }
+                assert does(s, now)
+                // Answer never comes where Decline stood.
+                if now is .Answer(_) { assert !(before[i] is .Some(.Decline(_))) }
+            }
+            before = move after
+        }
+    }
+}
+
+test "a call that is simply gone has ended" {
+    let s = posed("talking")
+    let had = s.record.len()
+    let next = s.phone.shown.clone()
+    next.calls = calls.call.start()
+    mootstone.phone.hear(mut s, move next)
+    assert mootstone.phone.strips(s) == [.Last { agent: "a-rowan", text: "Call ended" }]
+    assert s.record.len() == had + 1 && s.record[had].text.starts_with("You talked with Rowan for 4:1")
+}
+
+test "no key calls or answers, and every other button has one" {
+    assert reach("", true).is_empty()
+    assert reach("incoming", true) == [.Decline("c-1")]
+    assert reach("talking", true) == [.Mute(true), .Menu, .HangUp]
+}
+
+test "the button is there only for a person who can be called" {
+    let s = posed("")
+    assert mootstone.phone.may_call(s) == .Some("a-rowan")
+    s.phone.shown.can = false
+    assert mootstone.phone.may_call(s).is_none()
+    s.phone.shown.can = true
+    for t in [home.words.Topic.Fae, .You, .Agent("a-kestrel"), .Machine("m-desktop"), .Space("s-harbour"), .FaeOf("u-rowan")] { s.go_to(t.clone()); assert mootstone.phone.may_call(s).is_none() }
+}
+
+fn after_restart() -> mootstone.shore.State {
+    let s = posed("")
+    s.demo = false
+    s.take(home.model.make(home.demo.restarted(), home.demo.NOW), "20:42")
+    s
+}
+
+/// The page of the one whose agent this is.
+fn open(mut s: mootstone.shore.State, agent: str) { if s.home is .Some(h) && h.with(agent) is .Some(p) { s.go_to(.Person(p.id)) } }
+
+test "somebody whom x0x has not heard since it started cannot be called, as nothing can be shared with them" {
+    let s = after_restart()
+    for (agent, can, mark) in [("a-rowan", false, "~"), ("a-isla", true, "✓"), ("7be1d20c55aa", true, "~")] {
+        open(mut s, agent)
+        assert mootstone.phone.may_call(s) == (if can { .Some(agent.clone()) } else { .None })
+        assert mootstone.pages.deeds(s).any({ d => d.0 == "Share something" }) == can
+        assert mootstone.phone.marks(s, agent) == mark
+    }
+    // An unlinked agent that is not among those you know, but only has something of yours.
+    let h = s.home.clone() ?? home.demo.make()
+    h.contacts.retain({ a => a != "7be1d20c55aa" })
+    s.home = .Some(h)
+    assert mootstone.phone.may_call(s).is_none()
+}
+
+test "whoever calls has the name and the mark that they have everywhere here, and that of the very agent" {
+    let s = after_restart()
+    assert mootstone.phone.name(s, "a-rowan") == "Rowan · 9f21" && mootstone.phone.marks(s, "a-rowan") == "~"
+    assert mootstone.phone.name(s, "a-kestrel") == "Kestrel on Desktop" && mootstone.phone.marks(s, "a-kestrel").is_empty() && mootstone.phone.name(s, "a-nobody").starts_with("Agent ")
+    // One agent of theirs is proven. That does not make the other one theirs beyond doubt.
+    let h = s.home.clone() ?? home.demo.make()
+    for i in 0..h.people.len() { if h.people[i].agents.contains("a-isla") { h.people[i].agents.push("a-isla2") } }
+    s.home = .Some(h)
+    assert mootstone.phone.marks(s, "a-isla") == "✓" && mootstone.phone.name(s, "a-isla2") == "Isla" && mootstone.phone.marks(s, "a-isla2") == "~"
+}
+
+test "what rings here is said once: agents you know, people beyond doubt, your own, and nobody else" {
+    let s = after_restart()
+    assert s.phone.orders.len() == 1
+    let who = s.phone.known.clone()
+    for a in ["a-rowan", "a-isla", "7be1d20c55aa", "a-desktop", "a-kestrel"] { assert who.contains(a) }
+    assert !who.contains("a-stranger")
+    s.take(home.model.make(home.demo.restarted(), home.demo.NOW), "20:43")
+    assert s.phone.orders.len() == 1
+    let raw = home.demo.restarted()
+    for i in 0..raw.contacts.len() { if raw.contacts[i].agent_id == "a-rowan" { raw.contacts[i].trust_level = "blocked" } }
+    s.take(home.model.make(raw, home.demo.NOW), "20:44")
+    assert s.phone.orders.len() == 2 && !s.phone.known.contains("a-rowan")
+}
+
+test "a call is written down once, with how it ended" {
+    let s = posed("talking")
+    let had = s.record.len()
+    mootstone.phone.press(mut s, .HangUp)
+    s.now_ms += 200
+    mootstone.phone.pretend(mut s)
+    assert s.record.len() == had + 1 && s.record[had].text.starts_with("You talked with Rowan for 4:1")
+    assert mootstone.phone.strips(s) == [.Last { agent: "a-rowan", text: "Call ended" }]
+    s.now_ms += 4_000
+    mootstone.phone.look(mut s)
+    assert mootstone.phone.strips(s).is_empty() && mootstone.phone.idle(s)
+}
+
+test "a second call that fails at once says why, too" {
+    let s = posed("over")
+    let had = s.record.len()
+    // Both between two looks of the window, so that it never saw the second one ring.
+    let next = s.phone.shown.clone()
+    for (e, at) in [(calls.call.Event.Call { agent: "a-isla" }, 500u64), (.Rang { n: 2, got: .Err(.Refused(.NotVerified)) }, 520)] {
+        let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), e, s.now_ms + at)
+        next.calls = move state
+    }
+    s.now_ms += 600
+    mootstone.phone.hear(mut s, move next)
+    assert s.record.len() == had + 1 && s.record[had].text.contains("verified")
+    match mootstone.phone.strips(s)[0] { .Last { agent, text, .. } => assert agent == "a-isla" && text.contains("verified"), _ => assert false }
+}
+
+test "a device that is gone is said once in the bar, and then the bar goes on as before" {
+    let s = posed("gone")
+    match mootstone.phone.strips(s)[0] { .Mine { text, timed, .. } => assert !timed && text.contains("system default"), _ => assert false }
+    s.now_ms += 7_000
+    // It is said again and again by the voice box.
+    let same = s.phone.shown.clone()
+    mootstone.phone.hear(mut s, move same)
+    match mootstone.phone.strips(s)[0] { .Mine { text, .. } => assert !text.contains("system default"), _ => assert false }
+}
+
+test "every state of a call draws on every kind of page, wide and narrow" {
+    for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
+        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable", "unlinked"] {
+            let s = posed(how)
+            s.now_ms -= 1_000
+            s.theme = if size.0 > 1000.0 { .Dark } else { .Light }
+            let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+            for t in [home.words.Topic.Person("u-rowan"), .Fae, .Each(.People)] {
+                s.go_to(t.clone())
+                let sc = ui.Scene.open<mootstone.shore.Msg>(1024, size.0, size.1)
+                let sh = ui.FakeShell {}
+                let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => mootstone.shore_view.draw(s, mut edit, mut view) })
+                assert !mootstone.phone.strips(s).is_empty() && sc.slab.v.node_count() > 20
+            }
+        }
+    }
+}
+
+test "half a minute of nothing is not counted as talking" {
+    let s = posed("talking")
+    let had = s.record.len()
+    let next = s.phone.shown.clone()
+    let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), .Tick, s.now_ms + 31_000)
+    next.calls = move state
+    s.now_ms += 31_000
+    mootstone.phone.hear(mut s, move next)
+    assert why(s) == .Some(.Vanished) && s.record.len() == had + 1 && s.record[had].text.starts_with("You talked with Rowan for 4:1")
+}
+
+fn why(s: mootstone.shore.State) -> Option<calls.call.Why> { s.phone.shown.calls.mine?.over.clone() }
+
+/// With a key that sends a message, because a scene draws anew only for one. In the window the tick is one.
+fn ticking(p: Probe, mut v: ui.View<mootstone.shore.Msg>) { v.key(ui.KeyIn.Escape, ui.Mods {}, .Back); paint_(p, mut v) }
+
+test "Answer comes alive when the card has stood, though it was drawn waiting first" {
+    let s = posed("")
+    mootstone.phone.pose(mut s, "incoming")
+    s.phone.stood = []
+    mootstone.phone.look(mut s)
+    let p = Probe { s: s.clone() }
+    let sc = ui.Scene.open<mootstone.shore.Msg>(512, 600.0, 1000.0)
+    let sh = ui.FakeShell {}
+    for later in [0u64, mootstone.shore.DWELL_MS] {
+        p.s.now_ms += later
+        mootstone.phone.look(mut p.s)
+        sc.input_with(mut p, .Key { key: ui.KeyIn.Escape }, { p, mut v => ticking(p, mut v) }, { mut p, move m, move cmds => cmds })
+        let _ = sc.step_with(p, mut sh, ui.OutlineText {}, { p, mut v => ticking(p, mut v) })
+        p.got = []
+        for y in 0..124 { for x in 0..75 { let (x, y) = (x.to_f32() * 8.0 + 4.0, y.to_f32() * 8.0 + 4.0)
+            for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { sc.input_with(mut p, e, { p, mut v => ticking(p, mut v) }, { mut p, move m, move c => take_(mut p, move m, move c) }) }
+        } }
+        assert p.got.contains(.Answer("c-1")) == (later > 0) && p.got.contains(.Decline("c-1"))
+    }
+}
