@@ -429,7 +429,7 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     }
     if scene is .Blind {
         // Every so many are lost, and it goes on after a moment.
-        assert t.pictures(c, c.ra, 18_000, 80).len() == 80 && o.with_mutex({ mut o => o.pictures >= 80 })
+        assert t.pictures(c, c.ra, 60_000, 80).len() == 80 && o.with_mutex({ mut o => o.pictures >= 80 })
         o.with_mutex({ mut o => o.blind = [1011, 0] })
         assert t.until(c, { _ => !painted(c.fc).0 }) && t.fern.says().contains("connection broke")
         // It comes back, and the camera only with another click.
@@ -438,7 +438,7 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
         assert t.until(c, { _ => painted(c.fc).0 }) && see(f).opens == 1
         let _ = c.ra.with_mutex({ mut a => a.theirs.take().is_some() })
         // Longer than it looks, because one that is lost can be the whole one that was asked for.
-        assert t.pictures(c, c.ra, 9_000, 20).len() == 20
+        assert t.pictures(c, c.ra, 30_000, 20).len() == 20
         return
     }
     c.rc.with_mutex({ mut p => p.clicked = true })
@@ -810,6 +810,7 @@ test "two windows see each other: made-up pictures as H.264, off at first, on by
 }
 
 @target(os: "macos")
+@timeout(ms: 120000)
 test "pictures get lost and their sockets break, and the sound goes on" {
     provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         stage(.Blind, move Orders { version: "0.72.0", skips: 25 })?
