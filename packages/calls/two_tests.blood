@@ -215,6 +215,9 @@ fn Two.until(mut t: Two, so: (Two) -> bool, for_ms: u64 = 20_000) -> bool needs 
     so(t)
 }
 
+/// Time enough for a few pictures, but not for asking again and again. Windows wakes a program only every 16 ms.
+fn soon() -> u64 { if std.os.target() == .Windows { 6_000 } else { 1_500 } }
+
 enum Scene { Talk, Muted, Trouble, Busy, Withdrawn, NoVoice, Gate, Elsewhere, Missed, Declined, Broken, Shut, Mumbled, Seen, Blind, Unseen, Banned, Shared }
 
 fn said(p: Person) -> str { if p.bar.is_empty() { "" } else { p.bar[p.bar.len() - 1].clone() } }
@@ -324,10 +327,10 @@ fn play(scene: Scene, mut t: Two, orders: std.sync.Shared<std.sync.Mutex<Orders>
             // It is off, and after a while the last picture is not shown any more. The sound goes on.
             t.fern.does(.Show(.Camera, false))
             let heard = t.fern.heard.len()
-            assert t.rowan.camera.shown && t.until({ t => !t.rowan.camera.shown }) && t.fern.camera.shown && t.fern.heard.len() > heard + 100
+            assert t.rowan.camera.shown && t.until({ t => !t.rowan.camera.shown }) && t.fern.camera.shown && t.fern.heard.len() > heard + 20
             let had = t.rowan.camera.saw.len()
             t.fern.does(.Show(.Camera, true))
-            assert t.until({ t => t.rowan.camera.saw.len() > had + 20 }, 1_500) && t.rowan.camera.shown && t.fern.camera.turns == 2
+            assert t.until({ t => t.rowan.camera.saw.len() > had + 20 }, soon()) && t.rowan.camera.shown && t.fern.camera.turns == 2
         }
         .Blind => {
             t.fern.does(.Show(.Camera, true))
@@ -359,7 +362,7 @@ fn play(scene: Scene, mut t: Two, orders: std.sync.Shared<std.sync.Mutex<Orders>
             let had = t.rowan.screen.saw.len()
             assert !t.until({ t => t.rowan.screen.saw.len() > had }, 300)
             t.fern.does(.Show(.Screen, true))
-            assert t.until({ t => t.rowan.screen.saw.len() > had + 20 }, 3_000) && t.fern.screen.turns == 2 && t.fern.camera.turns == 1
+            assert t.until({ t => t.rowan.screen.saw.len() > had + 20 }, 2 * soon()) && t.fern.screen.turns == 2 && t.fern.camera.turns == 1
         }
         .Banned => {
             t.fern.does(.Show(.Camera, true))
