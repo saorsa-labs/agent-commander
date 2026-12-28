@@ -263,6 +263,57 @@ test "another program calls the same person at the same time, and its call stays
     assert r.does(.Told(out("c1", .Accepted))) == [.Attach { n: 2, id: "c1" }]
 }
 
+/// The same call, where both sides know the same pictures.
+fn seeing() -> Run {
+    let r = Run {}
+    let _ = r.does(.Call { agent: "rowan" })
+    let _ = r.does(.Rang { n: 1, got: .Ok(out("c1", .Ringing)) })
+    assert r.does(.Told(Told { pictures: true, ..out("c1", .Accepted) })) == [.Attach { n: 2, id: "c1" }, .Watch { id: "c1" }]
+    assert r.does(.Opened { n: 2 }) == [.OpenMicrophone { muted: false }]
+    r
+}
+
+test "the camera is off until it is clicked, and is off again at the end" {
+    let r = seeing()
+    assert r.does(.Pictures { id: "c1", open: true }).is_empty() && !may_show(r.s)
+    assert r.does(.Camera(true)) == [.OpenCamera] && may_show(r.s)
+    assert r.does(.Camera(true)).is_empty() && r.does(.Camera(false)) == [.CloseCamera]
+    let _ = r.does(.Camera(true))
+    // Muted is about the microphone alone.
+    assert r.does(.Mute(true)) == [.Mute(true)] && may_show(r.s)
+    let end = r.does(.HangUp)
+    assert end[..3].to_vec() == [.CloseCamera, .CloseMicrophone, .Unwatch] && end.contains(.HangUp { id: "c1" })
+    // The next call begins without it.
+    let _ = r.waits(5_000)
+    assert r.does(.Camera(true)).is_empty()
+    let _ = r.does(.Call { agent: "rowan" })
+    assert r.does(.Rang { n: 3, got: .Ok(Told { pictures: true, ..out("c3", .Accepted) }) }).contains(.Watch { id: "c3" })
+    assert r.does(.Pictures { id: "c3", open: true }).is_empty() && !may_show(r.s)
+}
+
+test "a socket for pictures that breaks closes the camera, and leaves the sound alone" {
+    let r = seeing()
+    let _ = r.does(.Pictures { id: "c1", open: true })
+    let _ = r.does(.Camera(true))
+    assert r.does(.Pictures { id: "c1", open: false }) == [.CloseCamera] && may_listen(r.s)
+    // News of another call changes nothing here.
+    assert r.does(.Pictures { id: "c2", open: true }).is_empty() && r.does(.Barred { id: "c2" }).is_empty()
+    // It comes back, and the camera only with another click, and not with one from before.
+    assert r.does(.Camera(true)).is_empty() && r.does(.Pictures { id: "c1", open: true }).is_empty() && !may_show(r.s)
+    assert r.does(.Camera(true)) == [.OpenCamera]
+    // The sound breaks, and the pictures go on.
+    assert r.does(.Closed { n: 2, code: 1011 }) == [.CloseMicrophone] && may_show(r.s)
+    assert r.does(.Barred { id: "c1" })[0] == .CloseCamera && why(r) == .Some(.Withdrawn)
+}
+
+test "without pictures on both sides there is no socket for them and no camera" {
+    let r = talking()
+    assert r.does(.Camera(true)).is_empty() && watches(r.s).is_none()
+    assert r.does(.Pictures { id: "c1", open: true }).is_empty() && r.does(.Barred { id: "c1" }).is_empty() && !may_show(r.s)
+    // x0x says so a little later, as when the list is read again.
+    assert r.does(.Told(Told { pictures: true, ..out("c1", .Accepted) })) == [.Watch { id: "c1" }]
+}
+
 test "a refusal ends it with its reason, and nobody is left waiting" {
     let r = Run {}
     let _ = r.does(.Call { agent: "rowan" })
@@ -314,7 +365,7 @@ const CODES: [u16; 8] = [1000, 1001, 1002, 1006, 1007, 1008, 1009, 1011]
 fn some(mut r: std.rand.Rng) -> Told {
     let i = r.below(8)
     let stage: Stage = match r.below(7) { 0 => .Ended(REASONS[r.below(7)]), 1 | 2 | 3 => .Ringing, _ => .Accepted }
-    Told { id: "c$i", agent: PEOPLE[(i / 2) % 2].clone(), incoming: i % 2 == 0, stage }
+    Told { id: "c$i", agent: PEOPLE[(i / 2) % 2].clone(), incoming: i % 2 == 0, stage, pictures: r.below(3) > 0 }
 }
 
 fn result(mut r: std.rand.Rng, move t: Told) -> Result<Told, No> { if r.below(5) == 0 { .Err(NOES[r.below(9)]) } else { .Ok(t) } }
@@ -334,6 +385,12 @@ struct Truth {
     /// The number and the call of the socket, and whether it is open.
     socket: Option<(u64, str, bool)> = .None
     microphone: bool = false
+    /// Calls of which x0x said that both sides know the same pictures, and the one that is looked at, with its socket.
+    pictured: Vec<str> = []
+    watched: Option<(str, bool)> = .None
+    /// The last click on the camera since the socket for the pictures opened.
+    clicked: bool = false
+    camera: bool = false
     quit: bool = false
 }
 
@@ -341,7 +398,7 @@ fn Truth.learn(mut t: Truth, x: Told) {
     match x.stage {
         .Ended(.Refused) if x.incoming => {}
         .Ended { .. } => t.ended.push(x.id.clone())
-        .Accepted => t.accepted.push(x.id.clone())
+        .Accepted => { t.accepted.push(x.id.clone()); if x.pictures { t.pictured.push(x.id.clone()) } }
         .Ringing => {}
     }
 }
@@ -353,6 +410,8 @@ fn Truth.saw(mut t: Truth, e: Event) {
         .Rang { n, got: .Ok(x) } => { if t.rings.any({ r => r.0 == n && r.1 == x.agent }) && !x.incoming && !(x.stage is .Ended { .. }) { t.ours.push(x.id.clone()) }; t.learn(x); return }
         .Accepted { id, got: .Ok(x) } => { if t.answers.contains(id) && x.id == id && !(x.stage is .Ended { .. }) { t.ours.push(id.clone()) }; t.learn(x); return }
         .Quit => { t.quit = true; return }
+        .Camera(on) => { t.clicked = on && (if t.watched is .Some(w) { w.1 } else { false }); return }
+        .Pictures { id, open } => { if t.watched is .Some(w) { if w.0 == id { t.watched = .Some((id.clone(), open)); if !open { t.clicked = false } } }; return }
         .Opened { n } => (n, true)
         .NotOpened { n, .. } => (n, false)
         .Closed { n, .. } => (n, false)
@@ -364,7 +423,7 @@ fn Truth.saw(mut t: Truth, e: Event) {
 fn walk(seed: u64, steps: u64) -> (u64, u64) {
     let r = std.rand.seeded(seed)
     let (s, t) = (start(), Truth {})
-    let (now, listened, attached) = (0u64, 0u64, 0u64)
+    let (now, listened, attached, showed) = (0u64, 0u64, 0u64, 0u64)
     let asked: Vec<Wish> = []
     for i in 0..steps {
         now += r.below(300)
@@ -379,7 +438,7 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
                 _ => .Tick
             }
         } else {
-            match r.below(24) {
+            match r.below(30) {
                 0 | 1 | 2 => .Call { agent: PEOPLE[r.below(2)].clone() }
                 3 | 4 | 5 => .Answer { id: "c${r.below(8)}" }
                 6 => .Decline { id: "c${r.below(8)}" }
@@ -395,6 +454,9 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
                 20 => .Came
                 21 => if i + 40 > steps { .Quit } else { .Tick }
                 22 => { now += r.below(6_000); .Tick }
+                23 | 24 => .Camera(r.below(4) > 0)
+                25 | 26 | 27 => .Pictures { id: if t.watched is .Some(w) && r.below(4) > 0 { w.0.clone() } else { "c${r.below(8)}" }, open: r.below(4) > 0 }
+                28 => if r.below(3) == 0 { .Barred { id: "c${r.below(8)}" } } else { .Tick }
                 _ => .Tick
             }
         }
@@ -417,6 +479,10 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
                 .OpenMicrophone { .. } => { assert !t.microphone; t.microphone = true }
                 .CloseMicrophone => { assert t.microphone; t.microphone = false }
                 .Mute(_) => assert t.microphone
+                .Watch { id } => { assert t.watched.is_none() && t.pictured.contains(id); t.watched = .Some((id.clone(), false)); t.clicked = false }
+                .Unwatch => { assert t.watched.is_some() && !t.camera; t.watched = .None }
+                .OpenCamera => { assert !t.camera; t.camera = true }
+                .CloseCamera => { assert t.camera; t.camera = false }
                 .StartRinging | .StopRinging => {}
             }
             if w is .Ring { .. } | .Accept { .. } | .Attach { .. } { asked.push(w.clone()) }
@@ -432,22 +498,28 @@ fn walk(seed: u64, steps: u64) -> (u64, u64) {
             listened += 1
         }
         assert may_listen(s) == t.microphone
+        if t.watched is .Some(w) { assert t.ours.contains(w.0) && t.accepted.contains(w.0) && !t.ended.contains(w.0) && !t.hung.contains(w.0) && !t.quit }
+        // It is open exactly when it was clicked since its pictures can go out.
+        assert t.camera == (t.clicked && (if t.watched is .Some(w) { w.1 } else { false })) && may_show(s) == t.camera
+        if t.camera { showed += 1 }
     }
     // Whatever was ours has ended, by us or by x0x, once the program is told to end.
     let (last, wishes) = step(move s, .Quit, now)
     for w in wishes { if w is .HangUp { id } { t.hung.push(id.clone()) } }
     for id in t.ours { assert t.hung.contains(id) || t.ended.contains(id) || t.gone.contains(id) }
     assert !may_listen(last) && !busy(last)
-    (listened, attached)
+    assert !may_show(last) && watches(last).is_none()
+    (listened, showed)
 }
 
-test "whatever the order of events, the microphone is open only when all three are so" {
-    let (steps, listened) = (0u64, 0u64)
+test "whatever the order of events, the microphone is open only when all three are so, and the camera only after a click of its own" {
+    let (steps, listened, showed) = (0u64, 0u64, 0u64)
     for seed in 0..600 {
-        let (l, _) = walk(seed, 150)
+        let (l, c) = walk(seed, 150)
+        showed += c
         steps += 150
         listened += l
     }
     // Otherwise it would prove nothing.
-    assert listened > steps / 50
+    assert listened > steps / 50 && showed > steps / 200
 }

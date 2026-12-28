@@ -13,6 +13,9 @@ pub enum Press {
     /// Ends a call that is open, but not in this window.
     HangUpOther(str)
     Mute(bool)
+    Camera(bool)
+    /// Their picture over the whole window, or beside the page again.
+    Large(bool)
     /// Opens the choice of microphone and speaker, or closes it.
     Menu
     Microphone(str)
@@ -31,6 +34,10 @@ pub enum Kind { Asks, Also, Other }
 @derive(Eq, Show)
 pub struct Stood { pub id: str, pub kind: Kind, pub place: u64, pub since: u64 }
 
+/// A picture that the window has. It stays the same one while the pictures in it change.
+@derive(Copy, Eq, Show)
+pub struct View { pub id: ui.ImageId, pub w: u64, pub h: u64 }
+
 pub struct Phone {
     pub shown: mootstone.exchange.Shown = mootstone.exchange.Shown {}
     /// Whose calls ring here, as the exchange was told last.
@@ -41,8 +48,15 @@ pub struct Phone {
     /// Who was turned away here, so that it is not said to be missed.
     pub turned: Vec<str> = []
     pub menu: bool = false
+    pub theirs: Option<View> = .None
+    pub mine: Option<View> = .None
+    pub large: bool = false
+    /// Since when the camera can be turned on. A click that was meant for what stood there before does not do it.
+    pub offered: Option<u64> = .None
+    /// When the exchange was told last that this window is at work.
+    pub here: u64 = 0
     pub last: Option<Last> = .None
-    /// Which device is another one now because the chosen one is gone, and until when it stands in the bar.
+    /// What the bar says for a moment instead of the time: that a chosen device is gone, or why the camera went off.
     pub note: Option<(str, u64)> = .None
 }
 
@@ -56,7 +70,7 @@ pub enum Strip {
     /// Somebody calls while you talk.
     Also { id: str, agent: str }
     /// The text stands under the name.
-    Mine { agent: str, text: str, timed: bool, muted: bool }
+    Mine { agent: str, text: str, timed: bool, muted: bool, camera: Option<bool> }
     Last { agent: str, text: str }
     /// A call that is open elsewhere.
     Other { id: str, agent: str }
@@ -144,12 +158,29 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .HangUp => order(mut s, .HangUp)
         .HangUpOther(id) => if ready(s, id) { order(mut s, .HangUpOther { id }) }
         .Mute(on) => order(mut s, .Mute(on))
+        .Camera(on) => if !on || (camera(s).is_some() && s.phone.offered is .Some(t) && mootstone.pages.ripe(s, t)) { order(mut s, .Camera(on)) }
+        .Large(on) => s.phone.large = on && s.phone.theirs.is_some()
         .Menu => { s.phone.menu = !s.phone.menu; if s.phone.menu && !s.demo { s.phone.orders.push(.Devices) } }
         .Microphone(id) => choose(mut s, id, s.phone.shown.speaker.clone())
         .Speaker(id) => choose(mut s, s.phone.shown.microphone.clone(), id)
     }
     look(mut s)
 }
+
+/// Whether the camera is on, or nothing when there is none to turn on in this call.
+pub fn camera(s: mootstone.shore.State) -> Option<bool> {
+    if !s.phone.shown.camera || !calls.call.can_show(s.phone.shown.calls) { return .None }
+    if s.phone.shown.calls.mine is .Some(m) { .Some(m.camera) } else { .None }
+}
+
+/// Whether a picture of theirs is there to be shown. The call may be over before the last picture is known to be gone.
+pub fn sees(s: mootstone.shore.State) -> bool { s.phone.shown.sees && calls.call.watches(s.phone.shown.calls).is_some() }
+
+/// Whether this person can be seen.
+pub fn seen(s: mootstone.shore.State) -> bool { camera(s) == .Some(true) }
+
+/// How often the window says that it is at work, while a camera is open.
+const HERE_MS: u64 = 500
 
 fn choose(mut s: mootstone.shore.State, microphone: str, speaker: str) {
     // It is drawn as chosen at once, and the exchange says the same a moment later.
@@ -165,6 +196,7 @@ fn order(mut s: mootstone.shore.State, move e: calls.call.Event) {
 
 /// Hands on what was pressed, and takes in what came back. True when there was something.
 pub fn turn(mut s: mootstone.shore.State, orders: std.sync.Channel<mootstone.exchange.Order>, shown: std.sync.Channel<mootstone.exchange.Shown>) -> bool {
+    if seen(s) && s.now_ms >= s.phone.here + HERE_MS && !s.demo { s.phone.here = s.now_ms; s.phone.orders.push(.Here) }
     for o in move std.mem.take(mut s.phone.orders) { let _ = orders.send(move o) }
     let news = false
     while shown.try_recv() is .Ok(got) { news = true; hear(mut s, move got) }
@@ -174,6 +206,10 @@ pub fn turn(mut s: mootstone.shore.State, orders: std.sync.Channel<mootstone.exc
 /// Takes in how the calls stand now, and writes down what has ended.
 pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
     let old = std.mem.replace(mut s.phone.shown, move now)
+    let other = calls.call.watches(old.calls) != calls.call.watches(s.phone.shown.calls)
+    if other || !sees(s) { s.phone.theirs = .None; s.phone.large = false }
+    if other || !seen(s) { s.phone.mine = .None }
+    if !s.phone.shown.dark.is_empty() && s.phone.shown.dark != old.dark { s.phone.note = .Some((x0x_base.text.clean_capped(s.phone.shown.dark, 200), s.now_ms + NOTED_MS)) }
     if s.phone.shown.calls.mine.clone() is .Some(m) {
         // One that failed at once can come while the one before it is still said to be over.
         let was = if old.calls.mine is .Some(b) { b.over.is_some() && b.over_at == m.over_at && b.agent == m.agent && b.id == m.id } else { false }
@@ -207,7 +243,7 @@ fn ended(mut s: mootstone.shore.State, m: calls.call.Mine, stopped: u64, text: s
     s.note(s.clock.clone(), if calls.words.lasted(m, stopped) is .Some(t) { "You talked with $who for $t." } else if m.incoming { "$who called. $text" } else { "You called $who. $text" })
 }
 
-/// How long the bar says that a device is gone.
+/// How long the bar says that.
 const NOTED_MS: u64 = 7_000
 
 /// What the voice box said when it could not go on, and what would change it.
@@ -222,6 +258,7 @@ pub fn look(mut s: mootstone.shore.State) {
     if s.phone.last is .Some(l) { if now >= l.until || calls.call.busy(s.phone.shown.calls) { s.phone.last = .None } }
     if !calls.call.busy(s.phone.shown.calls) { s.phone.menu = false; s.phone.note = .None }
     if s.phone.note is .Some(n) { if now >= n.1 { s.phone.note = .None } }
+    s.phone.offered = if camera(s).is_none() { .None } else { .Some(s.phone.offered ?? now) }
     let all = strips(s)
     let stood: Vec<Stood> = []
     for place in 0..all.len() {
@@ -241,6 +278,7 @@ pub fn look(mut s: mootstone.shore.State) {
 /// The window came to the front, perhaps by a press on the bar. Everybody in it has to stand again before that counts.
 pub fn again(mut s: mootstone.shore.State) {
     s.phone.stood = []
+    s.phone.offered = .None
     look(mut s)
 }
 
@@ -253,7 +291,7 @@ pub fn strips(s: mootstone.shore.State) -> Vec<Strip> {
         let text = if calls.call.queued(c, s.now_ms) { "x0x is still busy with the last calls" } else { calls.words.say(m, name(s, m.agent), s.now_ms) }
         let timed = calls.words.lasted(m, s.now_ms) == .Some(text.clone())
         let (text, timed) = if s.phone.note is .Some(n) { (n.0.clone(), false) } else { (text, timed) }
-        out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted })
+        out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted, camera: camera(s) })
     } else if s.phone.last is .Some(l) { out.push(.Last { agent: l.agent.clone(), text: l.text.clone() }) }
     for x in c.callers {
         if out.len() >= 3 { break }
@@ -297,7 +335,8 @@ pub fn pretend(mut s: mootstone.shore.State) {
 }
 
 /// Shows an invented call: `ringing`, `talking`, `muted`, `quiet`, `menu`, `incoming`, `second`, `refused`,
-/// `over`, `elsewhere`, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
+/// `over`, `elsewhere`, `seen` when they are seen, `both` when you are, too,
+/// `only-me` when you alone are, `large` for the whole window, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
 /// without an owner that calls.
 pub fn pose(mut s: mootstone.shore.State, how: str) {
     let (rowan, isla, id) = ("a-rowan", "a-isla", "c-1")
@@ -321,13 +360,21 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
             play(mut s, .Rang { n: 1, got: .Ok(ringing.clone()) }, then)
             if how == "ringing" { return }
             if how == "over" { play(mut s, .Told(calls.call.Told { stage: .Ended(.Missed), ..ringing.clone() }), now); return }
-            play(mut s, .Told(calls.call.Told { stage: .Accepted, ..ringing.clone() }), then)
+            let pictures = match how { "seen" | "both" | "large" | "only-me" => true, _ => false }
+            s.phone.shown.camera = pictures
+            play(mut s, .Told(calls.call.Told { stage: .Accepted, pictures, ..ringing.clone() }), then)
+            if pictures {
+                play(mut s, .Pictures { id: id.clone(), open: true }, then)
+                if how != "seen" { play(mut s, .Camera(true), then) }
+                s.phone.shown.sees = how != "only-me"
+            }
             // The wish to open the socket has the number 2.
             play(mut s, .Opened { n: 2 }, then)
             play(mut s, .Listens { n: 2 }, then)
             play(mut s, .Heard { muted: false }, then)
             play(mut s, .Heard { muted: how == "quiet" }, now)
             if how == "muted" { play(mut s, .Mute(true), now) }
+            s.phone.large = how == "large"
             if how == "menu" { s.phone.menu = true }
             if how == "gone" { s.phone.shown.microphone = "d-3"; let next = s.phone.shown.clone(); next.microphone = ""; next.note = "The chosen microphone is not there. The system's own is used now."; hear(mut s, move next) }
             if how == "second" { play(mut s, .Told(calls.call.Told { id: "c-2", agent: isla.clone(), incoming: true, stage: .Ringing }), now) }

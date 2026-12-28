@@ -1,7 +1,8 @@
 /// What happens in a call, as one pure function of what happened. Somebody else carries out the wishes.
 ///
 /// The rule that everything here serves: the microphone is open only while this person clicked call or answer in this
-/// window, x0x has told this window that the call is its own and accepted, and the socket for the sound is open.
+/// window, x0x has told this window that the call is its own and accepted, and the socket for the sound is open. The
+/// camera needs one click more, which is its own, and the socket for the pictures instead of the one for the sound.
 namespace calls.call
 
 /// How far x0x says that a call is.
@@ -18,7 +19,14 @@ pub enum Refusal { Revoked, NotVerified, Untrusted, NotInConnectList, Unsaid }
 
 /// One call, as x0x tells of it.
 @derive(Eq, Show)
-pub struct Told { pub id: str, pub agent: str, pub incoming: bool, pub stage: Stage }
+pub struct Told {
+    pub id: str
+    pub agent: str
+    pub incoming: bool
+    pub stage: Stage
+    /// Both sides have said that they can show the same kind of pictures.
+    pub pictures: bool = false
+}
 
 /// Why something that was asked of x0x did not happen.
 @derive(Copy, Eq, Show)
@@ -71,6 +79,8 @@ pub enum Event {
     /// Ends one that is open elsewhere.
     HangUpOther { id: str }
     Mute(bool)
+    /// The camera, which is off when a call begins, whatever the other side wants.
+    Camera(bool)
     // What x0x tells.
     Told(Told)
     /// All the calls it knew when it was asked: at the start, and whenever some of its news may have been missed.
@@ -83,6 +93,10 @@ pub enum Event {
     Closed { n: u64, code: u16 }
     /// The microphone is open for the socket with this number.
     Listens { n: u64 }
+    /// The socket for the pictures of this call is open, or it is not. The sound goes on without it.
+    Pictures { id: str, open: bool }
+    /// x0x closed that one because it does not let this person through any more.
+    Barred { id: str }
     /// Whose calls ring here. Until this is said, everybody's do.
     Know(Vec<str>)
     /// Frames of theirs come in, played or not. Now and then is often enough, here too.
@@ -106,6 +120,11 @@ pub enum Wish {
     OpenMicrophone { muted: bool }
     CloseMicrophone
     Mute(bool)
+    /// Open the socket for the pictures and keep it open, or let go of it.
+    Watch { id: str }
+    Unwatch
+    OpenCamera
+    CloseCamera
     /// The sound that says that somebody calls.
     StartRinging
     StopRinging
@@ -141,6 +160,12 @@ pub struct Mine {
     priv began: u64 = 0
     pub muted: bool = false
     pub they_muted: bool = false
+    /// Whether pictures can go both ways.
+    pub pictures: bool = false
+    /// This person wants to be seen.
+    pub camera: bool = false
+    /// The socket for the pictures is open.
+    priv way: bool = false
     /// When the first and the last sound of theirs was played.
     pub first: Option<u64> = .None
     pub last: u64 = 0
@@ -172,7 +197,7 @@ pub struct Caller {
 
 /// A call that is open, but not through this window. All it is good for is to be hung up.
 @derive(Eq, Show)
-pub struct Other { pub id: str, pub agent: str }
+pub struct Other { pub id: str, pub agent: str, priv pictures: bool = false }
 
 @derive(Eq, Show)
 pub struct State {
@@ -225,6 +250,18 @@ pub fn may_listen(s: State) -> bool {
     if s.mine is .Some(m) { !s.quit && m.over.is_none() && m.ours && m.accepted && m.line is .Open { .. } } else { false }
 }
 
+/// The call whose pictures are looked at: one of this window, accepted, and with a kind of picture that both sides know.
+pub fn watches(s: State) -> Option<str> {
+    if s.mine is .Some(m) { if !s.quit && m.over.is_none() && m.ours && m.accepted && m.pictures { return .Some(m.id.clone()) } }
+    .None
+}
+
+/// Whether pictures can go out now, so that a click may turn the camera on.
+pub fn can_show(s: State) -> bool { if s.mine is .Some(m) { watches(s).is_some() && m.way } else { false } }
+
+/// The rule for the camera. Nothing else opens it.
+pub fn may_show(s: State) -> bool { if s.mine is .Some(m) { can_show(s) && m.camera } else { false } }
+
 fn rings(s: State) -> bool { !s.quit && !s.callers.is_empty() && !busy(s) }
 
 /// A call of this window is open, or on its way.
@@ -243,6 +280,7 @@ fn places(s: State) -> Vec<str> { if busy(s) { [] } else { s.callers.map({ c => 
 
 pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
     let (listened, rang) = (may_listen(s), rings(s))
+    let (showed, watched) = (may_show(s), watches(s))
     let muted = if s.mine is .Some(m) { m.muted } else { false }
     let stood = places(s)
     let does: Vec<Wish> = []
@@ -251,8 +289,11 @@ pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
     let stands = places(s)
     for i in 0..stands.len() { if i >= stood.len() || stood[i] != stands[i] { s.callers[i].stands = now } }
     let (listens, ringing) = (may_listen(s), rings(s))
+    let (shows, watching) = (may_show(s), watches(s))
     let out: Vec<Wish> = []
+    if showed && !shows { out.push(.CloseCamera) }
     if listened && !listens { out.push(.CloseMicrophone) }
+    if watched.is_some() && watching != watched { out.push(.Unwatch) }
     if rang && !ringing { out.push(.StopRinging) }
     for w in move does { out.push(w) }
     if !rang && ringing { out.push(.StartRinging) }
@@ -260,6 +301,8 @@ pub fn step(move s: State, e: Event, now: u64) -> (State, Vec<Wish>) {
         if listens && !listened { out.push(.OpenMicrophone { muted: m.muted }) }
         else if listens && m.muted != muted { out.push(.Mute(m.muted)) }
     }
+    if watching is .Some(id) { if watching != watched { out.push(.Watch { id: id.clone() }) } }
+    if shows && !showed { out.push(.OpenCamera) }
     (s, out)
 }
 
@@ -287,6 +330,12 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
         .HangUp => end(mut s, .You, now, mut out)
         .HangUpOther { id } => if s.others.any({ o => o.id == id }) { drop(mut s, id, mut out) }
         .Mute(on) => change(mut s, { mut m => m.muted = on })
+        .Camera(on) => { let can = can_show(s); change(mut s, { mut m => m.camera = on && can }) }
+        .Pictures { id, open } => if watches(s) == .Some(id.clone()) {
+            // It does not come back with the socket: that needs a click of its own again.
+            change(mut s, { mut m => m.way = open; if !open { m.camera = false } })
+        }
+        .Barred { id } => if watches(s) == .Some(id.clone()) { end(mut s, .Withdrawn, now, mut out) }
         .Told(t) => told(mut s, t, now, mut out)
         .Found { asked, all } => {
             for t in all {
@@ -401,7 +450,7 @@ fn end(mut s: State, why: Why, now: u64, mut out: Vec<Wish>) {
 /// The same when x0x knows it already.
 fn over(mut s: State, why: Why, now: u64, mut out: Vec<Wish>) {
     if s.mine is .Some(m) { if m.line.number() is .Some(n) { out.push(.Detach { n }) } }
-    change(mut s, { mut m => m.line = .Shut; m.over_at = now; m.over = .Some(why) })
+    change(mut s, { mut m => m.line = .Shut; m.camera = false; m.way = false; m.over_at = now; m.over = .Some(why) })
 }
 
 fn drop(mut s: State, id: str, mut out: Vec<Wish>) {
@@ -425,7 +474,7 @@ fn told(mut s: State, t: Told, now: u64, mut out: Vec<Wish>) {
         if m.id == t.id && m.over.is_none() {
             match t.stage {
                 .Ended(e) => { over(mut s, .X0x(e), now, mut out); finished(mut s, t.id) }
-                .Accepted => change(mut s, { mut m => if !m.accepted { m.accepted = true; m.came = now } })
+                .Accepted => change(mut s, { mut m => if !m.accepted { m.accepted = true; m.came = now }; if t.pictures { m.pictures = true } })
                 .Ringing => {}
             }
             return
@@ -443,15 +492,15 @@ fn told(mut s: State, t: Told, now: u64, mut out: Vec<Wish>) {
         .Accepted => {
             s.callers.retain({ c => c.id != t.id })
             s.strangers.retain({ c => c.id != t.id })
-            elsewhere(mut s, t.id, t.agent)
+            elsewhere(mut s, t.id, t.agent, t.pictures)
         }
     }
 }
 
 fn rings_here(s: State, agent: str) -> bool { if s.known is .Some(all) { all.contains(agent) } else { true } }
 
-fn elsewhere(mut s: State, id: str, agent: str) {
-    if s.others.len() < MOST_CALLS && !s.others.any({ o => o.id == id }) { s.others.push(Other { id: id.clone(), agent: agent.clone() }) }
+fn elsewhere(mut s: State, id: str, agent: str, pictures: bool) {
+    if s.others.len() < MOST_CALLS && !s.others.any({ o => o.id == id }) { s.others.push(Other { id: id.clone(), agent: agent.clone(), pictures }) }
 }
 
 /// x0x tells of a call that goes out long before it answers our wish to ring. So this is most likely ours, which is good
@@ -476,10 +525,11 @@ fn rang(mut s: State, n: u64, got: Result<Told, No>, now: u64, mut out: Vec<Wish
     match got {
         .Ok(t) if t.agent == m.agent && !t.incoming && !t.id.is_empty() => {
             // What was taken for ours was not.
-            if m.id != t.id && m.accepted { elsewhere(mut s, m.id, m.agent) }
+            if m.id != t.id && m.accepted { elsewhere(mut s, m.id, m.agent, m.pictures) }
             let open = (m.id == t.id && m.accepted) || s.others.any({ o => o.id == t.id })
+            let pictures = (m.id == t.id && m.pictures) || s.others.any({ o => o.id == t.id && o.pictures })
             s.others.retain({ o => o.id != t.id })
-            change(mut s, { mut m => m.id = t.id.clone(); m.ours = true; m.accepted = open; m.known = now; m.came = now })
+            change(mut s, { mut m => m.id = t.id.clone(); m.ours = true; m.accepted = open; m.pictures = pictures; m.known = now; m.came = now })
             if s.done.contains(t.id) && !(t.stage is .Ended { .. }) { over(mut s, .X0x(.Unsaid), now, mut out) } else { told(mut s, t, now, mut out) }
         }
         .Ok(t) => {
@@ -506,7 +556,7 @@ fn accepted(mut s: State, id: str, got: Result<Told, No>, now: u64, mut out: Vec
         .Ok(t) if t.id == id && !(t.stage is .Ended { .. }) => { change(mut s, { mut m => m.ours = true; m.known = now; m.came = now }); told(mut s, t, now, mut out) }
         .Err(.NotNow) | .Err(.Gone) => {
             over(mut s, .TooLate, now, mut out)
-            if m.accepted { elsewhere(mut s, id, m.agent) }
+            if m.accepted { elsewhere(mut s, id, m.agent, m.pictures) }
         }
         .Err(.Refused(r)) => { over(mut s, .No(.Refused(r)), now, mut out); finished(mut s, id); out.push(.Reject { id: id.clone() }) }
         .Err(no) => end(mut s, .No(no), now, mut out)

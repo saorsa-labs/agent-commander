@@ -2,7 +2,11 @@
 namespace calls.wire
 
 @derive(std.Json)
-struct Call { call_id: str = "", peer: str = "", direction: str = "", state: str = "", reason: Option<str> }
+struct Call {
+    call_id: str = "", peer: str = "", direction: str = "", state: str = "", reason: Option<str>
+    video_codecs: Vec<str> = []
+    accepted_video_codecs: Vec<str> = []
+}
 @derive(std.Json)
 struct One { call: Option<Call> }
 @derive(std.Json)
@@ -10,7 +14,10 @@ struct All { calls: Vec<Call> = [] }
 @derive(std.Json)
 struct Said { error: Option<str> = .None, reason: Option<str> = .None }
 @derive(std.Json)
-struct Invite { agent_id: str, video: bool }
+struct Invite { agent_id: str, video: bool, @std.Json(omit_empty) video_codecs: Vec<str> = [] }
+/// What goes with an answer. It is sent only when there is something in it.
+@derive(std.Json)
+struct Kinds { video_codecs: Vec<str> }
 
 /// Whether x0x here carries the sound of a call for this app.
 @derive(Copy, Eq, Show)
@@ -27,14 +34,26 @@ pub fn list(e: x0x_base.daemon.Endpoint) -> Vec<calls.call.Told> needs { http.Cl
     out
 }
 
-/// Rings somebody, for sound only. Can take a minute; x0x tells the id of the call long before that.
-pub fn ring(e: x0x_base.daemon.Endpoint, agent: str) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
+/// Rings somebody, for sound. With `pictures` it says that this side could show some, too, which opens no camera
+/// anywhere. Can take a minute; x0x tells the id of the call long before that.
+pub fn ring(e: x0x_base.daemon.Endpoint, agent: str, pictures: bool = false) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
     if !x0x_base.dm.is_64_lower_hex(agent) { fail .Gone }
-    one(e, "/calls", .Some(Invite { agent_id: agent.clone(), video: false }))?
+    let body = Invite { agent_id: agent.clone(), video: false, video_codecs: kinds(e, pictures) }
+    one(e, "/calls", .Some(std.json.encode(body)))?
+}
+
+/// The kinds of picture to name. An x0x before 0.72 takes no call that names any.
+fn kinds(e: x0x_base.daemon.Endpoint, pictures: bool) -> Vec<str> needs { http.Client } {
+    if !pictures { return [] }
+    let health = try { x0x_base.daemon.health(e)? } catch { _ => return [] }
+    if at_least(health.version ?? "", 72) { [calls.video.CODEC.clone()] } else { [] }
 }
 
 /// Answers. Can take a minute, like the other two.
-pub fn accept(e: x0x_base.daemon.Endpoint, id: str) -> calls.call.Told needs { http.Client } fails { calls.call.No } { act(e, id, "accept")? }
+pub fn accept(e: x0x_base.daemon.Endpoint, id: str, pictures: bool = false) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
+    let named = kinds(e, pictures)
+    act(e, id, "accept", if named.is_empty() { .None } else { .Some(std.json.encode(Kinds { video_codecs: named })) })?
+}
 pub fn reject(e: x0x_base.daemon.Endpoint, id: str) -> calls.call.Told needs { http.Client } fails { calls.call.No } { act(e, id, "reject")? }
 pub fn hang_up(e: x0x_base.daemon.Endpoint, id: str) -> calls.call.Told needs { http.Client } fails { calls.call.No } { act(e, id, "hangup")? }
 
@@ -42,7 +61,7 @@ pub fn hang_up(e: x0x_base.daemon.Endpoint, id: str) -> calls.call.Told needs { 
 /// says 501 whatever the id, and an old one does not know the path.
 pub fn sound(e: x0x_base.daemon.Endpoint) -> Sound needs { http.Client } {
     let health = try { x0x_base.daemon.health(e)? } catch { _ => return .Unsure }
-    if !new_enough(health.version ?? "") { return .Cannot }
+    if !at_least(health.version ?? "", 71) { return .Cannot }
     let got = try { http.Client.execute(x0x_base.daemon.build_auth_request(e, .Get, "/calls/00000000000000000000000000000000/media")?)? } catch { _ => return .Unsure }
     let said = said(got.body)
     match got.status {
@@ -53,30 +72,30 @@ pub fn sound(e: x0x_base.daemon.Endpoint) -> Sound needs { http.Client } {
     }
 }
 
-/// 0.71 or later.
-fn new_enough(version: str) -> bool {
+/// 0.`least` or later.
+fn at_least(version: str, least: u64) -> bool {
     let parts = version.split(".")
     if parts.len() < 3 { return false }
     let (major, minor) = (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0)
-    major > 0 || minor >= 71
+    major > 0 || minor >= least
 }
 
-fn act(e: x0x_base.daemon.Endpoint, id: str, what: str) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
+fn act(e: x0x_base.daemon.Endpoint, id: str, what: str, move body: Option<str> = .None) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
     if !x0x_base.dm.is_32_lower_hex(id) { fail .Gone }
-    one(e, "/calls/$id/$what", .None)?
+    one(e, "/calls/$id/$what", move body)?
 }
 
-fn one(e: x0x_base.daemon.Endpoint, path: str, body: Option<Invite>) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
-    let got = ask<One>(e, .Post, path, body, patient())?
+fn one(e: x0x_base.daemon.Endpoint, path: str, move body: Option<str>) -> calls.call.Told needs { http.Client } fails { calls.call.No } {
+    let got = ask<One>(e, .Post, path, move body, patient())?
     let c = got.call ?? fail .Silent
     read(c) ?? fail .Silent
 }
 
-fn ask<T: std.Json>(e: x0x_base.daemon.Endpoint, method: http.Method, path: str, body: Option<Invite>, limits: http.ClientTimeout) -> T needs { http.Client } fails { calls.call.No } {
+fn ask<T: std.Json>(e: x0x_base.daemon.Endpoint, method: http.Method, path: str, move body: Option<str>, limits: http.ClientTimeout) -> T needs { http.Client } fails { calls.call.No } {
     // Whoever took x0x's old port is not given the key.
     if (try x0x_base.daemon.health(e)) is .Err { .. } { fail .Silent }
     let bare = try { x0x_base.daemon.build_auth_request(e, method, path)? } catch { _ => fail .Key }
-    let full = if body is .Some(b) { (move bare).with_json(b) } else { move bare }
+    let full = if (move body) is .Some(b) { (move bare).with_json_body(b) } else { move bare }
     let got = try { http.Client.execute((move full).with_timeout(limits))? } catch { _ => fail .Silent }
     if !got.is_ok() { fail refusal(got.status, got.body) }
     try { got.json<T>()? } catch { _ => fail .Silent }
@@ -150,5 +169,6 @@ fn read(c: Call) -> Option<calls.call.Told> {
         })
         _ => return .None
     }
-    .Some(calls.call.Told { id: c.call_id.clone(), agent: c.peer.clone(), incoming, stage })
+    let pictures = c.video_codecs.contains(calls.video.CODEC) && c.accepted_video_codecs.contains(calls.video.CODEC)
+    .Some(calls.call.Told { id: c.call_id.clone(), agent: c.peer.clone(), incoming, stage, pictures })
 }

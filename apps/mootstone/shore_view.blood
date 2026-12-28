@@ -972,7 +972,8 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
         // A small window has no room for a call and the page at once, so the choice of devices has the place to itself.
         let calling = !mootstone.phone.strips(s).is_empty()
         if !wide && s.phone.menu && calling { return }
-        if wide || !calling { kinds(s, mut v, side) }
+        // With their picture there is room for more, because the loch is not drawn then.
+        if wide || !calling || s.phone.theirs.is_some() { kinds(s, mut v, side) }
         let marks = mootstone.shore.marks(s)
         v.row("head", ui.Box { gap: 12.0, align: if marks.is_empty() { .Baseline } else { .Center }, pad: ui.Insets { left: side, top: if wide { 10.0 } else { 6.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
             if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(who) { face(s, mut v, who, 34.0) }
@@ -1098,9 +1099,11 @@ pub fn draw(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui
     let views: [u8; 3] = ['6', '7', '8']
     for i in 0..3 { v.key(ui.KeyIn.Char { ch: views[i].to_u32() }, ui.Mods { cmd: true }, .See(SIGHTS[i].0)) }
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    if mootstone.phone_view.cinema(s, mut v) { return }
     if vp.w >= WIDE {
         v.row("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
     } else {
-        v.col("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
+        // In a small window the picture of a call has the place of the loch.
+        v.col("root", ui.Box { h: .Fill }) { mut v => { if s.phone.theirs.is_none() { left(s, mut v, size) }; page(s, mut edit, mut v) } }
     }
 }
