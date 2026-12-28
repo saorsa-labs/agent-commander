@@ -75,3 +75,12 @@ test "one bad connection is said once, though two agents are behind it" {
     let n = make(Raw { status: status(1), wires: [w] }, home.model.make(r, home.demo.NOW), .None, 1000)
     assert n.nodes.filter({ x => x.linked }).len() == 2 && health(n).filter({ x => x.contains("loses 20 of every 100") }).len() == 1
 }
+
+test "a machine that is both met and heard of counts once, also past those that are drawn" {
+    let raw = home.demo.net(1)
+    raw.wires = []
+    raw.machines = []
+    for i in 0..FAINT_MAX + 20 { raw.wires.push(wire("m-$i", 0)); raw.machines.push(Known { machine_id: "m-$i" }) }
+    let n = make(raw, home.demo.make(), .None, 1000)
+    assert n.strangers == FAINT_MAX + 20 && many(n.nodes, .Other) == FAINT_MAX
+}
