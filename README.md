@@ -27,7 +27,7 @@ Some of its ideas come from [`CopilotKit/OpenBot`](https://github.com/CopilotKit
 
 - **`x0x`** — The P2P mesh, identity, trust, gossip, harness wake supervisor, MCP server (`x0x mcp --as <label>`), and `exec` substrate.
 - **`Fae`** — Security-first pure-Rust personal assistant kernel (`fae-membrane` taint/secret barrier, `fae-gate` signed capsules, `fae-vault`, `fae-butler`, `fae-io-v1` NDJSON). **MootStone is designed to be the unified Blood UI/interface that drives `fae --jsonl --confirm-notes --live`**, rather than duplicating Fae's security kernel or maintaining two competing Blood UIs.
-- **`x0x-applications`** — Shared Blood `x0x_base` primitives (`is_loopback`, `clean`, daemon discovery, `x0x` auto-install, verified self-upgrade, OS sandboxing). Note: `x0x-applications` currently pins Blood `0.0.22`; MootStone targets Blood `0.0.23`.
+- **`x0x-applications`** — Shared Blood `x0x_base` primitives (`is_loopback`, `clean`, daemon discovery, `x0x` auto-install, verified self-upgrade, OS sandboxing).
 - **`x0x-compute`** — Trusted-friends compute mesh over `x0x` (`machine_id` / `agent_id` / `user_id`), capability gossip, and local model reservations.
 - **`x0x-symphony`** — Decentralized issue → isolated workspace → coding-agent → handoff pipeline over `x0x` CRDT task lists.
 

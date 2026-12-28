@@ -1,6 +1,9 @@
 /// The work in the background, with the same stand-ins as the downloader has.
 namespace mind.give
 
+/// Fits every machine, because the memory of this one is looked at.
+fn small() -> mind.list.Model { let m = mind.fetch.model(); m.min_memory_gb = 1; m }
+
 /// Runs it with these presses, and says how things stood after each change.
 fn played(presses: [Ask]) -> Vec<Standing> needs { std.sys.Fs, http.Client, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let asks = std.sync.Channel.new<Ask>(8)
@@ -25,7 +28,7 @@ test "nothing is fetched before you ask, and what came earlier is told" {
 
 test "asked for, it comes and is put in its place" {
     provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
-        mind.fetch.publish(mind.fetch.model())
+        mind.fetch.publish(small())
         mind.fetch.all("a")
         let got = played([.Fetch])
         assert got[0] == .Fetching { got: 0, size: 0 } && got[got.len() - 1] == .Here && got.contains(.Fetching { got: 0, size: 16 }) && got.contains(.Checking)
@@ -36,7 +39,7 @@ test "asked for, it comes and is put in its place" {
 /// Presses `first` with a server that breaks off, does `then` at the first wait, and says how things stood until it ended.
 /// Nothing is asserted in here: a worker that waits for a press would never end.
 fn broken_off(first: Ask, then: (std.sync.Channel<Ask>) -> ()) -> Vec<Standing> needs { std.sys.Fs, http.Client, http.ClientStubCtrl, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    mind.fetch.publish(mind.fetch.model())
+    mind.fetch.publish(small())
     mind.fetch.serve("https://a.test/m/0000", mind.fetch.ok("0123"))
     let asks = std.sync.Channel.new<Ask>(8)
     let tell = std.sync.Channel.new<Standing>(64)
@@ -71,7 +74,7 @@ test "after a slow answer it goes on by itself, and says at once how much there 
     provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
         let seen = broken_off(.Fetch, { _ =>
             http.ClientStubCtrl.clear_routes()
-            mind.fetch.publish(mind.fetch.model())
+            mind.fetch.publish(small())
             mind.fetch.all("a")
         })
         assert seen.contains(.Waiting { got: 0, size: 16 }) && seen.contains(.Fetching { got: 4, size: 16 }) && seen[seen.len() - 1] == .Here
@@ -80,7 +83,7 @@ test "after a slow answer it goes on by itself, and says at once how much there 
 
 test "a version that did not start here is taken only when you insist" {
     provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
-        mind.fetch.publish(mind.fetch.model())
+        mind.fetch.publish(small())
         mind.fetch.all("a")
         let _ = try std.sys.Fs.make_dir_all("/models")
         assert mind.store.write("/models", mind.store.Book { refused: ["fae-small@2"] })
@@ -97,7 +100,7 @@ test "what you insisted on holds over a pause" {
         assert mind.store.write("/models", mind.store.Book { refused: ["fae-small@2"] })
         let seen = broken_off(.Again, { asks =>
             http.ClientStubCtrl.clear_routes()
-            mind.fetch.publish(mind.fetch.model())
+            mind.fetch.publish(small())
             mind.fetch.all("a")
             let _ = asks.send(.Pause)
             let _ = asks.send(.Fetch)
@@ -110,11 +113,11 @@ test "it says which other version there is, and reads only the list for that" {
     provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
         // She has none yet, so nobody is asked.
         assert played([.Look]) == [.Update(.None)] && http.ClientStubCtrl.requests().is_empty()
-        mind.fetch.publish(mind.fetch.model())
+        mind.fetch.publish(small())
         mind.fetch.all("a")
         let _ = played([.Fetch])
         assert played([.Look]) == [.Update(.None)]
-        let m = mind.fetch.model()
+        let m = small()
         m.version = "3"
         // Otherwise the first answer is given for ever.
         http.ClientStubCtrl.clear_routes()
