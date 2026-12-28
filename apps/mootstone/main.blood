@@ -584,7 +584,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         // What stands below the edge of the window has not been seen.
                         if newest && follow == 0 { mootstone.pages.look(mut s) }
                         // The map is read again and again only while it is looked at.
-                        if s.sight is .Network && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
+                        if (s.sight is .Network || (s.searched_net && s.topic == .Each(.Machines))) && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
                         if mootstone.lends.due(s) { mootstone.lends.read(mut s) }
                         s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
                     } else { mootstone.shore.on(mut s, move msg, mut cmds) }
@@ -796,8 +796,15 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.now_ms += 1000
     mootstone.pages.hear(mut s, .Net(home.demo.net(2)))
     s.now_ms -= 1000
+    s.tools = .Some([
+        local_discovery.tools.Tool { name: "Claude Code", x0x: "claude" }
+        local_discovery.tools.Tool { name: "Gemini", x0x: "gemini" }
+        local_discovery.tools.Tool { name: "Goose" }
+        local_discovery.tools.Tool { name: "Pi", x0x: "pi", lacks: true }
+    ])
     if !(opts.kind is .All) {
         s.kind = opts.kind
+        s.searched_net = true
         if opts.open.is_empty() { s.go_to(.Each(opts.kind)) }
         if opts.kind is .Agents { s.ticked = ["a-kestrel", "a-claude"] }
     }

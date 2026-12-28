@@ -32,6 +32,8 @@ pub enum Msg {
     Pick(home.words.Topic)
     /// One of `QUICK`.
     Quick(u64)
+    /// Looks now for machines, or agents, that you could use, and opens their list.
+    Search(home.words.Kind)
     Wake
     Sleep
     /// The number of the question that was pressed on.
@@ -186,7 +188,10 @@ pub struct Fact { pub at: str = "", pub text: str, pub who: Who = .Record }
 const RECORD_MAX: u64 = 200
 
 /// What Fae can be asked with one press, and the command that asks it. They need no language model.
-pub const QUICK: [(str, str); 4] = [("What needs me?", "/brief"), ("Messages", "/inbox"), ("Open loops", "/loops"), ("Her contacts", "/peers")]
+pub const QUICK: [(str, str); 2] = [("What needs me?", "/brief"), ("Messages", "/inbox")]
+
+/// What can be looked for with one press. This app does it by rule, so also while Fae sleeps.
+pub const SEARCH: [(str, home.words.Kind); 2] = [("Find machines", .Machines), ("Find agents", .Agents)]
 
 pub struct State {
     /// `.None` until x0x has been read once.
@@ -307,6 +312,10 @@ pub struct State {
     pub errand: upkeep.steps.Errand = .None
     pub net: Option<home.net.Net> = .None
     pub net_why: str = ""
+    /// The AI tools on this computer. `.None` until you had them looked for.
+    pub tools: Option<Vec<local_discovery.tools.Tool>> = .None
+    /// The machines on the network were looked for. Until then their list holds only yours.
+    pub searched_net: bool = false
     /// Unix time in milliseconds, the time of day, and how far the clock here is from UTC.
     pub unix_ms: u64 = 0
     pub clock: str = ""
@@ -580,6 +589,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             _ => mootstone.pages.go(mut s)
         }
         .Quick(i) => { if i < QUICK.len() { let _ = send(mut s, QUICK[i].0, QUICK[i].1, false) } }
+        .Search(kind) => {
+            on(mut s, .Only(kind), mut cmds)
+            if kind is .Machines {
+                s.searched_net = true
+                s.sight = .Network
+                s.words = false
+                if !s.demo && !s.jobs.any({ j => j is .Net }) { s.jobs.push(.Net) }
+            } else if !s.demo && !s.jobs.any({ j => j is .Tools }) { s.jobs.push(.Tools) }
+        }
         .Wake => { if s.talk.life is .Asleep && s.fae_off.is_empty() { s.wake = true } }
         .Sleep => {
             // Ended now, nobody would know whether an approved message went out.
@@ -706,6 +724,8 @@ pub enum Block {
     Held(str, home.words.Topic, str, str)
     /// One of a list: its name, a line about it, its page, its id when it can be ticked, and whether it wants you.
     One { name: str, line: str, topic: home.words.Topic, tick: str, on: bool, wants: bool }
+    /// Something that was found and has no page: its name, and a line about it.
+    Found(str, str)
     /// The field that narrows a list, with its hint.
     Find(str)
     /// A field for a name: its number, what it is for, and what stands in it while it is empty.

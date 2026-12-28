@@ -723,6 +723,11 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
                     v.text_box("l", line, .Fill, .Hug, k.under)
                 }
             }
+            .Found(name, line) => v.row_at("found", i, ui.Box { gap: 10.0, align: .Baseline, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
+                v.describe(0u8, "$name, $line")
+                v.text("n", name, k.body)
+                v.text_box("l", line, .Fill, .Hug, k.under)
+            }
             .Entry(at, what, hint) => v.row_at("name", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 let p = s.palette()
                 let text = if s.naming is .Some(n) && at < n.lines.len() { n.lines[at].now.clone() } else { "" }
@@ -935,7 +940,7 @@ priv fn kinds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, sid
         for i in 0..home.words.KINDS.len() {
             let k = home.words.KINDS[i]
             let n = k.count(h)
-            if n == 0 && !(k is .All) { continue }
+            if n == 0 && !(k is .All) && k != s.kind { continue }
             v.col_at("k", i, ui.Box { w: .Hug }) { mut v =>
                 v.button_box("b", if k is .All { "All" } else { "${k.name()} $n" }, .Hug, .Fixed(32.0), if k == s.kind { on } else { off }, .Only(k))
                 if k == s.kind { v.describe(ui.SELECTED, "") }
@@ -945,16 +950,25 @@ priv fn kinds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, sid
 }
 
 /// What can be pressed above the box: names that match, or the questions that need no typing.
-priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide: f32) {
     let p = s.palette()
     let chip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.bg)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
-    let found = mootstone.shore.matches(s)
-    if found.is_empty() && !(s.draft.text.is_empty() && s.topic is .Fae && s.talk.awake()) { return }
-    v.row("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-        if found.is_empty() {
-            for i in 0..mootstone.shore.QUICK.len() { v.col_at("q", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", mootstone.shore.QUICK[i].0, .Hug, .Fixed(32.0), chip, .Quick(i)) } }
+    let all: Vec<(str, mootstone.shore.Msg)> = []
+    for x in mootstone.shore.matches(s) { all.push((home.names.cut(x.0, 20), .Pick(x.1.clone()))) }
+    if all.is_empty() && s.draft.text.is_empty() && s.topic is .Fae {
+        if s.talk.awake() { for i in 0..mootstone.shore.QUICK.len() { all.push((mootstone.shore.QUICK[i].0.clone(), .Quick(i))) } }
+        if s.home.is_some() { for x in mootstone.shore.SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
+    }
+    if all.is_empty() { return }
+    v.col("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        let from: u64 = 0
+        while from < all.len() {
+            let to = line_end(from, all.len(), wide, { i => all[i].0.len().to_f32() * 7.6 + 30.0 })
+            v.row_at("r", from, ui.Box { gap: 6.0 }) { mut v =>
+                for i in from..to { v.col_at("q", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", all[i].0, .Hug, .Fixed(32.0), chip, all[i].1.clone()) } }
+            }
+            from = to
         }
-        for i in 0..found.len() { v.col_at("f", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", home.names.cut(found[i].0, 20), .Hug, .Fixed(32.0), chip, .Pick(found[i].1.clone())) } }
     }
 }
 
@@ -969,7 +983,8 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
     let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(14.5, ui.FACE_REGULAR) })
     let (name, beside) = mootstone.shore.title(s) ?? ("Fae", "")
     v.col("page", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-        mootstone.phone_view.bar(s, mut v, side, std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 684.0) - side * 2.0)
+        let inner = std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 684.0) - side * 2.0
+        mootstone.phone_view.bar(s, mut v, side, inner)
         // A small window has no room for a call and the page at once, so the choice of devices has the place to itself.
         let calling = !mootstone.phone.strips(s).is_empty()
         if !wide && s.phone.menu && calling { return }
@@ -1009,7 +1024,7 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
         let (hint, does) = mootstone.pages.box(s)
         let dock = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(if s.to_fae { p.heather } else { p.line_ui })), radius: 20.0, pad: ui.Insets { left: 18.0, top: 6.0, right: 7.0, bottom: 6.0 } })
         v.col("dock", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 20.0 } }) { mut v =>
-            if to is .Fae && !s.talk.asking() { chips(s, mut v) }
+            if to is .Fae && !s.talk.asking() { chips(s, mut v, inner) }
             if to is .Several(_) && s.many.is_none() { v.text_box("plan", mootstone.pages.plan(s), .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR), pad: ui.Insets { bottom: 8.0 } })) }
             if !s.notice.is_empty() { v.text_box("notice", s.notice, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { bottom: 8.0 } })) }
             v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>

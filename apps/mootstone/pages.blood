@@ -396,6 +396,7 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .Told(n, got) => mootstone.lends.told(mut s, n, move got)
         .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, s.net, s.now_ms)); s.net_why = "" } }
         .NoNet(why) => s.net_why = why
+        .Tools(all) => s.tools = .Some(all)
     }
 }
 
@@ -894,13 +895,55 @@ fn list(s: mootstone.shore.State, h: home.model.Home, k: home.words.Kind, mut ou
         }
         .Spaces => for x in h.spaces { if fits(s, x.name) { rest.push(.One { name: x.name.clone(), line: if x.members <= 1 { "only you" } else { home.words.count(x.members, "member") }, topic: .Space(x.id.clone()), tick: "", on: false, wants: false }) } }
     }
-    if first.is_empty() && rest.is_empty() { out.push(.Say(if s.seek.trim().is_empty() { "Nothing here yet." } else { "Nothing here has that name." })) }
+    if first.is_empty() && rest.is_empty() && !(k is .Agents && s.tools.is_some()) { out.push(.Say(if s.seek.trim().is_empty() { "Nothing here yet." } else { "Nothing here has that name." })) }
     out.append_move(move first)
     out.append_move(move rest)
     if k is .Agents || k is .Machines {
-        if k is .Agents { mootstone.shore.shares(h, mut out, "Lent to you", { x => x.theirs }) }
+        if k is .Agents { tools(s, h, mut out); mootstone.shore.shares(h, mut out, "Lent to you", { x => x.theirs }) } else { around(s, h, mut out) }
         together(s, h, mut out)
     }
+}
+
+/// The AI tools on this computer that are not agents of yours yet.
+fn tools(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(all) = s.tools else { return }
+    let first = true
+    for t in all {
+        if h.machines[0].agents.any({ a => !t.x0x.is_empty() && a.tool.lower() == t.x0x }) || !fits(s, t.name) { continue }
+        if first { out.push(.Head("Also on this computer")); first = false }
+        out.push(.Found(t.name.clone(), if t.lacks { "needs a small helper to work with other apps" } else { "works with other apps, over ACP" }))
+    }
+    if !first {
+        out.push(.Hint("Found by the names of their files, so one may be another program of that name. Nothing was started."))
+    } else if s.seek.trim().is_empty() {
+        out.push(.Hint(if all.is_empty() { "No AI tools were found in the usual folders of this computer." } else { "Every AI tool found on this computer is one of your agents." }))
+    }
+}
+
+/// Machines that are not yours, once they were looked for.
+fn around(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    if !s.searched_net { return }
+    mootstone.shore.shares(h, mut out, "Lent to you", { x => x.theirs && x.caps.contains("exec") })
+    let first = true
+    for p in h.people {
+        for m in p.machines {
+            if !fits(s, "${p.name} ${m.name}") { continue }
+            if first { out.push(.Head("Of people you know")); first = false }
+            let which = if p.machines.len() == 1 { "their machine" } else { m.name.clone() }
+            out.push(.One { name: p.name.clone(), line: if m.standing.here() { "$which, answering" } else { "$which, not answering" }, topic: .Person(p.id.clone()), tick: "", on: false, wants: false })
+        }
+    }
+    for m in h.common {
+        let who = home.words.several(h, m)
+        if !fits(s, "${m.name} $who") { continue }
+        if first { out.push(.Head("Of people you know")); first = false }
+        out.push(.Found(m.name.clone(), "used by $who"))
+    }
+    if !s.seek.trim().is_empty() { return }
+    if h.machines.len() == 1 { out.push(.Row("Add another machine of yours", .Machine(h.machines[0].id.clone()))) }
+    if !s.net_why.is_empty() { out.push(.Say("The network could not be read. ${s.net_why}")); return }
+    let .Some(n) = s.net else { out.push(.Hint("Looking.")); return }
+    out.push(.Hint(if n.strangers == 0 { "x0x has heard of no other machines." } else { "x0x has heard of ${home.words.count(n.strangers, "more machine")}, nameless until somebody shares one with you." }))
 }
 
 /// What came of asking, or running, several at once: the newest group, side by side.

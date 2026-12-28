@@ -1,0 +1,94 @@
+/// AI tools that people run on this computer, found by the names of their programs. It looks at files only:
+/// nothing that is found is started, and nobody is asked over the network.
+namespace local_discovery.tools
+
+struct Known {
+    name: str
+    bin: str
+    /// What x0x calls it, or `""`.
+    x0x: str = ""
+    /// The program that speaks the Agent Client Protocol (ACP) for it, or `""` when it does so itself.
+    by: str = ""
+}
+
+/// From the public ACP registry, December 2026. The older ones of these may not speak it yet.
+const KNOWN: [Known; 20] = [
+    Known { name: "Claude Code", bin: "claude", x0x: "claude", by: "claude-agent-acp" },
+    Known { name: "Gemini", bin: "gemini", x0x: "gemini" },
+    Known { name: "Antigravity", bin: "agy", x0x: "agy" },
+    Known { name: "Grok", bin: "grok", x0x: "grok" },
+    Known { name: "Codex", bin: "codex", x0x: "codex", by: "codex-acp" },
+    Known { name: "GitHub Copilot", bin: "copilot" },
+    Known { name: "Cursor", bin: "cursor-agent" },
+    Known { name: "OpenCode", bin: "opencode" },
+    Known { name: "Goose", bin: "goose" },
+    Known { name: "Pi", bin: "pi", x0x: "pi", by: "pi-acp" },
+    Known { name: "Amp", bin: "amp", x0x: "amp", by: "amp-acp" },
+    Known { name: "Droid", bin: "droid", x0x: "droid" },
+    Known { name: "Kimi", bin: "kimi" },
+    Known { name: "Qwen Code", bin: "qwen" },
+    Known { name: "Mistral Vibe", bin: "vibe", by: "vibe-acp" },
+    Known { name: "Cline", bin: "cline" },
+    Known { name: "Auggie", bin: "auggie" },
+    Known { name: "Kiro", bin: "kiro-cli" },
+    Known { name: "Junie", bin: "junie" },
+    Known { name: "Kilo", bin: "kilo" },
+]
+
+@derive(Eq, Show)
+pub struct Tool {
+    pub name: str
+    /// What x0x calls it, or `""`.
+    pub x0x: str = ""
+    /// It works with other apps only through a second program, which is not here.
+    pub lacks: bool = false
+}
+
+/// Where to look. An app that was not started from a terminal is told of few folders, so the usual ones are added.
+fn folders(os: std.os.Os, path: str, home: str, appdata: str) -> Vec<str> {
+    let win = os is .Windows
+    let all: Vec<str> = []
+    for d in path.split(if win { ";" } else { ":" }) { all.push(d.trim().clone()) }
+    if !home.is_empty() { for d in [".local/bin", ".cargo/bin", ".bun/bin", ".npm-global/bin", ".volta/bin", "Library/pnpm", ".local/share/pnpm", ".local/share/fnm/aliases/default/bin", ".opencode/bin", ".grok/bin", ".kimi-code/bin"] { all.push("$home/$d") } }
+    if win { if !appdata.is_empty() { all.push("$appdata/npm") } } else { for d in ["/opt/homebrew/bin", "/usr/local/bin"] { all.push(d.clone()) } }
+    let out: Vec<str> = []
+    for d in all { if (if win { d.len() > 2 && d.byte(1) == ':' && (d.byte(2) == '\\' || d.byte(2) == '/') } else { d.starts_with("/") }) && !out.contains(d) { out.push(d.clone()) } }
+    out
+}
+
+/// The folders of each Node that nvm has put here. Many tools are installed into one of them.
+fn of_nvm(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let top = "$home/.nvm/versions/node"
+    let out: Vec<str> = []
+    if home.is_empty() { return out }
+    for e in try { std.sys.Fs.list(top)? } catch { _ => [] } { if e.kind is .Dir { out.push("$top/${e.name}/bin") } }
+    out
+}
+
+/// The tools on this computer.
+pub fn look(os: std.os.Os, path: str, home: str, appdata: str) -> Vec<Tool> needs { std.sys.Fs } {
+    let dirs = folders(os, path, home, appdata)
+    dirs.append_move(of_nvm(home))
+    find(os, dirs)
+}
+
+/// Whether a program of this name is in one of the folders, and can be run.
+fn here(os: std.os.Os, dirs: [str], bin: str) -> bool needs { std.sys.Fs } {
+    let ends: Vec<str> = if os is .Windows { [".exe", ".cmd"] } else { [""] }
+    for d in dirs {
+        for end in ends {
+            if match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$d/$bin$end")) { .Ok(st) => st.kind is .File && (os is .Windows || st.mode & 0o111 != 0), .Err(_) => false } { return true }
+        }
+    }
+    false
+}
+
+/// The tools that are here, in the order of the list.
+fn find(os: std.os.Os, dirs: [str]) -> Vec<Tool> needs { std.sys.Fs } {
+    let out: Vec<Tool> = []
+    for k in KNOWN {
+        if !here(os, dirs, k.bin) { continue }
+        out.push(Tool { name: k.name.clone(), x0x: k.x0x.clone(), lacks: !k.by.is_empty() && !here(os, dirs, k.by) })
+    }
+    out
+}
