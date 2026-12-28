@@ -1,7 +1,7 @@
 # MootStone: Architecture & Deep Research
 
 > First called `x0x-bot`, then `agent-commander` (2026-12-25), and **MootStone** since 2026-12-27.
-> Written in **Blood `0.0.23`**; fully **`x0x`-compliant**; template-inspired by **`CopilotKit/OpenBot`** (MIT).
+> Written in **Blood `0.0.26`**; fully **`x0x`-compliant**; template-inspired by **`CopilotKit/OpenBot`** (MIT).
 
 ---
 
@@ -132,12 +132,12 @@ Instead of hardcoding models or forcing one model to do everything, users bind *
 - **`ui/fae-ui`**: A minimal macOS-only menu-bar front end (Glyph / Bar / Stage) written in Blood `0.0.22` + Objective-C shim that simply drives `fae --jsonl --confirm-notes --live`.
 
 ### Verdict: Yes — `mootstone` should be the interface `Fae` uses
-**Do NOT rewrite Fae's security kernel in Blood.** Blood `0.0.23` is pre-alpha and its crypto/TLS packages are unaudited, whereas Fae's Rust kernel is audited, `#![forbid(unsafe_code)]`, and holds hardened cryptographic/taint invariants.
+**Do NOT rewrite Fae's security kernel in Blood.** Blood `0.0.26` is pre-alpha and its crypto/TLS packages are unaudited, whereas Fae's Rust kernel is audited, `#![forbid(unsafe_code)]`, and holds hardened cryptographic/taint invariants.
 
 Instead, adopt a clean **two-tier architecture**:
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│            mootstone  (Blood 0.0.23, native UI)          │
+│            mootstone  (Blood 0.0.26, native UI)          │
 │  ┌──────────────┐ ┌──────────────┐ ┌────────────┐ ┌─────────┐  │
 │  │ Glyph / Bar  │ │ Agent Roster │ │  Approvals │ │ Routines│  │
 │  │ & Chat Panel │ │ & Discovery  │ │  & Stage   │ │ & Mesh  │  │
@@ -191,19 +191,19 @@ Every setting in `mootstone` is structured, versioned, and inspectable/editable 
 
 ---
 
-## 8. Blood `0.0.23` Upgrade & Compatibility Notes
+## 8. Blood `0.0.26` Upgrade & Compatibility Notes
 
-Latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood): **`v0.0.23`** (published `2026-12-25T08:48:55Z`).
+Latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood): **`v0.0.26`** (published `2026-12-28T19:13:20Z`).
 
-Key differences from `0.0.22` (used by `x0x-applications`):
-- **Workspace cache moved** from `<repo>/.blood/` to `<cache>/v1/ws/<key>/f36/` (`BLOOD_CACHE_DIR`, `BLOOD_CACHE_MAX_GB`); locked packages live under `<cache>/v1/pkgs/`.
-- **Minimum checkout pin** raised to `0.0.23`.
-- **Explicit `namespace <pkg>`** required in external package files.
-- **Scoped dot-calls**: sibling packages must be listed in `deps` or `test_deps`.
-- **Hardening**: relative `rpath` refused, Git `replace` refs disabled on `pkg fetch`, uncaught `main` errors print only the error type name, `AlwaysShared` exception for `objc.SendableRetained` removed.
-- **Bug fixes**: fixes triangular pair loop miscompiles from `v0.0.21`/`v0.0.22`, ARM64 SIMD checked-int overflow, borrow-free returns from nested callback wrappers, and adds `pkg/ui` in-place tail appends.
+Key differences from `0.0.23`:
+- **Minimum checkout pin** raised to `0.0.26`; `CACHE_FORMAT` 43, `WIRE_VERSION` 32, `FORM_VERSION` 5, `hot_state_abi` v13.
+- **Modular `pkg/ui` & explicit deps (`#8925`):** `pkg/motion`, `pkg/color`, and `pkg/gpu` were split out of `pkg/ui`, and undeclared package references are rejected (`apps/mootstone/package.blood` declares `motion` directly and uses `motion.*` via `blood rewrite --to 0.0.26 --from 0.0.23`).
+- **Stricter borrowed-view ownership (`0.0.24`):** taking owned parts from borrowed `for` elements or `match` scrutinees requires `.clone()`; writing through a read-only view requires `.view_of_mut()`.
+- **`std.sys.IoKind.NotPermitted` (`0.0.24`):** `EPERM` maps to a distinct `IoKind.NotPermitted` variant (handled explicitly in `fixtures/hostile-probe`).
+- **Pattern & runtime changes (`0.0.26`):** `{ CONST }` in struct/variant patterns always binds a local variable (`#7118`, write `{ CONST: CONST }` to match a constant); `blood daemon` removed (`#9314`); `std.Storable` bounds added to generic collection/UI/HTTP helpers; `in_clip` culls non-finite strokes; macOS `View.text_field` claims `Up`/`Down` (`#4975`).
+- **Migrations:** `blood rewrite --to <ver> --from <ver>` applies bundled rename/note rules and raises the `workspace.blood` pin.
 
-Because `x0x-applications` currently pins `0.0.22`, keep `0.0.22` installed alongside `0.0.23` and pin `0.0.23` explicitly in `mootstone`.
+Because `x0x-applications` currently pins `0.0.22`, keep older toolchains installed alongside `0.0.26` and pin `0.0.26` explicitly in `mootstone`.
 
 ## 9. Brand & Colour Scheme — Loch & Sandstone (Standing Rule)
 
