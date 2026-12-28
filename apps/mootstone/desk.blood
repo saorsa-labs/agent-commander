@@ -31,6 +31,11 @@ pub enum Job {
     /// Asks a lender what an offer is.
     See(u64, str)
     Model(u64, home.lend.Ask)
+    /// Changes names of yours.
+    Rename(u64, home.act.Selves)
+    /// Gives a person, or an unlinked agent, a name in x0x too: the id and the name.
+    CallOwner(u64, str, str)
+    CallAgent(u64, str, str)
     Net
     /// Asks for a picture for this thing.
     Face(str, Vec<(str, str)>)
@@ -76,7 +81,7 @@ pub enum Stage {
 
 /// What a receipt is for.
 @derive(Copy, Eq, Show)
-pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule, Link, Model }
+pub enum Sort { Share, TakeBack, Letter, Command, Caller, Rule, Link, Model, Name }
 
 /// A receipt: one thing you did, and what became of it.
 pub struct Slip {
@@ -158,6 +163,9 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Allow(n, argv) => .Came(n, home.act.allow(d, argv))
         .Disallow(n, id) => .Came(n, home.act.disallow(d, id))
         .Link(n, yes) => .Came(n, if yes { home.act.link(d) } else { home.act.unlink(d) })
+        .Rename(n, names) => .Came(n, home.act.rename(d, names))
+        .CallOwner(n, id, name) => .Came(n, home.act.call_owner(d, id, name))
+        .CallAgent(n, id, name) => .Came(n, home.act.call_agent(d, id, name))
         .Plan(_) | .Open(_) => .NoPlan("")
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
@@ -169,7 +177,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
 /// x0x could not even be asked, so nothing was done.
 priv fn undone(move job: Job, why: str) -> News {
     match move job {
-        .Give(n, _) | .TakeBack(n, _) | .Send(n, _) | .Run(n, _, _) | .LetIn(n, _, _) | .TurnAway(n, _, _) | .Allow(n, _) | .Disallow(n, _) | .Link(n, _) => .Came(n, .Refused(why.clone()))
+        .Give(n, _) | .TakeBack(n, _) | .Send(n, _) | .Run(n, _, _) | .LetIn(n, _, _) | .TurnAway(n, _, _) | .Allow(n, _) | .Disallow(n, _) | .Link(n, _) | .Rename(n, _) | .CallOwner(n, _, _) | .CallAgent(n, _, _) => .Came(n, .Refused(why.clone()))
         .Look(n, _) => .Ran(n, .Running)
         .Stop(n, _, _) => .Kept(n, why.clone())
         .Gate => .NoGate(why.clone())
@@ -193,6 +201,10 @@ pub struct Kept {
     pub since: u64 = 0
     /// The names of the picture files you chose, by what they stand for.
     pub pictures: Map<str, str> = Map.new<str, str>()
+    /// What you call people and agents, by their id.
+    pub names: Map<str, str> = Map.new<str, str>()
+    /// You do not want to be asked for your name.
+    pub no_claim: bool = false
     /// New versions of this app are only looked for when you ask.
     pub by_hand: bool = false
     /// You do not want to be reminded that this machine is not linked.

@@ -49,6 +49,8 @@ pub struct Person {
     pub heard: str = ""
     /// The name you gave in x0x.
     pub petname: str = ""
+    /// Every name you gave them in x0x. The first one is `petname`, as x0x has it.
+    pub petnames: Vec<str> = []
     /// It is one agent without a proven owner.
     pub lone: bool = false
     /// x0x has checked now that an agent of theirs is theirs. Never so for a `lone` one, and not for somebody whom
@@ -121,6 +123,10 @@ pub struct Home {
     pub owner: str = ""
     pub me: str = ""
     pub me_id: str = ""
+    /// Your names as x0x has them: yours, this agent's and this machine's.
+    pub mine: [str; 3] = ["", "", ""]
+    /// This x0x takes a name for an agent you know (0.72 and later).
+    pub labels: bool = false
     pub machines: Vec<Machine> = []
     /// Only those that x0x has proven to be the owner of an agent, or that you share with by their own id.
     pub people: Vec<Person> = []
@@ -229,7 +235,7 @@ priv fn may_be(raw: home.wire.Raw, agent: str, who: str) -> bool {
 
 /// Turns a reading into the home. `now` is Unix time in seconds. `Home.call` gives it your own names for people.
 pub fn make(raw: home.wire.Raw, now: u64) -> Home {
-    let h = Home { me: tidy(raw.me.human_name) ?? tidy(raw.me.display_name) ?? "You", me_id: raw.me.agent_id.clone(), missing: raw.missing.clone(), owner: raw.me.user_id.clone() ?? "" }
+    let h = Home { me: tidy(raw.me.human_name) ?? tidy(raw.me.display_name) ?? "You", me_id: raw.me.agent_id.clone(), missing: raw.missing.clone(), owner: raw.me.user_id.clone() ?? "", mine: [own(raw.me.human_name), own(raw.me.display_name), own(raw.me.machine_name)], labels: since(raw.version, 72) }
     h.link = match raw.me.user_identity_consented { .None => .Unsaid, .Some(told) => if h.owner.is_empty() { .NoOwner } else if told { .Told } else { .Quiet } }
     h.machines = machines(raw, now)
     for s in raw.seen { if !s.machine_id.is_empty() { h.where.push((s.agent_id.clone(), s.machine_id.clone())) } }
@@ -245,6 +251,16 @@ pub fn make(raw: home.wire.Raw, now: u64) -> Home {
     }
     h.spaces.sort_by({ a, b => if a.members != b.members { b.members.cmp(a.members) } else if a.name != b.name { a.name.cmp(b.name) } else { a.id.cmp(b.id) } })
     h
+}
+
+/// A name of yours, whole.
+priv fn own(name: Option<str>) -> str { x0x_base.text.clean(name ?? "", home.act.NAME_MAX) }
+
+/// Whether this is x0x 0.`minor` or a later one.
+priv fn since(version: str, minor: u64) -> bool {
+    let part = version.split(".")
+    if part.len() < 2 { return false }
+    try { std.num.parse_u64(part[0])? > 0 || std.num.parse_u64(part[1])? >= minor } catch { _ => false }
 }
 
 priv fn pinned(raw: home.wire.Raw, kind: str, id: str) -> Option<str> {
@@ -418,7 +434,14 @@ priv fn describe(mut p: Person, raw: home.wire.Raw, now: u64) {
         }
     }
     let card: Option<str> = .None
-    if !p.lone { for x in raw.petnames { if x.user_id == p.id { if x.source == "manual" { p.petname = tidy(.Some(x.label)) ?? "" } else { card = first(move card, tidy(.Some(x.label))) } } } }
+    if !p.lone {
+        for x in raw.petnames {
+            if x.user_id != p.id { continue }
+            let .Some(name) = tidy(.Some(x.label)) else { continue }
+            if x.source == "manual" { p.petnames.push(name) } else { card = first(move card, .Some(name)) }
+        }
+        if !p.petnames.is_empty() { p.petname = p.petnames[0].clone() }
+    }
     p.standing = standing(last, now)
     p.heard = heard.clone() ?? ""
     p.calls = first(move card, first(move label, move heard)) ?? short(p.id)
@@ -457,8 +480,7 @@ priv fn called(raw: home.wire.Raw, agent: str) -> str {
 pub fn Home.call(mut h: Home, given: [(str, str)]) {
     let list: Vec<home.names.Named> = []
     for p in h.everyone() {
-        let mine = p.petname.clone()
-        for (id, name) in given { if id == p.id { mine = home.names.clean(name) ?? mine } }
+        let mine = named(given, p.id) ?? p.petname.clone()
         list.push(home.names.Named { id: p.id.clone(), given: !mine.is_empty(), name: if mine.is_empty() { p.calls.clone() } else { mine } })
     }
     let taken: Vec<str> = ["You", "Fae", h.me.clone()]
@@ -467,8 +489,22 @@ pub fn Home.call(mut h: Home, given: [(str, str)]) {
     let n = h.people.len()
     for i in 0..n { h.people[i].name = names[i].clone(); h.people[i].yours = list[i].given }
     for i in 0..h.unlinked.len() { h.unlinked[i].name = names[n + i].clone(); h.unlinked[i].yours = list[n + i].given }
+    // An agent that you named keeps that name when it turns out whose it is.
+    for p in 0..n {
+        for m in 0..h.people[p].machines.len() {
+            for a in 0..h.people[p].machines[m].agents.len() {
+                if named(given, h.people[p].machines[m].agents[a].id) is .Some(x) { h.people[p].machines[m].agents[a].name = x }
+            }
+        }
+    }
     in_order(mut h.people)
     in_order(mut h.unlinked)
+}
+
+/// The name you gave the one with this id.
+priv fn named(given: [(str, str)], id: str) -> Option<str> {
+    for (who, name) in given { if who == id { return home.names.clean(name) } }
+    .None
 }
 
 priv fn in_order(mut list: Vec<Person>) { list.sort_by({ a, b => if a.name.lower() != b.name.lower() { a.name.lower().cmp(b.name.lower()) } else { a.id.cmp(b.id) } }) }

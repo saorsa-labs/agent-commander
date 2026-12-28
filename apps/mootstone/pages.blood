@@ -342,6 +342,10 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         // The one on the page, whatever comes later.
         .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
         .NoStep => { s.errand = .None; s.lends.wanted = false }
+        .Rename(who) => mootstone.naming.open(mut s, who)
+        .SaveNames(too) => mootstone.naming.save(mut s, too)
+        .NoNames => s.naming = .None
+        .NoClaim => { s.kept.no_claim = true; s.keep = true }
         .Picture(key) => {
             // One file window at a time.
             if !s.choosing.is_empty() { return }
@@ -420,6 +424,7 @@ fn came(mut s: mootstone.shore.State, n: u64, o: home.wire.Outcome) {
         .Model => { let line = mootstone.lends.became(what, o); s.slips[i].said = line.clone(); if o is .Done { .. } && !line.is_empty() { s.note(at, line) }; mootstone.lends.again(mut s) }
         .Caller => if o is .Done { .. } { s.callers.retain({ c => c.id != key }) }
         .Command => s.slips[i].said = match o { .Refused(why) => why.clone(), _ => "" }
+        .Name => { if o is .Done { .. } { mootstone.naming.took(mut s, key) }; s.slips[i].said = mootstone.naming.became(what, o) }
         .Letter => {}
     }
 }
@@ -520,6 +525,7 @@ pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
         .Space(id) => id.clone()
         _ => return out
     }
+    if s.topic is .You { out.push(("Names", .Rename(key.clone()))) } else if s.topic is .Person(_) { out.push(("Name", .Rename(key.clone()))) }
     out.push(("Picture", .Picture(key.clone())))
     if s.kept.pictures.contains(key) { out.push(("Use the drawing", .NoPicture(key))) }
     out
@@ -652,6 +658,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
         .Fae | .App | .Can => {}
         .Models => mootstone.lends.own(s, h, mut out)
         .You => {
+            mootstone.naming.claim(s, h, mut out)
             out.push(.Say("${h.me}, on ${h.machines[0].name}. Everything that is yours is under Yours."))
             held(s, h, mut out, "Others can reach these")
             out.push(.Row("What you can do", .Can))

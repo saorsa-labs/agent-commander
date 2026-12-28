@@ -42,6 +42,7 @@ struct Options {
     share: bool = false
     /// The page about this app is open.
     about: bool = false
+    name: bool = false
     can: bool = false
     /// The invented Fae come together.
     gather: bool = false
@@ -54,7 +55,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --link HOW,\n                    --models HOW, --gift HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --name, --link HOW,\n                    --models HOW, --gift HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -68,6 +69,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--question" => out.question = true
             "--share" => out.share = true
             "--about" => out.about = true
+            "--name" => out.name = true
             "--can" => out.can = true
             "--gather" => { out.gather = true; out.demo = true }
             "--link" => { out.link = next; i += 1 }
@@ -683,10 +685,12 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.theme = if opts.dark { .Dark } else { .Light }
     mootstone.shore.pretend(mut s, opts.question)
     s.talked = 0
+    if !opts.link.is_empty() { mootstone.links.pose(mut s, opts.link) }
     if s.home is .Some(h) {
         let got = home.words.find(h, opts.open)
         if !got.is_empty() { s.go_to(got[0].1.clone()) }
     }
+    if opts.name && s.topic is .Person(id) { let who = id.clone(); mootstone.naming.open(mut s, who); mootstone.naming.typed(mut s, 0, "Heron Bay") } else if opts.name { s.go_to(.You); mootstone.naming.open(mut s, "you") }
     if opts.about { s.x0x = .Fine; s.fresh = .Newest; s.go_to(.App) }
     s.unix_ms = home.demo.NOW * 1000
     s.kept.since = home.demo.READ * 1000
@@ -701,7 +705,6 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
         if opts.open.is_empty() { s.go_to(.Each(opts.kind)) }
         if opts.kind is .Agents { s.ticked = ["a-kestrel", "a-claude"] }
     }
-    if !opts.link.is_empty() { mootstone.links.pose(mut s, opts.link) }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }

@@ -322,7 +322,7 @@ struct Pushed { recipients: u64 = 0 }
 @derive(std.Json)
 struct Taken { revoked: bool = false, push: Option<Pushed> }
 @derive(std.Json)
-struct Said { error: Option<str> }
+struct Said { error: Option<str>, code: Option<str> }
 
 /// Signing and telling others takes x0x longer than an answer from memory does.
 priv fn patient() -> http.ClientTimeout { http.ClientTimeout { connect_ms: 2_000, headers_ms: 60_000, total_ms: 60_000, idle_ms: 60_000 } }
@@ -332,7 +332,9 @@ fn act<T: std.Json>(d: Door, move req: http.ClientRequest) -> std.Result<T, Outc
     let signed = try { (move req).with_bearer(d.key)?.with_timeout(patient()) } catch { _ => return .Err(.Refused(Trouble.Refused.say())) }
     let got = try { http.Client.execute(signed)? } catch { _ => return .Err(.Unknown) }
     if got.is_ok() { return try { .Ok(got.json<T>()?) } catch { _ => .Err(.Unknown) } }
-    let why = try { x0x_base.text.clean_capped(got.json<Said>()?.error ?? "", 300) } catch { _ => "" }
+    let said = try { got.json<Said>()? } catch { _ => Said { error: .None, code: .None } }
+    if coded(said.code ?? "") is .Some(why) { return .Err(.Refused(why)) }
+    let why = x0x_base.text.clean_capped(said.error ?? "", 300)
     .Err(match got.status {
         400 | 403 | 409 | 422 | 429 if !why.is_empty() => .Refused(because(why))
         400 | 409 | 422 | 429 => .Refused("x0x refused.")
@@ -340,6 +342,16 @@ fn act<T: std.Json>(d: Door, move req: http.ClientRequest) -> std.Result<T, Outc
         404 | 405 => .Refused("This x0x cannot do that. It may be too old.")
         _ => .Unknown
     })
+}
+
+/// Why x0x does not take a name for an owner, by its own word for it.
+priv fn coded(code: str) -> Option<str> {
+    match code {
+        "pin_mismatch" => .Some("x0x uses this name for somebody else already, and that stays so. Choose another one.")
+        "invalid_name" | "reserved_label" => .Some("x0x cannot use this name. Choose another one.")
+        "unverified_owner" => .Some("x0x has not checked whose this is yet, so it takes no name for them. Try again when it has heard one of their agents.")
+        _ => .None
+    }
 }
 
 /// x0x's reason for a refusal, in plain words where it is one that a person can do something about.

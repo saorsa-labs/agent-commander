@@ -719,6 +719,15 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
                     v.text_box("l", line, .Fill, .Hug, k.under)
                 }
             }
+            .Entry(at, what, hint) => v.row_at("name", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let p = s.palette()
+                let text = if s.naming is .Some(n) && at < n.lines.len() { n.lines[at].now.clone() } else { "" }
+                v.col("w", ui.Box { w: .Fixed(92.0) }) { mut v => v.text("t", what, k.under) }
+                v.col("p", ui.Box { style: k.plate }) { mut v =>
+                    v.field("f", hint, text, ui.FieldSpec { h: .Fixed(26.0), style: v.style(ui.Style { color: .Some(ink(if text.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(15.0, ui.FACE_REGULAR) }) }) { move t => .Name(at, move t) }
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Do(.SaveNames(false)))
+                }
+            }
             .Find(hint) => v.col_at("seek", i, ui.Box { style: k.plate }) { mut v =>
                 let p = s.palette()
                 v.field("f", hint, s.seek, ui.FieldSpec { h: .Fixed(28.0), style: v.style(ui.Style { color: .Some(ink(if s.seek.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(15.0, ui.FACE_REGULAR) }) }) { move text => .Seek(move text) }
@@ -968,10 +977,16 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
             v.text_box("old", warning, .Fill, .Hug, old)
         }
         let deeds = mootstone.pages.deeds(s)
-        if !deeds.is_empty() { v.col("deeds", ui.Box { pad: ui.Insets { left: side, right: side, bottom: 8.0 } }) { mut v => buttons(k, mut v, 0, 560.0, deeds) } }
+        // While names are being changed, their fields stand here instead.
+        if !deeds.is_empty() && s.naming.is_none() { v.col("deeds", ui.Box { pad: ui.Insets { left: side, right: side, bottom: 8.0 } }) { mut v => buttons(k, mut v, 0, 560.0, deeds) } }
+        // As wide as what is in the log.
+        let room = std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 640.0) - side * 2.0
+        let names: Vec<mootstone.shore.Block> = []
+        mootstone.naming.fill(s, mut names)
+        if !names.is_empty() { v.scroll("names", ui.Box { max_h: std.f32.max(v.vp().h * 0.3, 80.0) }) { mut v => v.col("in", ui.Box { gap: 6.0, max_w: 640.0, pad: ui.Insets { left: side, right: side, bottom: 8.0 } }) { mut v => blocks(s, k, room, mut v, names) } } }
         v.scroll("log", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             // Fae's page is a conversation, so its newest line sits by the box you type in.
-            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic is .Fae { s.log_h } else { 0.0 }, justify: if s.topic is .Fae { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(s, k, std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 640.0) - side * 2.0, mut v, mootstone.shore.page(s)) }
+            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic is .Fae { s.log_h } else { 0.0 }, justify: if s.topic is .Fae { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(s, k, room, mut v, mootstone.shore.page(s)) }
         }
         if s.topic is .Fae && s.talk.card() is .Some(c) { question(s, k, c, mut v, side) }
         if s.card_open() { card(s, k, mut v, side) }

@@ -23,6 +23,8 @@ pub enum Msg {
     /// Turns the box to Fae, or back.
     ToFae
     NextTheme
+    /// Typed into one of the fields for a name.
+    Name(u64, str)
     Typed(str, fae_client.draft.Edit)
     /// Enter in the box, or its button: asks Fae, or finds by name while she is not awake.
     Go
@@ -81,6 +83,13 @@ pub enum Deed {
     /// Chooses a picture for this thing, or goes back to the drawing.
     Picture(str)
     NoPicture(str)
+    /// Opens the fields for your own names, or the one for what you call somebody, by their id.
+    Rename(str)
+    /// Keeps what is in them; true when x0x is to use the name too.
+    SaveNames(bool)
+    NoNames
+    /// Does not ask for your name any more.
+    NoClaim
     /// Something to do about the x0x of this machine.
     X0x(upkeep.x0x.Ask)
     /// Something to do about new versions of this app.
@@ -295,6 +304,8 @@ pub struct State {
     pub utc_secs: i64 = 0
     /// A picture is being chosen for this.
     pub choosing: str = ""
+    /// The names that are being changed on the open page.
+    pub naming: Option<mootstone.naming.Naming> = .None
     /// The window should ask for it now.
     pub choose: bool = false
     pub pictures: Vec<(str, ui.ImageId)> = []
@@ -321,7 +332,7 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     // fails for a moment, or comes back, is not news about what is in it.
     let settled = if s.home is .Some(h) { h.missing == now.missing } else { true }
     if s.home is .Some(h) { now.recall(h); s.follow(h, now) }
-    now.call([])
+    now.call(mootstone.naming.given(s))
     match s.told {
         .None => { s.note(at, home.words.opening(now)); s.told = .Some(now.clone()) }
         .Some(old) => {
@@ -360,7 +371,7 @@ priv fn State.follow(mut s: State, old: home.model.Home, now: home.model.Home) {
     if now.who(id).is_some() { return }
     let .Some(p) = old.who(id) else { return }
     let a = mootstone.pages.address(s, old, p)
-    if now.with(a) is .Some(q) { s.topic = .Person(q.id.clone()) }
+    if now.with(a) is .Some(q) { s.topic = .Person(q.id.clone()); s.naming = .None }
 }
 
 /// Adds the shares of the open page that were not there before. None is taken away until the page is opened anew.
@@ -397,6 +408,7 @@ pub fn State.close_cards(mut s: State) {
     s.many = .None
     s.linking = .None
     s.lends.card = .None
+    s.naming = .None
 }
 
 pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() }
@@ -549,6 +561,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.unstow()
         }
         .NextTheme => s.theme = x0x_base.palette.next_pref(s.theme)
+        .Name(i, text) => mootstone.naming.typed(mut s, i, move text)
         .Typed(text, how) => { if s.draft.text.is_empty() && s.to() is .Person(_, a) { s.bound = a.clone() }; s.draft.edit(move text, how); s.notice = ""; s.many = .None }
         .Go => match s.to() {
             .Fae => if s.talk.awake() { ask(mut s) } else { go(mut s) }
@@ -564,7 +577,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
         .Back => {
-            if s.card_open() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+            if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
                 let up: home.words.Topic = if s.topic is .App || s.topic is .Models { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
@@ -680,6 +693,8 @@ pub enum Block {
     One { name: str, line: str, topic: home.words.Topic, tick: str, on: bool, wants: bool }
     /// The field that narrows a list, with its hint.
     Find(str)
+    /// A field for a name: its number, what it is for, and what stands in it while it is empty.
+    Entry(u64, str, str)
 }
 
 pub fn space_name(s: State, id: str) -> str {

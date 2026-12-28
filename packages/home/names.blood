@@ -188,3 +188,18 @@ pub fn hue(id: str, of: u64) -> u64 requires of > 0 {
     for i in 0..id.len() { h = ((h ^ (id.byte(i).to_u64())) * 16777619) % 4294967296 }
     (h / 65536) % of
 }
+
+/// How x0x writes a name that you give an owner: small letters, digits and dashes, so "Bob Smith" is `bob-smith`. `""`
+/// when it has something else in it, is too long, or is a word that x0x keeps for itself.
+pub fn label(name: str) -> str {
+    let out = ""
+    let gap = false
+    for b in std.bytes.of_str(name.trim()) {
+        if b == ' ' || b == '\t' || b == '_' || b == '.' || b == '-' { gap = !out.is_empty(); continue }
+        let c = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return "" }
+        if gap { out.push("-"); gap = false }
+        std.text.push_scalar(mut out, c.to_u32())
+    }
+    if out.len() > 63 || out == "me" || out == "agent" || out == "machine" { "" } else { out }
+}
