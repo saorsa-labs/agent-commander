@@ -459,9 +459,11 @@ pub fn listen(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>, 
     for x in s.slips {
         let .Some(l) = x.letter else { continue }
         if !(x.stage is .Done) && !(x.stage is .Unknown) { continue }
+        // As the talk shows it: only a message to x0x's own agent there is read for JSON.
+        let shown = if l.sub.is_empty() { home.act.said(l.text) } else { home.act.plain(l.text) }
         for t in s.talks {
             if t.agent != l.to { continue }
-            if t.lines.find({ y => y.mine && y.at_ms + 5000 >= x.at_ms && y.to == l.sub && !used.contains(y.id) && y.text == home.act.plain(l.text) }) is .Some(y) { kept.push(x.n); used.push(y.id) }
+            if t.lines.find({ y => y.mine && y.at_ms + 5000 >= x.at_ms && y.to == l.sub && !used.contains(y.id) && y.text == shown }) is .Some(y) { kept.push(x.n); used.push(y.id) }
         }
     }
     s.slips.retain({ x => !kept.contains(x.n) || x.group > 0 })
