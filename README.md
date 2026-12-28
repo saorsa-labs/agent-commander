@@ -194,4 +194,4 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 
 ## License
 
-Dual-licensed under MIT OR Apache-2.0 (matching `x0x` and `x0x-applications`). UX/architecture concepts adapted from `CopilotKit/OpenBot` (MIT).
+[Apache License 2.0](LICENSE). Some ideas come from `CopilotKit/OpenBot` (MIT), as [NOTICE](NOTICE) says.
