@@ -1,0 +1,341 @@
+/// Two windows of this app ring, answer, talk and hang up, each through its own pretended x0x on loopback. The voice
+/// box of the one is the real one with a pretended microphone, and that of the other sends back what it is given.
+namespace mootstone.trial
+
+/// What a pretended voice box is told to do, and what it saw.
+struct Seen {
+    /// Set by the test at the click that may open the microphone.
+    clicked: bool = false
+    /// Opened without one. Must stay 0.
+    unasked: u64 = 0
+    opens: u64 = 0
+    open: bool = false
+    muted: bool = false
+    /// `open` does not come back while this is so, as when the system asks whether the app may listen.
+    asks: bool = false
+    /// Why it does not open, or `""`.
+    refuses: str = ""
+    /// Everything it was given and has not sent back.
+    given: Vec<Vec<u8>> = []
+    waits_until: u64 = 0
+    rings: u64 = 0
+    /// How strong the tone was that last came out of the speaker.
+    tone: f64 = 0.0
+}
+
+fn note_open(w: std.sync.Shared<std.sync.Mutex<Seen>>) -> str needs { std.sys.Clock, std.tasks.Tasks } {
+    w.with_mutex({ mut s => s.opens += 1; if !s.clicked { s.unasked += 1 } })
+    while w.with_mutex({ mut s => s.asks }) { if try { std.tasks.sleep(std.time.millis(2))?; false } catch { _ => true } { break } }
+    w.with_mutex({ mut s => if s.refuses.is_empty() { s.open = true }; s.refuses.clone() })
+}
+
+/// The voice box as it is, without its devices.
+priv layer Bare(move w: std.sync.Shared<std.sync.Mutex<Seen>>): mootstone.exchange.Box needs { voice_box.Native, std.sys.Clock, std.tasks.Tasks } {
+    fn open(microphone: str, speaker: str) -> Option<str> {
+        let no = note_open(w)
+        if !no.is_empty() { return .Some(no) }
+        try { voice_box.open(microphone, speaker, true)?; .None } catch { r => .Some(r.why.clone()) }
+    }
+    fn take() -> voice_box.Taken { voice_box.take() }
+    fn give(packet: [u8]) -> u32 { voice_box.give(packet) }
+    fn lost() -> u32 { voice_box.lost() }
+    fn silence() -> u32 { voice_box.silence() }
+    fn mute(on: bool) { voice_box.mute(on); w.with_mutex({ mut s => s.muted = on }) }
+    fn levels() -> voice_box.Levels { voice_box.levels() }
+    fn devices() -> Vec<voice_box.Device> { voice_box.devices(true) }
+    fn why() -> str { voice_box.why() }
+    fn close() { voice_box.close(); w.with_mutex({ mut s => s.open = false }) }
+    fn ring() { w.with_mutex({ mut s => s.rings += 1 }) }
+}
+
+/// Sends back what it is given.
+priv layer Echo(move w: std.sync.Shared<std.sync.Mutex<Seen>>): mootstone.exchange.Box needs { std.sys.Clock, std.tasks.Tasks } {
+    fn open(microphone: str, speaker: str) -> Option<str> { let no = note_open(w); if no.is_empty() { .None } else { .Some(no) } }
+    fn take() -> voice_box.Taken { w.with_mutex({ mut s => if !s.open { voice_box.Taken.Closed } else if s.given.is_empty() { .NotYet } else { .Packet(s.given.remove(0) ?? []) } }) }
+    fn give(packet: [u8]) -> u32 { w.with_mutex({ mut s => if s.open { s.given.push(packet.to_vec()) } }); later(w) }
+    fn lost() -> u32 { later(w) }
+    fn silence() -> u32 { later(w) }
+    fn mute(on: bool) { w.with_mutex({ mut s => s.muted = on }) }
+    fn levels() -> voice_box.Levels { voice_box.Levels { mine: 0.0, theirs: 0.5 } }
+    fn devices() -> Vec<voice_box.Device> { [] }
+    fn why() -> str { "The computer went to sleep, so the microphone was closed." }
+    fn close() { w.with_mutex({ mut s => s.open = false; s.given.clear() }) }
+    fn ring() { w.with_mutex({ mut s => s.rings += 1 }) }
+}
+
+/// 20 ms more wait at the speaker.
+fn later(w: std.sync.Shared<std.sync.Mutex<Seen>>) -> u32 needs { std.sys.Clock } {
+    let now = ms()
+    w.with_mutex({ mut s => s.waits_until = std.num.max(s.waits_until, now) + 20; (s.waits_until - now).to_u32() })
+}
+
+struct Halt { now: bool = false }
+
+const PI2: f64 = 6.283185307179586
+
+/// A pretended sound card: 500 Hz into the microphone, and how much of it comes out of the speaker.
+fn card(w: std.sync.Shared<std.sync.Mutex<Seen>>, stop: std.sync.Shared<std.sync.Mutex<Halt>>) needs { voice_box.Native, std.sys.Clock, std.tasks.Tasks } {
+    let tone: Vec<f32> = []
+    for i in 0..960 { tone.push((0.4 * std.f64.sin(PI2 * 500.0 * i.to_f64() / 48000.0)).to_f32()) }
+    let heard = Vec.filled<f32>(960, 0.0f32)
+    let due = ms()
+    while !stop.with_mutex({ mut x => x.now }) {
+        due += 20
+        voice_box.pretend_turn(tone, mut heard[0..960])
+        let (a, b) = (0.0f64, 0.0f64)
+        for i in 0..960 {
+            let t = PI2 * 500.0 * i.to_f64() / 48000.0
+            a += heard[i].to_f64() * std.f64.sin(t)
+            b += heard[i].to_f64() * std.f64.cos(t)
+        }
+        let loud = std.f64.sqrt(a * a + b * b) / 480.0
+        w.with_mutex({ mut s => s.tone = loud })
+        while ms() < due { if (try std.tasks.sleep(std.time.millis(1))).is_err() { return } }
+    }
+}
+
+/// A window, without the drawing.
+struct Window { s: mootstone.shore.State }
+
+/// Between each window and its exchange.
+struct Ways { fo: std.sync.Channel<mootstone.exchange.Order>, fs: std.sync.Channel<mootstone.exchange.Shown>, ro: std.sync.Channel<mootstone.exchange.Order>, rs: std.sync.Channel<mootstone.exchange.Shown> }
+
+fn Window.lives(mut w: Window, orders: std.sync.Channel<mootstone.exchange.Order>, shown: std.sync.Channel<mootstone.exchange.Shown>) needs { std.sys.Clock } {
+    w.s.now_ms = ms()
+    mootstone.phone.turn(mut w.s, orders, shown)
+    mootstone.phone.look(mut w.s)
+}
+
+fn Window.click(mut w: Window, move p: mootstone.phone.Press) needs { std.sys.Clock } {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    w.s.now_ms = ms()
+    mootstone.shore.on(mut w.s, .Phone(move p), mut cmds)
+}
+
+fn Window.mine(w: Window) -> Option<calls.call.Mine> { w.s.phone.shown.calls.mine.clone() }
+fn Window.over(w: Window) -> bool { if w.mine() is .Some(m) { m.over.is_some() } else { false } }
+fn Window.caller(w: Window) -> str { if w.s.phone.shown.calls.callers.is_empty() { "" } else { w.s.phone.shown.calls.callers[0].id.clone() } }
+fn Window.says(w: Window) -> str { for x in mootstone.phone.strips(w.s) { match x { .Mine { text, .. } => return text.clone(), .Last { text, .. } => return text.clone(), _ => {} } }; "" }
+
+struct Two { fern: Window, rowan: Window }
+
+fn Two.until(mut t: Two, c: Ways, so: (Two) -> bool, for_ms: u64 = 6_000) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let end = ms() + for_ms
+    while ms() < end {
+        t.fern.lives(c.fo, c.fs)
+        t.rowan.lives(c.ro, c.rs)
+        if so(t) { return true }
+        let _: Option<()> = try std.tasks.sleep(std.time.millis(2))
+    }
+    false
+}
+
+/// The invented home, whose Rowan is called `name` here and can be reached at `agent`.
+fn window(name: str, agent: str) -> Window {
+    let s = mootstone.shore.State { theme: .Light, front: true }
+    let h = home.demo.make()
+    for i in 0..h.people.len() { if h.people[i].id == "u-rowan" { h.people[i].name = name.clone(); h.people[i].agents = [agent.clone()] } }
+    s.take(move h, "20:41")
+    s.topic = .Person("u-rowan")
+    Window { s }
+}
+
+enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell }
+
+fn see(w: std.sync.Shared<std.sync.Mutex<Seen>>) -> Seen { w.with_mutex({ mut s => Seen { tone: s.tone, opens: s.opens, open: s.open, muted: s.muted, unasked: s.unasked, rings: s.rings } }) }
+
+fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Orders>>, f: std.sync.Shared<std.sync.Mutex<Seen>>, r: std.sync.Shared<std.sync.Mutex<Seen>>) needs { std.sys.Clock, std.tasks.Tasks } {
+    if scene is .Old {
+        // The button is not there, and a click that comes all the same does nothing.
+        assert !t.until(c, { t => t.fern.s.phone.shown.can || mootstone.phone.may_call(t.fern.s).is_some() }, 700)
+        t.fern.click(.Call(ROWAN))
+        assert !t.until(c, { t => t.fern.mine().is_some() }, 200)
+        assert o.with_mutex({ mut o => o.saw.all({ s => s.contains("/health") }) })
+        return
+    }
+    assert t.until(c, { t => mootstone.phone.may_call(t.fern.s) == .Some(ROWAN) && mootstone.phone.may_call(t.rowan.s) == .Some(FERN) })
+    // Somebody whose page is not open is not called.
+    t.fern.click(.Call(FERN))
+    assert t.fern.s.phone.orders.is_empty() && !mootstone.phone.lively(t.fern.s)
+    f.with_mutex({ mut s => s.clicked = true })
+    t.fern.click(.Call(ROWAN))
+    assert t.until(c, { t => !t.rowan.caller().is_empty() && mootstone.phone.may_call(t.fern.s).is_none() })
+    assert mootstone.phone.house(t.rowan.s, "u-rowan") == "is calling" && t.fern.says() == "Ringing Rowan"
+    let id = t.rowan.caller()
+    // An answer that comes as the card appears was meant for something else.
+    t.rowan.s.phone.stood = [(id.clone(), ms())]
+    t.rowan.click(.Answer(id.clone()))
+    assert !t.until(c, { t => t.rowan.mine().is_some() }, 350)
+    assert see(f).opens == 0 && see(r).opens == 0 && see(r).rings > 0
+    let since = ms()
+    assert t.until(c, { _ => ms() > since + 200 })
+    // Nor while another window is in front.
+    t.rowan.s.front = false
+    t.rowan.click(.Answer(id.clone()))
+    assert !t.until(c, { t => t.rowan.mine().is_some() }, 100)
+    t.rowan.s.front = true
+    if scene is .Declined {
+        t.rowan.click(.Decline(id))
+        assert t.until(c, { t => t.fern.over() && t.rowan.caller().is_empty() }) && t.fern.says() == "Declined"
+        assert t.rowan.s.record.any({ x => x.text == "Fern called, and you declined." }) && t.fern.s.record.any({ x => x.text == "You called Rowan. Declined" })
+        return
+    }
+    if scene is .Elsewhere {
+        // Another program of theirs takes it: here it only stands as a line, and nothing listens.
+        t.rowan.s.phone.orders.push(.Do(.Found([calls.call.Told { id: id.clone(), agent: FERN, incoming: true, stage: .Accepted }])))
+        assert t.until(c, { t => mootstone.phone.strips(t.rowan.s) == [mootstone.phone.Strip.Other { id: id.clone(), agent: FERN }] })
+        assert see(r).opens == 0
+        t.rowan.click(.HangUpOther(id))
+        assert t.until(c, { t => t.fern.over() }) && see(f).opens == 0
+        return
+    }
+    if scene is .Asked { r.with_mutex({ mut s => s.asks = true }) }
+    if scene is .Refused { r.with_mutex({ mut s => s.refuses = "The system does not let this app use the microphone." }) }
+    r.with_mutex({ mut s => s.clicked = true })
+    t.rowan.click(.Answer(id))
+    match scene {
+        .Asked => {
+            // The call ends while the system still asks. A yes that comes later must not leave it listening.
+            assert t.until(c, { _ => see(r).opens == 1 })
+            t.fern.click(.HangUp)
+            assert t.until(c, { t => t.rowan.over() })
+            r.with_mutex({ mut s => s.asks = false })
+            let after = ms()
+            assert t.until(c, { _ => ms() > after + 100 }) && !see(r).open && see(r).opens == 1
+            return
+        }
+        .Refused => {
+            assert t.until(c, { t => t.rowan.over() && t.fern.over() }) && t.rowan.says().contains("System Settings") && !see(r).open
+            return
+        }
+        _ => {}
+    }
+    // Out of the one microphone, through both x0x, back from the other side and out of the speaker.
+    assert t.until(c, { _ => see(f).tone > 0.2 }) && see(f).open && see(r).open
+    assert t.until(c, { t => t.fern.says() == "0:00" && t.fern.s.phone.shown.levels.mine > 0.3 && mootstone.phone.house(t.fern.s, "u-rowan") == "in a call with you" })
+    match scene {
+        .Broken => {
+            o.with_mutex({ mut o => o.close = [1011, 0]; o.letting_go_ms = 300 })
+            assert t.until(c, { _ => !see(f).open }) && t.until(c, { t => t.fern.says() == "Connecting again" })
+            assert t.until(c, { _ => see(f).open && see(f).tone > 0.2 }) && see(f).opens == 2
+        }
+        .Withdrawn => {
+            o.with_mutex({ mut o => o.close = [1008, 0] })
+            assert t.until(c, { t => t.fern.over() && t.rowan.over() && !see(f).open && !see(r).open })
+            return
+        }
+        .Quit => return
+        .Fell => {
+            // The voice box closes itself, as when the screen is locked.
+            r.with_mutex({ mut s => s.open = false })
+            assert t.until(c, { t => t.rowan.over() && t.fern.over() && !see(f).open }) && t.rowan.says().contains("went to sleep")
+            return
+        }
+        _ => {
+            t.fern.click(.Menu)
+            assert t.until(c, { t => t.fern.s.phone.shown.devices.len() == 2 })
+            t.fern.click(.Mute(true))
+            assert t.until(c, { t => t.rowan.says() == "Fern is muted" && t.fern.s.phone.shown.levels.mine < 0.01 && see(f).tone < 0.01 }) && see(f).muted && see(f).open
+            t.fern.click(.Mute(false))
+            assert t.until(c, { t => t.rowan.says().starts_with("0:0") && see(f).tone > 0.2 })
+            // Another microphone: it opens again, and the call goes on.
+            t.fern.click(.Microphone("pretend-microphone"))
+            assert t.until(c, { t => see(f).opens == 2 && see(f).tone > 0.2 && t.fern.s.phone.shown.microphone == "pretend-microphone" })
+        }
+    }
+    t.fern.click(.HangUp)
+    assert t.until(c, { t => t.fern.over() && t.rowan.over() && !see(f).open && !see(r).open }) && !t.fern.s.phone.menu
+    assert t.fern.s.record.any({ x => x.text.starts_with("You talked with Rowan for 0:0") }) && t.rowan.says() == "Call ended"
+    // The line goes away, and they can be called again.
+    assert t.until(c, { t => mootstone.phone.strips(t.fern.s).is_empty() && mootstone.phone.may_call(t.fern.s) == .Some(ROWAN) })
+}
+
+fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, voice_box.Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
+    let doors: [i32; 2] = [0, 0]
+    let dirs = ["/fern", "/rowan"]
+    for side in 0..2 {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        let port = std.sys.Net.local_port(fd) ?? 0
+        doors[side] = std.os.into_raw(move fd)
+        std.sys.Fs.make_dir_all(dirs[side])?
+        std.sys.write_text(std.path.join(dirs[side], "api.port"), "127.0.0.1:$port")?
+        std.sys.write_text(std.path.join(dirs[side], "api-token"), KEYS[side])?
+    }
+    let o = std.sync.Shared.new_mutex<Orders>(move first)
+    let stop = std.sync.Shared.new_mutex<Halt>(Halt {})
+    let f = std.sync.Shared.new_mutex<Seen>(Seen {})
+    let r = std.sync.Shared.new_mutex<Seen>(Seen {})
+    let c = Ways {
+        fo: std.sync.Channel.new<mootstone.exchange.Order>(0), fs: std.sync.Channel.new<mootstone.exchange.Shown>(4)
+        ro: std.sync.Channel.new<mootstone.exchange.Order>(0), rs: std.sync.Channel.new<mootstone.exchange.Shown>(4)
+    }
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        scope {
+            let both = fork { serve(doors, o) }
+            let sound = fork { card(f, stop) }
+            let a = fork { provide { Bare(move std.sync.Shared.share(f)) } { mootstone.exchange.run(dirs[0], c.fo, c.fs) } }
+            let b = fork { provide { Echo(move std.sync.Shared.share(r)) } { mootstone.exchange.run(dirs[1], c.ro, c.rs) } }
+            let t = Two { fern: window("Rowan", ROWAN), rowan: window("Fern", FERN) }
+            play(scene, mut t, c, o, f, r)
+            // Whatever goes on, closing the windows ends it, and nobody is left alone in a call.
+            let went = ms()
+            let _ = c.fo.send(.Do(.Quit))
+            a.join()
+            assert !see(f).open && ms() < went + 3_000
+            if scene is .Quit { assert t.until(c, { t => t.rowan.over() && !see(r).open }) }
+            let _ = c.ro.send(.Do(.Quit))
+            b.join()
+            stop.with_mutex({ mut x => x.now = true })
+            o.with_mutex({ mut o => o.stop = true })
+            sound.join()
+            both.join()
+        }
+    }
+    for d in doors { std.sys.Net.close_quiet(std.os.from_raw(d)) }
+    assert see(f).unasked == 0 && see(r).unasked == 0 && !see(f).open && !see(r).open
+    for s in o.with_mutex({ mut o => std.mem.take(mut o.saw) }) { assert !s.contains("ORIGIN") && (!s.contains("NO KEY") || s.ends_with("GET /health NO KEY")) }
+    std.sync.Shared.release_mutex(move o)
+    std.sync.Shared.release_mutex(move stop)
+    std.sync.Shared.release_mutex(move f)
+    std.sync.Shared.release_mutex(move r)
+    let Ways { fo, fs, ro, rs } = move c
+    std.sync.Channel.release(move fo)
+    std.sync.Channel.release(move ro)
+    std.sync.Channel.release(move fs)
+    std.sync.Channel.release(move rs)
+}
+
+@target(os: "macos")
+test "two windows talk: a tone goes out and comes back, is muted, and ends" {
+    provide { std.sys.MemFs, voice_box.Native, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        stage(.Talk, move Orders {})?
+        stage(.Quit, move Orders {})?
+    }
+}
+
+@target(os: "macos")
+test "without a click here, or without a socket, nothing listens: declined, elsewhere, an old x0x, one without voice" {
+    provide { std.sys.MemFs, voice_box.Native, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        stage(.Declined, move Orders {})?
+        stage(.Elsewhere, move Orders {})?
+        stage(.Old, move Orders { version: "0.70.9" })?
+    }
+}
+
+@target(os: "macos")
+test "a call in trouble lets go of the microphone: the socket breaks, x0x takes the call away, the box falls shut" {
+    provide { std.sys.MemFs, voice_box.Native, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        stage(.Broken, move Orders {})?
+        stage(.Withdrawn, move Orders {})?
+        stage(.Fell, move Orders {})?
+    }
+}
+
+@target(os: "macos")
+test "a microphone that the system asks about, or refuses, is not left open" {
+    provide { std.sys.MemFs, voice_box.Native, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        stage(.Asked, move Orders {})?
+        stage(.Refused, move Orders {})?
+    }
+}

@@ -35,6 +35,8 @@ pub enum Msg {
     /// The number of the question that was pressed on.
     Approve(u64)
     Decline(u64)
+    /// A click on something of a call.
+    Phone(mootstone.phone.Press)
     Back
     Quit
 }
@@ -307,6 +309,7 @@ pub struct State {
     pub look: Vec<upkeep.watch.Ask> = []
     /// You asked for the new version. The window closes once nothing is on its way.
     pub renew: bool = false
+    pub phone: mootstone.phone.Phone = mootstone.phone.Phone {}
 }
 
 pub fn State.dark(s: State) -> bool { x0x_base.palette.resolve_pref(s.theme, s.system_dark) is .Dark }
@@ -548,8 +551,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
+        .Phone(p) => mootstone.phone.press(mut s, move p)
         .Back => {
-            if s.card_open() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+            if s.phone.menu { s.phone.menu = false } else if s.card_open() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
                 let up: home.words.Topic = if s.topic is .App || s.topic is .Models { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)

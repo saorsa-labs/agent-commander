@@ -1,0 +1,258 @@
+/// Draws the bar of a call, the button that begins one, and the light in the house of whoever is at the other end.
+namespace mootstone.phone_view
+
+const PI: f32 = 3.14159265
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+fn round(width: f32, k: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink: k, caps: ui.CAP_ROUND } }
+
+/// A round button's size.
+const ROUND: f32 = 40.0
+
+/// A telephone's handset around the middle of `side` by `side`, turned by `turn`. Level and with its ends down it hangs up.
+fn handset(mut c: ui.canvas.Ctx, side: f32, turn: f32, k: ui.Color) {
+    let mid = pt(side / 2.0, side / 2.0)
+    let u = side / 24.0
+    let at: Vec<ui.canvas.Pt> = []
+    for (x, y) in [(-7.6f32, 1.2f32), (0.0, -6.4), (7.6, 1.2), (-7.9, 0.9), (-7.3, 3.2), (7.9, 0.9), (7.3, 3.2)] { at.push(pt(mid.x + x * u, mid.y + y * u).rotate(mid, turn)) }
+    c.quad_bezier(at[0], at[1], at[2], round(3.6 * u, k))
+    c.line(at[3], at[4], round(5.2 * u, k))
+    c.line(at[5], at[6], round(5.2 * u, k))
+}
+
+/// A microphone, 24 by 24. It fills as you speak, and is struck through when it is muted.
+fn microphone(mut c: ui.canvas.Ctx, level: f32, muted: bool, k: ui.Color, lit: ui.Color, ground: ui.Color) {
+    let line = round(1.7, k)
+    c.line(pt(12.0, 6.6), pt(12.0, 11.4), round(7.4, k))
+    c.line(pt(12.0, 6.6), pt(12.0, 11.4), round(4.4, ground))
+    if !muted && level > 0.02 {
+        let top = 11.4 - 4.8 * std.f32.clamp(level * 1.3, 0.0, 1.0)
+        c.line(pt(12.0, top), pt(12.0, 11.4), round(4.4, lit))
+    }
+    c.arc(pt(12.0, 11.2), 6.4, 0.0, PI, line)
+    c.line(pt(12.0, 17.8), pt(12.0, 20.4), line)
+    c.line(pt(9.2, 20.6), pt(14.8, 20.6), line)
+    if muted {
+        c.line(pt(5.6, 4.0), pt(19.6, 20.0), round(4.6, ground))
+        c.line(pt(4.8, 4.0), pt(18.8, 20.0), round(1.9, k))
+    }
+}
+
+/// Their voice: five strokes that stand up with it, 34 by 24.
+fn voice(mut c: ui.canvas.Ctx, level: f32, k: ui.Color) {
+    let tall: [f32; 5] = [0.5, 0.82, 1.0, 0.7, 0.42]
+    for i in 0..5 {
+        let h = 1.0 + 8.6 * tall[i] * std.f32.clamp(level, 0.0, 1.0)
+        let x = 4.0 + 6.4 * i.to_f32()
+        c.line(pt(x, 12.0 - h), pt(x, 12.0 + h), round(3.0, k))
+    }
+}
+
+/// Keys and their repeats do nothing here: only a click calls or answers.
+fn no_keys(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind { .Key { key: ui.KeyIn.Enter, .. } | .Key { key: ui.KeyIn.Space, .. } | .KeyUp { .. } => .Take, _ => .Pass }
+}
+
+struct Tone { bg: ui.Color, hover: ui.Color, edge: ui.Color }
+
+fn button(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, t: Tone, says: str, on: bool, move p: mootstone.phone.Press, size: f32, paint: |mut ui.canvas.Ctx| -> ()) {
+    let face = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(t.edge), bg: .Some(t.bg), hover_bg: .Some(t.hover) })
+    let by_key = !(p is .Call(_))
+    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: face }) { mut v =>
+        v.on_click(.Phone(move p))
+        v.describe(if on { ui.SELECTED } else { 0u8 }, says)
+        v.canvas("c", ui.Size { w: 24.0, h: 24.0 }) { mut c, _ => paint(mut c) }
+    }
+    if by_key { v.on_input { move e => mootstone.shore_view.once(e) } } else { v.on_input { move e => no_keys(e) } }
+}
+
+/// The button that calls the person of the open page. A camera goes beside it once x0x carries pictures.
+pub fn beside_message(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let .Some(agent) = mootstone.phone.may_call(s) else { return }
+    let p = s.palette()
+    let quiet = Tone { bg: ink(p.surface), hover: ink(p.surface_hover), edge: ink(p.line_ui) }
+    button(s, mut v, "call", quiet, "Call ${mootstone.phone.name(s, agent)}", false, .Call(agent), 54.0) { mut c => handset(mut c, 24.0, -PI * 0.75, ink(p.accent)) }
+}
+
+/// What the empty box says. While the pointer is on the button beside it, that is what the button does.
+pub fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, line: ui.Id, usual: str) -> str {
+    if mootstone.phone.may_call(s) is .Some(agent) { if v.hover_within(line.child("call")) { return "Call ${mootstone.phone.name(s, agent)}" } }
+    usual.clone()
+}
+
+/// Their picture, or the first letter of their name.
+fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, agent: str) {
+    let p = s.palette()
+    let (name, id) = mootstone.phone.whose(s, agent)
+    if s.picture(id) is .Some(x) { ui.kit.avatar_image(mut v, "face", x, ROUND, .Circle); return }
+    let plate = v.style(ui.Style { bg: .Some(ink(p.heather_bg)), corners: .Capsule })
+    v.col("face", ui.Box { w: .Fixed(ROUND), h: .Fixed(ROUND), align: .Center, justify: .Center, style: plate }) { mut v =>
+        v.text("n", x0x_base.text.clean_capped(name, 1), v.style(ui.Style { color: .Some(ink(p.accent)), font: ui.Font.sized(19.0, mootstone.shore_view.SERIF) }))
+    }
+}
+
+/// What stands above every page while something of a call goes on.
+pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: f32, room: f32) {
+    let all = mootstone.phone.strips(s)
+    if all.is_empty() { return }
+    let p = s.palette()
+    let name = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, mootstone.shore_view.SERIF) })
+    let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    let clock = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
+    let chip = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), bg: .Some(ink(p.surface)), color: .Some(ink(p.ink)), pad: ui.Insets.xy(16.0, 9.0), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
+    v.col("calls", ui.Box { gap: 8.0, max_w: 684.0, pad: ui.Insets { left: side, top: 14.0, right: side, bottom: 4.0 } }) { mut v =>
+        for i in 0..all.len() {
+            let asks = all[i] is .Asks { .. }
+            let plate = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: if asks { 1.5 } else { 1.0 }, border: .Some(ink(if asks { p.accent } else { p.line })), radius: 20.0, pad: ui.Insets.xy(12.0, 10.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if s.dark() { 0.3 } else { 0.1 } })
+            v.col_at("strip", i, ui.Box { gap: 10.0, style: plate }) { mut v =>
+                match all[i] {
+                    .Asks { id, agent, ready } => {
+                        // Where both answers do not fit beside the name they stand below it.
+                        let narrow = room < 400.0
+                        v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                            face(s, mut v, agent)
+                            v.text_box("t", calls.words.calling(mootstone.phone.name(s, agent)), .Fill, .Hug, name)
+                            if !narrow { answers(s, mut v, id, ready, false) }
+                        }
+                        if narrow { v.row("below", ui.Box { gap: 8.0 }) { mut v => answers(s, mut v, id, ready, true) } }
+                    }
+                    .Also { id, agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        face(s, mut v, agent)
+                        two(mut v, calls.words.calling(mootstone.phone.name(s, agent)), "To answer, hang up first.", name, soft)
+                        v.button_box("no", "Decline", .Hug, .Fixed(ROUND), chip, .Phone(.Decline(id.clone())))
+                    }
+                    .Other { id, agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        face(s, mut v, agent)
+                        two(mut v, mootstone.phone.name(s, agent), "This call is open, but not in this window.", name, soft)
+                        v.button_box("no", "Hang up", .Hug, .Fixed(ROUND), chip, .Phone(.HangUpOther(id.clone())))
+                    }
+                    .Last { agent, text, named } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        face(s, mut v, agent)
+                        said(s, mut v, agent, text, named, name, soft)
+                    }
+                    .Mine { agent, text, named, timed, muted } => {
+                        v.row("line", ui.Box { gap: if room < 340.0 { 7.0 } else { 10.0 }, align: .Center }) { mut v =>
+                            face(s, mut v, agent)
+                            // The buttons have no words of their own, so what the pointer is on says what it does here.
+                            let row = v.scope_id()
+                            let does = ""
+                            for (key, says) in [("mute", muting(muted)), ("devices", CHOOSE), ("end", END)] { if v.hover_within(row.child(key)) { does = says.clone() } }
+                            if does.is_empty() { said(s, mut v, agent, text, named, name, if timed { clock } else { soft }) } else { said(s, mut v, agent, does, false, name, soft) }
+                            talk(s, mut v, room, muted)
+                        }
+                        if s.phone.menu { devices(s, mut v, room - 26.0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Who, and how it is. A sentence that names them needs no name above it.
+fn said(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, agent: str, text: str, named: bool, name: ui.StyleId, under: ui.StyleId) {
+    let who = mootstone.phone.name(s, agent)
+    two(mut v, if named { text } else { who }, if named { "" } else { text }, name, under)
+}
+
+fn two(mut v: ui.View<mootstone.shore.Msg>, top: str, below: str, name: ui.StyleId, under: ui.StyleId) {
+    v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+        v.text_box("n", top, .Fill, .Hug, name)
+        if !below.is_empty() { v.text_box("w", below, .Fill, .Hug, under) }
+    }
+}
+
+const CHOOSE: str = "Choose microphone and speaker"
+const END: str = "Hang up"
+fn muting(muted: bool) -> str { if muted { "Unmute your microphone" } else { "Mute your microphone" } }
+
+fn answers(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, ready: bool, wide: bool) {
+    let p = s.palette()
+    let w = if wide { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    let base = ui.Style { corners: .Capsule, border_w: 1.0, pad: ui.Insets.xy(18.0, 9.0), text_align: .Some(.Center), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+    v.button_box("no", "Decline", w, .Fixed(ROUND), v.style(ui.Style { bg: .Some(ink(p.surface)), hover_bg: .Some(ink(p.surface_hover)), color: .Some(ink(p.ink)), border: .Some(ink(p.line_ui)), ..base }), .Phone(.Decline(id.clone())))
+    v.button_box("yes", "Answer", w, .Fixed(ROUND), v.style(ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), color: .Some(ink(p.btn_ink)), border: .Some(ink(p.btn_bg)), ..base }), .Phone(.Answer(id.clone())))
+    if !ready { v.describe(ui.DISABLED, "") }
+    v.on_input { move e => no_keys(e) }
+}
+
+/// What can be done in a call: their voice, your microphone, the choice of devices, and the end.
+fn talk(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, room: f32, muted: bool) {
+    let p = s.palette()
+    let open = if s.phone.shown.calls.mine is .Some(m) { m.open_since().is_some() } else { false }
+    let ground = ink(p.surface)
+    if open {
+        let quick = ui.motion.Spring { duration: 0.14, bounce: 0.0 }
+        let move_ = ui.motion.Token { enter: quick, exit: quick }
+        let theirs = v.spring("their-voice", s.phone.shown.levels.theirs, move_)
+        let mine = v.spring("my-voice", s.phone.shown.levels.mine, move_)
+        if room >= 340.0 { v.canvas("voice", ui.Size { w: 34.0, h: 24.0 }) { mut c, _ => voice(mut c, theirs, ink(p.accent)) } }
+        let k = ink(if muted { p.btn_ink } else { p.ink })
+        let bg = if muted { ink(p.heather) } else { ground }
+        button(s, mut v, "mute", Tone { bg, hover: if muted { bg } else { ink(p.surface_hover) }, edge: ink(if muted { p.heather } else { p.line_ui }) }, muting(muted), muted, .Mute(!muted), ROUND) { mut c => microphone(mut c, mine, muted, k, ink(p.accent), bg) }
+        let more = Tone { bg: if s.phone.menu { ink(p.bg_alt) } else { ui.Color.clear() }, hover: ink(p.surface_hover), edge: ui.Color.clear() }
+        button(s, mut v, "devices", more, CHOOSE, s.phone.menu, .Menu, 28.0) { mut c =>
+            let (a, b) = if s.phone.menu { (14.0f32, 10.0f32) } else { (10.0f32, 14.0f32) }
+            c.line(pt(8.0, a), pt(12.0, b), round(1.8, ink(p.ink)))
+            c.line(pt(12.0, b), pt(16.0, a), round(1.8, ink(p.ink)))
+        }
+    }
+    let red = ink(0xA33B40)
+    button(s, mut v, "end", Tone { bg: red, hover: ink(0x8B3036), edge: red }, END, false, .HangUp, ROUND) { mut c => handset(mut c, 24.0, 0.0, ink(0xFCFBF8)) }
+}
+
+/// Which microphone and which speaker.
+fn devices(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide: f32) {
+    let p = s.palette()
+    let all = s.phone.shown
+    let line = v.style(ui.Style { bg: .Some(ink(p.line)) })
+    let note = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("rule", ui.Box { h: .Fixed(1.0), style: line }) { _ => {} }
+    v.scroll("devices", ui.Box { max_h: std.f32.max(v.vp().h * 0.34, 90.0) }) { mut v => v.col("in", ui.Box { gap: 10.0, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
+        list(s, mut v, "Microphone", wide, all.microphone, { d => d.microphone }, { id => .Microphone(id.clone()) })
+        list(s, mut v, "Speaker", wide, all.speaker, { d => d.speaker }, { id => .Speaker(id.clone()) })
+        if !all.note.is_empty() { v.text_box("note", x0x_base.text.clean_capped(all.note, 160), .Fill, .Hug, note) }
+    } }
+}
+
+fn list(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, title: str, wide: f32, chosen: str, holds: |voice_box.Device| -> bool, to: |str| -> mootstone.phone.Press) {
+    let p = s.palette()
+    let head = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let plain = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_REGULAR) })
+    let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
+    let row = ui.Style { radius: 10.0, pad: ui.Insets.xy(10.0, 7.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(p.surface_hover)) }
+    let off = v.style(row)
+    let on = v.style(ui.Style { bg: .Some(ink(p.statement_bg)), ..row })
+    let names: Vec<(str, str)> = [("", "As the computer has it")]
+    for d in s.phone.shown.devices { if holds(d) { names.push((d.id.clone(), x0x_base.text.clean_capped(d.name, 48))) } }
+    v.col(title, ui.Box { gap: 2.0 }) { mut v =>
+        v.text("h", title, head)
+        for i in 0..names.len() {
+            let is = names[i].0 == chosen
+            v.row_at("d", i, ui.Box { w: .Fixed(wide), gap: 8.0, align: .Center, style: if is { on } else { off } }) { mut v =>
+                v.on_click(.Phone(to(names[i].0)))
+                v.describe(if is { ui.SELECTED } else { 0u8 }, "$title: ${names[i].1}")
+                v.text_box("n", names[i].1, .Fill, .Hug, if is { bold } else { plain })
+                if is {
+                    v.canvas("is", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ =>
+                        c.line(pt(3.0, 8.6), pt(6.6, 12.0), round(2.0, ink(p.accent)))
+                        c.line(pt(6.6, 12.0), pt(13.0, 4.4), round(2.0, ink(p.accent)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The light in the house of whoever calls, is called or talks with you: 150 by 110, its middle on the door.
+pub fn light(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
+    v.canvas("light", ui.Size { w: 150.0, h: 110.0 }) { mut c, _ =>
+        // Many thin layers, the outer ones thinnest, so that no ring is seen.
+        for i in 0..18 {
+            let f = 1.0 - i.to_f32() / 18.0
+            let r = 54.0 * f
+            let drift: ui.canvas.Drift = if still { .Still } else { .Breathe { period_ns: 2_600_000_000, low: 0.5 } }
+            c.arc(pt(75.0, 55.0), r / 2.0, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: r, ink: ui.Color.from_rgb(if dark { 0xF6C98A } else { 0xF0B25E }, 0.006 + 0.0035 * i.to_f32()), drift })
+        }
+    }
+}
