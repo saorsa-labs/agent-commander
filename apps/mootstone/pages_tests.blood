@@ -220,7 +220,7 @@ test "a card that comes to mean something else has to stand again before it can 
     s.take(home.demo.with_fae(), "20:42")
     assert can_share(s)
     let other = home.demo.with_fae()
-    for i in 0..other.people.len() { if other.people[i].id == "u-tam" { other.people[i].name = "Somebody else" } }
+    for i in 0..other.people.len() { if other.people[i].id == "u-tam" { other.people[i].calls = "Somebody else" } }
     s.take(move other, "20:43")
     press_(mut s, .Agree(true))
     assert !can_share(s) && s.jobs.is_empty() && s.offering.is_some()
@@ -347,4 +347,24 @@ test "a picture is turned upright and cut square, and its name cannot leave its 
     let exif: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
     assert mootstone.faces.held(exif) == 6
     provide { std.sys.MemFs } { assert mootstone.faces.kept("/x", "../secret.png").is_empty() && mootstone.faces.kept("/x", "a.txt").is_empty() }
+}
+
+test "when x0x starts again, the open page stays with the same agent and what is typed stays too" {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    let raw = home.demo.raw()
+    raw.lent = []
+    s.take(home.model.make(raw, home.demo.NOW), "20:41")
+    press_(mut s, .Open(.Person("u-isla")))
+    press_(mut s, .Typed("Are you", .Typed { inserted: 7 }))
+    for i in 0..raw.seen.len() { raw.seen[i].remembered = true }
+    s.sought = [("a-isla", true)]
+    s.take(home.model.make(raw, home.demo.NOW), "20:42")
+    assert s.topic == .Person("a-isla") && s.draft.text == "Are you" && s.notice.is_empty()
+    assert to(s) is .Person(_, a) && a == "a-isla"
+    let waits = "Waiting for x0x to hear whose this is."
+    assert mootstone.shore.page(s).contains(.Say(waits.clone())) && (mootstone.shore.title(s) ?? ("", "")).1.starts_with("unlinked agent")
+    s.sought = [("a-isla", false)]
+    for i in 0..raw.seen.len() { raw.seen[i].remembered = false }
+    s.take(home.model.make(raw, home.demo.NOW), "20:43")
+    assert s.topic == .Person("u-isla") && s.draft.text == "Are you" && !mootstone.shore.page(s).contains(.Say(waits))
 }

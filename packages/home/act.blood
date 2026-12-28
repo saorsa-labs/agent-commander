@@ -420,3 +420,43 @@ pub fn disallow(d: home.wire.Door, id: str) -> home.wire.Outcome needs { http.Cl
     if id.is_empty() || id.contains("/") || id.contains("?") || id.contains("#") || id.contains("%") { return .Refused("There is no such command.") }
     done(home.wire.act<Okay>(d, http.ClientRequest.delete("${d.base}/acl/exec/$id")))
 }
+
+/// New names of yours. Only those that you changed are there, and an empty one takes the name away.
+@derive(std.Json, Eq, Show)
+pub struct Selves {
+    /// What people call you.
+    @std.Json(omit_empty)
+    pub human_name: Option<str> = .None
+    /// What this agent calls itself on the network.
+    @std.Json(omit_empty)
+    pub display_name: Option<str> = .None
+    @std.Json(omit_empty)
+    pub machine_name: Option<str> = .None
+}
+
+/// The longest name that x0x takes, in bytes.
+pub const NAME_MAX: u64 = 128
+
+pub fn rename(d: home.wire.Door, n: Selves) -> home.wire.Outcome needs { http.Client } {
+    done(home.wire.act<Okay>(d, http.ClientRequest.put("${d.base}/profile").with_json(n)))
+}
+
+@derive(std.Json)
+struct Owner { label: str, user_id: str }
+
+@derive(std.Json)
+struct Labelled { label: str }
+
+/// Gives an owner this name in x0x too. x0x does not look whether it has checked the owner when a person names them, so
+/// only this app holds an unproven one back: `mootstone.naming` asks for this only for somebody proven. x0x never takes a
+/// name away from somebody else for it.
+pub fn call_owner(d: home.wire.Door, user: str, label: str) -> home.wire.Outcome needs { http.Client } {
+    if !is_id(user) { return .Refused("This person has no usable id.") }
+    done(home.wire.act<Okay>(d, http.ClientRequest.post("${d.base}/names/owners").with_json(Owner { label: label.clone(), user_id: user.clone() })))
+}
+
+/// Writes a name on one agent you know. Only for an x0x that `Home.labels`; an older one refuses it.
+pub fn call_agent(d: home.wire.Door, agent: str, label: str) -> home.wire.Outcome needs { http.Client } {
+    if !is_id(agent) { return .Refused("This agent has no usable id.") }
+    done(home.wire.act<Okay>(d, http.ClientRequest.patch("${d.base}/contacts/$agent").with_json(Labelled { label: label.clone() })))
+}

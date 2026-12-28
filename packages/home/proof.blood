@@ -1,0 +1,186 @@
+/// Whose each agent is, and since when that is known. x0x has checked the certificate of every owner that it names, and
+/// that stays true until it ends or is withdrawn. But x0x forgets an agent that it has not heard for 15 minutes, so this
+/// app keeps what it said. Pure: `mootstone.desk` keeps the part that outlives a restart.
+namespace home.proof
+
+/// How long an owner stands after x0x last named it.
+pub const LASTS: u64 = 30 * 86_400
+
+/// How long x0x may name no owner for an agent that had one. It puts an agent into its list when it hears it, and
+/// fetches the certificate after that, in up to 16 seconds. When that fails it tries again only when the agent speaks up
+/// next, up to 10 minutes later. So a friend who comes back can stand there for a while without an owner, and it only
+/// means that the certificate has not come yet: while an agent stays in the list x0x never takes its owner away again.
+const FETCHING: u64 = 660
+
+/// By how much the start of x0x may seem to move, because its uptime is in whole seconds and an answer takes a while.
+const LOOSE: i64 = 10
+
+/// By how much the clock may be put right without anything being doubted.
+const NUDGE: u64 = 60
+
+/// The most agents that are kept.
+const MOST: u64 = 1000
+
+/// What x0x said of one agent.
+@derive(std.Json, Eq, Show)
+pub struct Proof {
+    pub agent: str
+    pub user: str
+    /// When x0x heard it, and when it last named the owner, in Unix seconds.
+    pub heard: u64 = 0
+    pub at: u64 = 0
+    /// When the certificate ends, if x0x said so.
+    pub ends: Option<u64> = .None
+    /// It is one of the agents you know.
+    pub known: bool = false
+    /// x0x said it since it started. Never so for what was read from the file.
+    pub now: bool = false
+}
+
+/// Everything x0x has said of owners, for one agent of yours.
+pub struct Book {
+    pub me: str = ""
+    pub proofs: Vec<Proof> = []
+    /// Goes up by one each time x0x has started.
+    pub run: u64 = 0
+    /// It has taken a reading in, so there is something to compare the next one with.
+    begun: bool = false
+    uptime: Option<u64> = .None
+    /// When x0x started, by the clock of `learn`.
+    start: i64 = 0
+    /// Agents that stand in the list without an owner though they had one, and since when by the clock of `learn`.
+    bare: Vec<(str, u64)> = []
+    /// What was written down last, by agent.
+    kept: Map<str, str> = Map.new<str, str>()
+    kept_at: u64 = 0
+}
+
+/// A book for `me`, with what an earlier run of this app kept. None of it is of this run. `run` is that of the book
+/// before it, which was for another agent.
+pub fn open(me: str, move old: Vec<Proof>, run: u64) -> Book {
+    for i in 0..old.len() { old[i].now = false }
+    Book { me: me.clone(), run, proofs: move old }
+}
+
+/// Whose each agent is by one reading alone. Anything that does not fit together is no proof: a blocked or withdrawn
+/// contact, something remembered, a certificate that ended, two answers that differ. Without knowing now whom you
+/// blocked there is none at all.
+pub fn named(raw: home.wire.Raw, now: u64) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    if !raw.contacts_read || raw.missing.contains(home.wire.PEOPLE) { return out }
+    let not: Vec<str> = []
+    for s in raw.seen {
+        if s.remembered { continue }
+        let user = s.user_id ?? ""
+        let sure = !user.is_empty() && !past(s.cert_not_after, now) && (out.get_cloned(s.agent_id) ?? user) == user
+        if sure { out.insert(s.agent_id.clone(), user.clone()) } else { not.push(s.agent_id.clone()) }
+    }
+    for c in raw.contacts { if out.get_cloned(c.agent_id) is .Some(user) && denies(c, user) { not.push(c.agent_id.clone()) } }
+    for a in not { let _ = out.remove(a) }
+    out
+}
+
+priv fn past(ends: Option<u64>, now: u64) -> bool { (ends ?? now + 1) <= now }
+
+/// Whether a contact says that its agent is not `user`'s, or says nothing any more because it is out.
+pub fn denies(c: home.wire.Contact, user: str) -> bool { c.is_out() || (c.user_id is .Some(other) && other != user) }
+
+/// Takes a reading in, and gives it what still stands from earlier ones. `clock` is in seconds and has to stand still
+/// while the computer sleeps, as x0x's own does: otherwise each sleep looks like a restart. `now` is Unix time.
+pub fn Book.learn(mut b: Book, mut raw: home.wire.Raw, clock: u64, now: u64) {
+    b.follow(raw.uptime, clock)
+    raw.run = b.run
+    // Nobody can say who is blocked, so the home takes nothing for proven, and nothing is forgotten either.
+    if !raw.contacts_read { raw.proofs = b.proofs.clone(); return }
+    // The contacts are those of an earlier reading. What stood goes on standing, and nothing is added to it.
+    let stale = raw.missing.contains(home.wire.PEOPLE)
+    let said = named(raw, now)
+    let at = Map.new<str, u64>()
+    for i in 0..b.proofs.len() { at.insert(b.proofs[i].agent.clone(), i) }
+    let bare: Vec<(str, u64)> = []
+    let ended: Vec<str> = []
+    for s in raw.seen {
+        if s.remembered || s.is_hollow() { continue }
+        let old = at.get_cloned(s.agent_id)
+        if said.get_cloned(s.agent_id) is .Some(user) {
+            let known = old is .Some(i) && b.proofs[i].known && b.proofs[i].user == user
+            let new = Proof { agent: s.agent_id.clone(), user, heard: s.last_seen, at: now, ends: s.cert_not_after, known, now: true }
+            if old is .Some(i) { b.proofs[i] = move new } else { at.insert(s.agent_id.clone(), b.proofs.len()); b.proofs.push(move new) }
+        } else if old is .Some(i) {
+            if stale && s.user_id == .Some(b.proofs[i].user.clone()) && !past(s.cert_not_after, now) { continue }
+            let since = clock
+            for x in b.bare { if x.0 == s.agent_id { since = x.1 } }
+            if s.user_id.is_some() || clock > since + FETCHING { ended.push(s.agent_id.clone()) } else { bare.push((s.agent_id.clone(), since)) }
+        }
+    }
+    // A reading that failed says nothing, so the wait goes on.
+    if !raw.missing.contains(home.wire.WHO) { b.bare = move bare }
+    b.proofs.retain({ p => !ended.contains(p.agent) && p.stands(raw, now) })
+    b.sort_out(raw)
+    raw.proofs = b.proofs.clone()
+}
+
+/// Notices that x0x has started again. An agent that is missing never says so.
+priv fn Book.follow(mut b: Book, uptime: Option<u64>, clock: u64) {
+    let up = uptime ?? 0
+    let start = clock.to_i64() - up.to_i64()
+    let same = b.begun && if b.uptime is .Some(was) && uptime.is_some() { up >= was && start - b.start <= LOOSE && b.start - start <= LOOSE } else { b.uptime.is_none() && uptime.is_none() }
+    // An x0x that does not say how long it runs may always have started again.
+    if !same || uptime.is_none() { for i in 0..b.proofs.len() { b.proofs[i].now = false } }
+    if !same { b.run += 1; b.bare = [] }
+    b.begun = true
+    b.uptime = uptime
+    b.start = start
+}
+
+/// Whether nothing has ended what x0x once said.
+priv fn Proof.stands(p: Proof, raw: home.wire.Raw, now: u64) -> bool {
+    if past(p.ends, now) || p.at > now + NUDGE || p.at + LASTS <= now { return false }
+    let known = false
+    for c in raw.contacts {
+        if c.agent_id != p.agent { continue }
+        if denies(c, p.user) { return false }
+        if c.is_known() { known = true }
+    }
+    // You took it out of those you know.
+    known || !p.known
+}
+
+/// Lets go of everybody who has nothing to do with you: whoever is not one of your contacts, was given nothing by you,
+/// is not somebody's whom you know, and is not on a machine of theirs.
+priv fn Book.sort_out(mut b: Book, raw: home.wire.Raw) {
+    let agents = Map.new<str, bool>()
+    let users = Map.new<str, bool>()
+    let machines = Map.new<str, bool>()
+    let given = Map.new<str, bool>()
+    for c in raw.contacts { if c.is_known() && !c.is_out() { agents.insert(c.agent_id.clone(), true) } }
+    for n in raw.petnames { if n.source == "manual" { users.insert(n.user_id.clone(), true) } }
+    for g in raw.lent {
+        if g.grantee.user is .Some(u) { users.insert(u.clone(), true) }
+        if g.grantee.agent is .Some(a) { given.insert(a.clone(), true) }
+    }
+    for i in 0..b.proofs.len() {
+        b.proofs[i].known = agents.contains(b.proofs[i].agent)
+        if b.proofs[i].known || given.contains(b.proofs[i].agent) { users.insert(b.proofs[i].user.clone(), true) }
+    }
+    let theirs = Map.new<str, bool>()
+    for p in b.proofs { if users.contains(p.user) { theirs.insert(p.agent.clone(), true) } }
+    for s in raw.seen { if !s.machine_id.is_empty() && theirs.contains(s.agent_id) { machines.insert(s.machine_id.clone(), true) } }
+    for s in raw.seen { if machines.contains(s.machine_id) { theirs.insert(s.agent_id.clone(), true) } }
+    // Without these parts it is not known who has nothing to do with you.
+    if ![home.wire.PEOPLE, home.wire.LENT, home.wire.NAMES].any({ x => raw.missing.contains(x) }) { b.proofs.retain({ p => theirs.contains(p.agent) }) }
+    b.proofs.sort_by({ x, y => if x.known != y.known { y.known.cmp(x.known) } else if x.at != y.at { y.at.cmp(x.at) } else { x.agent.cmp(y.agent) } })
+    b.proofs.truncate(MOST)
+}
+
+/// What is to be written down now, if anything: at once when it says something else, and now and then so that it knows
+/// when x0x last said it.
+pub fn Book.due(mut b: Book, now: u64) -> Option<Vec<Proof>> {
+    let new = Map.new<str, str>()
+    for p in b.proofs { new.insert(p.agent.clone(), "${p.user} ${p.ends ?? 0} ${p.known}") }
+    let same = new.len() == b.kept.len() && b.proofs.all({ p => b.kept.get_cloned(p.agent) == new.get_cloned(p.agent) })
+    if same && now >= b.kept_at && now < b.kept_at + 600 { return .None }
+    b.kept = move new
+    b.kept_at = now
+    .Some(b.proofs.clone())
+}

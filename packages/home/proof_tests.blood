@@ -1,0 +1,257 @@
+/// What stands of whose an agent is while x0x is silent about it, and what ends it.
+namespace home.proof_tests
+
+const NOW: u64 = home.demo.NOW
+const DAY: u64 = 86_400
+
+/// Rowan's one agent, which you know, as x0x tells of it after `up` seconds.
+priv fn reading(up: u64) -> home.wire.Raw {
+    let r = home.demo.raw()
+    r.contacts = [home.wire.Contact { agent_id: "aa11", trust_level: "trusted", label: .Some("Rowan") }]
+    r.seen = [home.wire.Seen { agent_id: "aa11", machine_id: "m1", last_seen: NOW, self_name: .Some("Rowan"), user_id: .Some("9f21") }]
+    r.lent = []
+    r.borrowed = []
+    r.uptime = .Some(up)
+    r
+}
+
+/// The same after x0x has forgotten the agent. This app still knows its name and its machine.
+priv fn silent(up: u64) -> home.wire.Raw {
+    let r = reading(up)
+    r.seen[0].remembered = true
+    r
+}
+
+/// A book that has read about Rowan once, when x0x had been running for 1000 seconds and the clock stood at 5000.
+priv fn begun() -> home.proof.Book {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    b.learn(mut r, 5000, NOW)
+    b
+}
+
+/// What is drawn after one more reading: `Rowan ✓` on the bank, or `Rowan ~` among the unlinked agents.
+priv fn after(mut b: home.proof.Book, move r: home.wire.Raw, clock: u64, now: u64) -> str {
+    b.learn(mut r, clock, now)
+    let h = home.model.make(r, now)
+    let out = ""
+    for p in h.people { out.push("${p.name} ${home.words.mark(p)}") }
+    for p in h.unlinked { out.push("unlinked ${p.name} ${home.words.mark(p)}") }
+    out
+}
+
+test "a friend who has been silent for an hour is still proven, and so is their machine" {
+    let b = begun()
+    for i in 1..720 { assert after(mut b, silent(1000 + i * 5), 5000 + i * 5, NOW + i * 5) == "Rowan ✓" }
+    let r = silent(4600)
+    b.learn(mut r, 8600, NOW + 3600)
+    let h = home.model.make(r, NOW + 3600)
+    assert h.people[0].machines.len() == 1 && h.people[0].standing == .Quiet(3600) && b.run == 1
+}
+
+test "after a restart of x0x the person stays, and what needs proof waits" {
+    // The uptime fell; or it is higher, because x0x started again while this app could not look.
+    for (up, clock) in [(3u64, 5010u64), (1500, 9000)] {
+        let b = begun()
+        let r = silent(up)
+        assert after(mut b, r.clone(), clock, NOW + 10) == "Rowan ~" && b.run == 2
+        b.learn(mut r, clock, NOW + 10)
+        let h = home.model.make(r, NOW + 10)
+        let p = h.people[0]
+        assert p.once && !p.proven && p.id == "9f21" && p.agents == ["aa11"] && p.sure.is_empty() && p.machines.is_empty() && p.standing == .Quiet(10)
+        assert p.proof == "x0x had checked whose this is. It has not heard them since it started."
+        let t = home.deed.Terms { person: "9f21", thing: "a-kestrel", message: true, call: false, days: 7 }
+        assert home.deed.settle(h, t) is .Err(why) && why.contains("has to hear Rowan first")
+        // Once x0x hears them it is as before.
+        assert after(mut b, reading(up + 5), clock + 5, NOW + 15) == "Rowan ✓" && b.run == 2
+    }
+}
+
+test "sleep is no restart, and an x0x that does not say how long it runs may have started again at any time" {
+    let b = begun()
+    // The computer slept for a day: neither clock moved much, and the time of day did.
+    assert after(mut b, silent(1007), 5005, NOW + DAY) == "Rowan ✓" && b.run == 1
+    let r = silent(0)
+    r.uptime = .None
+    let old = home.proof.open("a-desktop", [], 0)
+    let first = reading(0)
+    first.uptime = .None
+    assert after(mut old, move first, 5000, NOW) == "Rowan ✓"
+    assert after(mut old, move r, 5005, NOW + 5) == "Rowan ~" && old.run == 1
+}
+
+test "an owner ends when x0x names another one, when you block or drop the agent, and with its certificate" {
+    for i in 0..8 {
+        let b = begun()
+        let r = silent(1005)
+        let now = NOW + 5
+        let drawn = match i {
+            0 => { r = reading(1005); r.seen[0].user_id = .Some("4c0a"); "Rowan ✓" }
+            1 => { r.contacts[0].trust_level = "blocked"; "" }
+            2 => { r.contacts[0].dm_standing = "revoked"; "" }
+            3 => { r.contacts = []; "" }
+            4 => { r.contacts[0].user_id = .Some("4c0a"); "unlinked Rowan ~" }
+            5 => { r = reading(1005); r.seen[0].cert_not_after = .Some(now); "unlinked Rowan ~" }
+            6 => { now = NOW + 30 * DAY; "unlinked Rowan ~" }
+            _ => { now = NOW - 3600; "unlinked Rowan ~" }
+        }
+        assert after(mut b, move r, 5005, now) == drawn
+        // It does not come back by itself.
+        assert b.proofs.all({ p => p.user == "4c0a" })
+        if i != 0 { assert after(mut b, silent(1010), 5010, NOW + 10) == "unlinked Rowan ~" }
+    }
+    let b = begun()
+    assert after(mut b, silent(1005), 5005, NOW + 30 * DAY - 1) == "Rowan ✓"
+}
+
+test "a certificate that ends while they are silent ends it too" {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    r.seen[0].cert_not_after = .Some(NOW + 100)
+    assert after(mut b, move r, 5000, NOW) == "Rowan ✓"
+    assert after(mut b, silent(1005), 5005, NOW + 99) == "Rowan ✓" && after(mut b, silent(1010), 5010, NOW + 100) == "unlinked Rowan ~"
+}
+
+test "a friend who comes back is not doubted while x0x fetches the certificate, and is when none comes" {
+    let c = begun()
+    let r = reading(1005)
+    r.seen[0].user_id = .None
+    // The next certificate may come only with the next word from the agent, ten minutes later.
+    for i in 0..133 { let q = r.clone(); q.uptime = .Some(1005 + i * 5); if i == 60 { q.missing = [home.wire.WHO]; q.seen = [] }; assert after(mut c, move q, 5005 + i * 5, NOW + i * 5) == "Rowan ✓" }
+    let q = r.clone()
+    q.uptime = .Some(1670)
+    assert after(mut c, move q, 5670, NOW + 665) == "unlinked Rowan ~"
+}
+
+test "while nobody knows whom you blocked nothing is proven, and nothing is forgotten" {
+    let b = begun()
+    let r = silent(1005)
+    r.contacts_read = false
+    r.contacts = []
+    b.learn(mut r, 5005, NOW + 5)
+    // The entries are there for `home.wire`, so that it keeps their names; the home makes nothing of them.
+    assert r.proofs.len() == 1 && home.model.make(r, NOW + 5).people.is_empty()
+    assert after(mut b, silent(1010), 5010, NOW + 10) == "Rowan ✓"
+}
+
+test "a book from before counts as before, and another agent of yours has another one" {
+    let old = begun().proofs.clone()
+    let b = home.proof.open("a-desktop", old, 7)
+    assert after(mut b, silent(1005), 5005, NOW + 5) == "Rowan ~" && b.run == 8
+    let c = home.proof.open("a-laptop", [], b.run)
+    assert after(mut c, silent(1010), 5010, NOW + 10) == "unlinked Rowan ~" && c.run == 9
+}
+
+test "an agent that is asked for is asked once in each run, and never because it is silent" {
+    let b = begun()
+    let q = home.model.Asks {}
+    let first = reading(1005)
+    b.learn(mut first, 5005, NOW + 5)
+    assert q.next(first).is_empty()
+    let r = silent(1010)
+    b.learn(mut r, 5010, NOW + 10)
+    assert q.next(r).is_empty()
+    let again = silent(1)
+    b.learn(mut again, 5020, NOW + 20)
+    assert q.next(again) == ["aa11"] && q.next(again).is_empty()
+}
+
+test "only agents that have to do with you are kept, and somebody else on a friend's machine is one" {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    for (agent, machine, user) in [("bb22", "m2", "9f21"), ("cc33", "m1", "u-else"), ("dd44", "m9", "u-far")] {
+        r.seen.push(home.wire.Seen { agent_id: agent.clone(), machine_id: machine.clone(), last_seen: NOW, self_name: .None, user_id: .Some(user.clone()) })
+    }
+    b.learn(mut r, 5000, NOW)
+    assert b.proofs.map({ p => p.agent.clone() }) == ["aa11", "bb22", "cc33"]
+    let h = home.model.make(r, NOW)
+    // Machine m1 is not Rowan's alone, though you do not know who else is on it.
+    assert h.people.len() == 1 && h.people[0].machines.len() == 1 && h.people[0].machines[0].id == "m2"
+    assert h.common.len() == 1 && h.common[0].owners == ["9f21"] && h.common[0].others == 1 && home.words.several(h, h.common[0]) == "Rowan and one more person"
+}
+
+test "a book is written when it says something else, and now and then" {
+    let b = begun()
+    assert b.due(NOW) is .Some(_) && b.due(NOW + 5).is_none() && b.due(NOW + 600) is .Some(_)
+    let r = silent(1005)
+    r.contacts[0].trust_level = "blocked"
+    b.learn(mut r, 5005, NOW + 605)
+    assert b.due(NOW + 605) is .Some(list) && list.is_empty()
+}
+
+test "after a restart a machine of two is not given to the one who is heard first" {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    r.seen.push(home.wire.Seen { agent_id: "cc33", machine_id: "m1", last_seen: NOW, self_name: .None, user_id: .Some("u-else") })
+    b.learn(mut r, 5000, NOW)
+    let next = reading(5)
+    next.seen.push(home.wire.Seen { remembered: true, ..r.seen[1].clone() })
+    b.learn(mut next, 5010, NOW + 10)
+    let h = home.model.make(next, NOW + 10)
+    assert h.people[0].proven && h.people[0].machines.is_empty() && h.common.len() == 1 && h.common[0].others == 1
+    // When neither has been heard it is nobody's that this app could name.
+    let none = r.clone()
+    for i in 0..2 { none.seen[i].remembered = true }
+    none.uptime = .Some(1)
+    b.learn(mut none, 5100, NOW + 100)
+    assert home.model.make(none, NOW + 100).common.is_empty()
+}
+
+test "a part that x0x could not answer makes nobody forgotten" {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    r.contacts = []
+    r.petnames = [home.wire.Petname { label: "rowan", user_id: "9f21", source: "manual" }]
+    b.learn(mut r, 5000, NOW)
+    let next = silent(1005)
+    next.contacts = []
+    next.missing = [home.wire.NAMES]
+    b.learn(mut next, 5005, NOW + 5)
+    assert b.proofs.len() == 1
+    next.missing = []
+    next.uptime = .Some(1010)
+    b.learn(mut next, 5010, NOW + 10)
+    assert b.proofs.is_empty()
+}
+
+test "sleep does not use up the time that x0x has to fetch a certificate" {
+    let b = begun()
+    let r = reading(1005)
+    r.seen[0].user_id = .None
+    assert after(mut b, r.clone(), 5005, NOW + 5) == "Rowan ✓"
+    r.uptime = .Some(1010)
+    assert after(mut b, move r, 5010, NOW + 3600) == "Rowan ✓"
+}
+
+test "while the contacts are old, what stood stands and nothing is learned" {
+    let b = begun()
+    let r = reading(1005)
+    r.missing = [home.wire.PEOPLE]
+    r.contacts.push(home.wire.Contact { agent_id: "bb22", trust_level: "known", label: .Some("Tam") })
+    r.seen.push(home.wire.Seen { agent_id: "bb22", machine_id: "m2", last_seen: NOW, self_name: .None, user_id: .Some("u-tam") })
+    assert after(mut b, r.clone(), 5005, NOW + 700) == "Rowan ✓unlinked Tam ~"
+    assert b.proofs.len() == 1 && b.proofs[0].at == NOW
+    // Another owner, or an ended certificate, needs no contacts.
+    for i in 0..2 {
+        let c = begun()
+        let q = reading(1005)
+        q.missing = [home.wire.PEOPLE]
+        if i == 0 { q.seen[0].user_id = .Some("4c0a") } else { q.seen[0].cert_not_after = .Some(NOW) }
+        assert after(mut c, move q, 5005, NOW + 5) == "unlinked Rowan ~" && c.proofs.is_empty()
+    }
+    r.missing = []
+    assert after(mut b, move r, 5010, NOW + 705) == "Rowan ✓Tam ✓"
+}
+
+test "an agent that you gave something to is kept, though it is no contact" {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    r.contacts = []
+    r.lent = [home.wire.Grant { grant_id: "g", owner: "u-fern", grantee: home.wire.Grantee { user: .None, agent: .Some("aa11") }, agents: ["a-kestrel"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + DAY, status: "active" }]
+    let lent = r.lent.clone()
+    assert after(mut b, move r, 5000, NOW) == "Rowan ✓"
+    let q = silent(1005)
+    q.contacts = []
+    q.lent = lent
+    assert after(mut b, move q, 5005, NOW + 5) == "Rowan ✓"
+}

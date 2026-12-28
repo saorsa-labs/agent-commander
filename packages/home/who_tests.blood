@@ -1,0 +1,242 @@
+/// Whose an agent is, and what it is called. Everything here has to fail closed.
+namespace home.who_tests
+
+const NOW: u64 = home.demo.NOW
+
+/// A reading with nobody in it but Fern.
+priv fn empty() -> home.wire.Raw {
+    let r = home.demo.raw()
+    r.contacts = []
+    r.seen = []
+    r.lent = []
+    r.borrowed = []
+    r
+}
+
+priv fn known(agent: str, label: str) -> home.wire.Contact { home.wire.Contact { agent_id: agent.clone(), trust_level: "known", label: if label.is_empty() { .None } else { .Some(label.clone()) } } }
+
+priv fn seen(agent: str, machine: str, name: str, user: str) -> home.wire.Seen {
+    home.wire.Seen { agent_id: agent.clone(), machine_id: machine.clone(), last_seen: NOW, self_name: if name.is_empty() { .None } else { .Some(name.clone()) }, user_id: if user.is_empty() { .None } else { .Some(user.clone()) } }
+}
+
+/// Rowan with one agent, and an agent without an owner, both known.
+priv fn two(name: str) -> home.wire.Raw {
+    let r = empty()
+    r.contacts = [known("aa11", ""), known("bb22", "")]
+    r.seen = [seen("aa11", "m1", "Rowan", "9f21"), seen("bb22", "m2", name, "")]
+    r
+}
+
+priv fn names(list: [home.model.Person]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in list { out.push("${p.name} ${home.words.marks(p)}") }
+    out
+}
+
+test "an equal name never joins an agent to a person" {
+    let h = home.model.make(two("Rowan"), NOW)
+    assert names(h.people) == ["Rowan · 9f21 ✓"] && names(h.unlinked) == ["Rowan · bb22 ~"]
+    assert h.people[0].agents == ["aa11"] && h.unlinked[0].agents == ["bb22"]
+}
+
+test "without a proof that holds now, an agent is unlinked" {
+    for i in 0..6 {
+        let r = two("Lantern")
+        match i {
+            0 => r.seen[0].user_id = .None
+            1 => r.seen[0].remembered = true
+            2 => r.seen[0].cert_not_after = .Some(NOW)
+            3 => r.contacts[0].user_id = .Some("4c0a")
+            4 => r.seen.push(seen("aa11", "m1", "Rowan", "4c0a"))
+            _ => { r.seen = []; r.contacts[0].user_id = .Some("9f21") }
+        }
+        let h = home.model.make(r, NOW)
+        assert h.people.is_empty() && h.unlinked.len() == 2 && h.unlinked.all({ p => p.lone && home.words.mark(p) == "~" })
+    }
+    let r = two("Lantern")
+    r.seen[0].cert_not_after = .Some(NOW + 1)
+    r.contacts[0].user_id = .Some("9f21")
+    assert home.model.make(r, NOW).people.len() == 1
+}
+
+test "a blocked or withdrawn contact is nowhere and proves nothing" {
+    for i in 0..2 {
+        let r = two("Lantern")
+        r.contacts.push(known("cc33", ""))
+        r.seen.push(seen("cc33", "m3", "Heron", "9f21"))
+        if i == 0 { r.contacts[0].trust_level = "Blocked" } else { r.contacts[0].dm_standing = "revoked" }
+        let h = home.model.make(r, NOW)
+        // Another agent of the same person that you know still stands for them.
+        assert h.people.len() == 1 && h.people[0].agents == ["cc33"] && h.people[0].machines.len() == 1
+        assert !h.unlinked.any({ p => p.agents.contains("aa11") })
+        let _ = r.contacts.pop()?
+        assert home.model.make(r, NOW).people.is_empty()
+    }
+}
+
+test "a share to an unlinked agent is drawn with it, and goes to the agent" {
+    let r = two("Lantern")
+    r.lent = [home.wire.Grant { grant_id: "g", owner: "u-fern", grantee: home.wire.Grantee { user: .None, agent: .Some("bb22") }, agents: ["a-kestrel"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + 90_000, status: "active" }]
+    let h = home.model.make(r, NOW)
+    assert h.shares.len() == 1 && h.shares[0].person == "bb22" && home.words.share_line(h, h.shares[0]) == "Lantern may message Kestrel. 2 days left."
+    let .Ok(o) = home.deed.settle(h, home.deed.Terms { person: "bb22", thing: "a-grok", message: true, call: false, days: 30 }) else { assert false; return }
+    assert o.lone && o.to == "bb22"
+    assert home.letters.whose(h).contains("bb22")
+}
+
+test "nobody can lend somebody else's agent, and a share for two names joins nobody" {
+    let r = home.demo.raw()
+    r.borrowed = [home.wire.Grant { grant_id: "g", owner: "u-rowan", grantee: home.wire.Grantee { user: .Some("u-fern"), agent: .None }, agents: ["a-isla"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + 90_000, status: "active" }]
+    let h = home.model.make(r, NOW)
+    assert h.strangers == 1 && !h.shares.any({ s => s.id == "g" })
+    let q = two("Lantern")
+    q.lent = [home.wire.Grant { grant_id: "g", owner: "u-fern", grantee: home.wire.Grantee { user: .Some("9f21"), agent: .Some("bb22") }, agents: ["a-kestrel"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + 90_000, status: "active" }]
+    let k = home.model.make(q, NOW)
+    assert k.people.len() == 1 && k.people[0].agents == ["aa11"] && k.unlinked.len() == 1
+}
+
+test "two people with one name, and more of the id when it begins the same" {
+    let r = two("Lantern")
+    r.contacts.push(known("cc33", ""))
+    r.seen.push(seen("cc33", "m3", "rowan", "4c0a"))
+    assert names(home.model.make(r, NOW).people) == ["rowan · 4c0a ✓", "Rowan · 9f21 ✓"]
+    r.seen[2].user_id = .Some("9f21cc")
+    r.seen[0].user_id = .Some("9f21bb")
+    assert names(home.model.make(r, NOW).people) == ["Rowan · 9f21b ✓", "rowan · 9f21c ✓"]
+}
+
+test "nobody can call themselves Fae, you, a machine of yours, or proven" {
+    for (name, drawn) in [("Fae", "Fae · bb22 ~"), ("You", "You · bb22 ~"), ("Fern", "Fern · bb22 ~"), ("desktop", "desktop · bb22 ~"), ("Tam ✓", "Tam ~"), ("Tam\u{2800}", "Tam ~")] {
+        assert names(home.model.make(two(name), NOW).unlinked) == [drawn.clone()]
+    }
+}
+
+test "only a name you gave is marked as yours, and never without whose it is" {
+    let r = two("Lantern")
+    r.contacts[0].label = .Some("Row")
+    r.contacts[1].label = .Some("Light")
+    let h = home.model.make(r, NOW)
+    assert names(h.people) == ["Row ✓"] && names(h.unlinked) == ["Light ~"]
+    // It came with their card, or you gave it in another app: x0x does not say which.
+    assert home.words.proof(h.people[0]) == "x0x has checked whose this is. x0x has this name for them."
+    assert home.words.proof(h.unlinked[0]) == "Nobody has proven whose it is. It calls itself Lantern."
+    for (source, drawn) in [("card", "Rowie ✓"), ("grant", "Rowie ✓"), ("first_use", "Rowie ✓"), ("manual", "Rowie ✎✓")] {
+        r.petnames = [home.wire.Petname { label: "Rowie", user_id: "9f21", source: source.clone() }]
+        assert names(home.model.make(r, NOW).people) == [drawn.clone()]
+    }
+    h.call([("9f21", "Red Rowan"), ("bb22", "Lamp")])
+    assert names(h.people) == ["Red Rowan ✎✓"] && names(h.unlinked) == ["Lamp ✎~"]
+    assert home.words.proof(h.people[0]) == "x0x has checked whose this is. You gave this name. They call themselves Row."
+    assert home.words.proof(h.unlinked[0]) == "Nobody has proven whose it is. You gave this name. It calls itself Lantern."
+    // Taking the names away brings theirs back.
+    h.call([])
+    assert names(h.people) == ["Row ✓"] && names(h.unlinked) == ["Light ~"]
+}
+
+test "a name that you gave an agent does not become the person's" {
+    let r = two("Lantern")
+    r.seen[1].user_id = .Some("4c0a")
+    let h = home.model.make(r, NOW)
+    h.call([("bb22", "Lamp")])
+    assert names(h.people) == ["Lantern ✓", "Rowan ✓"]
+}
+
+test "a machine belongs to a person through a proven agent, and to nobody when two have agents on it" {
+    let r = two("Lantern")
+    r.contacts.push(known("cc33", ""))
+    r.seen.push(seen("cc33", "m1", "Tam", "4c0a"))
+    r.seen.push(seen("dd44", "m4", "Heron", "9f21"))
+    r.seen.push(seen("ee55", "m4", "Osprey", ""))
+    let h = home.model.make(r, NOW)
+    assert h.people.len() == 2 && h.common.len() == 1 && h.common[0].id == "m1" && h.common[0].owners.len() == 2
+    let .Some(rowan) = h.who("9f21") else { assert false; return }
+    assert rowan.machines.len() == 1 && rowan.machines[0].id == "m4" && rowan.machines[0].agents.len() == 1
+    assert (h.who("4c0a") ?? rowan).machines.is_empty()
+}
+
+test "news does not tell of a share that only waits for its owner to be heard again" {
+    let r = home.demo.raw()
+    r.lent = []
+    let before = home.model.make(r, NOW)
+    for i in 0..r.seen.len() { r.seen[i].remembered = true }
+    let during = home.model.make(r, NOW)
+    assert before.shares.len() == 2 && during.shares.is_empty() && during.strangers == 3
+    assert home.words.news(before, during).is_empty() && home.words.news(during, before).is_empty()
+}
+
+test "somebody whom a share names keeps the name they had" {
+    let r = home.demo.raw()
+    let before = home.model.make(r, NOW)
+    for i in 0..r.seen.len() { r.seen[i].remembered = true }
+    let during = home.model.make(r, NOW)
+    during.recall(before)
+    during.call([])
+    let .Some(p) = during.who("u-rowan") else { assert false; return }
+    assert home.names.alone(p.name) == "Rowan" && home.words.mark(p) == "~" && home.words.proof(p) == "x0x has not heard an agent of theirs yet, so only their id is sure."
+}
+
+test "x0x is asked once for whom it has not heard, and again only after another start" {
+    let r = two("Lantern")
+    r.contacts.push(known("cc33", ""))
+    r.contacts.push(known("dd44", ""))
+    r.contacts[3].trust_level = "blocked"
+    r.contacts.push(known("a-claude", ""))
+    // Away for good. They must not take the place of somebody who had an owner a moment ago.
+    for i in 10..40 { r.contacts.push(known("e$i", "")) }
+    let q = home.model.Asks {}
+    let first = q.next(r)
+    assert first.len() == home.model.MOST_ASKED && first[0] == "cc33" && !first.contains("dd44") && !first.contains("a-claude")
+    assert q.next(r).is_empty()
+    // Silence is no restart, however long it is.
+    r.proofs = [home.proof.Proof { agent: "aa11", user: "9f21", now: true }]
+    r.seen[0].remembered = true
+    assert q.next(r).is_empty()
+    r.run += 1
+    r.missing = [home.wire.WHO]
+    assert q.next(r).is_empty()
+    r.missing = []
+    let again = q.next(r)
+    assert again.len() == home.model.MOST_ASKED && again[0] == "aa11" && q.next(r).is_empty()
+}
+
+test "a share is somebody's only when every agent in it is proven to be theirs" {
+    let r = two("Lantern")
+    let g = home.wire.Grant { grant_id: "g", owner: "9f21", grantee: home.wire.Grantee { user: .Some("u-fern"), agent: .None }, agents: ["aa11"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + 90_000, status: "active" }
+    // Its own agent; that and one without an owner; one that x0x does not know; none at all.
+    let agents: Vec<Vec<str>> = [["aa11"], ["aa11", "bb22"], ["zz99"], []]
+    for i in 0..4 {
+        r.borrowed = [home.wire.Grant { agents: agents[i].clone(), ..g.clone() }]
+        let h = home.model.make(r, NOW)
+        assert (h.shares.len() == 1) == (i == 0) && (h.strangers == 1) == (i > 0)
+    }
+}
+
+test "a machine with an agent of somebody you do not know belongs to nobody" {
+    let r = two("Lantern")
+    r.seen.push(seen("ff66", "m1", "Heron", "u-else"))
+    let h = home.model.make(r, NOW)
+    assert h.people[0].machines.is_empty() && h.common.len() == 1 && h.common[0].others == 1
+    // One without an owner takes nothing away.
+    r.seen[2].user_id = .None
+    assert home.model.make(r, NOW).people[0].machines.len() == 1
+}
+
+test "nobody can take a name that this app gives, or either of your own" {
+    for name in ["The Fae", "your fae", "Unlinked agents", "Unlinked Agents", "Fern", "Fern at sea"] {
+        let r = two(name)
+        r.me.display_name = .Some("Fern at sea")
+        let drawn = names(home.model.make(r, NOW).unlinked)[0].clone()
+        assert drawn.ends_with(" · bb22 ~")
+    }
+}
+
+test "the names of your own machines and of spaces keep their signs" {
+    let r = empty()
+    r.me.machine_name = .Some("dev~box")
+    r.groups[0].name = "Tea · toast"
+    r.harnesses[0].label = "Kes~trel\u{202e}"
+    let h = home.model.make(r, NOW)
+    assert h.machines[0].name == "dev~box" && h.machines[0].agents[0].name == "Kes~trel" && h.spaces.any({ s => s.name == "Tea · toast" })
+    r.groups[0].name = "Rowan ✓"
+    assert home.model.make(r, NOW).spaces.any({ s => s.name == "Rowan" })
+}
