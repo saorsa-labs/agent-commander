@@ -181,20 +181,61 @@ test "a port of the program that lends models is a model, and any other is a ser
     }
 }
 
-test "a share from somebody unknown is not drawn as an agent's that you know, whoever signed it" {
+test "a model from an unlinked agent you know is drawn with it, and says that it may not be theirs" {
     let r = home.demo.raw()
     r.contacts.push(home.wire.Contact { agent_id: "a-moor", trust_level: "known", label: .Some("Moor") })
     let g = home.wire.Grant { grant_id: "g9", owner: "u-moor", grantee: home.wire.Grantee { user: .Some("u-fern"), agent: .None }, agents: ["a-moor"], caps: std.json.decode<Vec<std.json.Value>>(r#"[{"connect":{"ports":[28001]}}]"#)?, expiry: home.demo.NOW + 90_000, status: "active" }
     r.borrowed = [g.clone()]
     let h = home.model.make(r, home.demo.NOW)
-    assert h.strangers == 1 && !h.shares.any({ x => x.id == "g9" })
-    assert h.unlinked.len() == 1 && h.unlinked[0].lone && !h.people.any({ p => p.id == "a-moor" })
+    assert h.strangers == 0 && h.shares.any({ x => x.id == "g9" && x.person == "a-moor" && x.unsure && home.words.share_line(h, x) == "Moor lends you a model, if the share is theirs. 2 days left." })
+    // It proves nothing about the agent.
+    assert h.unlinked.len() == 1 && h.unlinked[0].lone && !h.unlinked[0].proven && !h.people.any({ p => p.id == "u-moor" })
+    // Another right, one more right, one more agent, an agent you do not know.
+    let caps = std.json.decode<Vec<std.json.Value>>(r#"["dm",{"connect":{"ports":[28001]}}]"#)?
+    for x in [home.wire.Grant { caps: [caps[0].clone()], ..g.clone() }, home.wire.Grant { caps, ..g.clone() }, home.wire.Grant { agents: ["a-moor", "a-nobody"], ..g.clone() }, home.wire.Grant { agents: ["a-nobody"], ..g.clone() }] {
+        r.borrowed = [x.clone()]
+        let k = home.model.make(r, home.demo.NOW)
+        assert k.strangers == 1 && k.shares.all({ s => !s.unsure })
+    }
+    r.borrowed = [home.wire.Grant { owner: "", ..g.clone() }]
+    assert home.model.make(r, home.demo.NOW).shares.all({ s => !s.unsure })
+    // What is proven comes first, and the end of the other is told as it is.
+    r.borrowed = [g.clone()]
+    r.borrowed.append_move(home.demo.raw().borrowed.clone())
+    let k = home.model.make(r, home.demo.NOW)
+    assert k.shares[k.shares.len() - 1].unsure && k.shares.filter({ s => s.theirs }).len() > 1
+    r.borrowed = home.demo.raw().borrowed
+    assert home.words.news(k, home.model.make(r, home.demo.NOW)).any({ t => t == "The share in Moor's name has ended." })
+    // Two signers: one of them is lying, whatever the other share is for.
+    for c in [g.caps.clone(), [std.json.Value.Str { value: "dm" }]] {
+        r.borrowed = [g.clone(), home.wire.Grant { grant_id: "g10", owner: "u-else", caps: c.clone(), ..g.clone() }]
+        let k = home.model.make(r, home.demo.NOW)
+        assert k.strangers == 2 && k.shares.all({ s => !s.theirs })
+    }
+    r.borrowed = [g.clone(), home.wire.Grant { grant_id: "g10", ..g.clone() }]
+    assert home.model.make(r, home.demo.NOW).shares.filter({ s => s.unsure }).len() == 2
+    // Proven before a restart to be somebody else's, blocked, or with another owner in the contacts: not drawn.
+    r.borrowed = [g.clone()]
+    r.proofs = [home.proof.Proof { agent: "a-moor", user: "u-else", at: home.demo.NOW }]
+    assert home.model.make(r, home.demo.NOW).shares.all({ s => !s.unsure })
+    r.proofs = []
+    let last = r.contacts.len() - 1
+    r.contacts[last].user_id = .Some("u-else")
+    assert home.model.make(r, home.demo.NOW).shares.all({ s => !s.unsure })
+    r.contacts[last].user_id = .None
+    r.contacts[last].trust_level = "blocked"
+    assert home.model.make(r, home.demo.NOW).shares.all({ s => !s.unsure })
+    // The certificate of its owner has ended, or the contacts are old.
+    r.contacts[last].trust_level = "known"
+    for i in 0..2 {
+        let q = r.clone()
+        q.seen.push(home.wire.Seen { agent_id: "a-moor", self_name: .None, user_id: .Some("u-moor"), cert_not_after: if i == 0 { .Some(home.demo.NOW - 1) } else { .None } })
+        if i == 1 { q.missing = [home.wire.PEOPLE] }
+        assert home.model.make(q, home.demo.NOW).shares.all({ s => !s.unsure && s.id != "g9" })
+    }
     // With the owner that x0x names it is theirs.
     r.seen.push(home.wire.Seen { agent_id: "a-moor", self_name: .None, user_id: .Some("u-moor") })
-    assert home.model.make(r, home.demo.NOW).shares.any({ x => x.id == "g9" && x.person == "u-moor" })
-    let _ = r.seen.pop()?
-    r.borrowed = [home.wire.Grant { caps: std.json.decode<Vec<std.json.Value>>(r#"["dm"]"#)?, ..g.clone() }, home.wire.Grant { agents: ["a-nobody"], ..g.clone() }]
-    assert home.model.make(r, home.demo.NOW).strangers == 2
+    assert home.model.make(r, home.demo.NOW).shares.any({ x => x.id == "g9" && x.person == "u-moor" && !x.unsure })
 }
 
 test "only a friend's Fae who is a member of a space is with the others" {

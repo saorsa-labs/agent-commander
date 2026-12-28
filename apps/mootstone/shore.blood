@@ -741,7 +741,7 @@ pub fn title(s: State) -> Option<(str, str)> {
         .Share(id) => {
             let .Some(x) = h.shares.find({ x => x.id == id }) else { return .None }
             let who = home.words.person_name(h, x.person)
-            .Some((x.name.clone(), if x.theirs { "shared with you by $who" } else { "yours, shared with $who" }))
+            .Some((x.name.clone(), if x.unsure { "in $who's name" } else if x.theirs { "shared with you by $who" } else { "yours, shared with $who" }))
         }
         .Space(id) => {
             let .Some(x) = h.spaces.find({ x => x.id == id }) else { return .None }
@@ -760,8 +760,11 @@ pub fn title(s: State) -> Option<(str, str)> {
     }
 }
 
-/// The marks beside the title, for a person or an unlinked agent.
-pub fn marks(s: State) -> str { if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(p) { home.words.marks(p) } else { "" } }
+/// The marks beside the title, for a person, an unlinked agent, or a share that may not be theirs.
+pub fn marks(s: State) -> str {
+    if s.topic is .Share(id) && s.home is .Some(h) && h.shares.any({ x => x.id == id && x.unsure }) { return "~" }
+    if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(p) { home.words.marks(p) } else { "" }
+}
 
 /// The page, top to bottom.
 pub fn page(s: State) -> Vec<Block> {

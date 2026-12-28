@@ -82,7 +82,7 @@ test "after x0x restarts, what was heard before keeps a name and proves nothing"
 
 test "without an answer nobody has a proven owner, and without contacts nobody is let through" {
     let last = Raw { me: Me { agent_id: "aa", machine_id: "m0", machine_name: .None, human_name: .None, display_name: .None, user_id: .None, user_identity_consented: .None }, contacts: [Contact { agent_id: "bb", trust_level: "known", label: .None }], seen: [Seen { agent_id: "bb", user_id: .Some("u1"), self_name: .None }] }
-    for (contacts, seen, people) in [(200u16, 200u16, 1u64), (200, 500, 0), (500, 200, 1)] {
+    for (contacts, seen, people) in [(200u16, 200u16, 1u64), (200, 500, 0), (500, 200, 0)] {
         provide { http.Client.Stub(.empty()) } {
             http.ClientStubCtrl.on_get("/health", 200, r#"{"ok":true,"status":"healthy","version":"0.71.0"}"#)
             http.ClientStubCtrl.on_get("/agent", 200, r#"{"agent_id":"aa","machine_id":"m0"}"#)
@@ -144,4 +144,14 @@ test "an address without anything about the agent does not wipe out what was kno
     remember(mut now, before, [])
     let .Some(s) = now.seen.find({ s => s.agent_id == "a-rowan" }) else { assert false; return }
     assert s.remembered && s.self_name == .Some("rowan-main") && now.seen.filter({ x => x.agent_id == "a-rowan" }).len() == 1
+}
+
+test "a second agent of a friend is remembered for as long as its owner is" {
+    let now = home.demo.raw()
+    let before = now.seen.clone()
+    now.seen = []
+    let kept = now.clone()
+    remember(mut now, before, [])
+    remember(mut kept, before, [home.proof.Proof { agent: "a-heron", user: "u-rowan" }])
+    assert !now.seen.any({ s => s.agent_id == "a-heron" }) && kept.seen.any({ s => s.agent_id == "a-heron" && s.remembered })
 }

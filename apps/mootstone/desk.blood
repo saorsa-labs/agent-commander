@@ -257,6 +257,8 @@ fn page_of(dir: str, me: str) -> str { if dir.is_empty() || !home.act.is_id(me) 
 pub fn open_book(dir: str, me: str, run: u64) -> home.proof.Book needs { std.sys.Fs } {
     let path = page_of(dir, me)
     let old = if path.is_empty() { Page { me: "" } } else { try { std.json.decode<Page>(std.sys.Fs.read_text(path)?)? } catch { _ => Page { me: "" } } }
+    // Whatever has got into the file, only ids go on from here.
+    old.proofs.retain({ p => home.act.is_id(p.agent) && home.act.is_id(p.user) })
     home.proof.open(me, if old.me == me { move old.proofs } else { [] }, run)
 }
 

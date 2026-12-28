@@ -116,10 +116,11 @@ test "a friend who comes back is not doubted while x0x fetches the certificate, 
     let c = begun()
     let r = reading(1005)
     r.seen[0].user_id = .None
-    for i in 0..13 { let q = r.clone(); q.uptime = .Some(1005 + i * 5); assert after(mut c, move q, 5005 + i * 5, NOW + i * 5) == "Rowan ✓" }
+    // The next certificate may come only with the next word from the agent, ten minutes later.
+    for i in 0..133 { let q = r.clone(); q.uptime = .Some(1005 + i * 5); if i == 60 { q.missing = [home.wire.WHO]; q.seen = [] }; assert after(mut c, move q, 5005 + i * 5, NOW + i * 5) == "Rowan ✓" }
     let q = r.clone()
-    q.uptime = .Some(1070)
-    assert after(mut c, move q, 5070, NOW + 65) == "unlinked Rowan ~"
+    q.uptime = .Some(1670)
+    assert after(mut c, move q, 5670, NOW + 665) == "unlinked Rowan ~"
 }
 
 test "while nobody knows whom you blocked nothing is proven, and nothing is forgotten" {
@@ -128,7 +129,8 @@ test "while nobody knows whom you blocked nothing is proven, and nothing is forg
     r.contacts_read = false
     r.contacts = []
     b.learn(mut r, 5005, NOW + 5)
-    assert r.proofs.is_empty() && home.model.make(r, NOW + 5).people.is_empty()
+    // The entries are there for `home.wire`, so that it keeps their names; the home makes nothing of them.
+    assert r.proofs.len() == 1 && home.model.make(r, NOW + 5).people.is_empty()
     assert after(mut b, silent(1010), 5010, NOW + 10) == "Rowan ✓"
 }
 
@@ -219,4 +221,37 @@ test "sleep does not use up the time that x0x has to fetch a certificate" {
     assert after(mut b, r.clone(), 5005, NOW + 5) == "Rowan ✓"
     r.uptime = .Some(1010)
     assert after(mut b, move r, 5010, NOW + 3600) == "Rowan ✓"
+}
+
+test "while the contacts are old, what stood stands and nothing is learned" {
+    let b = begun()
+    let r = reading(1005)
+    r.missing = [home.wire.PEOPLE]
+    r.contacts.push(home.wire.Contact { agent_id: "bb22", trust_level: "known", label: .Some("Tam") })
+    r.seen.push(home.wire.Seen { agent_id: "bb22", machine_id: "m2", last_seen: NOW, self_name: .None, user_id: .Some("u-tam") })
+    assert after(mut b, r.clone(), 5005, NOW + 700) == "Rowan ✓unlinked Tam ~"
+    assert b.proofs.len() == 1 && b.proofs[0].at == NOW
+    // Another owner, or an ended certificate, needs no contacts.
+    for i in 0..2 {
+        let c = begun()
+        let q = reading(1005)
+        q.missing = [home.wire.PEOPLE]
+        if i == 0 { q.seen[0].user_id = .Some("4c0a") } else { q.seen[0].cert_not_after = .Some(NOW) }
+        assert after(mut c, move q, 5005, NOW + 5) == "unlinked Rowan ~" && c.proofs.is_empty()
+    }
+    r.missing = []
+    assert after(mut b, move r, 5010, NOW + 705) == "Rowan ✓Tam ✓"
+}
+
+test "an agent that you gave something to is kept, though it is no contact" {
+    let b = home.proof.open("a-desktop", [], 0)
+    let r = reading(1000)
+    r.contacts = []
+    r.lent = [home.wire.Grant { grant_id: "g", owner: "u-fern", grantee: home.wire.Grantee { user: .None, agent: .Some("aa11") }, agents: ["a-kestrel"], caps: [std.json.Value.Str { value: "dm" }], expiry: NOW + DAY, status: "active" }]
+    let lent = r.lent.clone()
+    assert after(mut b, move r, 5000, NOW) == "Rowan ✓"
+    let q = silent(1005)
+    q.contacts = []
+    q.lent = lent
+    assert after(mut b, move q, 5005, NOW + 5) == "Rowan ✓"
 }

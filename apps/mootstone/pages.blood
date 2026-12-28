@@ -86,6 +86,7 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
             if x.caps.contains("exec") { return .Machine(x.name.clone(), x.agents[0].clone()) }
             if !x.door().is_empty() { return .Lent(x.name.clone(), home.words.person_name(h, x.person), x.door()) }
             if x.caps.contains("dm") { return .Nobody("Your agents can write to this one. You cannot yet.") }
+            if x.unsure { return .Nobody("There is nobody to write to here.") }
             .Nobody("You may ${x.verb} it, and not write to it.")
         }
         .Agent(id) => if home.letters.door(h, id) is .Some(d) { .Agent(d) } else { .Nobody("x0x has not told us where this agent can be reached.") }
@@ -742,7 +743,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             if x.theirs {
                 out.push(.Say(home.words.share_line(h, x)))
                 if x.caps.contains("model") { mootstone.lends.offer(s, h, x, mut out) }
-                out.push(.Say("It allows that and nothing else, and ends by itself. Only ${home.words.person_name(h, x.person)} can end it before."))
+                out.push(.Say("It allows that and nothing else, and ends by itself.${if x.unsure { "" } else { " Only ${home.words.person_name(h, x.person)} can end it before." }}"))
             } else { held(s, h, mut out, "What it allows") }
             out.push(.Row(home.words.person_name(h, x.person), .Person(x.person.clone())))
             if x.theirs && !x.agents.is_empty() {

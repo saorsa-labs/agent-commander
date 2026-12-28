@@ -103,6 +103,8 @@ pub struct Share {
     pub agents: Vec<str> = []
     /// What it allows, by x0x's own names, such as `dm`. A model that is lent is `model`.
     pub caps: Vec<str> = []
+    /// Nobody has proven that whoever signed it owns the agent in it, and `person` is that agent.
+    pub unsure: bool = false
 }
 
 /// Where a person writes to what this lends them, or `""`. x0x takes a person's words only for an x0x agent of
@@ -249,6 +251,7 @@ struct Whose { sure: Map<str, str>, all: Map<str, str> }
 
 priv fn whose_all(raw: home.wire.Raw, now: u64) -> Whose {
     let sure = home.proof.named(raw, now)
+    if !raw.contacts_read { return Whose { all: sure.clone(), sure } }
     for p in raw.proofs { if p.now { sure.insert(p.agent.clone(), p.user.clone()) } }
     let all = sure.clone()
     for p in raw.proofs { if !p.now { all.insert(p.agent.clone(), p.user.clone()) } }
@@ -430,17 +433,24 @@ priv fn people(mut h: Home, raw: home.wire.Raw, whose: Whose, now: u64) {
         h.held.push(g.grant_id.clone())
         h.shares.push(share(g, who, false, lent_name(h, raw, g), now))
     }
+    let unsure: Vec<Share> = []
     for g in raw.borrowed {
         if !in_force(g, now) || g.owner == mine || is_barred(raw, whose, g.owner) || g.agents.any({ a => is_barred_agent(raw, a) }) { continue }
         h.held.push(g.grant_id.clone())
         // Anyone can send a signed share. Only one from somebody you know puts them on the bank.
         let known = h.people.any({ p => p.id == g.owner }) || raw.petnames.any({ p => p.user_id == g.owner && p.source == "manual" })
         if known { let _ = find_or_add(mut h.people, g.owner, false) }
+        if lender(h, raw, g, now) is .Some(agent) {
+            unsure.push(Share { unsure: true, ..share(g, agent, true, borrowed_name(raw, g), now) })
+            continue
+        }
         // Anybody can also put somebody else's agent into a share that they sign, and x0x does not look. So every one of
         // them has to be theirs.
         if !known || g.agents.is_empty() || !g.agents.all({ a => whose.all.get_cloned(a) == .Some(g.owner.clone()) }) { h.strangers += 1; continue }
         h.shares.push(share(g, g.owner, true, borrowed_name(raw, g), now))
     }
+    // The loch has room for a few, and these come last.
+    h.shares.append_move(move unsure)
     for i in 0..h.people.len() {
         let id = h.people[i].id.clone()
         for s in raw.seen {
@@ -562,6 +572,21 @@ priv fn named(given: [(str, str)], id: str) -> Option<str> {
 }
 
 priv fn in_order(mut list: Vec<Person>) { list.sort_by({ a, b => if a.name.lower() != b.name.lower() { a.name.lower().cmp(b.name.lower()) } else { a.id.cmp(b.id) } }) }
+
+/// The unlinked agent you know that `g` would lend you a model of. A model is reached only through the one agent that the
+/// share names, and that agent's own x0x refuses a share which its owner did not sign. So a forged one can be drawn, as
+/// `unsure`, and not used. When shares that name the agent have different signers, at least one of them is forged, and
+/// none is drawn.
+priv fn lender(h: Home, raw: home.wire.Raw, g: home.wire.Grant, now: u64) -> Option<str> {
+    if g.owner.is_empty() || g.agents.len() != 1 || names(g.caps) != ["model"] { return .None }
+    let agent = g.agents[0]
+    if !h.unlinked.any({ p => p.id == agent }) { return .None }
+    // x0x still names an owner when the certificate has ended, or when the contacts are too old to take it in.
+    if raw.seen.any({ x => x.agent_id == agent && x.user_id.is_some() }) { return .None }
+    if !raw.contacts.any({ c => c.agent_id == agent && c.is_known() }) || raw.contacts.any({ c => c.agent_id == agent && home.proof.denies(c, g.owner) }) { return .None }
+    if raw.borrowed.any({ x => x.owner != g.owner && in_force(x, now) && x.agents.contains(agent) }) { return .None }
+    .Some(agent.clone())
+}
 
 priv fn share(g: home.wire.Grant, person: str, theirs: bool, move name: str, now: u64) -> Share {
     Share { id: g.grant_id.clone(), person: person.clone(), theirs, name, may: may(g.caps), verb: verb(g.caps), days: days(g.expiry, now), agents: g.agents.clone(), caps: names(g.caps) }
