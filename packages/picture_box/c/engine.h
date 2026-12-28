@@ -63,5 +63,5 @@ CFDictionaryRef engine_video_form(void);
 bool convert_in(const uint8_t *pixels, uint32_t w, uint32_t h, CVPixelBufferRef into);
 bool convert_out(CVPixelBufferRef from, uint8_t *pixels);
 
-// Where a camera comes in later: the buffer is of the size of the encoder and is only retained, not copied.
+// Where the camera comes in: the buffer is of the size of the encoder and is only retained, not copied.
 bool engine_encode(int32_t handle, CVPixelBufferRef picture, uint64_t at_ms, bool key);

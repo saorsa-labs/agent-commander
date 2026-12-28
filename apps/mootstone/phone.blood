@@ -209,7 +209,10 @@ pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
     let other = calls.call.watches(old.calls) != calls.call.watches(s.phone.shown.calls)
     if other || !sees(s) { s.phone.theirs = .None; s.phone.large = false }
     if other || !seen(s) { s.phone.mine = .None }
-    if !s.phone.shown.dark.is_empty() && s.phone.shown.dark != old.dark { s.phone.note = .Some((x0x_base.text.clean_capped(s.phone.shown.dark, 200), s.now_ms + NOTED_MS)) }
+    if !s.phone.shown.dark.is_empty() && s.phone.shown.dark != old.dark {
+        let why = x0x_base.text.clean_capped(s.phone.shown.dark, 200)
+        s.phone.note = .Some((if why.contains("does not let") { "$why $ALLOW." } else { why }, s.now_ms + NOTED_MS))
+    }
     if s.phone.shown.calls.mine.clone() is .Some(m) {
         // One that failed at once can come while the one before it is still said to be over.
         let was = if old.calls.mine is .Some(b) { b.over.is_some() && b.over_at == m.over_at && b.agent == m.agent && b.id == m.id } else { false }
@@ -246,10 +249,12 @@ fn ended(mut s: mootstone.shore.State, m: calls.call.Mine, stopped: u64, text: s
 /// How long the bar says that.
 const NOTED_MS: u64 = 7_000
 
+const ALLOW: str = "Allow it in System Settings, under Privacy and Security"
+
 /// What the voice box said when it could not go on, and what would change it.
 fn trouble(why: str) -> str {
     let text = x0x_base.text.clean_capped(why, 200)
-    if text.contains("does not let") { "$text Allow it in System Settings, under Privacy and Security, then call again." } else { "Call ended. $text" }
+    if text.contains("does not let") { "$text $ALLOW, then call again." } else { "Call ended. $text" }
 }
 
 /// Notes who stands in the bar now, and lets go of what has been read.

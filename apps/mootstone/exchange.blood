@@ -61,7 +61,9 @@ pub enum Order {
     Found(Vec<voice_box.Device>)
     /// The voice box closed itself, or did not open, and why. The number is that of the socket it was open for.
     Shut(u64, str)
-    /// The same of the camera. The number is that of its being turned on.
+    /// Whether there is a camera that can be used.
+    Lens(bool)
+    /// The same of the camera as `Shut`. The number is that of its being turned on.
     Dark(u64, str)
     /// Whether a picture of theirs is there to be shown, in this call.
     Sees(str, bool)
@@ -266,7 +268,7 @@ fn wake(knock: i32) needs { std.sys.Net } {
 
 /// The only one that knows how the calls stand.
 fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, knock: i32) needs { Box, Eyes, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
-    let see = Shown { here: Box.can(), camera: Eyes.can() && Eyes.camera() }
+    let see = Shown { here: Box.can() }
     // Nobody rings before the window has said whose calls do.
     let (s, _) = calls.call.step(calls.call.start(), .Know([]), 0)
     see.calls = move s
@@ -287,6 +289,7 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
             .Ok(o) => match move o {
                 .Do(e) => { if e is .Quit { quit = .Some(now) }; if e is .Camera(_) { see.dark = ""; here = now }; todo.push(e.clone()) }
                 .Here => here = now
+                .Lens(yes) => see.camera = yes
                 // It may have been turned off and on since.
                 .Dark(n, why) => if n == h.switch.with_mutex({ mut s => s.cameras }) { see.dark = if why.is_empty() { "The camera closed itself." } else { move why }; todo.push(.Camera(false)) }
                 .Sees(id, yes) => if calls.call.watches(see.calls) == .Some(id.clone()) { see.sees = yes }

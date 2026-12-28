@@ -27,15 +27,21 @@ pub enum Shot { Picture { key: bool, at_ms: u64, h264: Vec<u8> }, NotYet, Closed
 /// The newest pictures, for the window to take. An older one that it has not taken is gone.
 pub struct Album { pub of: str = "", pub theirs: Option<picture_box.Picture> = .None, pub mine: Option<picture_box.Picture> = .None }
 
-/// This version shows what others send, and has no camera of its own yet.
-pub layer Eyes.Real: Eyes needs { picture_box.Native } {
+/// The camera of this computer. With `pretend` it is a pretended one, for tests, which reaches no device.
+pub layer Eyes.Real(pretend: bool): Eyes needs { picture_box.Native } {
     fn can() -> bool { picture_box.can() }
-    fn camera() -> bool { false }
-    fn open() {}
-    fn take(_: bool) -> Shot { .Closed }
-    fn mirror() -> Option<picture_box.Picture> { .None }
-    fn shut() {}
-    fn why() -> str { "" }
+    fn camera() -> bool { pretend || picture_box.camera_here() }
+    fn open() { picture_box.camera_open(pretend) }
+    fn take(key: bool) -> Shot {
+        match move picture_box.camera_take(key) {
+            .Picture(p) => .Picture { key: p.key, at_ms: p.at_ms, h264: move p.bytes }
+            .NotYet => .NotYet
+            .Closed => .Closed
+        }
+    }
+    fn mirror() -> Option<picture_box.Picture> { picture_box.camera_mirror() }
+    fn shut() { picture_box.camera_close() }
+    fn why() -> str { picture_box.camera_why() }
 }
 
 /// What the worker with the pictures has to do. The rest it sees at the switch.
@@ -67,7 +73,8 @@ fn look(dir: str, h: Hub, tell: std.sync.Channel<Order>, album: std.sync.Shared<
             part(std.mem.replace(mut at, move new))
             if open != 0 { Eyes.shut(); open = 0 }
             if decoder.take() is .Some(d) { picture_box.close_decoder(d) }
-            if at.is_some() { decoder = try picture_box.open_decoder() }
+            // Looked for in each call, because one can be plugged in at any time.
+            if at.is_some() { decoder = try picture_box.open_decoder(); let _ = tell.send(.Lens(Eyes.can() && Eyes.camera())) }
             sees = false
             fresh = false
             album.with_mutex({ mut a => a.of = id.clone(); a.theirs = .None; a.mine = .None })
@@ -121,6 +128,7 @@ fn look(dir: str, h: Hub, tell: std.sync.Channel<Order>, album: std.sync.Shared<
                     // It may have been turned off just now, and then this is no news.
                     let odd = h.switch.with_mutex({ mut w => if w.camera == open { w.camera = 0; true } else { false } })
                     if odd { let _ = tell.send(.Dark(open, why)) }
+                    album.with_mutex({ mut a => a.mine = .None })
                     open = 0
                 }
             }
