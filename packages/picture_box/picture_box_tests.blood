@@ -24,7 +24,24 @@ priv fn shown(d: Decoder, w: u64, h: u64) -> Option<u64> needs { Native } {
     }
 }
 
+/// Waits until the system can decode. A virtual Mac that was just started refuses good pictures for a moment. In a call another
+/// whole one is asked for then, and here every single one counts.
+priv fn ready() needs { Native, std.sys.Clock } fails { Refused } {
+    let e = open_encoder(640, 360, 30, 800)?
+    let one = sent(e, 640, 360, 1, 1, true)?
+    close_encoder(e)
+    for _ in 0..60 {
+        let d = open_decoder()?
+        let good = decode(d, one.bytes) == .Picture
+        close_decoder(d)
+        if good { return }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    fail Refused { why: "the system does not decode" }
+}
+
 priv fn there_and_back(w: u64, h: u64, kbit: u64) needs { Native, std.sys.Clock } fails { Refused } {
+    ready()?
     let e = open_encoder(w, h, 30, kbit)?
     let d = open_decoder()?
     for n in 0..30u64 {
@@ -80,6 +97,7 @@ test "pictures of 1280 x 720 go out and come back" {
 @timeout(ms: 60000)
 test "from the middle, or after a loss, only a keyframe helps" {
     provide { Native, std.sys.Clock.Live } {
+        ready()?
         let e = open_encoder(640, 360, 30, 800)?
         let stream: Vec<Encoded> = []
         for n in 0..12u64 { stream.push(sent(e, 640, 360, n, n * 33, n == 6)?) }

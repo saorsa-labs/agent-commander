@@ -174,8 +174,11 @@ pub struct Sender {
 
 pub fn sender() -> Sender { Sender {} }
 
-/// They asked, or something on the way out was dropped, or the way was opened anew.
+/// They asked, or the way was opened anew.
 pub fn Sender.anew(mut s: Sender) { s.wants = true }
+
+/// One did not go out. It takes its number along, so that they see that one is missing, because a whole one may have to wait.
+pub fn Sender.dropped(mut s: Sender) { s.wants = true; s.seq = s.seq.wrapping_add(1) }
 
 /// Whether the next picture has to be a whole one. However often they ask, there is no more than one a second.
 pub fn Sender.key(s: Sender, now: u64) -> bool { s.wants && (if s.keyed is .Some(t) { now >= t + SOON_MS } else { true }) }
@@ -188,7 +191,7 @@ pub fn Sender.next(mut s: Sender, key: bool, at_ms: u64, move h264: Vec<u8>, now
     let first = s.first ?? at_ms
     s.first = .Some(first)
     let out = encode(Frame { seq: s.seq, at_ms: std.num.max(at_ms, first) - first, key, h264: move h264 })
-    if out.is_none() { s.wants = true; return .None }
+    if out.is_none() { s.dropped(); return .None }
     s.seq = s.seq.wrapping_add(1)
     if key { s.wants = false; s.keyed = .Some(now) }
     out
