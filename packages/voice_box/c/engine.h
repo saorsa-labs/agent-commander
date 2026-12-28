@@ -33,6 +33,9 @@ extern const Device real_device;
 // The two halves of the audio callback. A ticket that is no longer valid gets silence and leaves nothing behind.
 void engine_record(uint32_t ticket, const float *samples, size_t n);
 void engine_play(uint32_t ticket, float *samples, size_t n);
+// While somebody is in, a running device is not stopped. Whoever got true must leave again, soon.
+bool engine_enter(uint32_t ticket);
+void engine_leave(void);
 void engine_shut(const char *why);
 
 enum { IS_MICROPHONE = 1, IS_SPEAKER = 2, DEFAULT_MICROPHONE = 4, DEFAULT_SPEAKER = 8 };

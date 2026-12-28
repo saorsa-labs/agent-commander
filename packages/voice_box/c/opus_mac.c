@@ -70,6 +70,7 @@ size_t opus_encode(const float samples[FRAME], uint8_t packet[PACKET_MOST]) {
     AudioStreamPacketDescription about = {0};
     OSStatus status = AudioConverterFillComplexBuffer(encoder, feed, &food, &count, &out, &about);
     if ((status && status != NO_MORE) || count != 1 || about.mDataByteSize > PACKET_MOST) return 0;
+    if (about.mStartOffset < 0 || about.mStartOffset > (SInt64)(sizeof made - about.mDataByteSize)) return 0;
     memcpy(packet, made + about.mStartOffset, about.mDataByteSize);
     return about.mDataByteSize;
 }

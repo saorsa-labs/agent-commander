@@ -15,6 +15,7 @@ const DEVICES_MOST: u64 = 65536
 const WHY_MOST: u64 = 256
 
 pub shareable extern service Native {
+    fn possible() -> u32 = "voice_box_possible"
     fn open(microphone: [u8], speaker: [u8], pretend: u32) -> i32 = "voice_box_open"
     fn take(mut packet: [u8]) -> i32 = "voice_box_take"
     fn give(packet: [u8]) -> u32 = "voice_box_give"
@@ -25,6 +26,7 @@ pub shareable extern service Native {
     fn devices(pretend: u32, mut text: [u8]) -> u64 = "voice_box_devices"
     fn close() -> () = "voice_box_close"
     fn why(mut text: [u8]) -> u64 = "voice_box_why"
+    fn gone() -> u32 = "voice_box_gone"
     fn pretend_turn(microphone: [f32], mut speaker: [f32]) -> () = "voice_box_pretend_turn"
 }
 
@@ -54,6 +56,9 @@ pub struct Device {
     pub default_microphone: bool
     pub default_speaker: bool
 }
+
+/// Whether this system has a voice box at all. Where it has none, everything here is safe to call and does nothing.
+pub fn possible() -> bool needs { Native } { Native.possible() != 0 }
 
 /// Opens the microphone and the speaker, and asks for permission if nobody has been asked yet. It waits
 /// for the answer; `close` from elsewhere ends that, and then nothing opens. An empty id follows
@@ -127,6 +132,10 @@ pub fn why() -> str needs { Native } {
     let len = Native.why(mut text[0..WHY_MOST])
     read(text, len)
 }
+
+/// Whether the chosen microphone, and the chosen speaker, were gone or refused, so that the system's own is used.
+/// `why` says it in words.
+pub fn gone() -> (bool, bool) needs { Native } { let g = Native.gone(); (g & 1 != 0, g & 2 != 0) }
 
 /// One turn of the audio thread of a pretend box: records this, and plays into that. Of any length.
 pub fn pretend_turn(microphone: [f32], mut speaker: [f32]) needs { Native } {

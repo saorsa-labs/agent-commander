@@ -1,4 +1,5 @@
 // For a person at the computer: opens the real microphone for 5 seconds, then plays back what it heard.
+// The ids of a microphone and a speaker can follow. Try two that do not belong together, too.
 // Sound stays in memory. Nothing starts without the argument, and no other test uses this program.
 #include "../voice_box.h"
 #include <stdio.h>
@@ -20,18 +21,21 @@ static void bar(const char *whose, float level) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 || strcmp(argv[1], "--open-my-microphone")) {
-        fprintf(stderr, "Say --open-my-microphone if you want that.\n");
+    if (argc < 2 || argc > 4 || strcmp(argv[1], "--open-my-microphone")) {
+        fprintf(stderr, "Say --open-my-microphone if you want that, and then, if you like, the id of a microphone\n"
+                        "and that of a speaker from the list that it prints. \"\" is the system's own.\n");
         return 2;
     }
+    const char *microphone = argc > 2 ? argv[2] : "", *speaker = argc > 3 ? argv[3] : "";
     static uint8_t kept[PACKETS][ROOM], text[65536];
     static int32_t lens[PACKETS];
     printf("Marks (1 microphone, 2 speaker, 4 and 8 the usual ones), id and name:\n%.*s\n",
            (int)voice_box_devices(0, text, sizeof text), text);
-    if (!voice_box_open(NULL, 0, NULL, 0, 0)) {
+    if (!voice_box_open((const uint8_t *)microphone, strlen(microphone), (const uint8_t *)speaker, strlen(speaker), 0)) {
         say_why();
         return 1;
     }
+    if (voice_box_gone()) printf("Not as you chose. "), say_why();
     float levels[2];
     printf("Speak for %d seconds.\n", SECONDS);
     for (int n = 0; n < PACKETS; usleep(5000)) {

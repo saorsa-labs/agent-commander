@@ -37,7 +37,7 @@ static struct {
     Choice choice;
     uint32_t tickets;
 
-    _Atomic uint32_t attempt, session, gate, inside, muted, changed;
+    _Atomic uint32_t attempt, session, gate, inside, muted, changed, gone;
     _Atomic int64_t asked;
     _Atomic(const char *) why;
     _Atomic float mine, theirs;
@@ -108,31 +108,31 @@ static float tame(float x) { return x > 1 ? 1 : x < -1 ? -1 : x == x ? x : 0; }
 
 // The audio callback.
 
-static bool enter(uint32_t ticket) {
+bool engine_enter(uint32_t ticket) {
     atomic_fetch_add(&box.inside, 1);
     if (ticket && atomic_load(&box.gate) == ticket) return true;
     atomic_fetch_sub(&box.inside, 1);
     return false;
 }
 
-static void leave(void) { atomic_fetch_sub(&box.inside, 1); }
+void engine_leave(void) { atomic_fetch_sub(&box.inside, 1); }
 
 void engine_record(uint32_t ticket, const float *samples, size_t n) {
-    if (!enter(ticket)) return;
+    if (!engine_enter(ticket)) return;
     // What comes first after a change was recorded, at least in part, before it.
     bool stale = atomic_exchange(&box.changed, 0);
     put(&box.microphone, stale || atomic_load(&box.muted) ? NULL : samples, n);
-    leave();
+    engine_leave();
 }
 
 void engine_play(uint32_t ticket, float *samples, size_t n) {
     uint32_t got = 0;
-    bool in = enter(ticket);
+    bool in = engine_enter(ticket);
     if (in) got = get(&box.speaker, samples, n);
     if (got < n) memset(samples + got, 0, (n - got) * sizeof(float));
     if (!in) return;
     show_level(&box.theirs, samples, n);
-    leave();
+    engine_leave();
 }
 
 static void shut_gate(void) {
@@ -173,7 +173,11 @@ static void shut_locked(const char *why) {
 static const char *start_device_locked(const char **note) {
     if (!++box.tickets) ++box.tickets;
     atomic_store(&box.gate, box.tickets);
-    return box.device->start(box.tickets, &box.choice, note);
+    char microphone = *box.choice.microphone, speaker = *box.choice.speaker;
+    const char *why = box.device->start(box.tickets, &box.choice, note);
+    if (microphone && !*box.choice.microphone) atomic_fetch_or(&box.gone, IS_MICROPHONE);
+    if (speaker && !*box.choice.speaker) atomic_fetch_or(&box.gone, IS_SPEAKER);
+    return why;
 }
 
 // The dead man's switch. It has a thread of its own, so it works when nothing in Blood does.
@@ -217,6 +221,7 @@ static const char *start_locked(const Device *device, const Choice *choice, cons
     if (!keeper_locked()) return NO_KEEPER;
     box.device = device;
     box.choice = *choice;
+    atomic_store(&box.gone, 0);
     pthread_mutex_lock(&box.desk);
     clear_desk();
     bool ready = opus_open();
@@ -328,8 +333,10 @@ void voice_box_mute(uint32_t on) {
 
 // The first byte of an empty packet of the same kind that stands for 20 ms, or -1 when this packet is not 20 ms long.
 static int empty_like(const uint8_t *packet, size_t len) {
-    if (len < 2 || len > PACKET_MOST) return -1;
+    if (!len || len > PACKET_MOST) return -1;
     int kind = packet[0] >> 3, parts = packet[0] & 3;
+    // Only the third kind has a count. Of the others, one byte is all that some send while nobody speaks.
+    if (parts == 3 && len < 2) return -1;
     int count = parts == 0 ? 1 : parts < 3 ? 2 : packet[1] & 63;
     // Lengths are in units of 2.5 ms (RFC 6716, table 2).
     int unit = kind < 12 ? (int[]){4, 8, 16, 24}[kind & 3] : kind < 16 ? (int[]){4, 8}[kind & 1] : 1 << (kind & 3);
@@ -401,6 +408,9 @@ size_t voice_box_why(uint8_t *text, size_t room) {
     memcpy(text, why, len);
     return len;
 }
+
+uint32_t voice_box_possible(void) { return 1; }
+uint32_t voice_box_gone(void) { return atomic_load(&box.gone); }
 
 size_t voice_box_devices(uint32_t pretend, uint8_t *text, size_t room) {
     const Device *device = pretend ? &pretend_device : &real_device;

@@ -242,6 +242,21 @@ static void losses(void) {
     voice_box_silence();
     voice_box_pretend_turn(in, 0, out, FRAME);
     CHECK(loudness(out, FRAME) == 0);
+    // One byte is what others send while nobody speaks. It is no loss, so the decoder itself lets it fade to a faint hiss.
+    voice_box_silence();
+    voice_box_pretend_turn(in, 0, out, FRAME);
+    for (int i = 0; i < 3; i++) voice_box_give(packet, (size_t)len);
+    for (int i = 0; i < 3; i++) voice_box_pretend_turn(in, 0, out, FRAME);
+    uint8_t one = packet[0] & 0xfc;
+    double hiss = 0;
+    printf("\none byte:");
+    for (int i = 0; i < 100; i++) {
+        voice_box_give(&one, 1);
+        voice_box_pretend_turn(in, 0, out, FRAME);
+        hiss = loudness(out, FRAME);
+        if (i % 20 == 0) printf(" %.4f", hiss);
+    }
+    CHECK(hiss > 0 && hiss < 0.001);
     // The speaker never holds more than 200 ms.
     for (int i = 0; i < 50; i++) CHECK(voice_box_silence() <= 200);
     voice_box_close();
@@ -365,9 +380,14 @@ static void troubles(void) {
     atomic_store(&asks_note, "The chosen microphone is not there.");
     atomic_store(&health, START_AGAIN);
     for (int i = 0; i < 5; i++) usleep(100000), CHECK(voice_box_take(packet, sizeof packet) >= 0);
-    CHECK(atomic_load(&running) && atomic_load(&begun) == before + 2 && why_is("is not there"));
+    CHECK(atomic_load(&running) && atomic_load(&begun) == before + 2 && why_is("is not there") && voice_box_gone() == 1);
     atomic_store(&asks_note, NULL);
 
+    // Chosen anew, nothing is gone. A callback of an older device finds the door shut.
+    CHECK(open_fake("") && !voice_box_gone());
+    uint32_t now = atomic_load(&ticket);
+    CHECK(engine_enter(now) && !engine_enter(now - 1) && !engine_enter(0));
+    engine_leave();
     // No device at all any more.
     atomic_store(&refuses, "There is no microphone.");
     atomic_store(&health, START_AGAIN);

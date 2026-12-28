@@ -4,6 +4,8 @@
 
 static const char NOT_YET[] = "Calls are not possible on this system yet.";
 
+uint32_t voice_box_possible(void) { return 0; }
+
 int32_t voice_box_open(const uint8_t *microphone, size_t microphone_len, const uint8_t *speaker, size_t speaker_len,
                        uint32_t pretend) {
     (void)microphone, (void)microphone_len, (void)speaker, (void)speaker_len, (void)pretend;
@@ -41,6 +43,8 @@ size_t voice_box_why(uint8_t *text, size_t room) {
     memcpy(text, NOT_YET, len);
     return len;
 }
+
+uint32_t voice_box_gone(void) { return 0; }
 
 void voice_box_pretend_turn(const float *microphone, size_t recorded, float *speaker, size_t played) {
     (void)microphone, (void)recorded;

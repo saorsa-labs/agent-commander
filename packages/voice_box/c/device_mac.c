@@ -16,6 +16,7 @@ enum { OUT = 0, IN = 1, SLICE_MOST = 4096, LOOK_EVERY = 5, STILL_FOR = 30, START
 
 static const char MICROPHONE_GONE[] = "The chosen microphone is not there. The system's own is used now.";
 static const char SPEAKER_GONE[] = "The chosen speaker is not there. The system's own is used now.";
+static const char CHOICE_REFUSED[] = "What you chose could not be used. The system's own is used now.";
 static const char NO_MICROPHONE[] = "There is no microphone.";
 static const char NO_SPEAKER[] = "There is no speaker.";
 static const char NOT_STARTED[] = "The microphone and the speaker could not be started.";
@@ -36,17 +37,24 @@ static OSStatus record(void *ticket, AudioUnitRenderActionFlags *flags, const Au
                        AudioBufferList *unused) {
     (void)unused;
     if (n > SLICE_MOST) return kAudioUnitErr_TooManyFramesToProcess;
+    // A late one must not touch a unit that is being taken down.
+    if (!engine_enter((uint32_t)(uintptr_t)ticket)) return noErr;
     AudioBufferList into = {1, {{1, n * (UInt32)sizeof(float), heard}}};
     OSStatus status = AudioUnitRender(unit, flags, time, bus, n, &into);
-    if (status) return status;
-    atomic_fetch_add_explicit(&beats, 1, memory_order_relaxed);
-    engine_record((uint32_t)(uintptr_t)ticket, into.mBuffers[0].mData, n);
-    return noErr;
+    AudioBuffer got = into.mBuffers[0];
+    if (!status && got.mData && got.mDataByteSize >= n * sizeof(float)) {
+        atomic_fetch_add_explicit(&beats, 1, memory_order_relaxed);
+        engine_record((uint32_t)(uintptr_t)ticket, got.mData, n);
+    }
+    engine_leave();
+    return status;
 }
 
 static OSStatus play(void *ticket, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus, UInt32 n,
                      AudioBufferList *out) {
     (void)flags, (void)time, (void)bus;
+    if (!out || !out->mNumberBuffers || !out->mBuffers[0].mData || out->mBuffers[0].mDataByteSize < n * sizeof(float))
+        return kAudio_ParamError;
     engine_play((uint32_t)(uintptr_t)ticket, out->mBuffers[0].mData, n);
     return noErr;
 }
@@ -135,7 +143,7 @@ static size_t devices(uint8_t *text, size_t room) {
         unsigned marks = (has_way(all[i], IN) ? IS_MICROPHONE : 0) | (has_way(all[i], OUT) ? IS_SPEAKER : 0) |
                          (all[i] == microphone ? DEFAULT_MICROPHONE : 0) | (all[i] == speaker ? DEFAULT_SPEAKER : 0);
         if (!marks || (read_property(all[i], kAudioDevicePropertyIsHidden, &hidden, sizeof hidden) && hidden)) continue;
-        if (!read_text(all[i], kAudioDevicePropertyDeviceUID, id, sizeof id) || strpbrk(id, "\t\n")) continue;
+        if (!read_text(all[i], kAudioDevicePropertyDeviceUID, id, sizeof id) || strpbrk(id, "\t\r\n")) continue;
         // The voice unit makes one of these for itself while it runs.
         if (!strncmp(id, "VPAUAggregateAudioDevice", 24)) continue;
         if (!read_text(all[i], kAudioObjectPropertyName, name, sizeof name)) strcpy(name, "No name");
@@ -180,6 +188,12 @@ static bool set(AudioUnitPropertyID what, AudioUnitScope scope, AudioUnitElement
     return !AudioUnitSetProperty(unit, what, scope, element, value, size);
 }
 
+// Apple does not say that a voice unit takes a device for each side. The system's own is used when nothing is set.
+static bool set_device(AudioUnitElement way) {
+    return set(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, way, &used[way], sizeof used[way]) ||
+           used[way] == usual((int)way);
+}
+
 static bool start_unit(uint32_t ticket) {
     AudioComponentDescription voice = {kAudioUnitType_Output, kAudioUnitSubType_VoiceProcessingIO,
                                        kAudioUnitManufacturer_Apple, 0, 0};
@@ -197,8 +211,7 @@ static bool start_unit(uint32_t ticket) {
     set(kAudioUnitProperty_ShouldAllocateBuffer, kAudioUnitScope_Output, IN, &off, sizeof off);
     return set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, IN, &on, sizeof on) &&
            set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, OUT, &on, sizeof on) &&
-           set(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, IN, &used[IN], sizeof used[IN]) &&
-           set(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, OUT, &used[OUT], sizeof used[OUT]) &&
+           set_device(IN) && set_device(OUT) &&
            set(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, IN, &pcm, sizeof pcm) &&
            set(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, OUT, &pcm, sizeof pcm) &&
            set(kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, IN, &recorder, sizeof recorder) &&
@@ -239,9 +252,14 @@ static const char *start(uint32_t ticket, Choice *choice, const char **note) {
     }
     last_beat = atomic_load(&beats);
     looks = still = 0;
-    // A device that was only just plugged in can refuse at first.
+    // A device that was only just plugged in can refuse at first. One that goes on refusing is not used.
     for (int i = 0; i < TRIES; i++) {
         if (i) usleep(100000);
+        if (i == TRIES - 1 && (*choice->microphone || *choice->speaker)) {
+            *choice->microphone = *choice->speaker = 0;
+            *note = CHOICE_REFUSED;
+            used[IN] = usual(IN), used[OUT] = usual(OUT);
+        }
         if (start_unit(ticket)) return NULL;
         stop();
     }
