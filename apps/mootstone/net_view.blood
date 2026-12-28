@@ -1,5 +1,5 @@
-/// The network, seen from above: you in the middle, your machines close by, people you know beyond them, and x0x's
-/// own seeds as lights round the edge. Everybody else is a faint light without a name.
+/// The network, seen from above: you in the middle, your machines close by, then each person with their machines, the
+/// unlinked agents on an arc of their own, and x0x's seeds as lights round the edge. Everybody else is a faint light without a name.
 namespace mootstone.net_view
 
 const PI: f32 = 3.14159265
@@ -13,6 +13,14 @@ fn frame(size: ui.Size) -> Frame {
     let foot: f32 = if size.h < LOW { 74.0 } else { 160.0 }
     Frame { x: size.w / 2.0, y: 58.0 + (size.h - 58.0 - foot) / 2.0, rx: std.f32.max(size.w / 2.0 - 58.0, 60.0), ry: std.f32.max((size.h - 58.0 - foot) / 2.0 - 26.0, 40.0) }
 }
+
+/// Where a node is. The machines of one person stand side by side.
+fn spot(f: Frame, x: home.net.Node) -> ui.canvas.Pt { mootstone.shore_view.pt(f.x + x.x * f.rx + (std.num.min(x.nth, DRAWN - 1).to_f32() - (std.num.min(x.of, DRAWN) - 1).to_f32() / 2.0) * BESIDE, f.y + x.y * f.ry) }
+
+const BESIDE: f32 = 24.0
+
+/// The most machines of one person that are drawn. The words say how many there are.
+const DRAWN: u64 = 4
 
 pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let p = s.palette()
@@ -28,10 +36,11 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size:
     v.canvas("lines", size) { mut c, _ =>
         // Ripples, as from something dropped in the water where you are.
         for r in [0.34f32, 0.62, 0.92] { ring(mut c, f, r, ui.Color.from_rgb(p.accent, 0.14)) }
+        if home.net.many(n.nodes, .Unlinked) > 0 { arc(mut c, f, ui.Color.from_rgb(p.heather, 0.4)) }
         for x in n.nodes {
             if x.role is .Other { continue }
             if !x.linked { continue }
-            let (from, to) = (mootstone.shore_view.pt(f.x, f.y), mootstone.shore_view.pt(f.x + x.x * f.rx, f.y + x.y * f.ry))
+            let (from, to) = (mootstone.shore_view.pt(f.x, f.y), spot(f, x))
             let slow = x.loss > 0.05
             c.line(from, to, ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.from_rgb(if slow { p.heather } else { p.accent }, 0.38) })
             // Light runs along a line that is in use, quicker when more goes through.
@@ -59,17 +68,28 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size:
         if x.role is .Other { continue }
         // Seeds keep their names only where there is room for them.
         if x.role is .Seed && size.w < 520.0 { continue }
+        // The first machine of a person speaks for all of them.
+        if x.nth > 0 { continue }
         ix += 1
-        let (cx, cy) = (f.x + x.x * f.rx, f.y + x.y * f.ry)
-        v.col_at("n", ix, ui.Box { w: .Hug, pad: mootstone.shore_view.at(cx - 58.0, cy - 11.0) }) { mut v =>
+        let mates: Vec<home.net.Node> = if x.of > 1 { n.nodes.filter({ y => y.role is .Theirs && y.topic == x.topic }) } else { [x.clone()] }
+        let linked = mates.any({ y => y.linked })
+        let c = mootstone.shore_view.pt(f.x + x.x * f.rx, f.y + x.y * f.ry)
+        v.col_at("n", ix, ui.Box { w: .Hug, pad: mootstone.shore_view.at(c.x - 58.0, c.y - 11.0) }) { mut v =>
             v.col("t", ui.Box { w: .Fixed(116.0), align: .Center, gap: 1.0 }) { mut v =>
                 if x.topic is .Some(t) { v.on_click(.Open(t.clone())) }
-                let far = if !x.linked { "not connected" } else if x.rtt is .Some(ms) { home.net.far(ms) } else { "connected" }
-                v.describe(0u8, "${x.name}, $far")
-                v.canvas_static("c", ui.Size { w: 22.0, h: 22.0 }) { mut c => mark(mut c, x, p) }
-                v.text("n", x0x_base.text.clean_capped(x.name, 15), name)
+                let far = if x.role is .Common { "several people's" } else if x.of > 1 { home.words.count(x.of, "machine") } else if x.topic is .Some(.Unlinked) { "" } else { how(x) }
+                let title = if x.role is .Theirs { x.whose.clone() } else { x.name.clone() }
+                let reach = if x.of == 1 { far.clone() } else if linked { "$far, connected" } else { "$far, not connected" }
+                let proof = if x.proof.is_empty() { "" } else { ". ${x.proof}" }
+                v.describe(0u8, if x.role is .Common { "${x.name}, ${how(x)}. ${x.whose} have agents on it." } else if x.topic is .Some(.Unlinked) { "$title unlinked agents" } else { "$title, $reach$proof" })
+                let drawn = std.num.min(mates.len(), DRAWN)
+                v.canvas_static("c", ui.Size { w: 22.0 + BESIDE * (drawn - 1).to_f32(), h: 22.0 }) { mut c => for i in 0..drawn { mark(mut c, mates[i], p, 11.0 + BESIDE * i.to_f32()) } }
+                v.row("nm", ui.Box { w: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+                    v.text("n", home.names.cut(title, 15), name)
+                    if !x.mark.is_empty() { v.text("m", x.mark, tiny) }
+                }
                 // In a narrow window the faint dot says it, and the words would run into others.
-                if x.linked || size.w >= 520.0 { v.text("l", far, tiny) }
+                if !far.is_empty() && (linked || size.w >= 520.0) { v.text("l", x0x_base.text.clean_capped(far, 18), tiny) }
             }
         }
     }
@@ -81,6 +101,20 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size:
             if n.strangers > 0 && size.h >= LOW { v.text_box("s", "${home.words.count(n.strangers, "faint light")}: machines about that you do not know. x0x gives no reason to trust them, so they have no names here.", .Fill, .Hug, tiny) }
         }
     }
+}
+
+/// How something is reached, in a word or two.
+fn how(x: home.net.Node) -> str { if x.machine.is_empty() { "machine not known" } else if !x.linked { "not connected" } else if x.rtt is .Some(ms) { home.net.far(ms) } else { "connected" } }
+
+/// The arc of the unlinked agents, dashed.
+fn arc(mut c: ui.canvas.Ctx, f: Frame, k: ui.Color) {
+    let step = (home.net.ARC_TO - home.net.ARC_FROM) / 40.0
+    for i in 0..20 { c.line(on_arc(f, 2 * i, step), on_arc(f, 2 * i + 1, step), ui.canvas.StrokeStyle { width: 1.2, ink: k, caps: ui.CAP_ROUND }) }
+}
+
+fn on_arc(f: Frame, i: u64, step: f32) -> ui.canvas.Pt {
+    let (x, y) = home.net.polar(home.net.ARC_R, home.net.ARC_FROM + step * i.to_f32())
+    mootstone.shore_view.pt(f.x + f.rx * x, f.y + f.ry * y)
 }
 
 fn dot(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, k: ui.Color) { c.line(at, mootstone.shore_view.pt(at.x + 0.1, at.y), ui.canvas.StrokeStyle { width: r * 2.0, ink: k, caps: ui.CAP_ROUND }) }
@@ -95,13 +129,19 @@ fn ring(mut c: ui.canvas.Ctx, f: Frame, r: f32, k: ui.Color) {
     }
 }
 
-/// Yours is a stone, theirs a green one, a seed a light with rays.
-fn mark(mut c: ui.canvas.Ctx, x: home.net.Node, p: x0x_base.palette.Palette) {
-    let mid = mootstone.shore_view.pt(11.0, 11.0)
+/// Yours is a stone, theirs a green one, one of several people half of each, an unlinked agent a ring, and a seed a
+/// light with rays. `at` is its middle.
+fn mark(mut c: ui.canvas.Ctx, x: home.net.Node, p: x0x_base.palette.Palette, at: f32) {
+    let mid = mootstone.shore_view.pt(at, 11.0)
     let a: f32 = if x.linked { 1.0 } else { 0.45 }
     match x.role {
         .Yours => { dot(mut c, mid, 9.0, ui.Color.from_rgb(0xDACDB8, a)); c.arc(mid, 9.0, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 1.4, ink: ui.Color.from_rgb(p.ink, 0.55 * a) }) }
         .Theirs => dot(mut c, mid, 8.0, ui.Color.from_rgb(0x3F7B7C, a))
+        .Common => {
+            dot(mut c, mid, 8.0, ui.Color.from_rgb(0x3F7B7C, 0.45 * a))
+            c.arc(mid, 4.0, -PI * 0.5, PI * 0.5, ui.canvas.StrokeStyle { width: 8.0, ink: ui.Color.from_rgb(0x3F7B7C, a) })
+        }
+        .Unlinked => c.arc(mid, 6.5, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 2.4, ink: ui.Color.from_rgb(p.heather, a) })
         .Seed => {
             for i in 0..8 {
                 let t = PI * 0.25 * i.to_f32()

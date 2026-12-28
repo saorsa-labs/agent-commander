@@ -47,8 +47,20 @@ pub struct Harness {
 pub struct Contact {
     pub agent_id: str
     pub trust_level: str = "unknown"
+    /// What x0x calls it. It may have come with the other side's own card, so it is not a name that you gave.
     pub label: Option<str>
+    /// `revoked` when its key was withdrawn.
+    pub dm_standing: str = ""
+    // From x0x 0.72 on.
+    pub self_name: Option<str> = .None
+    pub user_id: Option<str> = .None
+    pub owner_label: Option<str> = .None
 }
+
+pub fn Contact.is_known(c: Contact) -> bool { let t = c.trust_level.lower(); t == "trusted" || t == "known" }
+
+/// A contact that you blocked, or whose key was withdrawn. It is drawn nowhere and says nothing about anybody.
+pub fn Contact.is_out(c: Contact) -> bool { c.trust_level.lower() == "blocked" || c.dm_standing.lower() == "revoked" }
 
 /// An agent heard on the network. The daemon has checked the owner; the name is what it calls itself.
 @derive(std.Json)
@@ -58,7 +70,14 @@ pub struct Seen {
     pub last_seen: u64 = 0
     pub self_name: Option<str>
     pub user_id: Option<str>
+    /// When the owner's certificate ends, in Unix seconds. It is to come with x0x 0.72; none before says it.
+    pub cert_not_after: Option<u64> = .None
+    /// This app remembers it, and x0x does not say it now. It keeps a name and proves nothing.
+    pub remembered: bool = false
 }
+
+/// x0x knows only a way to reach it, and nothing about it. That is no answer to who it is.
+pub fn Seen.is_hollow(s: Seen) -> bool { s.user_id.is_none() && s.self_name.is_none() && std.bytes.of_str(s.machine_id).all({ b => b == '0' }) }
 
 @derive(std.Json)
 pub struct Grantee { pub user: Option<str>, pub agent: Option<str> }
@@ -80,7 +99,12 @@ pub struct Group { pub group_id: str, pub name: str = "", pub member_count: u64 
 
 /// An agent in a space. One that was thrown out is still listed, with that as its `state`.
 @derive(std.Json)
-pub struct Member { pub agent_id: str, pub state: str = "" }
+pub struct Member {
+    pub agent_id: str
+    pub state: str = ""
+    // From x0x 0.72 on.
+    pub user_id: Option<str> = .None
+}
 
 /// Who is in one space.
 @derive(std.Json)
@@ -119,6 +143,8 @@ pub struct Raw {
     pub roster: Vec<Rostered> = []
     pub harnesses: Vec<Harness> = []
     pub contacts: Vec<Contact> = []
+    /// False when x0x has never told whom you know, so that nobody can say whom you blocked.
+    pub contacts_read: bool = true
     pub seen: Vec<Seen> = []
     pub lent: Vec<Grant> = []
     pub borrowed: Vec<Grant> = []
@@ -127,6 +153,12 @@ pub struct Raw {
     pub inside: Vec<Inside> = []
     pub petnames: Vec<Petname> = []
     pub pins: Vec<Pin> = []
+    /// Which x0x this is, and for how long it has been running.
+    pub version: str = ""
+    pub uptime: Option<u64> = .None
+    /// Which start of x0x this is, and what it said of owners that still stands. `home.proof` fills them in.
+    pub run: u64 = 0
+    pub proofs: Vec<home.proof.Proof> = []
     /// What could not be read, in plain words; empty when all of it was.
     pub missing: Vec<str> = []
 }
@@ -175,13 +207,14 @@ pub fn find(dir: str) -> Door needs { std.sys.Fs } fails { Trouble } {
 }
 
 /// Asks whoever listens there whether it is x0x, before it is given the key.
-fn meet(d: Door) needs { http.Client } fails { Trouble } {
+fn meet(d: Door) -> x0x_base.daemon.Health needs { http.Client } fails { Trouble } {
     let req = http.ClientRequest.get("${d.base}/health").with_timeout(x0x_base.daemon.default_limits())
     let who = try { http.Client.execute(req)?.filter_status_ok()?.json<x0x_base.daemon.Health>()? } catch {
         http.ClientError.Request { .. } => fail Trouble.Silent
         _ => fail Trouble.Odd("whether it is x0x")
     }
     if !x0x_base.daemon.looks_like_x0xd_health(who) { fail Trouble.Odd("whether it is x0x") }
+    who
 }
 
 fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Trouble } {
@@ -200,26 +233,24 @@ fn get<T: std.Json>(d: Door, path: str) -> T needs { http.Client } fails { Troub
 /// Reads all of it. The profile must be there. A part that cannot be read is named in `missing`
 /// and stays as it was in `last`, so nothing looks gone because of one failed answer.
 pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Trouble } {
-    meet(d)?
+    let who = meet(d)?
     let me = get<Me>(d, "/agent")?
-    let was = Raw { me: me.clone() }
+    let was = Raw { me: me.clone(), contacts_read: false }
     if last is .Some(l) { if l.me.agent_id == me.agent_id { was = l.clone() } }
-    let before = was.seen.clone()
     // Without an owner x0x may keep no shares at all, and then it says that it is not ready to answer.
     let owned = me.user_id.is_some()
-    let raw = Raw { me: move me }
+    let raw = Raw { me: move me, version: who.version ?? "", uptime: who.uptime_secs }
     match try get<Machines>(d, "/owner/machines") { .Ok(x) => raw.machines = move x.machines, .Err(t) => if missed(mut raw, t, "your other machines") { raw.machines = move was.machines } }
     match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
     match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }
-    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, "people") { raw.contacts = move was.contacts } }
-    // Unfiltered, because the plain list forgets who an agent belongs to 15 minutes after it was heard.
-    match try get<Discovered>(d, "/agents/discovered?unfiltered=true") { .Ok(x) => raw.seen = move x.agents, .Err(t) => if missed(mut raw, t, "who is about") { raw.seen = move was.seen } }
-    match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what you share") { raw.lent = move was.lent } }
+    match try get<Contacts>(d, "/contacts") { .Ok(x) => raw.contacts = move x.contacts, .Err(t) => if missed(mut raw, t, PEOPLE) { raw.contacts = move was.contacts; raw.contacts_read = was.contacts_read } }
+    match try discovered(d) { .Ok(x) => raw.seen = move x.agents, .Err(t) => { let _ = missed(mut raw, t, WHO) } }
+    match try get<Grants>(d, "/grants") { .Ok(x) => raw.lent = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, LENT) { raw.lent = move was.lent } }
     match try get<Grants>(d, "/grants/received") { .Ok(x) => raw.borrowed = move x.grants, .Err(t) => if (owned || t != .NotReady) && missed(mut raw, t, "what is shared with you") { raw.borrowed = move was.borrowed } }
     match try get<Groups>(d, "/groups") { .Ok(x) => raw.groups = move x.groups, .Err(t) => if missed(mut raw, t, "spaces") { raw.groups = move was.groups } }
     if !raw.borrowed.is_empty() { inside(mut raw, d, was.inside) }
-    match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, "names") { raw.petnames = move was.petnames; raw.pins = move was.pins } }
-    remember(mut raw, before)
+    match try get<Names>(d, "/names") { .Ok(x) => { raw.petnames = move x.owners; raw.pins = move x.pins }, .Err(t) => if missed(mut raw, t, NAMES) { raw.petnames = move was.petnames; raw.pins = move was.pins } }
+    remember(mut raw, was.seen, was.proofs)
     raw
 }
 
@@ -241,12 +272,39 @@ priv fn inside(mut raw: Raw, d: Door, was: [Inside]) needs { http.Client } {
     }
 }
 
-/// x0x forgets whom it has heard when it restarts. Who your contacts' and your own agents belong to
-/// has not changed, so what was heard of them last stays until they are heard again.
-priv fn remember(mut raw: Raw, before: [Seen]) {
+/// The part that says whose agents are, as it is named when it is missing.
+pub const WHO: str = "who is about"
+
+/// The parts that say who else has to do with you.
+pub const PEOPLE: str = "people"
+pub const LENT: str = "what you share"
+pub const NAMES: str = "names"
+
+/// Has x0x look for one agent on the network, which takes it up to ten seconds. What it finds comes with the next
+/// reading, so there is one way only for a proof to get here.
+pub fn seek(d: Door, agent: str) needs { http.Client } {
+    if !home.act.is_id(agent) || (try meet(d)) is .Err(_) { return }
+    try {
+        let req = http.ClientRequest.get("${d.base}/agents/discovered/$agent?wait=true").with_bearer(d.key)?
+        let _ = http.Client.execute((move req).with_timeout(http.ClientTimeout { connect_ms: 2_000, headers_ms: 15_000, total_ms: 15_000, idle_ms: 15_000 }))?
+    } catch { _ => return }
+}
+
+/// Whom x0x has heard in the last 15 minutes or so. Unfiltered, because the plain list leaves out who has been silent
+/// a little shorter than that. Asked twice when need be: without it nobody new has a proven owner.
+priv fn discovered(d: Door) -> Discovered needs { http.Client } fails { Trouble } {
+    let path = "/agents/discovered?unfiltered=true"
+    try { get<Discovered>(d, path)? } catch { _ => get<Discovered>(d, path)? }
+}
+
+/// x0x forgets whom it has not heard for 15 minutes. What was heard last of your contacts, your own agents and those
+/// with an owner in `proofs` stays until they are heard again, so that nobody loses a name or a machine. By itself it
+/// no longer says whose they are.
+priv fn remember(mut raw: Raw, before: [Seen], proofs: [home.proof.Proof]) {
     for s in before {
-        if raw.seen.any({ x => x.agent_id == s.agent_id }) { continue }
-        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) { raw.seen.push(s.clone()) }
+        if raw.seen.any({ x => x.agent_id == s.agent_id && !x.is_hollow() }) { continue }
+        raw.seen.retain({ x => x.agent_id != s.agent_id })
+        if raw.contacts.any({ c => c.agent_id == s.agent_id }) || raw.roster.any({ r => r.agent_id == s.agent_id }) || proofs.any({ p => p.agent == s.agent_id }) { raw.seen.push(Seen { remembered: true, ..s.clone() }) }
     }
 }
 
@@ -277,7 +335,7 @@ struct Pushed { recipients: u64 = 0 }
 @derive(std.Json)
 struct Taken { revoked: bool = false, push: Option<Pushed> }
 @derive(std.Json)
-struct Said { error: Option<str> }
+struct Said { error: Option<str>, code: Option<str> }
 
 /// Signing and telling others takes x0x longer than an answer from memory does.
 priv fn patient() -> http.ClientTimeout { http.ClientTimeout { connect_ms: 2_000, headers_ms: 60_000, total_ms: 60_000, idle_ms: 60_000 } }
@@ -287,7 +345,11 @@ fn act<T: std.Json>(d: Door, move req: http.ClientRequest) -> std.Result<T, Outc
     let signed = try { (move req).with_bearer(d.key)?.with_timeout(patient()) } catch { _ => return .Err(.Refused(Trouble.Refused.say())) }
     let got = try { http.Client.execute(signed)? } catch { _ => return .Err(.Unknown) }
     if got.is_ok() { return try { .Ok(got.json<T>()?) } catch { _ => .Err(.Unknown) } }
-    let why = try { x0x_base.text.clean_capped(got.json<Said>()?.error ?? "", 300) } catch { _ => "" }
+    let said = try { got.json<Said>()? } catch { _ => Said { error: .None, code: .None } }
+    if coded(said.code ?? "") is .Some(why) { return .Err(.Refused(why)) }
+    let why = x0x_base.text.clean_capped(said.error ?? "", 300)
+    // `name_store` has other reasons too, and after one of those the name can be there all the same.
+    if said.code == .Some("name_store") && why.contains("table is full") { return .Err(.Refused("x0x's list of names is full, and nothing was changed there.")) }
     .Err(match got.status {
         400 | 403 | 409 | 422 | 429 if !why.is_empty() => .Refused(because(why))
         400 | 409 | 422 | 429 => .Refused("x0x refused.")
@@ -295,6 +357,16 @@ fn act<T: std.Json>(d: Door, move req: http.ClientRequest) -> std.Result<T, Outc
         404 | 405 => .Refused("This x0x cannot do that. It may be too old.")
         _ => .Unknown
     })
+}
+
+/// Why x0x does not take a name for an owner, by its own word for it.
+priv fn coded(code: str) -> Option<str> {
+    match code {
+        "pin_mismatch" => .Some("x0x uses this name for somebody else already, and that stays so. Choose another one.")
+        "invalid_name" | "reserved_label" => .Some("x0x cannot use this name. Choose another one.")
+        "unverified_owner" => .Some("x0x has not checked whose this is yet, so it takes no name for them. Try again when it has heard one of their agents.")
+        _ => .None
+    }
 }
 
 /// x0x's reason for a refusal, in plain words where it is one that a person can do something about.

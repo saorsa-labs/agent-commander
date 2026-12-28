@@ -51,7 +51,8 @@ pub fn things(h: home.model.Home) -> Vec<Thing> {
 
 /// What is still to choose, or everything that is needed.
 pub fn settle(h: home.model.Home, t: Terms) -> std.Result<Offer, str> {
-    let .Some(p) = h.people.find({ p => p.id == t.person }) else { return .Err("Choose who it is for.") }
+    let .Some(p) = h.who(t.person) else { return .Err("Choose who it is for.") }
+    if !p.can_get() { return .Err("x0x has to hear ${p.name} first, to be sure that it is them.") }
     let .Some(x) = things(h).find({ x => x.id == t.thing }) else { return .Err("Choose what to share.") }
     if !t.message && !t.call { return .Err("Choose what they may do.") }
     if !DAYS.any({ d => d == t.days }) { return .Err("Choose for how long.") }
@@ -72,7 +73,7 @@ pub fn settle(h: home.model.Home, t: Terms) -> std.Result<Offer, str> {
 
 /// What someone loses when a share of yours is taken back, and what they keep all the same.
 pub fn loses(h: home.model.Home, s: home.model.Share) -> str {
-    let .Some(p) = h.people.find({ p => p.id == s.person }) else { return "" }
+    let .Some(p) = h.who(s.person) else { return "" }
     let out = "${p.name} can no longer ${s.verb} ${s.name}."
     let others = h.shares.filter({ x => x.id != s.id && !x.theirs && x.person == s.person && x.agents.any({ a => s.agents.contains(a) }) && x.caps.any({ c => s.caps.contains(c) }) })
     if !others.is_empty() { out.push(" Another share still allows part of it.") }

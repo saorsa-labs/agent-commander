@@ -89,3 +89,46 @@ test "the list of allowed commands says who may, and what stands in the settings
         assert disallow(door(), "../grants") is .Refused(_)
     }
 }
+
+test "only the names you changed are in the request, and one you emptied is there as empty" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_put("/profile", 200, r#"{"ok":true,"profile":{"human_name":"Fern"}}"#)
+        assert rename(door(), Selves { human_name: .Some("Fern"), machine_name: .Some("") }) == .Done { waiting: 0 }
+        assert body_of(last()) == r#"{"human_name":"Fern","machine_name":""}"#
+    }
+}
+
+test "x0x's reasons for not taking a name are told in plain words" {
+    for (status, answer, part) in [
+        (503u16, r#"{"ok":false,"error":"name store: owner label table is full","code":"name_store"}"#, "list of names is full, and nothing was changed")
+        (400u16, r#"{"ok":false,"error":"invalid label","code":"invalid_name"}"#, "cannot use this name")
+        (400u16, r#"{"ok":false,"error":"reserved","code":"reserved_label"}"#, "cannot use this name")
+        (409u16, r#"{"ok":false,"error":"label is pinned","code":"pin_mismatch","pinned":"aa","current":"bb"}"#, "for somebody else already")
+        (422u16, r#"{"ok":false,"error":"no certificate","code":"unverified_owner"}"#, "has not checked whose this is")
+    ] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+            http.ClientStubCtrl.on_post("/names/owners", status, answer)
+            let .Refused(why) = call_owner(door(), A, "heron-bay") else { assert false; return }
+            assert why.contains(part) && body_of(last()).contains("\"label\":\"heron-bay\"") && body_of(last()).contains(A)
+        }
+    }
+    // After any other trouble with the list the name can be there all the same.
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_post("/names/owners", 503, r#"{"ok":false,"error":"name store: applied, but durability is not confirmed","code":"name_store"}"#)
+        assert call_owner(door(), A, "heron-bay") == .Unknown
+    }
+}
+
+test "an agent's name changes nothing else about it, and goes only to a usable id" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_patch("/contacts/$A", 200, r#"{"ok":true}"#)
+        assert call_agent(door(), A, "Heron Bay") == .Done { waiting: 0 }
+        assert body_of(last()) == r#"{"label":"Heron Bay"}"#
+        let n = http.ClientStubCtrl.requests().len()
+        assert call_agent(door(), "../x", "x") is .Refused(_) && call_owner(door(), "", "x") is .Refused(_) && http.ClientStubCtrl.requests().len() == n
+    }
+}
