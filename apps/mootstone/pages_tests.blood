@@ -238,6 +238,16 @@ test "the same short message sent twice keeps a receipt for the one x0x does not
     assert s.slips.len() == 1
 }
 
+test "a typed message that is JSON itself is not shown twice" {
+    let s = posed()
+    press_(mut s, .Open(.Person("u-tam")))
+    type_(mut s, r#"{"text":"hi"}"#)
+    press_(mut s, .Go)
+    hear(mut s, .Came(s.slips[0].n, .Unknown))
+    listen(mut s, [home.letters.Talk { agent: "a-tam", lines: [home.act.Line { id: 78, mine: true, to: "", text: "hi", at_ms: s.unix_ms, state: "delivered" }] }], [])
+    assert s.slips.is_empty()
+}
+
 test "a message stays for the agent it was begun for, and a page that goes away sends nothing" {
     let h = home.demo.with_fae()
     for i in 0..h.people.len() { if h.people[i].id == "u-tam" { h.people[i].agents.push("a-tam-2") } }
