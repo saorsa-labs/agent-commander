@@ -32,7 +32,8 @@ if [[ "$OS" != "Darwin" ]]; then
     mkdir -p "$ROOT/dist"
     ARCH="$(uname -m)"
     PKG="$ROOT/dist/${APP_BIN}-${VERSION}-linux-${ARCH}.tar.gz"
-    WITH=("$APP_BIN")
+    install -m 644 "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/build/"
+    WITH=("$APP_BIN" LICENSE NOTICE)
     if [[ -n "$FAE" ]]; then
         install -m 755 "$FAE" "$ROOT/build/fae"
         WITH+=(fae)
@@ -70,6 +71,7 @@ if [[ -n "$MIND" ]]; then
 fi
 # Made from bundle/icon.svg, which is the mark of mootstone.com on a plate.
 cp "$ROOT/apps/mootstone/bundle/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
+cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP_DIR/Contents/Resources/"
 
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

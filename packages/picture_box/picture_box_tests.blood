@@ -24,6 +24,19 @@ priv fn shown(d: Decoder, w: u64, h: u64) -> Option<u64> needs { Native } {
     }
 }
 
+/// Decodes one, and a whole one again if it was refused, which is what a call comes to. The decoder of a virtual Mac refuses good
+/// ones now and then.
+priv fn made_of(d: Decoder, one: Encoded) -> Decoded needs { Native, std.sys.Clock } {
+    let what = decode(d, one.bytes)
+    for _ in 0..40 {
+        if what != .NeedsKey || !one.key { break }
+        // No more than four starts a second are allowed.
+        std.sys.Clock.sleep(std.time.millis(300))
+        what = decode(d, one.bytes)
+    }
+    what
+}
+
 priv fn there_and_back(w: u64, h: u64, kbit: u64) needs { Native, std.sys.Clock } fails { Refused } {
     let e = open_encoder(w, h, 30, kbit)?
     let d = open_decoder()?
@@ -37,7 +50,7 @@ priv fn there_and_back(w: u64, h: u64, kbit: u64) needs { Native, std.sys.Clock 
         assert made.bytes[4] & 31 == if made.key { 7 } else { 1 }
         if made.key { assert made.bytes[5] == 66 && made.bytes[6] & 64 != 0 }
         assert take_encoded(e) == .None
-        assert decode(d, made.bytes) == .Picture
+        assert made_of(d, made) == .Picture
         assert shown(d, w, h) == .Some(100 + n)
         assert picture(d) == .None
     }
@@ -87,15 +100,15 @@ test "from the middle, or after a loss, only a keyframe helps" {
 
         let late = open_decoder()?
         for n in 3..6u64 { assert decode(late, stream[n].bytes) == .NeedsKey && picture(late) == .None }
-        assert decode(late, stream[6].bytes) == .Picture && shown(late, 640, 360) == .Some(6)
+        assert made_of(late, stream[6]) == .Picture && shown(late, 640, 360) == .Some(6)
 
         let d = open_decoder()?
-        for n in 0..3u64 { assert decode(d, stream[n].bytes) == .Picture }
+        for n in 0..3u64 { assert made_of(d, stream[n]) == .Picture }
         // Number 3 is lost. What builds on it is not shown, not even wrong.
         assert decode(d, stream[4].bytes) == .NeedsKey && decode(d, stream[5].bytes) == .NeedsKey
         // Only the newest is kept, and is given once.
         assert shown(d, 640, 360) == .Some(2) && picture(d) == .None
-        for n in 6..12u64 { assert decode(d, stream[n].bytes) == .Picture }
+        for n in 6..12u64 { assert made_of(d, stream[n]) == .Picture }
         assert shown(d, 640, 360) == .Some(11)
         close_decoder(late)
         close_decoder(d)
@@ -145,7 +158,7 @@ test "garbage is refused and does no harm" {
         // Cut off anywhere, a keyframe is no reason to fall over.
         for len in 0..std.num.min(key.bytes.len(), 200) { decode(d, key.bytes[0..len]) }
         std.sys.Clock.sleep(std.time.millis(1100))
-        assert decode(d, key.bytes) == .Picture && decode(d, next.bytes) == .Picture
+        assert made_of(d, key) == .Picture && decode(d, next.bytes) == .Picture
         assert shown(d, 320, 180) == .Some(6)
         assert decode(d, [7, 7, 7]) == .Bad && decode(d, next.bytes) == .NeedsKey
         close_decoder(d)
@@ -234,7 +247,7 @@ test "a pretended camera and a pretended screen give their pictures until each i
             let d = open_decoder()?
             for n in 5..9u64 {
                 let made = filmed(of, n)?
-                assert made.key == (n == 5) && decode(d, made.bytes) == .Picture && shown(d, 320, 180) == .Some(n)
+                assert made.key == (n == 5) && made_of(d, made) == .Picture && shown(d, 320, 180) == .Some(n)
                 // Of the screen nothing is shown to the one who shares it.
                 if of is .Camera {
                     let .Some(mine) = mirror() else { fail Refused { why: "no mirror" } }

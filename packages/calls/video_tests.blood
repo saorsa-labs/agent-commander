@@ -91,9 +91,18 @@ test "whoever shows begins with a whole picture, and sends one a second at most"
     assert !s.key(1_004) && s.key(1_005)
     assert decode(s.next(false, up + 33, [2], 900) ?? []) == .Some(Frame { seq: 1, at_ms: 33, h264: [2] }) && s.key(1_005)
     assert s.next(true, up + 66, [3], 1_005) is .Some(_) && !s.key(9_000)
-    // One that is too large does not go out, takes no number, and the next begins anew.
+    // One that is too large does not go out, takes its number along, and the next begins anew.
     assert s.next(false, up + 99, Vec.filled(MOST_SENT + 1, 1u8), 9_000) is .None && s.key(9_000)
-    assert decode(s.next(true, up + 99, [4], 9_000) ?? []) is .Some(f) && f.seq == 3 && f.at_ms == 99
+    assert decode(s.next(true, up + 99, [4], 9_000) ?? []) is .Some(f) && f.seq == 4 && f.at_ms == 99
+}
+
+test "one that did not go out is missed, even when a whole one has to wait" {
+    let (s, w) = (Sender {}, Watch {})
+    assert w.takes(decode(s.next(true, 0, [1], 0) ?? []) ?? some(9)) && w.takes(decode(s.next(false, 33, [2], 33) ?? []) ?? some(9))
+    s.dropped()
+    // A whole one went out just now.
+    assert !s.key(66)
+    assert !w.takes(decode(s.next(false, 66, [4], 66) ?? []) ?? some(9)) && w.wants(66)
 }
 
 test "whoever begins to show is soon asked, however long they showed nothing before" {

@@ -198,12 +198,18 @@ fn World.frame(mut w: World, i: u64, c: u64, raw: Vec<u8>, now: u64, mut o: Orde
 
 fn same(a: Kind, b: Kind) -> bool { match (a, b) { (.Sound(_), .Sound(_)) | (.Pictures(_), .Pictures(_)) | (.Shared(_), .Shared(_)) | (.Asks(_), .Asks(_)) => true, _ => false } }
 
+/// About one of so many, but always the same ones and in step with nothing: a whole one comes once a second, and could be lost each time.
+fn lost(n: u64, of: u64) -> bool {
+    let x = (n * 2_654_435_761) & 0xffff_ffff
+    ((((x ^ (x >> 15)) * 0x2c1b_3c6d) & 0xffff_ffff) >> 16) % of == 0
+}
+
 /// A picture, or something that is asked of them. What the other side has no socket for is gone.
 fn World.passes(mut w: World, i: u64, raw: Vec<u8>, now: u64, mut o: Orders) {
     let picture = w.conns[i].kind is .Pictures(_) | .Shared(_)
     if raw.is_empty() || (picture && (raw.len() < 12 || raw[0] != 1)) { w.shut(i, 1007, now, o.letting_go_ms); return }
     if !picture && raw.len() > 65_536 { w.shut(i, 1009, now, o.letting_go_ms); return }
-    if picture { o.pictures += 1; if o.skips != 0 && o.pictures % o.skips == 0 { return } }
+    if picture { o.pictures += 1; if o.skips != 0 && lost(o.pictures, o.skips) { return } }
     for j in 0..w.conns.len() {
         if w.conns[j].side != w.conns[i].side && !w.conns[j].done && same(w.conns[j].kind, w.conns[i].kind) && carries(w.conns[j]) == carries(w.conns[i]) {
             http.ws_encode_frame_into(mut w.conns[j].tx, true, http.WS_OPCODE_BINARY, raw, .None)

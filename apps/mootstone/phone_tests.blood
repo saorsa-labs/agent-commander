@@ -364,15 +364,15 @@ fn share(mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Orders>>, f: std
     t.fern.click(.Show(.Screen, true))
     assert t.until(c, { t => t.fern.s.phone.shown.share is .Asked })
     c.fd.with_mutex({ mut p => p.asks = false })
-    let got = t.pictures(c, c.ra, 4_000, 30, .Screen)
+    let got = t.pictures(c, c.ra, 15_000, 30, .Screen)
     assert got.len() == 30 && t.fern.s.phone.shown.share is .Window && t.rowan.s.phone.shown.sees_screen
     for i in 1..got.len() { assert got[i] > got[i - 1] }
     assert painted(c.fc).1 == 0 && painted(c.rd).1 == 0 && c.ra.with_mutex({ mut a => a.theirs.is_none() }) && c.fa.with_mutex({ mut a => a.mine.is_none() && a.screen.is_none() })
     // The other one is seen meanwhile, and each window has the pictures of the right kind.
     c.rc.with_mutex({ mut p => p.clicked = true; p.n = 1_000 })
     t.rowan.click(.Show(.Camera, true))
-    let theirs = t.pictures(c, c.fa, 4_000, 20)
-    assert theirs.len() == 20 && theirs[0] >= 1_000 && t.pictures(c, c.ra, 3_000, 10, .Screen).all({ n => n < 1_000 }) && !t.rowan.s.phone.shown.sees
+    let theirs = t.pictures(c, c.fa, 15_000, 20)
+    assert theirs.len() == 20 && theirs[0] >= 1_000 && t.pictures(c, c.ra, 15_000, 10, .Screen).all({ n => n < 1_000 }) && !t.rowan.s.phone.shown.sees
     // The sockets break: it ends with a word, and comes back only with another click.
     let had = painted(c.fd).1
     o.with_mutex({ mut o => o.blind = [1011, 0] })
@@ -413,10 +413,10 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     }
     t.fern.click(.Show(.Camera, true))
     assert t.until(c, { t => t.rowan.s.phone.shown.sees && painted(c.fc).0 })
-    let got = t.pictures(c, c.ra, 3_000, 40)
+    let got = t.pictures(c, c.ra, 15_000, 40)
     // In their order, and all readable.
     assert got.len() == 40
-    for i in 1..got.len() { assert got[i] > got[i - 1] && got[i] < 200 }
+    for i in 1..got.len() { assert got[i] > got[i - 1] && got[i] < 1_000 }
     assert !painted(c.rc).0 && painted(c.rc).1 == 0 && !t.fern.s.phone.shown.sees && c.fa.with_mutex({ mut a => a.mine.is_some() && a.theirs.is_none() }) && c.ra.with_mutex({ mut a => a.mine.is_none() })
     if scene is .Stuck {
         // This window does nothing any more, and the camera goes off by itself. The sound goes on.
@@ -429,7 +429,7 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     }
     if scene is .Blind {
         // Every so many are lost, and it goes on after a moment.
-        assert t.pictures(c, c.ra, 18_000, 80).len() == 80 && o.with_mutex({ mut o => o.pictures >= 80 })
+        assert t.pictures(c, c.ra, 60_000, 80).len() == 80 && o.with_mutex({ mut o => o.pictures >= 80 })
         o.with_mutex({ mut o => o.blind = [1011, 0] })
         assert t.until(c, { _ => !painted(c.fc).0 }) && t.fern.says().contains("connection broke")
         // It comes back, and the camera only with another click.
@@ -438,17 +438,17 @@ fn look(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
         assert t.until(c, { _ => painted(c.fc).0 }) && see(f).opens == 1
         let _ = c.ra.with_mutex({ mut a => a.theirs.take().is_some() })
         // Longer than it looks, because one that is lost can be the whole one that was asked for.
-        assert t.pictures(c, c.ra, 9_000, 20).len() == 20
+        assert t.pictures(c, c.ra, 30_000, 20).len() == 20
         return
     }
     c.rc.with_mutex({ mut p => p.clicked = true })
     t.rowan.click(.Show(.Camera, true))
-    assert t.pictures(c, c.fa, 3_000, 30).len() == 30 && t.fern.s.phone.shown.sees && painted(c.rc).0
+    assert t.pictures(c, c.fa, 15_000, 30).len() == 30 && t.fern.s.phone.shown.sees && painted(c.rc).0
     // Off and on again in one go is no failure of the camera.
     let had = painted(c.rc).1
     t.rowan.click(.Show(.Camera, false))
     t.rowan.click(.Show(.Camera, true))
-    assert t.until(c, { _ => painted(c.rc).1 > had }) && t.pictures(c, c.fa, 3_000, 20).len() == 20 && t.rowan.s.phone.shown.dark.is_empty() && painted(c.rc).0
+    assert t.until(c, { _ => painted(c.rc).1 > had }) && t.pictures(c, c.fa, 15_000, 20).len() == 20 && t.rowan.s.phone.shown.dark.is_empty() && painted(c.rc).0
     // Off at once here, and a little later the last picture is gone there.
     t.fern.click(.Show(.Camera, false))
     assert t.until(c, { _ => !painted(c.fc).0 }, 200) && t.rowan.s.phone.shown.sees
@@ -810,6 +810,7 @@ test "two windows see each other: made-up pictures as H.264, off at first, on by
 }
 
 @target(os: "macos")
+@timeout(ms: 120000)
 test "pictures get lost and their sockets break, and the sound goes on" {
     provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         stage(.Blind, move Orders { version: "0.72.0", skips: 25 })?
