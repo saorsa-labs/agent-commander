@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds and runs the C tests on macOS, with sanitizers, in about a minute. No camera and no screen: all pictures are made up,
-# and camera_mac.m is only compiled, never run.
+# and what reaches a device is only compiled, never run.
 # FUZZ is how many pictures of real streams, a third of them damaged, are given to the decoder; the parser alone gets 100 times more.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,10 +17,11 @@ build plain tests/engine_test.c &
 build address tests/engine_test.c -fsanitize=address,undefined -fno-sanitize-recover=all &
 build thread tests/engine_test.c -fsanitize=thread &
 build large tests/engine_test.c -DENCODED_MOST=3000 -fsanitize=address,undefined -fno-sanitize-recover=all &
-SHUTTER="camera.c tests/camera_test.c"
+SHUTTER="source.c tests/source_test.c"
 build shutter "$SHUTTER" -DSTILL_MS=1000 -fsanitize=address,undefined -fno-sanitize-recover=all &
 build shutters "$SHUTTER" -DSTILL_MS=1000 -fsanitize=thread &
-/usr/bin/clang -Wall -Wextra -Werror -fobjc-arc -c camera_mac.m -o "$OUT/camera_mac.o"
+for ONE in camera_mac.m screen_mac.m; do /usr/bin/clang -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc -c "$ONE" -o "$OUT/$ONE.o"; done
+/usr/bin/clang -std=c11 -Wall -Wextra -Werror -c away.c -o "$OUT/away.o"
 wait
 
 # Runs all its arguments at once, each a program with what it is to do, and fails if one of them does.
@@ -37,6 +38,7 @@ together() {
 "$OUT/plain" timing
 "$OUT/plain" leaks 400
 together "shutter pictures" "shutter troubles" "shutters troubles" "shutter crowd 8" "shutters crowd 8"
+together "shutter screen rests" "shutters screen rests" "shutter screen troubles" "shutters screen troubles" "shutter screen crowd 8" "shutters screen crowd 8"
 PART=$((${FUZZ:-60000} / 4))
 together "address fuzz $PART 1" "address fuzz $PART 2" "address fuzz $PART 3" "address fuzz $PART 4" "address pictures" "plain rates"
 together "thread crowd 8" "address crowd 8" "large large"

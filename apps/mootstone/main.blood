@@ -213,15 +213,17 @@ priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.C
     }
 }
 
-/// Puts the newest pictures of a call into the window. It has two slots for them, for all calls.
-priv fn show(mut s: mootstone.shore.State, album: std.sync.Shared<std.sync.Mutex<mootstone.exchange.Album>>, mut slots: [ui.ImageId; 2], mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { ui.WindowHost } {
+/// Puts the newest pictures of a call into the window. It has three slots for them, for all calls.
+priv fn show(mut s: mootstone.shore.State, album: std.sync.Shared<std.sync.Mutex<mootstone.exchange.Album>>, mut slots: [ui.ImageId; 3], mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { ui.WindowHost } {
     // One of an earlier call is not for this one, and one that comes before the window knows of it waits.
     let Option.Some(id) = calls.call.watches(s.phone.shown.calls) else { return }
-    let (sees, seen) = (mootstone.phone.sees(s), mootstone.phone.seen(s))
-    let (theirs, mine): (Option<picture_box.Picture>, Option<picture_box.Picture>) = album.with_mutex({ mut a => if a.of == id { (if sees { a.theirs.take() } else { .None }, if seen { a.mine.take() } else { .None }) } else { (.None, .None) } })
-    if theirs.is_none() && mine.is_none() { return }
+    let (sees, screens, seen) = (mootstone.phone.sees(s, .Camera), mootstone.phone.sees(s, .Screen), mootstone.phone.seen(s))
+    let new = album.with_mutex({ mut a => if a.of == id { mootstone.exchange.Album { theirs: if sees { a.theirs.take() } else { .None }, screen: if screens { a.screen.take() } else { .None }, mine: if seen { a.mine.take() } else { .None } } } else { mootstone.exchange.Album {} } })
+    let mootstone.exchange.Album { theirs, screen, mine, .. } = move new
+    if theirs.is_none() && screen.is_none() && mine.is_none() { return }
     if theirs is .Some(p) { s.phone.theirs = .Some(hung(mut slots[0], p, mut r)) }
     if mine is .Some(p) { s.phone.mine = .Some(hung(mut slots[1], p, mut r)) }
+    if screen is .Some(p) { s.phone.screen = .Some(hung(mut slots[2], p, mut r)) }
     r.invalidate(ui.app.MAIN)
 }
 
@@ -257,7 +259,8 @@ priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app
     }
     // In the invented home the pictures of a call are of a loch, by day and by night.
     if s.demo {
-        if mootstone.phone.sees(s) { s.phone.theirs = .Some(invented(0.0, mut r)) }
+        if mootstone.phone.sees(s, .Camera) { s.phone.theirs = .Some(invented(0.0, mut r)) }
+        if mootstone.phone.sees(s, .Screen) { s.phone.screen = .Some(invented(1.0, mut r)) }
         if mootstone.phone.seen(s) { s.phone.mine = .Some(invented(1.0, mut r)) }
     }
     r.invalidate_all()
@@ -505,7 +508,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             defer r.close()
             r.font(mootstone.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
             let painted: Option<loch.Scene> = .None
-            let slots: [ui.ImageId; 2] = [ui.ImageId.none(), ui.ImageId.none()]
+            let slots: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
             let wanted: Option<loch.Scene> = .None
             let ticks: u64 = 0
             let resting = false

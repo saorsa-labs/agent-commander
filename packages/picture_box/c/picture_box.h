@@ -1,4 +1,4 @@
-// What Blood calls. Only what has `camera` in its name can reach a camera, and nothing here looks at a screen.
+// What Blood calls. Only picture_box_source_open reaches a camera or a screen.
 //
 // A handle is above 0. All calls for one handle come from one thread at a time; different handles may be used at once.
 // A handle that is closed, or never was one, is safe everywhere: nothing happens.
@@ -49,20 +49,28 @@ void picture_box_close_decoder(int32_t handle);
 void picture_box_pattern(uint32_t w, uint32_t h, uint64_t n, uint8_t *pixels, size_t len);
 int32_t picture_box_pattern_number(uint32_t w, uint32_t h, const uint8_t *pixels, size_t len);
 
-// The camera. There is one in a program. All of this can be called from any thread, and only closing waits.
-//
+// The camera of this person, and what they share of their screen. There is one of each in a program, and neither knows of the
+// other. All of this can be called from any thread, and only closing waits.
+enum { PICTURE_BOX_CAMERA = 0, PICTURE_BOX_SCREEN = 1 };
+
 // 1 when this system has one. Never opens it.
-uint32_t picture_box_camera_here(void);
-// Begins to open it, and asks for permission if nobody was asked yet. With `pretend` no device is touched.
-void picture_box_camera_open(uint32_t pretend);
+uint32_t picture_box_source_here(uint32_t source);
+// Begins to open it. For the camera the system asks for permission if nobody was asked yet. For the screen it asks each time
+// what is to be shared, with a window of its own, which needs a main thread that runs a loop. With `pretend` no device is
+// touched and nobody is asked.
+void picture_box_source_open(uint32_t source, uint32_t pretend);
 // 1 when there is an encoded picture, 0 when not yet, -1 when it is closed. It is also the sign of life that keeps it open.
-int32_t picture_box_camera_next(PictureBoxEncoded *about, uint32_t key);
-uint32_t picture_box_camera_take(uint8_t *bytes, size_t room);
-// The newest picture as this person sees it in a mirror: 1 when there is one that nobody took yet.
+int32_t picture_box_source_next(uint32_t source, PictureBoxEncoded *about, uint32_t key);
+uint32_t picture_box_source_take(uint32_t source, uint8_t *bytes, size_t room);
+// Ends it without waiting for the system: from now on no picture is let in and none comes out, and the device follows.
+void picture_box_source_end(uint32_t source);
+// When it returns it is closed, and nothing of it is left.
+void picture_box_source_close(uint32_t source);
+size_t picture_box_source_why(uint32_t source, uint8_t *text, size_t room);
+// One picture of the pretended one, RGBA. Does nothing to a real one.
+uint32_t picture_box_source_pretend(uint32_t source, uint32_t w, uint32_t h, const uint8_t *pixels, size_t len);
+// The newest picture of the camera as this person sees it in a mirror: 1 when there is one that nobody took yet.
 uint32_t picture_box_camera_mirror(PictureBoxSize *size);
 uint32_t picture_box_camera_take_mirror(uint8_t *pixels, size_t len);
-// When it returns the camera is closed, and nothing of it is left.
-void picture_box_camera_close(void);
-size_t picture_box_camera_why(uint8_t *text, size_t room);
-// One picture of the pretended camera, RGBA. Does nothing to a real one.
-uint32_t picture_box_camera_pretend(uint32_t w, uint32_t h, const uint8_t *pixels, size_t len);
+// 1 when a whole screen is shared, and not one window.
+uint32_t picture_box_screen_whole(void);

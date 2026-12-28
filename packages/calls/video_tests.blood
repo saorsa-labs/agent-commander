@@ -95,3 +95,13 @@ test "whoever shows begins with a whole picture, and sends one a second at most"
     assert s.next(false, up + 99, Vec.filled(MOST_SENT + 1, 1u8), 9_000) is .None && s.key(9_000)
     assert decode(s.next(true, up + 99, [4], 9_000) ?? []) is .Some(f) && f.seq == 3 && f.at_ms == 99
 }
+
+test "whoever begins to show is soon asked, however long they showed nothing before" {
+    let w = Watch {}
+    let asked = 0u64
+    for t in 0..100 { if w.wants(t * 1_000) { asked = t * 1_000 } }
+    // Their first picture, the whole one, was lost.
+    assert !w.takes(some(2)) && !w.wants(asked + 999) && w.wants(asked + 1_000)
+    // It goes on so as long as only others come.
+    assert !w.takes(some(3)) && !w.takes(some(4)) && w.wants(asked + 2_000)
+}

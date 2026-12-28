@@ -13,7 +13,8 @@ fn posed(how: str) -> mootstone.shore.State {
     // As the window has them.
     let x = mootstone.phone.View { id: ui.ImageId.none(), w: 1280, h: 720 }
     if s.phone.shown.sees { s.phone.theirs = .Some(x) }
-    if mootstone.phone.camera(s) == .Some(true) { s.phone.mine = .Some(x) }
+    if s.phone.shown.sees_screen { s.phone.screen = .Some(x) }
+    if mootstone.phone.seen(s) { s.phone.mine = .Some(x) }
     // Long enough for every card to have stood.
     s.now_ms += 1_000
     mootstone.phone.look(mut s)
@@ -59,9 +60,9 @@ test "a click reaches each button of the bar, and there are no others" {
     assert reach("elsewhere", false) == [.HangUpOther("c-1")]
     // The camera is there only when both sides can show pictures, and their picture can be made larger.
     let (seen, both, mine) = (reach("seen", false), reach("both", false), reach("only-me", false))
-    assert seen.len() == 5 && seen.contains(.Camera(true)) && seen.contains(.Large(true)) && !seen.contains(.Camera(false))
-    assert both.len() == 5 && both.contains(.Camera(false)) && both.contains(.Large(true))
-    assert mine.len() == 4 && mine.contains(.Camera(false)) && !mine.contains(.Large(true))
+    assert seen.len() == 6 && seen.contains(.Show(.Screen, true)) && seen.contains(.Show(.Camera, true)) && seen.contains(.Large(true)) && !seen.contains(.Show(.Camera, false))
+    assert both.len() == 6 && both.contains(.Show(.Camera, false)) && both.contains(.Large(true))
+    assert mine.len() == 5 && mine.contains(.Show(.Camera, false)) && !mine.contains(.Large(true))
     // Without a voice box it is only said that they call.
     assert reach("unable", false).is_empty() && reach("gone", false) == [.Mute(true), .HangUp, .Menu]
     assert reach("menu", false).contains(.Microphone("d-3")) && reach("menu", false).contains(.Speaker("d-2")) && !reach("menu", false).contains(.Microphone("d-2"))
@@ -251,7 +252,7 @@ test "a device that is gone is said once in the bar, and then the bar goes on as
 
 test "every state of a call draws on every kind of page, wide and narrow" {
     for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
-        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable", "unlinked", "seen", "both", "large", "only-me"] {
+        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable", "unlinked", "seen", "both", "large", "only-me", "screen", "sharing", "sharing-all", "choosing"] {
             let s = posed(how)
             s.now_ms -= 1_000
             s.theme = if size.0 > 1000.0 { .Dark } else { .Light }
@@ -305,20 +306,72 @@ test "Answer comes alive when the card has stood, though it was drawn waiting fi
 }
 
 test "the camera needs a click of its own on a button that has stood, and no key turns it on" {
-    assert !reach("seen", true).contains(.Camera(true)) && reach("both", true).contains(.Camera(false))
+    assert !reach("seen", true).contains(.Show(.Camera, true)) && reach("both", true).contains(.Show(.Camera, false))
     let s = posed("seen")
-    assert does(s, .Camera(true))
+    assert does(s, .Show(.Camera, true))
     mootstone.phone.again(mut s)
-    assert !does(s, .Camera(true)) && does(s, .Camera(false))
+    assert !does(s, .Show(.Camera, true)) && does(s, .Show(.Camera, false))
     s.now_ms += mootstone.shore.DWELL_MS
-    assert does(s, .Camera(true))
+    assert does(s, .Show(.Camera, true))
     // Another window is in front.
     s.front = false
-    assert !does(s, .Camera(true))
+    assert !does(s, .Show(.Camera, true))
     // No camera, or nobody who could see it.
     let s = posed("seen")
     s.phone.shown.camera = false
-    assert !does(s, .Camera(true)) && !does(posed("talking"), .Camera(true))
+    assert !does(s, .Show(.Camera, true)) && !does(posed("talking"), .Show(.Camera, true))
+}
+
+test "the screen is shared only by a click on a button that has stood, and as long as it is, every page has the way to end it" {
+    let s = posed("seen")
+    assert does(s, .Show(.Screen, true)) && !reach("seen", true).contains(.Show(.Screen, true))
+    mootstone.phone.again(mut s)
+    assert !does(s, .Show(.Screen, true)) && does(s, .Show(.Screen, false))
+    s.now_ms += mootstone.shore.DWELL_MS
+    s.front = false
+    assert !does(s, .Show(.Screen, true)) && does(s, .Show(.Screen, false))
+    s.front = true
+    s.phone.shown.screen = false
+    assert !does(s, .Show(.Screen, true)) && does(s, .Show(.Camera, true)) && !does(posed("talking"), .Show(.Screen, true))
+    for (how, says) in [("choosing", "Nothing is shared yet."), ("sharing", "You are sharing a window."), ("sharing-all", "every message that comes up")] {
+        assert reach(how, false).contains(.Show(.Screen, false)) && !reach(how, false).contains(.Show(.Screen, true)) && reach(how, true).contains(.Show(.Screen, false))
+        let s = posed(how)
+        assert mootstone.phone.shared(s).contains(says)
+        // Two places lead there: the button, and the line that says it.
+        for wide in [620.0f32, 360.0] {
+            let there = map(s, wide)
+            let rows: Vec<u64> = []
+            let across = (wide / 6.0).to_u64()
+            for i in 0..there.len() { if there[i] == .Some(.Show(.Screen, false)) && !rows.contains(i / across) { rows.push(i / across) } }
+            assert rows.len() > 6 && rows[rows.len() - 1] - rows[0] + 1 > rows.len()
+        }
+        for t in [home.words.Topic.Fae, .You, .Each(.People), .Machine("m-desktop")] {
+            s.go_to(t.clone())
+            let found = false
+            for y in 0..30 { for x in 0..14 { if !found { let (_, got) = all_(s, at(1220.0 - x.to_f32() * 12.0, y.to_f32() * 6.0 + 3.0)); found = got.contains(.Show(.Screen, false)) } } }
+            assert found
+        }
+    }
+    // It ends with the call, and when its connection breaks.
+    let s = posed("sharing-all")
+    happens(mut s, .Pictures { id: "c-1", of: .Screen, open: false })
+    s.phone.shown.share = .Nothing
+    assert mootstone.phone.shared(s).is_empty() && mootstone.phone.shows(s, .Screen).is_none()
+}
+
+test "their screen is the large picture, and their face goes into its corner" {
+    let s = posed("screen")
+    assert reach("screen", false).contains(.Large(true)) && s.phone.theirs.is_some() && s.phone.looks()
+    s.phone.large = true
+    // They share no more: their face is still there, as large as the screen was.
+    let next = s.phone.shown.clone()
+    next.sees_screen = false
+    mootstone.phone.hear(mut s, move next)
+    assert s.phone.screen.is_none() && s.phone.theirs.is_some() && s.phone.large
+    let next = s.phone.shown.clone()
+    next.sees = false
+    mootstone.phone.hear(mut s, move next)
+    assert !s.phone.large && !s.phone.looks()
 }
 
 /// The whole window.
@@ -351,7 +404,16 @@ test "their picture over the whole window: hanging up and the camera stay in rea
     assert !after.phone.large && after.topic == s.topic
     let found: Vec<mootstone.phone.Press> = []
     for i in 0..100 { let (_, got) = all_(s, at(330.0 + i.to_f32() * 6.4, 44.0)); for x in move got { if !found.contains(x) { found.push(move x) } } }
-    assert found.contains(.HangUp) && found.contains(.Camera(false)) && found.contains(.Mute(true))
+    assert found.contains(.HangUp) && found.contains(.Show(.Camera, false)) && found.contains(.Mute(true))
+    // The screen is shared beside it: that, and the way to end it, stay in reach too.
+    let t = s.clone()
+    happens(mut t, .Pictures { id: "c-1", of: .Screen, open: true })
+    happens(mut t, .Show(.Screen, true))
+    t.phone.shown.share = .Whole
+    assert t.phone.large && mootstone.phone.shared(t).starts_with("You are sharing your whole screen")
+    let ends = false
+    for i in 0..12 { let (_, got) = all_(t, at(900.0, 72.0 + i.to_f32() * 4.0)); if got.contains(.Show(.Screen, false)) { ends = true } }
+    assert ends
     // It goes back by itself when they are not seen any more.
     let next = s.phone.shown.clone()
     next.sees = false
@@ -371,13 +433,13 @@ test "whoever can be seen sees that and can end it while the sound is away, and 
     let s = posed("both")
     happens(mut s, .Closed { n: 2, code: 1011 })
     let there = map(s, 620.0)
-    assert there.contains(.Some(.Camera(false))) && !there.any({ x => x is .Some(.Mute(_)) })
+    assert there.contains(.Some(.Show(.Camera, false))) && !there.any({ x => x is .Some(.Mute(_)) })
     // The connection of the pictures breaks: the camera is off, and there is nothing to turn on before it is back.
     let s = posed("both")
-    happens(mut s, .Pictures { id: "c-1", open: false })
-    assert !mootstone.phone.seen(s) && s.phone.mine.is_none() && s.phone.theirs.is_some() && !map(s, 620.0).any({ x => x is .Some(.Camera(_)) })
-    happens(mut s, .Pictures { id: "c-1", open: true })
-    assert !mootstone.phone.seen(s) && map(s, 620.0).contains(.Some(.Camera(true)))
+    for of in calls.video.BOTH { happens(mut s, .Pictures { id: "c-1", of, open: false }) }
+    assert !mootstone.phone.seen(s) && s.phone.mine.is_none() && s.phone.theirs.is_some() && !map(s, 620.0).any({ x => x is .Some(.Show(_, _)) })
+    for of in calls.video.BOTH { happens(mut s, .Pictures { id: "c-1", of, open: true }) }
+    assert !mootstone.phone.seen(s) && map(s, 620.0).contains(.Some(.Show(.Camera, true)))
 }
 
 test "a picture of one call is not there in the next" {

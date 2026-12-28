@@ -1,66 +1,102 @@
-/// The pictures of a call: the camera, the worker that carries both sides' pictures, and where the window finds them.
+/// The pictures of a call: the camera and what is shared of the screen, the worker that carries both sides' pictures, and
+/// where the window finds them.
 ///
-/// The camera is behind one switch, which only `calls.call` turns on, after a click of its own in this window.
+/// Each of the two is behind a switch of its own, which only `calls.call` turns on, after a click of its own in this window.
 namespace mootstone.exchange
 
-/// The camera. A service, so that a test can put a pretended one there. `shut` can come from another worker while any
-/// of the others is at work, and the device is closed when it returns.
+/// The camera and the screen. A service, so that a test can put pretended ones there. `end` and `shut` can come from
+/// another worker while any of the others is at work.
 pub shareable service Eyes {
     /// Whether this system can show pictures and make some.
     fn can() -> bool
-    /// Whether there is a camera that this app can open.
-    fn camera() -> bool
-    /// Begins to open it, and does not wait: the system may ask this person first.
-    fn open()
+    /// Whether there is one that this app can open.
+    fn here(of: calls.video.Source) -> bool
+    /// Begins to open it, and does not wait: the system may ask this person first, and for the screen it asks each time
+    /// what is to be shared.
+    fn open(of: calls.video.Source)
     /// The next picture, as a whole one when `key`.
-    fn take(key: bool) -> Shot
-    /// The newest picture for this person to see, once.
+    fn take(of: calls.video.Source, key: bool) -> Shot
+    /// The newest picture of the camera for this person to see, once.
     fn mirror() -> Option<picture_box.Picture>
-    fn shut()
+    /// Whether a whole screen is shared, and not one window.
+    fn whole() -> bool
+    /// No picture is taken in or given out from now on. It does not wait until the system has closed the device, or whatever
+    /// that takes would hold up the sound and the other source.
+    fn end(of: calls.video.Source)
+    /// The device is closed when it returns.
+    fn shut(of: calls.video.Source)
     /// Why it closed itself or did not open, or `""`.
-    fn why() -> str
+    fn why(of: calls.video.Source) -> str
 }
 
 @derive(Eq, Show)
 pub enum Shot { Picture { key: bool, at_ms: u64, h264: Vec<u8> }, NotYet, Closed }
 
 /// The newest pictures, for the window to take. An older one that it has not taken is gone.
-pub struct Album { pub of: str = "", pub theirs: Option<picture_box.Picture> = .None, pub mine: Option<picture_box.Picture> = .None }
+pub struct Album {
+    /// The call that they are from.
+    pub of: str = ""
+    pub theirs: Option<picture_box.Picture> = .None
+    /// What they share of their screen.
+    pub screen: Option<picture_box.Picture> = .None
+    pub mine: Option<picture_box.Picture> = .None
+}
+fn Album.put(mut a: Album, of: calls.video.Source, move p: Option<picture_box.Picture>) { match of { .Camera => a.theirs = move p, .Screen => a.screen = move p } }
 
-/// The camera of this computer. With `pretend` it is a pretended one, for tests, which reaches no device.
+fn device(of: calls.video.Source) -> picture_box.Source { match of { .Camera => .Camera, .Screen => .Screen } }
+
+/// Those of this computer. With `pretend` they are pretended ones, for tests, which reach no device: a camera, and a whole
+/// screen.
 pub layer Eyes.Real(pretend: bool): Eyes needs { picture_box.Native } {
     fn can() -> bool { picture_box.can() }
-    fn camera() -> bool { pretend || picture_box.camera_here() }
-    fn open() { picture_box.camera_open(pretend) }
-    fn take(key: bool) -> Shot {
-        match move picture_box.camera_take(key) {
+    fn here(of: calls.video.Source) -> bool { pretend || picture_box.here(device(of)) }
+    fn open(of: calls.video.Source) { picture_box.open(device(of), pretend) }
+    fn take(of: calls.video.Source, key: bool) -> Shot {
+        match move picture_box.take(device(of), key) {
             .Picture(p) => .Picture { key: p.key, at_ms: p.at_ms, h264: move p.bytes }
             .NotYet => .NotYet
             .Closed => .Closed
         }
     }
-    fn mirror() -> Option<picture_box.Picture> { picture_box.camera_mirror() }
-    fn shut() { picture_box.camera_close() }
-    fn why() -> str { picture_box.camera_why() }
+    fn mirror() -> Option<picture_box.Picture> { picture_box.mirror() }
+    fn whole() -> bool { pretend || picture_box.whole() }
+    fn end(of: calls.video.Source) { picture_box.end(device(of)) }
+    fn shut(of: calls.video.Source) { picture_box.close(device(of)) }
+    fn why(of: calls.video.Source) -> str { picture_box.why(device(of)) }
 }
 
 /// What the worker with the pictures has to do. The rest it sees at the switch.
 enum Sights { Watch(str), Unwatch }
 
-/// How long it waits for a picture before it looks at the camera.
+/// How long it waits for a picture before it looks at its own.
 const GLANCE_NS: u64 = 4_000_000
 /// The window gets a picture at most this often.
 const HAND_MS: u64 = 15
+
+/// Both directions of one source: what of theirs is being decoded, and what of ours is open.
+struct Lane {
+    of: calls.video.Source
+    decoder: Option<picture_box.Decoder> = .None
+    /// A picture of theirs is there to be shown.
+    sees: bool = false
+    /// The decoder has one that the window did not get, and when it got one last.
+    fresh: bool = false
+    handed: u64 = 0
+    /// What ours was opened for, or 0 when it is not open.
+    open: u64 = 0
+    /// What is shared was said, which is known with the first picture.
+    told: bool = false
+}
+
+/// The number that this source is turned on with now, or 0.
+fn Hub.wants(h: Hub, of: calls.video.Source) -> u64 { h.switch.with_mutex({ mut s => s.lens(of).on }) }
 
 /// Has the pictures to itself.
 fn look(dir: str, h: Hub, tell: std.sync.Channel<Order>, album: std.sync.Shared<std.sync.Mutex<Album>>, knock: i32) needs { Eyes, picture_box.Native, http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let at: Option<calls.sight.Sight> = .None
     let id = ""
-    let decoder: Option<picture_box.Decoder> = .None
-    // What the camera was opened for, 0 when it is not open, and whether a picture of theirs is there to be shown.
-    let (open, sees) = (0u64, false)
-    // Whether the decoder has one that the window did not get, and when it got one last.
-    let (fresh, handed) = (false, 0u64)
+    let camera = Lane { of: .Camera }
+    let screen = Lane { of: .Screen }
     loop {
         if std.tasks.scope_cancelled() { break }
         // While nobody is looked at it waits for something to do.
@@ -71,77 +107,106 @@ fn look(dir: str, h: Hub, tell: std.sync.Channel<Order>, album: std.sync.Shared<
                 .Unwatch => .None
             }
             part(std.mem.replace(mut at, move new))
-            if open != 0 { Eyes.shut(); open = 0 }
-            if decoder.take() is .Some(d) { picture_box.close_decoder(d) }
-            // Looked for in each call, because one can be plugged in at any time.
-            if at.is_some() { decoder = try picture_box.open_decoder(); let _ = tell.send(.Lens(Eyes.can() && Eyes.camera())) }
-            sees = false
-            fresh = false
-            album.with_mutex({ mut a => a.of = id.clone(); a.theirs = .None; a.mine = .None })
+            camera.renew(at.is_some())
+            screen.renew(at.is_some())
+            // Looked for in each call, because a camera can be plugged in at any time.
+            if at.is_some() { let can = Eyes.can(); let _ = tell.send(.Lens(can && Eyes.here(.Camera), can && Eyes.here(.Screen))) }
+            album.with_mutex({ mut a => a.of = id.clone(); a.theirs = .None; a.screen = .None; a.mine = .None })
             continue
         }
         let .Some(s) = std.mem.replace(mut at, .None) else { continue }
         for n in s.turn(std.sys.Clock.now() + GLANCE_NS) {
             match n {
-                .Picture(f) => match if decoder is .Some(d) { picture_box.decode(d, f.h264) } else { picture_box.Decoded.Bad } {
-                    .Picture => { s.saw(); fresh = true }
-                    .Waits => {}
-                    .NeedsKey | .Bad => s.lost()
-                }
-                .Open(yes) => { let _ = tell.send(.Do(.Pictures { id: id.clone(), open: yes })) }
+                .Picture(of, f) => match of { .Camera => camera.reads(f.h264, mut s), .Screen => screen.reads(f.h264, mut s) }
+                .Open(of, yes) => { let _ = tell.send(.Do(.Pictures { id: id.clone(), of, open: yes })) }
                 .Barred => { let _ = tell.send(.Do(.Barred { id: id.clone() })) }
             }
         }
         s.ask()
-        // Only the newest, and no more in a second than a window can draw, however many they send.
-        let now = ms()
-        if fresh && now >= handed + HAND_MS && decoder is .Some(d) && picture_box.picture(d) is .Some(p) {
-            fresh = false
-            handed = now
-            album.with_mutex({ mut a => a.theirs = .Some(move p) })
-            wake(knock)
-        }
-        if s.shows() != sees {
-            sees = !sees
-            if !sees { album.with_mutex({ mut a => a.theirs = .None }) }
-            let _ = tell.send(.Sees(id.clone(), sees))
-        }
-        let want = h.switch.with_mutex({ mut w => w.camera })
-        if want != open {
-            Eyes.shut()
-            album.with_mutex({ mut a => a.mine = .None })
-            open = want
-            if want != 0 {
-                Eyes.open()
-                s.begins()
-                // It may have been turned off while it opened.
-                if h.switch.with_mutex({ mut w => w.camera }) != want { Eyes.shut(); open = 0 }
-            }
-        }
-        if open != 0 {
-            match Eyes.take(s.key()) {
-                // Not one that was taken before it was turned off.
-                .Picture { key, at_ms, h264 } => if h.switch.with_mutex({ mut w => w.camera == open }) { s.show(key, at_ms, move h264) }
-                .NotYet => {}
-                .Closed => {
-                    let why = Eyes.why()
-                    // It may have been turned off just now, and then this is no news.
-                    let odd = h.switch.with_mutex({ mut w => if w.camera == open { w.camera = 0; true } else { false } })
-                    if odd { let _ = tell.send(.Dark(open, why)) }
-                    album.with_mutex({ mut a => a.mine = .None })
-                    open = 0
-                }
-            }
-            if open != 0 && Eyes.mirror() is .Some(p) {
-                let shown = h.switch.with_mutex({ mut w => let on = w.camera == open; if on { album.with_mutex({ mut a => a.mine = .Some(move p) }) }; on })
-                if shown { wake(knock) }
-            }
-        }
+        camera.hands(s, id, tell, album, knock)
+        screen.hands(s, id, tell, album, knock)
+        camera.gives(h, mut s, tell, album, knock)
+        screen.gives(h, mut s, tell, album, knock)
         part(std.mem.replace(mut at, .Some(move s)))
     }
-    if open != 0 { Eyes.shut() }
-    if decoder is .Some(d) { picture_box.close_decoder(d) }
+    camera.renew(false)
+    screen.renew(false)
     part(move at)
+}
+
+/// Another call, or none.
+fn Lane.renew(mut l: Lane, watched: bool) needs { Eyes, picture_box.Native } {
+    if l.open != 0 { Eyes.end(l.of) }
+    if l.decoder is .Some(d) { picture_box.close_decoder(d) }
+    l = Lane { of: l.of, decoder: if watched { try picture_box.open_decoder() } else { .None } }
+}
+
+/// Takes in one of theirs.
+fn Lane.reads(mut l: Lane, h264: [u8], mut s: calls.sight.Sight) needs { picture_box.Native, std.sys.Clock } {
+    match if l.decoder is .Some(d) { picture_box.decode(d, h264) } else { picture_box.Decoded.Bad } {
+        .Picture => { s.saw(l.of); l.fresh = true }
+        .Waits => {}
+        .NeedsKey | .Bad => s.lost(l.of)
+    }
+}
+
+/// Gives the window theirs. Only the newest, and no more in a second than it can draw, however many they send.
+fn Lane.hands(mut l: Lane, s: calls.sight.Sight, id: str, tell: std.sync.Channel<Order>, album: std.sync.Shared<std.sync.Mutex<Album>>, knock: i32) needs { picture_box.Native, std.sys.Net, std.sys.Clock } {
+    let now = ms()
+    if l.fresh && now >= l.handed + HAND_MS && l.decoder is .Some(d) && picture_box.picture(d) is .Some(p) {
+        l.fresh = false
+        l.handed = now
+        album.with_mutex({ mut a => a.put(l.of, .Some(move p)) })
+        wake(knock)
+    }
+    if s.shows(l.of) != l.sees {
+        l.sees = !l.sees
+        if !l.sees { album.with_mutex({ mut a => a.put(l.of, .None) }) }
+        let _ = tell.send(.Sees(id.clone(), l.of, l.sees))
+    }
+}
+
+/// Opens or closes ours as the switch says, and sends what it gives.
+fn Lane.gives(mut l: Lane, h: Hub, mut s: calls.sight.Sight, tell: std.sync.Channel<Order>, album: std.sync.Shared<std.sync.Mutex<Album>>, knock: i32) needs { Eyes, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let want = h.wants(l.of)
+    if want != l.open {
+        Eyes.end(l.of)
+        l.forget(album)
+        if want == 0 { return }
+        l.open = want
+        Eyes.open(l.of)
+        s.begins(l.of)
+        // It may have been turned off while it opened.
+        if h.wants(l.of) != want { Eyes.end(l.of); l.open = 0; return }
+    }
+    if l.open == 0 { return }
+    match Eyes.take(l.of, s.key(l.of)) {
+        // Not one that was taken before it was turned off.
+        .Picture { key, at_ms, h264 } => if h.wants(l.of) == l.open {
+            if l.of is .Screen && !l.told { l.told = true; let _ = tell.send(.Shares(l.open, Eyes.whole())) }
+            s.show(l.of, key, at_ms, move h264)
+        }
+        .NotYet => {}
+        .Closed => {
+            let why = Eyes.why(l.of)
+            // It may have been turned off just now, and then this is no news.
+            let odd = h.switch.with_mutex({ mut w => if w.lens(l.of).on == l.open { w.turn(l.of, false); true } else { false } })
+            if odd { let _ = tell.send(.Dark(l.of, l.open, why)) }
+            l.forget(album)
+            return
+        }
+    }
+    if l.of is .Camera && Eyes.mirror() is .Some(p) {
+        let shown = h.switch.with_mutex({ mut w => let on = w.lens(.Camera).on == l.open; if on { album.with_mutex({ mut a => a.mine = .Some(move p) }) }; on })
+        if shown { wake(knock) }
+    }
+}
+
+/// Ours is closed, and nothing of it stays.
+fn Lane.forget(mut l: Lane, album: std.sync.Shared<std.sync.Mutex<Album>>) {
+    if l.of is .Camera { album.with_mutex({ mut a => a.mine = .None }) }
+    l.open = 0
+    l.told = false
 }
 
 /// Lets go of the sockets, if there are any.
