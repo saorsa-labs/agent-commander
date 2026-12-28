@@ -317,13 +317,13 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
         let got = orders.recv_timeout(wait * 1_000_000)
         let now = ms()
         while h.urgent.try_recv() is .Ok(e) { todo.push(move e) }
-        match move got {
-            .Ok(o) => match move o {
+        match got {
+            .Ok(o) => match o {
                 .Do(e) => { if e is .Quit { quit = .Some(now) }; if e is .Show(_, _) { see.dark = ""; here = now }; todo.push(e.clone()) }
                 .Here => here = now
                 .Lens(camera, screen) => { see.camera = camera; see.screen = screen }
                 // It may have been turned off since, with a reason of its own, or off and on.
-                .Dark(of, n, why) => if calls.call.may_show(see.calls, of) && n == h.switch.with_mutex({ mut s => s.lens(of).count }) { see.dark = if why.is_empty() && of is .Camera { "The camera closed itself." } else { move why }; todo.push(.Show(of, false)) }
+                .Dark(of, n, why) => if calls.call.may_show(see.calls, of) && n == h.switch.with_mutex({ mut s => s.lens(of).count }) { see.dark = if why.is_empty() && of is .Camera { "The camera closed itself." } else { why.clone() }; todo.push(.Show(of, false)) }
                 .Shares(n, whole) => if n == h.wants(.Screen) { see.share = if whole { .Whole } else { .Window } }
                 .Sees(id, of, yes) => if calls.call.watches(see.calls) == .Some(id.clone()) { match of { .Camera => see.sees = yes, .Screen => see.sees_screen = yes } }
                 .Choose(m, p) => {
@@ -334,8 +334,8 @@ fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown
                 }
                 .Devices => { let _ = h.ends.send(.Devices) }
                 .Can(yes) => see.can = yes && see.here
-                .Found(all) => see.devices = move all
-                .Shut(n, why) => if n == line && calls.call.may_listen(see.calls) { see.trouble = move why; todo.push(.HangUp) }
+                .Found(all) => see.devices = all.clone()
+                .Shut(n, why) => if n == line && calls.call.may_listen(see.calls) { see.trouble = why.clone(); todo.push(.HangUp) }
                 .Back => going = going.saturating_sub(1)
                 .Look => {}
             }
