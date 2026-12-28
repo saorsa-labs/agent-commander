@@ -177,13 +177,15 @@ fn Two.until(mut t: Two, c: Ways, so: (Two) -> bool, for_ms: u64 = 6_000) -> boo
 fn window(name: str, agent: str) -> Window {
     let s = mootstone.shore.State { theme: .Light, front: true }
     let h = home.demo.make()
-    for i in 0..h.people.len() { if h.people[i].id == "u-rowan" { h.people[i].name = name.clone(); h.people[i].agents = [agent.clone()] } }
+    // In the one window you are Fern, and in the other Fern is somebody else.
+    if name == "Fern" { h.rename(["Rowan", "", ""]) }
+    for i in 0..h.people.len() { if h.people[i].id == "u-rowan" { h.people[i].calls = name.clone(); h.people[i].agents = [agent.clone()]; h.people[i].sure = [agent.clone()] } }
     s.take(move h, "20:41")
     s.topic = .Person("u-rowan")
     Window { s }
 }
 
-enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell, Crowded, Undelivered, Late, Unable, Hushed }
+enum Scene { Talk, Declined, Broken, Withdrawn, Quit, Old, Elsewhere, Asked, Refused, Fell, Crowded, Undelivered, Late, Unable, Hushed, Slow, Stranger }
 
 fn see(w: std.sync.Shared<std.sync.Mutex<Seen>>) -> Seen { w.with_mutex({ mut s => Seen { tone: s.tone, opens: s.opens, open: s.open, muted: s.muted, unasked: s.unasked, rings: s.rings, lost: s.lost, gap: s.gap } }) }
 
@@ -236,15 +238,30 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
         assert t.until(c, { t => !t.rowan.caller().is_empty() })
         return
     }
+    if scene is .Stranger {
+        // Nobody here knows them. x0x lets them through, and still there is nothing to hear, to see or to press.
+        let h = t.rowan.s.home.clone() ?? home.demo.make()
+        for i in 0..h.people.len() { if h.people[i].id == "u-rowan" { h.people[i].agents = ["a-rowan"]; h.people[i].sure = ["a-rowan"] } }
+        let had = t.rowan.s.record.len()
+        t.rowan.s.take(h, "20:42")
+        f.with_mutex({ mut s => s.clicked = true })
+        t.fern.click(.Call(ROWAN))
+        assert t.until(c, { t => t.fern.says() == "Ringing" })
+        assert !t.until(c, { t => !t.rowan.caller().is_empty() || !mootstone.phone.strips(t.rowan.s).is_empty() }, 500) && see(r).rings == 0
+        assert t.rowan.s.record.len() == had
+        t.fern.click(.HangUp)
+        assert t.until(c, { t => t.fern.over() })
+        return
+    }
     // Woken when there is something to see, and left alone otherwise.
-    assert woken(c) && !t.until(c, { _ => false }, 150) && !woken(c)
+    assert !t.until(c, { _ => false }, 50) && woken(c) && !t.until(c, { _ => false }, 150) && !woken(c)
     // Somebody whose page is not open is not called.
     t.fern.click(.Call(FERN))
     assert t.fern.s.phone.orders.is_empty() && !mootstone.phone.lively(t.fern.s)
     f.with_mutex({ mut s => s.clicked = true })
     t.fern.click(.Call(ROWAN))
     assert t.until(c, { t => !t.rowan.caller().is_empty() && mootstone.phone.may_call(t.fern.s).is_none() })
-    assert mootstone.phone.house(t.rowan.s, "u-rowan") == "is calling" && t.until(c, { t => t.fern.says() == "Ringing Rowan" })
+    assert mootstone.phone.house(t.rowan.s, "u-rowan") == "is calling" && t.until(c, { t => t.fern.says() == "Ringing" })
     assert woken(c)
     let id = t.rowan.caller()
     // An answer that comes as the card appears was meant for something else.
@@ -276,7 +293,7 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     }
     if scene is .Undelivered { o.with_mutex({ mut o => o.holds = "hangup" }); return }
     if scene is .Late { f.with_mutex({ mut s => s.late = true }) }
-    if scene is .Asked { r.with_mutex({ mut s => s.asks = true }) }
+    if scene is .Asked || scene is .Slow { r.with_mutex({ mut s => s.asks = true }) }
     if scene is .Refused { r.with_mutex({ mut s => s.refuses = "The system does not let this app use the microphone." }) }
     r.with_mutex({ mut s => s.clicked = true })
     t.rowan.click(.Answer(id))
@@ -289,6 +306,21 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
             r.with_mutex({ mut s => s.asks = false })
             let after = ms()
             assert t.until(c, { _ => ms() > after + 100 }) && !see(r).open && see(r).opens == 1
+            return
+        }
+        .Slow => {
+            // The system asks for longer than anybody would wait for a sound. Something comes all the same, and it is
+            // not taken for a choice of theirs.
+            assert t.until(c, { _ => see(r).opens == 1 && see(f).open })
+            let had = o.with_mutex({ mut o => o.frames })
+            assert !t.until(c, { t => t.fern.says().contains("muted") || t.fern.over() || t.rowan.over() }, 600)
+            let waited = o.with_mutex({ mut o => o.waiting })
+            assert waited > 20 && o.with_mutex({ mut o => o.frames }) - had > 40 && !see(r).open
+            r.with_mutex({ mut s => s.asks = false })
+            assert t.until(c, { t => see(f).tone > 0.2 && t.fern.says().starts_with("0:0") })
+            // Nothing says that it waits any more, except for what was on its way.
+            let now = o.with_mutex({ mut o => o.waiting })
+            assert !t.until(c, { _ => o.with_mutex({ mut o => o.waiting > now }) }, 200)
             return
         }
         .Late => { assert t.until(c, { _ => see(f).opens == 1 }); return }
@@ -318,7 +350,7 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
             r.with_mutex({ mut s => s.slow_ms = 15 })
             for i in 0u64..10 {
                 t.rowan.click(.Mute(i % 2 == 0))
-                assert t.until(c, { t => (t.fern.says() == "Rowan is muted") == (i % 2 == 0) })
+                assert t.until(c, { t => (t.fern.says() == "is muted") == (i % 2 == 0) })
             }
             assert o.with_mutex({ mut o => o.spilled }) == 0
             return
@@ -337,7 +369,7 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
             assert t.until(c, { t => t.fern.s.phone.shown.devices.len() == 2 }) && see(f).lost <= had + 2 && see(f).gap < 200
             f.with_mutex({ mut s => s.slow_ms = 0 })
             t.fern.click(.Mute(true))
-            assert t.until(c, { t => t.rowan.says() == "Fern is muted" && t.fern.s.phone.shown.levels.mine < 0.01 && see(f).tone < 0.01 }) && see(f).muted && see(f).open
+            assert t.until(c, { t => t.rowan.says() == "is muted" && t.fern.s.phone.shown.levels.mine < 0.01 && see(f).tone < 0.01 }) && see(f).muted && see(f).open
             t.fern.click(.Mute(false))
             assert t.until(c, { t => t.rowan.says().starts_with("0:0") && see(f).tone > 0.2 })
             // Another microphone: it opens again, and the call goes on.
@@ -428,6 +460,7 @@ test "two windows talk: a tone goes out and comes back, is muted, and ends" {
 test "without a click here, or without a socket, nothing listens: declined, elsewhere, an old x0x, one without voice" {
     provide { std.sys.MemFs, voice_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         stage(.Declined, move Orders {})?
+        stage(.Stranger, move Orders {})?
         stage(.Elsewhere, move Orders {})?
         stage(.Old, move Orders { version: "0.70.9" })?
     }
@@ -446,6 +479,7 @@ test "a call in trouble lets go of the microphone: the socket breaks, x0x takes 
 test "a microphone that the system asks about, or refuses, is not left open" {
     provide { std.sys.MemFs, voice_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
         stage(.Asked, move Orders {})?
+        stage(.Slow, move Orders {})?
         stage(.Refused, move Orders {})?
         stage(.Late, move Orders {})?
     }

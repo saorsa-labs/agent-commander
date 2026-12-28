@@ -20,10 +20,40 @@ fn talking() -> Run {
     assert r.does(.Told(out("c1", .Ringing))).is_empty()
     assert r.does(.Rang { n: 1, got: .Ok(out("c1", .Ringing)) }).is_empty()
     assert r.does(.Told(out("c1", .Accepted))) == [.Attach { n: 2, id: "c1" }]
-    assert r.does(.Opened { n: 2 }) == [.OpenMicrophone { muted: false }]
+    assert r.does(.Opened { n: 2 }) == [.OpenMicrophone { muted: false }] && waits(r)
+    assert r.does(.Listens).is_empty() && !waits(r)
     r
 }
 
+test "a question about the microphone that nobody answers ends the call after two minutes, and not one that was open before" {
+    let r = talking()
+    for _ in 0..5 { let _ = r.waits(25_000); assert r.does(.Came).is_empty() }
+    let r = Run {}
+    let _ = r.does(.Call { agent: "rowan" })
+    let _ = r.does(.Rang { n: 1, got: .Ok(out("c1", .Accepted)) })
+    assert r.does(.Opened { n: 2 }) == [.OpenMicrophone { muted: false }]
+    // The socket breaking in between does not begin the two minutes anew.
+    for _ in 0..2 { assert r.waits(25_000).is_empty() && r.does(.Came).is_empty() }
+    assert r.does(.Closed { n: 2, code: 1011 }).contains(.Attach { n: 3, id: "c1" })
+    let _ = r.does(.Opened { n: 3 })
+    for _ in 0..2 { assert r.waits(25_000).is_empty() && r.does(.Came).is_empty() }
+    assert r.waits(20_000).contains(.CloseMicrophone) && why(r) == .Some(.Unanswered)
+}
+
+test "somebody whose calls do not ring here makes no sound and cannot be answered, until they are known" {
+    let r = Run {}
+    let _ = r.does(.Know([]))
+    assert r.does(.Told(in_("c1", .Ringing))).is_empty() && r.s.callers.is_empty()
+    let _ = r.waits(500)
+    assert r.does(.Answer { id: "c1" }).is_empty() && !busy(r.s) && may_end(r.s)
+    assert r.does(.Know(["rowan"])) == [.StartRinging] && r.s.callers.len() == 1
+    assert r.does(.Know(["isla"])) == [.StopRinging] && r.s.callers.is_empty()
+    // One that has stopped does not come back.
+    let _ = r.does(.Told(in_("c1", .Ended(.TheyHungUp))))
+    assert r.does(.Know(["rowan"])).is_empty() && r.s.callers.is_empty()
+}
+
+fn waits(r: Run) -> bool { if r.s.mine is .Some(m) { m.waits() } else { false } }
 fn why(r: Run) -> Option<Why> { if r.s.mine is .Some(m) { m.over } else { .None } }
 
 test "a call out: it rings, they answer, the socket opens, and only then the microphone" {

@@ -85,8 +85,9 @@ pub fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, line:
     if narrow { if calls { "Call" } else { "Message" } } else if calls { "Call ${mootstone.phone.name(s, agent)}" } else { usual.clone() }
 }
 
-/// Their picture, or the first letter of their name.
+/// Their picture, or the first letters of their name, as on their page.
 fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, agent: str) {
+    if s.home is .Some(h) && h.with(agent) is .Some(who) { mootstone.shore_view.face(s, mut v, who, ROUND); return }
     let p = s.palette()
     let (name, id) = mootstone.phone.whose(s, agent)
     if s.picture(id) is .Some(x) { ui.kit.avatar_image(mut v, "face", x, ROUND, .Circle); return }
@@ -105,6 +106,8 @@ pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: 
     let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
     let clock = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
     let chip = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), bg: .Some(ink(p.surface)), color: .Some(ink(p.ink)), pad: ui.Insets.xy(16.0, 9.0), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
+    // How much of a name there is room for, beside the buttons.
+    let most = if room < 400.0 { home.names.LEAST } else { 24 }
     v.col("calls", ui.Box { gap: 8.0, max_w: 684.0, pad: ui.Insets { left: side, top: 14.0, right: side, bottom: 4.0 } }) { mut v =>
         for i in 0..all.len() {
             let asks = all[i] is .Asks { .. }
@@ -116,37 +119,37 @@ pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: 
                         let narrow = room < 400.0
                         v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                             face(s, mut v, agent)
-                            v.text_box("t", calls.words.calling(mootstone.phone.name(s, agent)), .Fill, .Hug, name)
+                            who(s, mut v, agent, "is calling", most, name, soft)
                             if !narrow { answers(s, mut v, id, ready, false) }
                         }
                         if narrow { v.row("below", ui.Box { gap: 8.0 }) { mut v => answers(s, mut v, id, ready, true) } }
                     }
                     .Calls { agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         face(s, mut v, agent)
-                        two(mut v, calls.words.calling(mootstone.phone.name(s, agent)), "Calls cannot be answered on this system yet.", name, soft)
+                        who(s, mut v, agent, "is calling. Calls cannot be answered on this system yet.", most, name, soft)
                     }
                     .Also { id, agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         face(s, mut v, agent)
-                        two(mut v, calls.words.calling(mootstone.phone.name(s, agent)), "To answer, hang up first.", name, soft)
+                        who(s, mut v, agent, "is calling. To answer, hang up first.", most, name, soft)
                         v.button_box("no", "Decline", .Hug, .Fixed(ROUND), chip, .Phone(.Decline(id.clone())))
                     }
                     .Other { id, agent } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         face(s, mut v, agent)
-                        two(mut v, mootstone.phone.name(s, agent), "This call is open, but not in this window.", name, soft)
+                        who(s, mut v, agent, "This call is open, but not in this window.", most, name, soft)
                         v.button_box("no", "Hang up", .Hug, .Fixed(ROUND), chip, .Phone(.HangUpOther(id.clone())))
                     }
-                    .Last { agent, text, named } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    .Last { agent, text } => v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         face(s, mut v, agent)
-                        said(s, mut v, agent, text, named, name, soft)
+                        who(s, mut v, agent, text, most, name, soft)
                     }
-                    .Mine { agent, text, named, timed, muted } => {
+                    .Mine { agent, text, timed, muted } => {
                         v.row("line", ui.Box { gap: if room < 340.0 { 7.0 } else { 10.0 }, align: .Center }) { mut v =>
                             face(s, mut v, agent)
                             // The buttons have no words of their own, so what the pointer is on says what it does here.
                             let row = v.scope_id()
                             let does = ""
                             for (key, says) in [("mute", muting(muted)), ("devices", CHOOSE), ("end", END)] { if v.hover_within(row.child(key)) { does = says.clone() } }
-                            if does.is_empty() { said(s, mut v, agent, text, named, name, if timed { clock } else { soft }) } else { said(s, mut v, agent, does, false, name, soft) }
+                            who(s, mut v, agent, if does.is_empty() { text } else { does }, most, name, if timed && does.is_empty() { clock } else { soft })
                             talk(s, mut v, room, muted)
                         }
                         if s.phone.menu { devices(s, mut v, room - 26.0) }
@@ -157,16 +160,18 @@ pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: 
     }
 }
 
-/// Who, and how it is. A sentence that names them needs no name above it.
-fn said(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, agent: str, text: str, named: bool, name: ui.StyleId, under: ui.StyleId) {
-    let who = mootstone.phone.name(s, agent)
-    two(mut v, if named { text } else { who }, if named { "" } else { text }, name, under)
-}
-
-fn two(mut v: ui.View<mootstone.shore.Msg>, top: str, below: str, name: ui.StyleId, under: ui.StyleId) {
+/// Who, with the mark, and under it how it is. As on the loch, the piece of the id is small like the mark.
+fn who(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, agent: str, says: str, most: u64, name: ui.StyleId, under: ui.StyleId) {
+    let small = v.style(ui.Style { color: .Some(ink(s.palette().muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    let all = home.names.cut(mootstone.phone.name(s, agent), most)
+    let bare = home.names.alone(all)
+    let rest = "${all[bare.len()..all.len()]} ${mootstone.phone.marks(s, agent)}".trim()
     v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-        v.text_box("n", top, .Fill, .Hug, name)
-        if !below.is_empty() { v.text_box("w", below, .Fill, .Hug, under) }
+        v.row("who", ui.Box { gap: 5.0, align: .Baseline }) { mut v =>
+            v.text("n", bare, name)
+            if !rest.is_empty() { v.text("m", rest, small) }
+        }
+        v.text_box("w", says, .Fill, .Hug, under)
     }
 }
 
@@ -194,7 +199,8 @@ fn talk(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, room: f32
         let move_ = ui.motion.Token { enter: quick, exit: quick }
         let theirs = v.spring("their-voice", s.phone.shown.levels.theirs, move_)
         let mine = v.spring("my-voice", s.phone.shown.levels.mine, move_)
-        if room >= 340.0 { v.canvas("voice", ui.Size { w: 34.0, h: 24.0 }) { mut c, _ => voice(mut c, theirs, ink(p.accent)) } }
+        // In a narrow bar the name needs the room, and the time says that it goes on.
+        if room >= 400.0 { v.canvas("voice", ui.Size { w: 34.0, h: 24.0 }) { mut c, _ => voice(mut c, theirs, ink(p.accent)) } }
         let k = ink(if muted { p.btn_ink } else { p.ink })
         let bg = if muted { ink(p.heather) } else { ground }
         button(s, mut v, "mute", Tone { bg, hover: if muted { bg } else { ink(p.surface_hover) }, edge: ink(if muted { p.heather } else { p.line_ui }) }, muting(muted), muted, .Mute(!muted), ROUND) { mut c => microphone(mut c, mine, muted, k, ink(p.accent), bg) }
@@ -256,11 +262,11 @@ fn list(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, title: st
 pub fn light(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
     v.canvas("light", ui.Size { w: 150.0, h: 110.0 }) { mut c, _ =>
         // Many thin layers, the outer ones thinnest, so that no ring is seen.
-        for i in 0..18 {
-            let f = 1.0 - i.to_f32() / 18.0
+        for i in 0..54 {
+            let f = 1.0 - i.to_f32() / 54.0
             let r = 54.0 * f
             let drift: ui.canvas.Drift = if still { .Still } else { .Breathe { period_ns: 2_600_000_000, low: 0.5 } }
-            c.arc(pt(75.0, 55.0), r / 2.0, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: r, ink: ui.Color.from_rgb(if dark { 0xF6C98A } else { 0xF0B25E }, 0.006 + 0.0035 * i.to_f32()), drift })
+            c.arc(pt(75.0, 55.0), r / 2.0, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: r, ink: ui.Color.from_rgb(if dark { 0xF6C98A } else { 0xF0B25E }, 0.002 + 0.0004 * i.to_f32()), drift })
         }
     }
 }

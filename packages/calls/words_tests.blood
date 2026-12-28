@@ -12,20 +12,22 @@ fn told(stage: calls.call.Stage) -> calls.call.Told { calls.call.Told { id: "c1"
 
 test "from the click to the end, it says only what is known" {
     let all: Vec<(u64, calls.call.Event)> = [(1_000, .Call { agent: "rowan" })]
-    assert bar(after(all), 1_000) == "Calling Rowan"
+    assert bar(after(all), 1_000) == "Calling"
     all.push((1_100, .Rang { n: 1, got: .Ok(told(.Ringing)) }))
-    assert bar(after(all), 1_100) == "Ringing Rowan"
+    assert bar(after(all), 1_100) == "Ringing"
     all.push((5_000, .Told(told(.Accepted))))
     assert bar(after(all), 5_000) == "Connecting"
     all.push((5_100, .Opened { n: 2 }))
     // x0x calls this active, but nobody has heard anything.
+    assert bar(after(all), 5_200) == "Connecting" && bar(after(all), 20_101) == "Waiting for your microphone"
+    all.push((5_300, .Listens))
     assert bar(after(all), 20_000) == "Connecting" && bar(after(all), 20_101) == "Connecting. No sound from Rowan yet."
     all.push((6_000, .Heard { muted: false }))
     assert bar(after(all), 6_000) == "0:00" && bar(after(all), 8_999) == "0:02" && bar(after(all), 9_001) == "Their sound has stopped"
     all.push((71_000, .Heard { muted: false }))
     assert bar(after(all), 71_500) == "1:05"
     all.push((72_000, .Heard { muted: true }))
-    assert bar(after(all), 72_000) == "Rowan is muted" && bar(after(all), 75_001) == "Their sound has stopped"
+    assert bar(after(all), 72_000) == "is muted" && bar(after(all), 75_001) == "Their sound has stopped"
     all.push((73_000, .Closed { n: 2, code: 1011 }))
     assert bar(after(all), 73_000) == "Connecting again"
     all.push((73_050, .Opened { n: 3 }))
@@ -49,5 +51,5 @@ test "every refusal is one line that names what is to be done" {
 }
 
 test "a name cannot play tricks, and somebody without one is somebody" {
-    assert calling("Row\u{202e}an\n\u{1b}[31m") == "Rowan[31m is calling" && calling(" \u{200b} ") == "Somebody is calling"
+    assert name("Row\u{202e}an\n\u{1b}[31m") == "Rowan[31m" && name(" \u{200b} ") == "Somebody"
 }

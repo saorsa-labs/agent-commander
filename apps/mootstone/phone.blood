@@ -21,10 +21,12 @@ pub enum Press {
 
 /// What stands in the bar for a while after a call.
 @derive(Eq, Show)
-pub struct Last { pub agent: str, pub text: str, pub named: bool, pub until: u64 }
+pub struct Last { pub agent: str, pub text: str, pub until: u64 }
 
 pub struct Phone {
     pub shown: mootstone.exchange.Shown = mootstone.exchange.Shown {}
+    /// Whose calls ring here, as the exchange was told last.
+    pub known: Vec<str> = []
     /// For the exchange. The window hands them on.
     pub orders: Vec<mootstone.exchange.Order> = []
     /// Since when each caller has stood in front of you.
@@ -46,17 +48,18 @@ pub enum Strip {
     Calls { agent: str }
     /// Somebody calls while you talk.
     Also { id: str, agent: str }
-    /// `named` when the text is short and says who it is itself, as in "Ringing Rowan".
-    Mine { agent: str, text: str, named: bool, timed: bool, muted: bool }
-    Last { agent: str, text: str, named: bool }
+    /// The text stands under the name.
+    Mine { agent: str, text: str, timed: bool, muted: bool }
+    Last { agent: str, text: str }
     /// A call that is open elsewhere.
     Other { id: str, agent: str }
 }
 
-/// The name for an agent that calls or is called, and the id of the person, or `""`.
+/// Whoever calls or is called: the name as it is drawn everywhere, and the id of the person or unlinked agent, or `""`.
+/// Never the name that comes with a call.
 pub fn whose(s: mootstone.shore.State, agent: str) -> (str, str) {
     let .Some(h) = s.home else { return ("Somebody", "") }
-    for p in h.people { if p.agents.contains(agent) { return (p.name.clone(), p.id.clone()) } }
+    if h.with(agent) is .Some(p) { return (p.name, p.id) }
     for m in h.machines {
         if m.own == agent { return (m.name.clone(), m.id.clone()) }
         for a in m.agents { if a.id == agent { return ("${a.name} on ${m.name}", a.id.clone()) } }
@@ -66,22 +69,47 @@ pub fn whose(s: mootstone.shore.State, agent: str) -> (str, str) {
 
 pub fn name(s: mootstone.shore.State, agent: str) -> str { whose(s, agent).0 }
 
+/// Whose it is, for the bar: `✓` only when x0x has checked this very agent since it started. `""` for your own.
+pub fn marks(s: mootstone.shore.State, agent: str) -> str {
+    let .Some(h) = s.home else { return "" }
+    let .Some(p) = h.with(agent) else { return "" }
+    home.words.marks(home.model.Person { proven: p.sure.contains(agent), ..p })
+}
+
+/// Whose calls ring here: those of agents you marked as known, of people whose agent it is beyond doubt, and your own.
+/// Whatever x0x lets through besides rings nowhere, because nobody could tell whose it is.
+fn known(h: home.model.Home) -> Vec<str> {
+    let out = h.contacts.clone()
+    for p in h.people { for a in p.sure { out.push(a.clone()) } }
+    for m in h.machines {
+        out.push(m.own.clone())
+        for a in m.agents { out.push(a.id.clone()) }
+    }
+    out
+}
+
+/// Tells the exchange whose calls ring here, after every reading.
+pub fn know(mut s: mootstone.shore.State) {
+    if s.demo { return }
+    let .Some(h) = s.home else { return }
+    let now = known(h)
+    if now != s.phone.known { s.phone.known = now.clone(); s.phone.orders.push(.Do(.Know(now))) }
+}
+
 /// The agent that a call to the person of the open page goes to, when they can be called now.
 pub fn may_call(s: mootstone.shore.State) -> Option<str> {
     if !s.phone.shown.can || calls.call.busy(s.phone.shown.calls) { return .None }
     let .Some(h) = s.home else { return .None }
     let .Person(id) = s.topic else { return .None }
-    // Where a message goes, a call goes too. Something that they lent you is not them.
+    // Where a message goes, a call goes too.
     let .Person(_, agent) = s.to() else { return .None }
-    if h.shares.any({ x => x.theirs && x.person == id && x.agents.contains(agent) }) { return .None }
+    let .Some(p) = h.who(id) else { return .None }
+    // As with sharing: somebody whom x0x has not heard since it started has to wait until it has. Something that they
+    // lent you is not them. An agent without an owner has to be one that you marked as known.
+    let fits = if p.lone { h.contacts.contains(agent) } else { p.sure.contains(agent) && !h.shares.any({ x => x.theirs && x.person == id && x.agents.contains(agent) }) }
+    if !fits { return .None }
     if s.phone.shown.calls.callers.any({ c => c.agent == agent }) || s.phone.shown.calls.others.any({ o => o.agent == agent }) { return .None }
     .Some(agent)
-}
-
-/// Whether what is said of a call has the name in it, and is short enough to stand alone.
-fn names(m: calls.call.Mine, who: str, now: u64) -> bool {
-    let text = calls.words.say(m, who, now)
-    text.len() < 40 && text != calls.words.say(m, "", now)
 }
 
 /// Whether anything of a call is going on, so that the window looks often.
@@ -150,8 +178,8 @@ pub fn hear(mut s: mootstone.shore.State, move now: mootstone.exchange.Shown) {
             let who = name(s, m.agent)
             let text = if s.phone.shown.trouble.is_empty() { calls.words.say(m, who, s.now_ms) } else { trouble(s.phone.shown.trouble) }
             // A long reason takes longer to read.
-            s.phone.last = .Some(Last { agent: m.agent.clone(), text: text.clone(), named: s.phone.shown.trouble.is_empty() && names(m, who, s.now_ms), until: s.now_ms + std.num.max(4_000, text.len() * 75) })
-            s.note(at, if calls.words.lasted(m, m.over_at) is .Some(t) { "You talked with $who for $t." } else if m.incoming { "$who called. $text" } else { "You called $who. $text" })
+            s.phone.last = .Some(Last { agent: m.agent.clone(), text: text.clone(), until: s.now_ms + std.num.max(4_000, text.len() * 75) })
+            s.note(at, if calls.words.lasted(m, if m.over is .Some(.Vanished) { m.last } else { m.over_at }) is .Some(t) { "You talked with $who for $t." } else if m.incoming { "$who called. $text" } else { "You called $who. $text" })
         }
     }
     if !s.phone.shown.note.is_empty() {
@@ -204,10 +232,9 @@ pub fn strips(s: mootstone.shore.State) -> Vec<Strip> {
     if c.mine is .Some(m) && busy {
         let text = calls.words.say(m, name(s, m.agent), s.now_ms)
         let timed = calls.words.lasted(m, s.now_ms) == .Some(text.clone())
-        let named = names(m, name(s, m.agent), s.now_ms)
-        let (text, named, timed) = if s.phone.note is .Some(n) { (n.0.clone(), false, false) } else { (text, named, timed) }
-        out.push(.Mine { agent: m.agent.clone(), text, named, timed, muted: m.muted })
-    } else if s.phone.last is .Some(l) { out.push(.Last { agent: l.agent.clone(), text: l.text.clone(), named: l.named }) }
+        let (text, timed) = if s.phone.note is .Some(n) { (n.0.clone(), false) } else { (text, timed) }
+        out.push(.Mine { agent: m.agent.clone(), text, timed, muted: m.muted })
+    } else if s.phone.last is .Some(l) { out.push(.Last { agent: l.agent.clone(), text: l.text.clone() }) }
     for x in c.callers {
         if out.len() >= 3 { break }
         out.push(if !s.phone.shown.here { Strip.Calls { agent: x.agent.clone() } } else if busy { Strip.Also { id: x.id.clone(), agent: x.agent.clone() } } else { Strip.Asks { id: x.id.clone(), agent: x.agent.clone(), ready: ready(s, x.id) } })
@@ -250,7 +277,8 @@ pub fn pretend(mut s: mootstone.shore.State) {
 }
 
 /// Shows an invented call: `ringing`, `talking`, `muted`, `quiet`, `menu`, `incoming`, `second`, `refused`,
-/// `over`, `elsewhere`, `gone` for a microphone that is gone, or `unable` for a system without a voice box.
+/// `over`, `elsewhere`, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
+/// without an owner that calls.
 pub fn pose(mut s: mootstone.shore.State, how: str) {
     let (rowan, isla, id) = ("a-rowan", "a-isla", "c-1")
     let now = s.now_ms
@@ -263,6 +291,7 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
     s.phone.shown.here = how != "unable"
     match how {
         "incoming" | "unable" => play(mut s, .Told(calls.call.Told { incoming: true, ..ringing.clone() }), now)
+        "unlinked" => play(mut s, .Told(calls.call.Told { incoming: true, agent: "7be1d20c55aa", ..ringing.clone() }), now)
         "elsewhere" => play(mut s, .Told(calls.call.Told { incoming: true, stage: .Accepted, ..ringing.clone() }), now)
         _ => {
             let long = if how == "over" || how == "refused" || how == "ringing" { 0 } else { std.num.min(now, 252_000) }
@@ -275,6 +304,7 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
             play(mut s, .Told(calls.call.Told { stage: .Accepted, ..ringing.clone() }), then)
             // The wish to open the socket has the number 2.
             play(mut s, .Opened { n: 2 }, then)
+            play(mut s, .Listens, then)
             play(mut s, .Heard { muted: false }, then)
             play(mut s, .Heard { muted: how == "quiet" }, now)
             if how == "muted" { play(mut s, .Mute(true), now) }

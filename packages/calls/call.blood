@@ -57,6 +57,8 @@ pub enum Why {
     Broken
     /// Nothing came from them any more, and x0x itself never ends a call for that.
     Vanished
+    /// The system asked whether this app may use the microphone, and nobody said.
+    Unanswered
 }
 
 @derive(Eq, Show)
@@ -80,6 +82,10 @@ pub enum Event {
     Opened { n: u64 }
     NotOpened { n: u64, why: No }
     Closed { n: u64, code: u16 }
+    /// The microphone is open.
+    Listens
+    /// Whose calls ring here. Until this is said, everybody's do.
+    Know(Vec<str>)
     /// Frames of theirs come in, played or not. Now and then is often enough, here too.
     Came
     /// A frame of theirs was played. `muted` is what they say of their microphone. Now and then is often enough.
@@ -129,6 +135,10 @@ pub struct Mine {
     priv known: u64 = 0
     /// When the last frame of theirs came, or when they could have begun to send some.
     priv came: u64 = 0
+    /// When the microphone was wished for first.
+    priv wished: Option<u64> = .None
+    /// It has been open since.
+    priv listens: bool = false
     priv line: Line = .Shut
     priv tries: u64 = 0
     priv began: u64 = 0
@@ -147,6 +157,9 @@ pub fn Mine.is_accepted(m: Mine) -> bool { m.accepted }
 /// Since when the socket for the sound is open, if it is.
 pub fn Mine.open_since(m: Mine) -> Option<u64> { if m.line is .Open { since, .. } { .Some(since) } else { .None } }
 
+/// The microphone was wished for and has not opened yet. The system may be asking whether this app may use it.
+pub fn Mine.waits(m: Mine) -> bool { m.wished.is_some() && !m.listens }
+
 /// x0x closed the socket because the call is over, and has not said why yet.
 pub fn Mine.is_ending(m: Mine) -> bool { m.line is .Ending { .. } }
 
@@ -163,6 +176,9 @@ pub struct State {
     pub mine: Option<Mine> = .None
     pub callers: Vec<Caller> = []
     pub others: Vec<Other> = []
+    /// Those who call and do not ring here.
+    priv strangers: Vec<Caller> = []
+    priv known: Option<Vec<str>> = .None
     priv n: u64 = 0
     /// Rings that were called off before x0x named them.
     priv unnamed: Vec<Unnamed> = []
@@ -181,9 +197,11 @@ const RINGS_MS: u64 = 35_000
 /// x0x may take 55 s to tell whether it could ring, and then 30 s are left.
 const HOPELESS_MS: u64 = 90_000
 const SHOWN_MS: u64 = 4_000
-/// A muted side sends frames, too. So whoever sends nothing for this long is not there any more,
-/// or leaves their system's question about the microphone unanswered.
+/// A muted side sends frames, too, and so does one whose system still asks about the microphone. So whoever sends nothing
+/// for this long is not there any more.
 const GONE_MS: u64 = 30_000
+/// How long the system's question about the microphone may stand while the other side waits.
+const ASKED_MS: u64 = 120_000
 /// How long x0x has to tell why, once it closed the socket because the call is over.
 const REASON_MS: u64 = 2_000
 const TRIES: u64 = 6
@@ -260,6 +278,7 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
             s.others.retain({ o => all.any({ t => t.id == o.id }) })
             // What x0x told only after it was asked for the list need not be in there.
             s.callers.retain({ c => c.since >= asked || all.any({ t => t.id == c.id }) })
+            s.strangers.retain({ c => c.since >= asked || all.any({ t => t.id == c.id }) })
             if s.mine.clone() is .Some(m) {
                 if m.over.is_none() && m.ours && m.known < asked && !all.any({ t => t.id == m.id }) { over(mut s, .X0x(.Unsaid), now, mut out); finished(mut s, m.id) }
             }
@@ -267,7 +286,7 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
         .Rang { n, got } => rang(mut s, n, got, now, mut out)
         .Accepted { id, got } => accepted(mut s, id, got, now, mut out)
         .Opened { n } => {
-            if uses(s, n) { change(mut s, { mut m => m.line = .Open { n, since: now } }) } else { out.push(.Detach { n }) }
+            if uses(s, n) { change(mut s, { mut m => m.line = .Open { n, since: now }; if m.wished.is_none() { m.wished = .Some(now) } }) } else { out.push(.Detach { n }) }
         }
         .NotOpened { n, why } => {
             if !uses(s, n) { return }
@@ -287,6 +306,13 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
                 _ => again(mut s, .Broken, now, mut out)
             }
         }
+        .Listens => change(mut s, { mut m => m.listens = true })
+        .Know(agents) => {
+            s.known = .Some(agents.clone())
+            let all = std.mem.take(mut s.callers)
+            all.append_move(std.mem.take(mut s.strangers))
+            for c in move all { if rings_here(s, c.agent) { s.callers.push(c) } else { s.strangers.push(c) } }
+        }
         .Came => change(mut s, { mut m => m.came = now })
         .Heard { muted } => change(mut s, { mut m =>
             if m.line is .Open { .. } {
@@ -305,6 +331,7 @@ fn happen(mut s: State, e: Event, now: u64, mut out: Vec<Wish>) {
 /// What follows from how things stand now, whatever it was that happened.
 fn settle(mut s: State, now: u64, mut out: Vec<Wish>) {
     s.callers.retain({ c => now < c.since + RINGS_MS })
+    s.strangers.retain({ c => now < c.since + RINGS_MS })
     let .Some(m) = s.mine.clone() else { return }
     if m.over.is_some() {
         if now >= m.over_at + SHOWN_MS { s.mine = .None }
@@ -315,6 +342,7 @@ fn settle(mut s: State, now: u64, mut out: Vec<Wish>) {
         return
     }
     if now >= m.came + GONE_MS { end(mut s, .Vanished, now, mut out); return }
+    if m.wished is .Some(t) && !m.listens && now >= t + ASKED_MS { end(mut s, .Unanswered, now, mut out); return }
     let attach = match m.line {
         .Shut => true
         .Again { at } => now >= at
@@ -366,6 +394,7 @@ fn drop(mut s: State, id: str, mut out: Vec<Wish>) {
 
 fn finished(mut s: State, id: str) {
     s.callers.retain({ c => c.id != id })
+    s.strangers.retain({ c => c.id != id })
     s.others.retain({ o => o.id != id })
     if s.done.contains(id) { return }
     if s.done.len() >= 4 * MOST_CALLS { let _ = s.done.try_remove(0) }
@@ -390,14 +419,19 @@ fn told(mut s: State, t: Told, now: u64, mut out: Vec<Wish>) {
         _ if s.done.contains(t.id) => {}
         .Ringing => if t.incoming {
             // A list can be older than the news that came before it, and then this one was answered already.
-            if s.callers.len() < MOST_CALLS && !s.others.any({ o => o.id == t.id }) && !s.callers.any({ c => c.id == t.id }) { s.callers.push(Caller { id: t.id.clone(), agent: t.agent.clone(), since: now }) }
+            if s.others.any({ o => o.id == t.id }) || s.callers.any({ c => c.id == t.id }) || s.strangers.any({ c => c.id == t.id }) { return }
+            let new = Caller { id: t.id.clone(), agent: t.agent.clone(), since: now }
+            if rings_here(s, t.agent) { if s.callers.len() < MOST_CALLS { s.callers.push(new) } } else if s.strangers.len() < MOST_CALLS { s.strangers.push(new) }
         } else { named(mut s, t, mut out) }
         .Accepted => {
             s.callers.retain({ c => c.id != t.id })
+            s.strangers.retain({ c => c.id != t.id })
             elsewhere(mut s, t.id, t.agent)
         }
     }
 }
+
+fn rings_here(s: State, agent: str) -> bool { if s.known is .Some(all) { all.contains(agent) } else { true } }
 
 fn elsewhere(mut s: State, id: str, agent: str) {
     if s.others.len() < MOST_CALLS && !s.others.any({ o => o.id == id }) { s.others.push(Other { id: id.clone(), agent: agent.clone() }) }

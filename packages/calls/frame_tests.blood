@@ -7,6 +7,11 @@ test "a frame is laid out as x0x writes it down" {
     assert decode(raw) == .Some(f)
 }
 
+test "one that waits for its microphone is quiet for whoever does not know the bit" {
+    let raw = encode(waiting(3)) ?? []
+    assert raw == [1, 6, 0, 0, 0, 3, 0, 0, 0, 0, 0, 60, 0xf8, 0xff, 0xfe] && decode(raw) == .Some(waiting(3))
+}
+
 test "what is longer, shorter, empty or of another version is dropped" {
     let whole = encode(Frame { seq: 1, opus: Vec.filled<u8>(MOST_OPUS, 7) }) ?? []
     assert whole.len() == 1188 && decode(whole).is_some()
@@ -19,12 +24,12 @@ test "what is longer, shorter, empty or of another version is dropped" {
     assert decode(small).is_none()
 }
 
-test "a bit that this version does not know changes nothing, and only ours means muted" {
+test "a bit that this version does not know changes nothing, and ours mean what they say" {
     let raw = encode(Frame { seq: 9, opus: [7] }) ?? []
     for flags in 0..256 {
         raw[1] = flags.to_u8()
         let .Some(f) = decode(raw) else { assert false; return }
-        assert f.seq == 9 && f.opus == [7] && f.muted == ((flags / 2) % 2 == 1)
+        assert f.seq == 9 && f.opus == [7] && f.muted == ((flags / 2) % 2 == 1) && f.waits == ((flags / 4) % 2 == 1)
     }
 }
 

@@ -8,6 +8,10 @@ pub const MOST_OPUS: u64 = 1176
 /// Bit 0 is reserved by saorsa-webrtc for the end of a stretch of talk. Nothing reads or writes the others, so a client
 /// that does not know this one plays the Opus as always. That is why a muted frame has to carry quiet Opus.
 const MUTED: u8 = 0b10
+/// Their microphone is not open yet. Such a frame is muted as well.
+const WAITS: u8 = 0b100
+/// 20 ms of silence as Opus writes it.
+const SILENCE: [u8; 3] = [0xf8, 0xff, 0xfe]
 
 @derive(Eq, Show)
 pub struct Frame {
@@ -16,15 +20,20 @@ pub struct Frame {
     pub at_ms: u64 = 0
     /// They say that their microphone is muted.
     pub muted: bool = false
+    /// There is no microphone yet, because their system asks about it. It is no choice of theirs.
+    pub waits: bool = false
     pub opus: Vec<u8>
 }
+
+/// Says that somebody is there, before their microphone is.
+pub fn waiting(seq: u32) -> Frame { Frame { seq, at_ms: seq.to_u64() * 20, muted: true, waits: true, opus: SILENCE.to_vec() } }
 
 /// The bytes for x0x, or nothing when there is no sound in it or too much.
 pub fn encode(f: Frame) -> Option<Vec<u8>> {
     if f.opus.is_empty() || f.opus.len() > MOST_OPUS { return .None }
     let out = std.bytes.Bytes.with_capacity(HEAD + f.opus.len())
     out.push_byte(VERSION)
-    out.push_byte(if f.muted { MUTED } else { 0 })
+    out.push_byte((if f.muted { MUTED } else { 0 }) | (if f.waits { WAITS } else { 0 }))
     out.push_u32_be(f.seq)
     out.push_u16_be((f.at_ms >> 32).to_u16())
     out.push_u32_be(f.at_ms.to_u32())
@@ -41,5 +50,5 @@ pub fn decode(raw: [u8]) -> Option<Frame> {
     let seq = r.u32_be()?
     let high = r.u16_be()?.to_u64()
     let at_ms = (high << 32) | r.u32_be()?.to_u64()
-    .Some(Frame { seq, at_ms, muted: (flags & MUTED) != 0, opus: raw[HEAD..].to_vec() })
+    .Some(Frame { seq, at_ms, muted: (flags & MUTED) != 0, waits: (flags & WAITS) != 0, opus: raw[HEAD..].to_vec() })
 }

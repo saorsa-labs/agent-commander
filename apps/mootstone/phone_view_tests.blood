@@ -64,17 +64,6 @@ test "no key calls or answers, and every other button has one" {
     assert reach("talking", true) == [.Mute(true), .Menu, .HangUp]
 }
 
-test "only a sentence that names them stands without the name, however short it is" {
-    for (how, named) in [("ringing", true), ("quiet", true), ("talking", false), ("over", false), ("refused", false)] {
-        let s = posed("")
-        let h = s.home ?? home.demo.make()
-        for i in 0..h.people.len() { h.people[i].name = "Call" }
-        s.home = .Some(h)
-        mootstone.phone.pose(mut s, how)
-        match mootstone.phone.strips(s)[0] { .Mine { named: is, .. } | .Last { named: is, .. } => assert is == named, _ => assert false }
-    }
-}
-
 test "the button is there only for a person who can be called" {
     let s = posed("")
     assert mootstone.phone.may_call(s) == .Some("a-rowan")
@@ -84,6 +73,56 @@ test "the button is there only for a person who can be called" {
     for t in [home.words.Topic.Fae, .You, .Agent("a-kestrel"), .Machine("m-desktop"), .Space("s-harbour"), .FaeOf("u-rowan")] { s.go_to(t.clone()); assert mootstone.phone.may_call(s).is_none() }
 }
 
+fn after_restart() -> mootstone.shore.State {
+    let s = posed("")
+    s.demo = false
+    s.take(home.model.make(home.demo.restarted(), home.demo.NOW), "20:42")
+    s
+}
+
+/// The page of the one whose agent this is.
+fn open(mut s: mootstone.shore.State, agent: str) { if s.home is .Some(h) && h.with(agent) is .Some(p) { s.go_to(.Person(p.id)) } }
+
+test "somebody whom x0x has not heard since it started cannot be called, as nothing can be shared with them" {
+    let s = after_restart()
+    for (agent, can, mark) in [("a-rowan", false, "~"), ("a-isla", true, "✓"), ("7be1d20c55aa", true, "~")] {
+        open(mut s, agent)
+        assert mootstone.phone.may_call(s) == (if can { .Some(agent.clone()) } else { .None })
+        assert mootstone.pages.deeds(s).any({ d => d.0 == "Share something" }) == can
+        assert mootstone.phone.marks(s, agent) == mark
+    }
+    // An unlinked agent that is not among those you know, but only has something of yours.
+    let h = s.home.clone() ?? home.demo.make()
+    h.contacts.retain({ a => a != "7be1d20c55aa" })
+    s.home = .Some(h)
+    assert mootstone.phone.may_call(s).is_none()
+}
+
+test "whoever calls has the name and the mark that they have everywhere here, and that of the very agent" {
+    let s = after_restart()
+    assert mootstone.phone.name(s, "a-rowan") == "Rowan · 9f21" && mootstone.phone.marks(s, "a-rowan") == "~"
+    assert mootstone.phone.name(s, "a-kestrel") == "Kestrel on Desktop" && mootstone.phone.marks(s, "a-kestrel").is_empty() && mootstone.phone.name(s, "a-nobody").starts_with("Agent ")
+    // One agent of theirs is proven. That does not make the other one theirs beyond doubt.
+    let h = s.home.clone() ?? home.demo.make()
+    for i in 0..h.people.len() { if h.people[i].agents.contains("a-isla") { h.people[i].agents.push("a-isla2") } }
+    s.home = .Some(h)
+    assert mootstone.phone.marks(s, "a-isla") == "✓" && mootstone.phone.name(s, "a-isla2") == "Isla" && mootstone.phone.marks(s, "a-isla2") == "~"
+}
+
+test "what rings here is said once: agents you know, people beyond doubt, your own, and nobody else" {
+    let s = after_restart()
+    assert s.phone.orders.len() == 1
+    let who = s.phone.known.clone()
+    for a in ["a-rowan", "a-isla", "7be1d20c55aa", "a-desktop", "a-kestrel"] { assert who.contains(a) }
+    assert !who.contains("a-stranger")
+    s.take(home.model.make(home.demo.restarted(), home.demo.NOW), "20:43")
+    assert s.phone.orders.len() == 1
+    let raw = home.demo.restarted()
+    for i in 0..raw.contacts.len() { if raw.contacts[i].agent_id == "a-rowan" { raw.contacts[i].trust_level = "blocked" } }
+    s.take(home.model.make(raw, home.demo.NOW), "20:44")
+    assert s.phone.orders.len() == 2 && !s.phone.known.contains("a-rowan")
+}
+
 test "a call is written down once, with how it ended" {
     let s = posed("talking")
     let had = s.record.len()
@@ -91,7 +130,7 @@ test "a call is written down once, with how it ended" {
     s.now_ms += 200
     mootstone.phone.pretend(mut s)
     assert s.record.len() == had + 1 && s.record[had].text.starts_with("You talked with Rowan for 4:1")
-    assert mootstone.phone.strips(s) == [.Last { agent: "a-rowan", text: "Call ended", named: false }]
+    assert mootstone.phone.strips(s) == [.Last { agent: "a-rowan", text: "Call ended" }]
     s.now_ms += 4_000
     mootstone.phone.look(mut s)
     assert mootstone.phone.strips(s).is_empty() && mootstone.phone.idle(s)
@@ -124,7 +163,7 @@ test "a device that is gone is said once in the bar, and then the bar goes on as
 
 test "every state of a call draws on every kind of page, wide and narrow" {
     for size in [(1280.0f32, 800.0f32), (420.0, 820.0), (360.0, 480.0)] {
-        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable"] {
+        for how in ["ringing", "talking", "muted", "quiet", "menu", "incoming", "second", "refused", "over", "elsewhere", "gone", "unable", "unlinked"] {
             let s = posed(how)
             s.now_ms -= 1_000
             s.theme = if size.0 > 1000.0 { .Dark } else { .Light }
@@ -139,3 +178,16 @@ test "every state of a call draws on every kind of page, wide and narrow" {
         }
     }
 }
+
+test "half a minute of nothing is not counted as talking" {
+    let s = posed("talking")
+    let had = s.record.len()
+    let next = s.phone.shown.clone()
+    let (state, _) = calls.call.step(std.mem.replace(mut next.calls, calls.call.start()), .Tick, s.now_ms + 31_000)
+    next.calls = move state
+    s.now_ms += 31_000
+    mootstone.phone.hear(mut s, move next)
+    assert why(s) == .Some(.Vanished) && s.record.len() == had + 1 && s.record[had].text.starts_with("You talked with Rowan for 4:1")
+}
+
+fn why(s: mootstone.shore.State) -> Option<calls.call.Why> { s.phone.shown.calls.mine?.over.clone() }

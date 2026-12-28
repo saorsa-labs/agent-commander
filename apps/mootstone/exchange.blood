@@ -94,11 +94,13 @@ enum Stands { Shut, Opening, Open }
 struct Switch {
     /// The number of the socket that the microphone may be open for. 0 is off.
     on: u64 = 0
-    /// Counts the calls, so that each begins with a time of its own.
+    /// Counts the calls, so that a ring or an answer for an old one does not go out.
     call: u64 = 0
     /// The call that is on its way or open now. 0 is none.
     live: u64 = 0
     muted: bool = false
+    /// The number of the next frame. Both workers count on from it, so that the other side takes none for an old one.
+    seq: u32 = 0
     microphone: str = ""
     speaker: str = ""
     /// Counts the changes of the two.
@@ -225,7 +227,7 @@ fn grant(h: Hub, w: calls.call.Wish, mut going: u64, mut line: u64) needs { Box 
 }
 
 /// The number of a call that begins now.
-fn begin(h: Hub) -> u64 { h.switch.with_mutex({ mut s => s.call += 1; s.live = s.call; s.call }) }
+fn begin(h: Hub) -> u64 { h.switch.with_mutex({ mut s => s.call += 1; s.live = s.call; s.seq = 0; s.call }) }
 
 /// Wakes the window. Full means that it has not looked yet, and then it will.
 fn wake(knock: i32) needs { std.sys.Net } {
@@ -238,6 +240,9 @@ fn wake(knock: i32) needs { std.sys.Net } {
 /// The only one that knows how the calls stand.
 fn decide(h: Hub, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, knock: i32) needs { Box, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let see = Shown { here: Box.can() }
+    // Nobody rings before the window has said whose calls do.
+    let (s, _) = calls.call.step(calls.call.start(), .Know([]), 0)
+    see.calls = move s
     let told: Option<Shown> = .None
     let last = ms()
     let ticked = last
@@ -378,7 +383,7 @@ fn listen(dir: str, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.
 /// Holds the socket for the sound.
 fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let open: Option<(u64, calls.line.Line)> = .None
-    let told = 0u64
+    let (told, due) = (0u64, 0u64)
     loop {
         if std.tasks.scope_cancelled() { break }
         // While nothing is open it waits for something to do.
@@ -407,8 +412,9 @@ fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, s
         loop {
             match l.next(until) {
                 .Frame(raw) => if calls.frame.decode(raw) is .Some(f) {
-                    let _ = h.came.try_send(move f)
                     let now = ms()
+                    // One without a microphone says no more than that they are there.
+                    if !f.waits { let _ = h.came.try_send(move f) }
                     if now >= told + 1_000 { told = now; let _ = tell.send(.Do(.Came)) }
                 }
                 .Closed(code) => { let _ = h.urgent.send(.Closed { n, code }); let _ = tell.send(.Look); gone = true; break }
@@ -419,7 +425,16 @@ fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, s
         }
         if gone { l.close(); continue }
         // Held, so that a mute comes before a frame or after it, and never while one is in hand here.
-        h.switch.with_mutex({ mut _ => while h.out.try_recv() is .Ok(raw) { let _ = l.send(raw, std.sys.Clock.now() + 100_000_000) } })
+        h.switch.with_mutex({ mut s =>
+            while h.out.try_recv() is .Ok(raw) { let _ = l.send(raw, std.sys.Clock.now() + 100_000_000) }
+            // While the system asks about the microphone, the other side has to know that somebody is there.
+            let now = ms()
+            if !(s.stands is .Open) && now >= due {
+                due = std.num.max(due + 20, now)
+                if calls.frame.encode(calls.frame.waiting(s.seq)) is .Some(raw) { let _ = l.send(raw, std.sys.Clock.now() + 100_000_000) }
+                s.seq = s.seq.wrapping_add(1)
+            }
+        })
         shut(std.mem.replace(mut open, .Some((n, l))))
     }
     shut(move open)
@@ -462,12 +477,11 @@ fn speak(h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock, std.
     h.switch.with_mutex({ mut s => s.there = true })
     // The socket and the choice that it is open for.
     let (have, turn) = (0u64, 0u64)
-    let (call, seq) = (0u64, 0u32)
     let p = Speaker { jitter: calls.jitter.Jitter.new() }
     loop {
         if have == 0 { if (try h.voice.recv()) is .Err(_) { break } } else if rest(5) { break }
         while h.voice.try_recv() is .Ok(_) {}
-        let (on, now_call, now_turn) = h.switch.with_mutex({ mut s => (s.on, s.call, s.turn) })
+        let (on, now_turn) = h.switch.with_mutex({ mut s => (s.on, s.turn) })
         if on != have || (on != 0 && now_turn != turn) {
             if on == 0 { Box.close(); have = 0; stand(h, .Shut); continue }
             // If the switch is turned off just after this, the box may still open for a moment. Then it is closed
@@ -489,7 +503,7 @@ fn speak(h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock, std.
             h.switch.with_mutex({ mut s => s.stands = .Open; s.opened = chosen })
             have = on
             turn = chosen
-            if call != now_call { call = now_call; seq = 0 }
+            let _ = tell.send(.Do(.Listens))
             // What came while it opened is late.
             while h.came.try_recv() is .Ok(_) {}
             p = Speaker { jitter: calls.jitter.Jitter.new(), at: ms() }
@@ -502,8 +516,8 @@ fn speak(h: Hub, tell: std.sync.Channel<Order>) needs { Box, std.sys.Clock, std.
                 match Box.take() {
                     .Packet(opus) => {
                         // What there is no room for is old by the time there is.
-                        if calls.frame.encode(calls.frame.Frame { seq, at_ms: seq.to_u64() * 20, muted: s.muted, opus: move opus }) is .Some(raw) { let _ = h.out.try_send(raw) }
-                        seq = seq.wrapping_add(1)
+                        if calls.frame.encode(calls.frame.Frame { seq: s.seq, at_ms: s.seq.to_u64() * 20, muted: s.muted, opus: move opus }) is .Some(raw) { let _ = h.out.try_send(raw) }
+                        s.seq = s.seq.wrapping_add(1)
                         true
                     }
                     .NotYet => false
