@@ -7,9 +7,6 @@ fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
 fn round(width: f32, k: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink: k, caps: ui.CAP_ROUND } }
 
-/// A round button's size.
-const ROUND: f32 = 40.0
-
 /// A telephone's handset around the middle of `side` by `side`, turned by `turn`. Level and with its ends down it hangs up.
 fn handset(mut c: ui.canvas.Ctx, side: f32, turn: f32, k: ui.Color) {
     let mid = pt(side / 2.0, side / 2.0)
@@ -74,28 +71,10 @@ fn voice(mut c: ui.canvas.Ctx, level: f32, k: ui.Color) {
     }
 }
 
-/// Keys and their repeats do nothing here: only a click calls, answers, turns the camera on or shares the screen.
-fn no_keys(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
-    match e.kind { .Key { key: ui.KeyIn.Enter, .. } | .Key { key: ui.KeyIn.Space, .. } | .KeyUp { .. } => .Take, _ => .Pass }
-}
-
-struct Tone { bg: ui.Color, hover: ui.Color, edge: ui.Color }
-
 /// How a button of something that can be on is coloured.
 fn lit(s: mootstone.shore.State, on: bool, ground: ui.Color) -> Tone {
     let p = s.palette()
     if on { Tone { bg: ink(p.btn_bg), hover: ink(p.btn_bg_hover), edge: ink(p.btn_bg) } } else { Tone { bg: ground, hover: ink(p.surface_hover), edge: ink(p.line_ui) } }
-}
-
-fn button(mut v: ui.View<mootstone.shore.Msg>, key: str, t: Tone, says: str, on: bool, move p: mootstone.phone.Press, size: f32, paint: |mut ui.canvas.Ctx| -> ()) {
-    let face = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(t.edge), bg: .Some(t.bg), hover_bg: .Some(t.hover) })
-    let by_key = !(p is .Call(_) | .Show(_, true))
-    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: face }) { mut v =>
-        v.on_click(.Phone(move p))
-        v.describe(if on { ui.SELECTED } else { 0u8 }, says)
-        v.canvas("c", ui.Size { w: 24.0, h: 24.0 }) { mut c, _ => paint(mut c) }
-    }
-    if by_key { v.on_input { move e => mootstone.shore_view.once(e) } } else { v.on_input { move e => no_keys(e) } }
 }
 
 /// The button that calls the person of the open page. The camera is turned on and the screen shared in the call, and nowhere else.
@@ -227,17 +206,6 @@ const END: str = "Hang up"
 fn showing(on: bool) -> str { if on { "Turn your camera off" } else { "Turn your camera on" } }
 fn sharing(on: bool) -> str { if on { "Stop sharing" } else { "Share a window or your screen" } }
 fn muting(muted: bool) -> str { if muted { "Unmute your microphone" } else { "Mute your microphone" } }
-
-/// Decline stands at the right end, as it does while you talk: a click that comes as one turns into the other never answers.
-fn answers(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, ready: bool, wide: bool) {
-    let p = s.palette()
-    let w = if wide { ui.Sizing.Fill } else { ui.Sizing.Hug }
-    let base = ui.Style { corners: .Capsule, border_w: 1.0, pad: ui.Insets.xy(18.0, 9.0), text_align: .Some(.Center), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
-    v.button_box("yes", "Answer", w, .Fixed(ROUND), v.style(ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), color: .Some(ink(p.btn_ink)), border: .Some(ink(p.btn_bg)), ..base }), .Phone(.Answer(id.clone())))
-    if !ready { v.describe(ui.DISABLED, "") }
-    v.on_input { move e => no_keys(e) }
-    v.button_box("no", "Decline", w, .Fixed(ROUND), v.style(ui.Style { bg: .Some(ink(p.surface)), hover_bg: .Some(ink(p.surface_hover)), color: .Some(ink(p.ink)), border: .Some(ink(p.line_ui)), ..base }), .Phone(.Decline(id.clone())))
-}
 
 /// What can be done in a call: their voice, your camera, your screen, your microphone, the choice of devices, and the end.
 fn talk(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, room: f32, muted: bool, seen: Option<bool>, shares: Option<bool>) {

@@ -25,7 +25,7 @@ pub struct Facts {
 }
 
 /// What keeps MootStone and its owner safe: a folder, or one file. In small letters.
-const GUARDS: [str; 43] = [
+const GUARDS: [str; 50] = [
     // The fence around agents, the sandbox, and what a program apart may say.
     "packages/acp/", "packages/ext_host/", "packages/ext_wire/", "packages/x0x_base/sandbox.blood", "packages/x0x_base/sandbox_tests.blood"
     // What comes from others.
@@ -34,6 +34,9 @@ const GUARDS: [str; 43] = [
     // How new versions come, and are signed.
     "packages/upkeep/", "packages/x0x_base/upgrade.blood", "packages/x0x_base/bootstrap.blood", "packages/x0x_base/app_lifecycle.blood", "apps/mootstone/about.blood"
     "apps/mootstone/bundle/app.env", "apps/mootstone/bundle/entitlements.plist", "scripts/build.sh", "scripts/package.sh", "scripts/sign-mac.sh", "scripts/setup-ci.sh", ".github/"
+    // What asks for a yes, and when it counts.
+    "apps/mootstone/asking.blood", "packages/fae_client/talk.blood", "packages/fae_client/wire.blood", "packages/fae_client/draft.blood"
+    "apps/mootstone/view.blood", "apps/mootstone/model.blood", "packages/moot_core/fae_bridge.blood"
     // Who may do what.
     "apps/mootstone/making.blood", "apps/mootstone/lends.blood", "apps/mootstone/links.blood", "packages/moot_core/policy.blood", "packages/fae_gate/", "packages/fae_membrane/", "packages/identity_spaces/", "workspace.blood"
 ]
@@ -64,7 +67,7 @@ pub fn facts(clean: str, c: Change) -> Facts needs { std.sys.Fs } fails { Troubl
         for s in change.lines.spans(old, new, mut left) { f.added += s.b1 - s.b0; f.gone += s.a1 - s.a0 }
         f.parts.push(part(e.path))
         if !HARMLESS.any({ x => low.ends_with(x) }) { f.native.push(e.path.clone()) }
-        if among(OBEYED, last) || GUARDS.any({ g => low == g || (g.ends_with("/") && low.starts_with(g)) }) { f.guards.push(e.path.clone()) }
+        if among(OBEYED, last) || guarded(low) || changes_yes(low, old, new) { f.guards.push(e.path.clone()) }
         if last == "package.blood" || last == "workspace.blood" {
             let m = change.manifest.compare(old, new)
             for x in m.powers { f.powers.push(told(e.path, x)) }
@@ -86,6 +89,9 @@ pub fn facts(clean: str, c: Change) -> Facts needs { std.sys.Fs } fails { Troubl
     cut(mut f.packages)
     f
 }
+
+/// Whether no change may touch this file, by its path in small letters.
+fn guarded(low: str) -> bool { GUARDS.any({ g => low == g || (g.ends_with("/") && low.starts_with(g)) }) }
 
 /// Whether there is nothing in it that needs a closer look before the rest is read.
 pub fn Facts.quiet(f: Facts) -> bool { f.powers.is_empty() && f.addresses.is_empty() && f.packages.is_empty() && f.native.is_empty() && f.guards.is_empty() }
