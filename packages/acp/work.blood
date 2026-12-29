@@ -89,7 +89,8 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
     // Not through a shell. `env` sets what is named here and leaves the rest.
     let cmd = std.sys.command("/usr/bin/env")
     // Its passing files go where it may write, and it is not told of the program that holds SSH keys ready.
-    if job.fence.is_some() { cmd.args = ["-u", "SSH_AUTH_SOCK", "TMPDIR=$temp", "XDG_CACHE_HOME=$temp/cache"] }
+    // Claude Code has a name of its own for that place, and runs no command at all without it.
+    if job.fence.is_some() { cmd.args = ["-u", "SSH_AUTH_SOCK", "TMPDIR=$temp", "CLAUDE_CODE_TMPDIR=$temp", "XDG_CACHE_HOME=$temp/cache"] }
     cmd.args.push("PATH=${job.path}")
     if job.fence is .Some(f) { match acp.fence.put_up(f, folder, temp) { .Some(words) => cmd.args.append_move(move words), .None => return .Err(.NoFence) } }
     for a in job.run { cmd.args.push(a.clone()) }
