@@ -183,6 +183,8 @@ pub fn hear(mut s: mootstone.shore.State, move t: mootstone.bench.Told) {
             s.changing.now = ""
             s.changing.doing = ""
             s.changing.stopping = false
+            // A look round that began before may still say that it is not done.
+            s.jobs.push(.Change("", .Look))
             put(mut s, a)
             s.note(s.clock, match a.stage { .Ready => "\"${name(a)}\" can be tried.", .Stopped => "You stopped the change to MootStone.", _ => "There is nothing to try of \"${name(a)}\"." })
         }
@@ -202,7 +204,7 @@ pub fn found(mut s: mootstone.shore.State, move d: Done) {
 
 /// The changed one was closed, or could not be opened.
 pub fn closed(mut s: mootstone.shore.State, well: bool) {
-    if !well { s.notice = "The changed MootStone closed by itself." }
+    if !well { s.notice = "The changed MootStone could not be opened." }
     s.changing.tried = ""
 }
 
@@ -253,7 +255,10 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
     if !a.facts.is_empty() { all.push((if s.changing.lines.is_some() { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
     all.push(("Delete", .Changing(.Delete)))
     out.push(.Press(move all))
-    if s.changing.lines is .Some((of, text)) && of == id { out.push(.Code(mootstone.making.plain(text, 60_000))) }
+    if s.changing.lines is .Some((of, text)) && of == id {
+        if !a.more.is_empty() { out.push(.Say("${a.by} adds:")); out.push(.Hint(a.more.clone())) }
+        out.push(.Code(mootstone.making.plain(text, mootstone.bench.MOST_READ)))
+    }
 }
 
 /// What this app found by itself, and what the one who read it said.

@@ -13,6 +13,8 @@ pub struct Fence {
     pub own: str
     /// The name of the folder in the home where the agent has its sign-in and its sessions.
     pub keeps: str
+    /// For one that is only asked about something it is given: in the home it reads its own things and nothing else.
+    pub narrow: bool = false
 }
 
 /// Paths are never put in here. They are given beside it, as parameters. The last rule that fits is the one that counts.
@@ -29,7 +31,7 @@ const RULES: str = r#"(version 1)
 ; Antigravity writes this one anew before each command that it runs, with or without a fence.
 (allow file-write* (regex (param "ANEW")))
 (deny file-write-unlink (literal (param "KEEPS")))
-
+; NARROW
 (deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
 (deny file-read-data (home "/.x0x") (home "/Library/Application Support/x0x") (subpath (param "OWN")))
 (deny file-read-data (home "/Library/Messages") (home "/Library/Mail") (home "/Library/Cookies") (home "/Library/Safari") (home "/Library/Application Support/Google/Chrome") (home "/Library/Application Support/Firefox") (home "/Library/Application Support/BraveSoftware") (home "/Library/Application Support/Microsoft Edge") (home "/Library/Application Support/Arc"))
@@ -38,6 +40,13 @@ const RULES: str = r#"(version 1)
 (deny appleevent-send)
 (deny job-creation)
 (deny lsopen)
+"#
+
+/// Where agents are installed, where they look for their sign-in, and nothing else of the home.
+const NARROW: str = r#"
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (literal (param "HOME")) (subpath (param "WORK")) (subpath (param "TEMP")) (subpath (param "KEEPS")) (literal (string-append (param "KEEPS") ".json")))
+(allow file-read-data (home "/.local/bin") (home "/.local/lib") (home "/.local/share/claude") (home "/.npm-global") (home "/.nvm") (home "/.volta") (home "/.bun") (home "/.fnm") (home "/.asdf") (home "/.deno") (home "/Library/pnpm") (home "/Library/Keychains"))
 "#
 
 /// For a compiler that builds what somebody else wrote. It needs no network, no sign-in and none of your files.
@@ -115,7 +124,8 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
         ("KEEPS", keeps.clone())
     ] { out.push("-D"); out.push("$name=$value") }
     out.push("-p")
-    out.push(RULES.clone())
+    // Before what nobody may read, because the last rule counts.
+    out.push(if f.narrow { RULES.replace("; NARROW", NARROW) } else { RULES.clone() })
     .Some(out)
 }
 

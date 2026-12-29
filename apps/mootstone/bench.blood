@@ -35,6 +35,7 @@ pub struct Alter {
     /// Who wrote it, and what they said at the end.
     pub by: str = ""
     pub said: str = ""
+    pub more: str = ""
     /// Who read it, what they said, and whether it does what was asked for and nothing else.
     pub reader: str = ""
     pub read: str = ""
@@ -75,8 +76,10 @@ pub enum Told {
 
 const BLOOD: str = "0.0.26"
 /// How much of a change somebody can be asked to read at once.
-const MOST_READ: u64 = 200_000
+pub const MOST_READ: u64 = 200_000
 const PROGRAM: str = "bin/mootstone"
+/// How long the code of this version may take to come.
+const FETCH_NS: u64 = 300_000_000_000
 
 fn top(own: str) -> str { std.path.join(own, "changes") }
 
@@ -138,7 +141,7 @@ pub fn receive(own: str, bytes: [u8], hash: str, name: str, words: str, who: str
 
 /// All that this app adds to your words for the one who writes it.
 pub fn brief(wish: str, folder: str, skill: str) -> str {
-    "${wish.trim()}\n\n---\nThis is a wish for MootStone itself, the desktop app whose source is in this folder: $folder. Work only there. MootStone is written in Blood (${mootstone.workshop.BLOOD}), which is new, so read its skill before you write any: $skill. AGENTS.md and README.md say how MootStone is put together.\nMake the smallest change that does all of the wish, and does it well, in the style of what is around it. Somebody else will read every line that you change before it is ever used, so change nothing that the wish does not need, add no new dependency, network address or power, and touch nothing that protects the owner: the fence, the sandbox, updates and approvals. A friend's MootStone that does not have this change must go on working as before. If it cannot be done that way, stop and say why.\nAdd a test or two where there are tests. Run `blood check`, and `blood test` for the packages that you changed. Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. Never open a camera, a microphone or a window.\nWhen you are done, answer with a name for the change on the first line, of at most four words and nothing else. Then say in two plain sentences what is different now, for somebody who does not program."
+    "${wish.trim()}\n\n---\nThis is a wish for MootStone itself, the desktop app whose source is in this folder: $folder. Work only there. MootStone is written in Blood (${mootstone.workshop.BLOOD}), which is new, so read its skill before you write any: $skill. AGENTS.md and README.md say how MootStone is put together.\nMake the smallest change that does all of the wish, and does it well, in the style of what is around it. Somebody else will read every line that you change before it is ever used, so change nothing that the wish does not need, add no new dependency, network address or power, and touch nothing that protects the owner: the fence, the sandbox, updates and approvals. A friend's MootStone that does not have this change must go on working as before. If it cannot be done that way, stop and say why.\nAdd a test or two where there are tests. Run `blood check`, and `blood test` for the packages that you changed. Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. Never open a camera, a microphone or a window.\nWhen you are done, answer with a name for the change on the first line, of at most four words and nothing else. Then say in two short, plain sentences what is different now, for somebody who does not program. What only a programmer needs to know goes after an empty line."
 }
 
 /// What the one who reads it is told. What was changed is only something to read, whatever it says.
@@ -155,6 +158,13 @@ pub fn named(said: str) -> (str, str) {
     if first.is_empty() || first.len() > 40 || first.contains(". ") || first.split(" ").len() > 6 { return ("", t.clone()) }
     let first = if first.ends_with(".") { first[..first.len() - 1].clone() } else { first }
     (first, t[end..].trim().clone())
+}
+
+/// What is different, as its first part, and what else was said. Marks that only a page of another kind shows go.
+fn parted(said: str) -> (str, str) {
+    let t = said.replace("**", "").replace("`", "")
+    let end = t.find("\n\n") ?? return (t.trim().clone(), "")
+    (t[..end].trim().clone(), t[end..].trim().clone())
 }
 
 /// Whether it fits, by the first word of the answer, and what else was said. Only a clear yes is one.
@@ -174,7 +184,7 @@ pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync
     loop {
         let t = try { tasks.recv()? } catch { _ => return }
         let a = match t { .Make(a, _, _) => a.clone(), .Check(a, _) => a.clone() }
-        try { b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { .Stopped } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
+        try { b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
         keep(own, a)
         let _ = tell.send(.Over(a))
     }
@@ -199,7 +209,9 @@ fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.O
         let said = b.ask(writer, work, brief(a.wish, work, b.skill()), .Nobody, orders, tell)?
         let (called, words) = named(said)
         a.called = called
-        a.said = mootstone.making.plain(words, 2_000)
+        let (said, more) = parted(mootstone.making.plain(words, 4_000))
+        a.said = said
+        a.more = more
         let bytes = try { change.pack(change.gather(clean, work, base)?)? } catch { x => fail Stuck { why: if words.is_empty() { x.why.clone() } else { "${x.why} ${mootstone.making.plain(words, 1_000)}" } } }
         if (try std.sys.Fs.write_atomic("$dir/change.json", bytes.view_of())) is .Err(_) { fail Stuck { why: "It could not be kept. Is the disk full?" } }
         a.parcel = change.id(bytes.view_of())
@@ -221,6 +233,7 @@ fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.O
     let _ = try std.sys.Fs.remove_tree(room)
     if (try std.sys.Fs.make_dir_all(room)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
     defer { let _ = try std.sys.Fs.remove_tree(room) }
+    if stopped(orders) { fail Stuck { why: "" } }
     let (_, seed) = std.sys.Fs.temp_seed(room)
     let (fits, read) = verdict(b.ask(reader, room, question(a.wish, diff, "=== $seed ==="), .Never, orders, tell)?)
     a.fits = fits
@@ -228,9 +241,13 @@ fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.O
     a.stage = .Building
     b.now(a, tell)
     b.build(clean, c, dir)?
+    // Nobody could be asked to stop while it was built.
+    if stopped(orders) { let _ = try std.sys.Fs.remove(program(b.own, a.id)); fail Stuck { why: "" } }
     a.stage = .Ready
     a.why = ""
 }
+
+fn stopped(orders: std.sync.Channel<acp.work.Order>) -> bool { orders.try_recv() is .Ok(.Stop) }
 
 fn Bench.now(b: Bench, a: Alter, tell: std.sync.Channel<Told>) needs { std.sys.Fs } { keep(b.own, a); let _ = tell.send(.Now(a.clone())) }
 
@@ -247,7 +264,7 @@ fn Bench.ask(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave, or
         cwd: dir.clone()
         prompt: prompt.clone()
         reads: [b.tools()]
-        fence: .Some(acp.fence.Fence { home: b.around.homes.home.clone(), own: b.own.clone(), keeps: h.keeps.clone() })
+        fence: .Some(acp.fence.Fence { home: b.around.homes.home.clone(), own: b.own.clone(), keeps: h.keeps.clone(), narrow: leave is .Never })
         leave
     }
     let r: std.Result<str, acp.talk.Why> = .Err(.WontStart)
@@ -278,6 +295,7 @@ fn Bench.source(b: Bench) -> (str, str) needs { std.sys.Fs, std.sys.Process } fa
         // The packages that it uses too, while the network may be used.
         let cmd = std.sys.command("${b.tools()}/v$BLOOD/blood")
         cmd.args = ["pkg", "fetch"]
+        cmd.timeout_ns = FETCH_NS
         cmd.cwd = part.clone()
         if !did(cmd) { fail Stuck { why: "What MootStone is built with could not be fetched. It needs Blood $BLOOD on this computer." } }
         if (try std.sys.Fs.rename(part, at)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
@@ -292,6 +310,7 @@ fn git(args: Vec<str>, dir: str) -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/git")
     cmd.args = args.clone()
     cmd.cwd = dir.clone()
+    cmd.timeout_ns = FETCH_NS
     cmd
 }
 
@@ -321,6 +340,7 @@ fn Bench.build(b: Bench, clean: str, c: change.Change, dir: str) needs { std.sys
 }
 
 test "a name is the first line, and only a clear yes is one" {
+    assert parted("You can send one now.\n\nFor whoever reads it:\n- **Checks:** `blood check` passes.") == ("You can send one now.", "For whoever reads it:\n- Checks: blood check passes.") && parted("One.") == ("One.", "")
     assert named("**Emojis in calls**\n\nYou can send one now. They float up.") == ("Emojis in calls", "You can send one now. They float up.")
     assert named("I have changed the calls so that you can send emojis.\nMore.").0 == "" && named("Done").0 == ""
     assert verdict("FITS\n\nIt adds a row of faces.") == (true, "It adds a row of faces.")

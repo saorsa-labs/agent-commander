@@ -5,6 +5,8 @@
 /// before its hash is the one from the offer, and nothing is started by itself.
 namespace mootstone.handing
 
+const WRONG: str = "It is not what was offered."
+
 /// How far one of them is. The first five are of those you gave, the others of those you were offered.
 @derive(std.Json, Copy, Eq, Show)
 pub enum Step { Offered, Wanted, Sending, Has, Refused, Asked, Coming, Kept, Declined, Broken }
@@ -28,6 +30,8 @@ pub struct Gift {
     pub due_ms: u64 = 0
     /// It is a change to MootStone, and no app of its own.
     pub change: bool = false
+    /// Why it could not be kept.
+    pub why: str = ""
     pub words: str = ""
     /// The newest answer that was acted on, so that none counts twice.
     pub heard_ms: u64 = 0
@@ -60,8 +64,6 @@ pub enum Errand {
     Take(str, str, str)
     /// Checks what arrived and keeps it: from whom, and where it lies.
     Keep(Gift, str, str)
-    /// Nobody waits for this parcel any more.
-    Clear(str)
 }
 
 pub enum News {
@@ -70,7 +72,6 @@ pub enum News {
     Files(std.Result<Vec<x0x_base.files.Transfer>, str>)
     Taken(str, str, bool)
     Kept(str, str, std.Result<str, str>)
-    Cleared
 }
 
 /// How often x0x is asked for files while something is on its way, and how long one waits before it is tried again.
@@ -179,11 +180,13 @@ pub fn show(s: mootstone.shore.State, l: home.act.Line, with: str, who: str, mut
         .Some(.Coming) => { out.push(.Hint("It is on its way.")); if s.handing.far.find({ x => x.0 == t.sha256 }) is .Some(x) { out.push(.Bar(x.1)) } }
         .Some(.Kept) => {
             let id = if gift(s, t.sha256, with, false) is .Some(g) { g.app.clone() } else { "" }
-            if t.change { out.push(.Press([("See the change", .Handing(.Change(id)))])); return true }
+            if t.change && mootstone.changing.one(s, id).is_some() { out.push(.Press([("See the change", .Handing(.Change(id)))])); return true }
+            if t.change { if s.changing.read { out.push(.Hint("You had it, and deleted it.")); out.push(.Press([("Look at it again", keep)])) }; return true }
             if mootstone.making.app(s, id).is_some() { out.push(.Press([("Open it", .Making(.Open(id))), ("Your apps", .Handing(.Apps))])) } else if s.making.read { out.push(.Hint("You had it, and deleted it.")); out.push(.Press([("Keep it again", keep)])) }
         }
         .Some(.Declined) => { out.push(.Hint("You did not keep it.")); out.push(.Press([("Keep it after all", keep)])) }
-        .Some(.Broken) => { out.push(.Say("What came was not the app that $who offered, so it was thrown away.")); out.push(.Press([("Ask for it again", keep)])) }
+        .Some(.Broken) => { let why = if gift(s, t.sha256, with, false) is .Some(g) && !g.why.is_empty() { g.why.clone() } else { "It could not be kept." }
+            out.push(.Say(if why == WRONG { "What came was not what $who offered, so it was thrown away." } else { why })); out.push(.Press([("Ask for it again", keep)])) }
         _ => {}
     }
     true
@@ -321,11 +324,10 @@ pub fn hear(mut s: mootstone.shore.State, move n: News) {
             s.kept.gifts[i].transfer = ""
             match move got {
                 .Ok(id) => { s.kept.gifts[i].step = .Kept; s.kept.gifts[i].app = id; if s.kept.gifts[i].change { s.jobs.push(.Change(s.changing.now.clone(), .Look)) } else { s.jobs.push(.App(.Look)) }; tell(mut s, with, .Got(sha256)) }
-                .Err(_) => s.kept.gifts[i].step = .Broken
+                .Err(why) => { s.kept.gifts[i].step = .Broken; s.kept.gifts[i].why = x0x_base.text.clean(why, 200) }
             }
             s.keep = true
         }
-        .Cleared => {}
     }
 }
 
@@ -397,7 +399,6 @@ pub fn work(d: Option<home.wire.Door>, own: str, move e: Errand) -> News needs {
             if path.ends_with("_${home.passing.file(g.sha256)}") { let _ = try std.sys.Fs.remove(path) }
             .Kept(g.sha256.clone(), g.with.clone(), got)
         }
-        .Clear(sha256) => { if home.passing.is_hash(sha256) { let _ = try std.sys.Fs.remove(parcel_file(own, sha256)) }; .Cleared }
     }
 }
 
@@ -428,7 +429,7 @@ fn lay_out(own: str, bytes: Vec<u8>) -> str needs { std.sys.Fs } fails { mootsto
 
 fn keep(own: str, g: Gift, who: str, path: str) -> std.Result<str, str> needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, home.passing.MOST_BYTES)? } catch { _ => return .Err("It could not be read.") }
-    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != g.sha256 { return .Err("It is not what was offered.") }
+    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != g.sha256 { return .Err(WRONG) }
     if g.change { return mootstone.bench.receive(own, bytes.view_of(), g.sha256, g.name, g.words, who) }
     let p = try { parcel.open(bytes.view_of())? } catch { t => return .Err(t.why) }
     if !parcel.fits(p) { return .Err("It is for another kind of computer.") }
