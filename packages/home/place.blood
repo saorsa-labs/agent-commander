@@ -2,14 +2,21 @@
 /// The same home always lands the same way, so nothing jumps between two readings.
 namespace home.place
 
-pub const MAX_PEOPLE: u64 = 5
+/// The most Fae that come together on their island.
+pub const MAX_FAE: u64 = 5
 pub const MAX_MACHINES: u64 = 6
 pub const MAX_SPACES: u64 = 3
 pub const MAX_SHARES: u64 = 8
-/// The most stones that stand on one machine.
-pub const MAX_ROWS: u64 = 3
+/// The most rows of agents that stand behind one machine.
+pub const MAX_ROWS: u64 = 2
+/// A machine with its name under it, and the agents behind it.
+pub const MACHINE_H: f32 = 78.0
+pub const CREW_W: f32 = 62.0
+pub const CREW_H: f32 = 58.0
+/// The least a machine takes up beside another.
+const SLOT: f32 = 118.0
 
-pub const STONE_W: f32 = 156.0
+pub const STONE_W: f32 = 166.0
 pub const STONE_H: f32 = 48.0
 pub const ISLE_W: f32 = 140.0
 pub const ISLE_H: f32 = 100.0
@@ -24,10 +31,35 @@ pub const POST_W: f32 = 112.0
 /// The near shore's right end, kept for you and your Fae.
 pub const YOURS_W: f32 = 160.0
 
+/// How the far bank is looked at while more people live there than fit on it.
+@derive(Eq)
+pub struct Bank {
+    /// Their ids from the left. Those that are not in it follow.
+    pub order: Vec<str> = []
+    /// How many houses have gone by on the left. Not whole while it glides.
+    pub first: f32 = 0.0
+    /// A hand is on it. The house that it holds stays, however far it is pulled.
+    pub held: bool = false
+}
+
+/// The houses of the far bank.
+pub struct Houses {
+    pub all: Vec<Spot> = []
+    /// 1 is their full size. They become smaller before anybody is left out, and never smaller than can be read.
+    pub scale: f32 = 1.0
+    /// From one house to the next.
+    pub pitch: f32 = 0.0
+    /// How many fit beside each other.
+    pub fit: u64 = 0
+    /// How many are farther on, to the left and to the right.
+    pub left: u64 = 0
+    pub right: u64 = 0
+}
+
 pub struct Places {
     pub horizon: f32 = 0.0
     pub shore: f32 = 0.0
-    pub people: Vec<Spot> = []
+    pub houses: Houses = Houses {}
     /// The mooring post that all unlinked agents share: its middle, and its top.
     pub post: Option<(f32, f32)> = .None
     pub machines: Vec<Spot> = []
@@ -35,9 +67,10 @@ pub struct Places {
     pub shares: Vec<Spot> = []
     /// The island where the Fae come together: its middle, and the top of the highest of them.
     pub moot: Option<(f32, f32)> = .None
-    /// How many stones may stand on a machine here.
+    /// How many agents stand behind a machine, side by side, and in how many rows. 0 when the loch is too low.
+    pub seats: u64 = 1
     pub rows: u64 = MAX_ROWS
-    /// How many are not drawn, and are only in words.
+    /// How many are not drawn, and are only in words. Whoever lives farther along the bank is not one of them.
     pub more: u64 = 0
 }
 
@@ -46,14 +79,18 @@ pub fn horizon(h: f32) -> f32 { std.f32.min(std.f32.max(h * 0.21, 104.0), h * 0.
 
 pub fn shore(h: f32) -> f32 { h * 0.748 }
 
-/// The centre of your boat, in a loch `w` wide. Your Fae is above it.
-pub fn boat_x(w: f32) -> f32 { w - 86.0 }
+/// The middle of your own house, in a loch `w` wide. Your Fae is above it.
+pub fn yours_x(w: f32) -> f32 { w - 86.0 }
+
+/// How big your house is drawn, and where it starts from the top. It is 96 by 66 at full size, with your name under it.
+pub fn yours_scale(h: f32) -> f32 { if h < 560.0 { 0.72 } else { 1.0 } }
+pub fn yours_y(h: f32) -> f32 { h - 32.0 - 66.0 * yours_scale(h) }
 
 /// How big your Fae is, in a loch `h` high.
 pub fn fae_size(h: f32) -> f32 { std.f32.clamp(h * 0.115, 46.0, 88.0) }
 
-/// Where her picture starts, from the top.
-pub fn fae_y(h: f32) -> f32 { h - 104.0 - fae_size(h) }
+/// Where her picture starts, from the top. Her name is between her and your roof.
+pub fn fae_y(h: f32) -> f32 { yours_y(h) - 20.0 - fae_size(h) }
 
 /// How big somebody else's Fae is, and how far her middle is from the middle of their house.
 pub const THEIR_FAE: f32 = 50.0
@@ -85,22 +122,64 @@ pub fn flight(a: (f32, f32), b: (f32, f32), f: f32) -> (f32, f32) {
 
 priv fn has_share(h: home.model.Home, id: str) -> bool { h.shares.any({ s => s.person == id }) }
 
-/// People who wrote to you first, then those with a share in force, so that no stone floats without its person.
-priv fn chosen_people(h: home.model.Home, room: u64) -> Vec<u64> {
+/// The people as they live along the bank when there are too many for it: as `order` has them, then the others, with
+/// those who wrote to you first and those with a share in force after them.
+pub fn along(h: home.model.Home, order: [str]) -> Vec<u64> {
     let out: Vec<u64> = []
+    let at: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..h.people.len() { at.insert(h.people[i].id.clone(), i) }
+    for id in order { if at.remove(id) is .Some(i) { out.push(i) } }
     for turn in 0..5 {
         for i in 0..h.people.len() {
             let p = h.people[i]
+            if !at.contains(p.id) { continue }
             let rank: u64 = if h.wrote.contains(p.id) { 0 } else if has_share(h, p.id) { 1 } else if p.trusted { 2 } else if p.standing.here() { 3 } else { 4 }
-            if rank == turn && out.len() < room { out.push(i) }
+            if rank == turn { out.push(i) }
         }
     }
-    out.sort()
     out
 }
 
-/// How many names or machines fit side by side in `w`, each in a slot of its own width.
-priv fn slots(w: f32) -> u64 { std.num.max((std.f32.max(w - 24.0, 0.0) / 136.0).to_u64(), 1) }
+/// What is left free at both ends of a bank that goes on, for the number of those who are farther along.
+pub const END_W: f32 = 34.0
+
+/// The houses on a bank `w` wide that meets the water at `y`.
+pub fn houses(h: home.model.Home, w: f32, y: f32, b: Bank) -> Houses {
+    let n = h.people.len()
+    let out = Houses {}
+    if n == 0 { return out }
+    for (scale, pitch) in [(1.0f32, 136.0f32), (0.84, 118.0), (0.71, 104.0)] {
+        out.scale = scale
+        out.pitch = pitch
+        out.fit = (std.f32.max(w - 24.0, 0.0) / pitch).to_u64()
+        // Everybody has a place, and the same one as before.
+        if n <= out.fit {
+            for i in 0..n { out.all.push(Spot { at: i, x: even(w, n, i, 12.0), y: y + 3.0 - 40.0 * scale }) }
+            return out
+        }
+    }
+    let room = w - 2.0 * END_W
+    out.fit = std.num.max((room / out.pitch).to_u64(), 1)
+    out.pitch = room / out.fit.to_f32()
+    let most = n - out.fit
+    let first = std.f32.clamp(b.first, 0.0, most.to_f32())
+    let line = along(h, b.order)
+    for i in 0..n {
+        let x = END_W + out.pitch * (i.to_f32() - first + 0.5)
+        // Half a house beyond the end is on its way in, or out.
+        let past = if b.held { w } else { -END_W * 0.5 }
+        if x > -past && x < w + past { out.all.push(Spot { at: line[i], x, y: y + 3.0 - 40.0 * out.scale }) }
+    }
+    out.left = std.num.min(std.f32.round(first).to_u64(), most)
+    out.right = most - out.left
+    out
+}
+
+/// How much of a house at `x` can be seen. It dissolves before the end of the bank.
+pub fn Houses.seen(o: Houses, x: f32, w: f32) -> f32 {
+    if o.left + o.right == 0 { return 1.0 }
+    std.f32.clamp((std.f32.min(x, w - x) - END_W * 0.5) / (o.pitch * 0.5), 0.0, 1.0)
+}
 
 priv fn even(w: f32, n: u64, i: u64, margin: f32) -> f32 { margin + (w - 2.0 * margin) * (i.to_f32() + 0.5) / n.to_f32() }
 
@@ -113,29 +192,42 @@ priv fn free(taken: [Taken], x: f32, y: f32) -> bool {
     true
 }
 
+/// How many places behind a machine are taken.
+pub fn Places.taken(p: Places, agents: u64) -> u64 { std.num.min(agents, p.seats * p.rows) }
+
+/// How many of its agents are drawn there. The others are a number in the last place.
+pub fn Places.crew(p: Places, agents: u64) -> u64 { let taken = p.taken(agents); if agents == taken { agents } else { std.num.max(taken, 1) - 1 } }
+
+/// How high a machine is, with the agents behind it.
+pub fn Places.tall(p: Places, agents: u64) -> f32 { MACHINE_H + CREW_H * ((p.taken(agents) + p.seats - 1) / p.seats).to_f32() }
+
+/// How wide the far bank is. The post stands at its end, apart from the houses.
+pub fn bank(home: home.model.Home, w: f32) -> f32 { if home.unlinked.is_empty() { w } else { w - POST_W } }
+
+pub fn place(home: home.model.Home, w: f32, h: f32) -> Places { place_at(home, w, h, Bank {}) }
+
 /// Places the home in a loch of `w` by `h` points.
-pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
+pub fn place_at(home: home.model.Home, w: f32, h: f32, b: Bank) -> Places {
     let p = Places { horizon: horizon(h), shore: shore(h) }
-    // The post stands at the end of the bank, apart from the houses.
-    let bank = if home.unlinked.is_empty() { w } else { p.post = .Some((w - POST_W / 2.0 - 8.0, p.horizon - 37.0)); w - POST_W }
-    let people = chosen_people(home, std.num.min(MAX_PEOPLE, slots(bank)))
-    for i in 0..people.len() { p.people.push(Spot { at: people[i], x: even(bank, people.len(), i, 12.0), y: p.horizon - 37.0 }) }
+    if !home.unlinked.is_empty() { p.post = .Some((w - POST_W / 2.0 - 8.0, p.horizon - 37.0)) }
+    p.houses = houses(home, bank(home, w), p.horizon, b)
 
     let sand = w - YOURS_W
-    let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, slots(sand)))
-    for i in 0..machines { p.machines.push(Spot { at: i, x: even(sand, machines, i, 12.0), y: h - 26.0 }) }
-    // A low loch has room for fewer stones on a machine.
-    p.rows = std.f32.clamp((h - 74.0 - p.shore + 40.0) / 36.0, 1.0, MAX_ROWS.to_f32()).to_u64()
+    let machines = std.num.min(home.machines.len(), std.num.min(MAX_MACHINES, std.num.max((std.f32.max(sand - 16.0, 0.0) / SLOT).to_u64(), 1)))
+    for i in 0..machines { p.machines.push(Spot { at: i, x: even(sand, machines, i, 8.0), y: h - 8.0 }) }
+    if machines > 0 { p.seats = std.num.max(((sand - 16.0) / machines.to_f32() / CREW_W).to_u64(), 1) }
+    // A low loch has no room for agents on the sand. The machine says how many it has.
+    p.rows = (std.f32.clamp((h - p.shore + 20.0 - MACHINE_H) / CREW_H, 0.0, MAX_ROWS.to_f32())).to_u64()
 
     let top = p.horizon + 92.0
     let deep = p.shore - 34.0 - top
     let taken: Vec<Taken> = []
     for m in p.machines {
-        let tall = 48.0 + 36.0 * std.num.min(home.machines[m.at].agents.len(), p.rows).to_f32()
-        taken.push(Taken { x: m.x, y: m.y - tall, w: 144.0, h: tall })
+        let tall = p.tall(home.machines[m.at].agents.len())
+        taken.push(Taken { x: m.x, y: m.y - tall, w: std.f32.max(CREW_W * p.seats.to_f32(), 110.0), h: tall })
     }
     // Your Fae, where she reaches out over the water.
-    taken.push(Taken { x: boat_x(w), y: fae_y(h) - 8.0, w: 120.0, h: h - fae_y(h) })
+    taken.push(Taken { x: yours_x(w), y: fae_y(h) - 8.0, w: 120.0, h: h - fae_y(h) })
     let across: [f32; 3] = [0.33, 0.66, 0.5]
     let down: [f32; 3] = [0.0, 0.26, 0.72]
     let isles = if deep < ISLE_H { 0 } else { std.num.min(MAX_SPACES, (w / 200.0).to_u64()) }
@@ -165,7 +257,7 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         if home.shares[i].is_fae() { faes += 1; continue }
         if p.shares.len() == MAX_SHARES { continue }
         // A stone whose person is not drawn would float with nobody behind it.
-        let near = if p.people.find({ s => home.people[s.at].id == home.shares[i].person }) is .Some(who) { who.x } else if p.post is .Some(at) && home.unlinked.any({ x => x.id == home.shares[i].person }) { at.0 } else { continue }
+        let near = if p.houses.all.find({ s => home.people[s.at].id == home.shares[i].person }) is .Some(who) { who.x } else if p.post is .Some(at) && home.unlinked.any({ x => x.id == home.shares[i].person }) { at.0 } else { continue }
         let spot: Option<Spot> = .None
         // Under its person when there is room, otherwise the nearest open water.
         for step in 0..24 {
@@ -182,7 +274,6 @@ pub fn place(home: home.model.Home, w: f32, h: f32) -> Places {
         p.shares.push(s)
         taken.push(Taken { x: s.x, y: s.y, w: STONE_W, h: STONE_H })
     }
-    let all = home.people.len() + home.machines.len() + home.spaces.len() + home.shares.len()
-    p.more = all - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len() - faes - met
+    p.more = home.machines.len() + home.spaces.len() + home.shares.len() - p.machines.len() - p.spaces.len() - p.shares.len() - faes - met
     p
 }

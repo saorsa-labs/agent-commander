@@ -20,6 +20,8 @@ pub enum Msg {
     Choose(Choice)
     /// Goes on with what the card says, or not.
     Agree(bool)
+    /// Along the far bank.
+    Walk(mootstone.bank.Step)
     /// Turns the box to Fae, or back.
     ToFae
     NextTheme
@@ -282,6 +284,7 @@ pub struct State {
     /// Something is still settling, so look again soon. Each look redraws the window.
     pub brisk: bool = true
     pub sight: Sight = .Loch
+    pub bank: mootstone.bank.Walk = mootstone.bank.Walk {}
     pub kind: home.words.Kind = .All
     /// Narrows the open list.
     pub seek: str = ""
@@ -381,6 +384,7 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     s.slow = false
     s.read_at = at.clone()
     s.home = .Some(move now)
+    if s.bank.at.order.is_empty() { mootstone.bank.line_up(mut s) }
     s.sought.retain({ x => x.1 })
     mootstone.links.settle(mut s)
     mootstone.phone.know(mut s)
@@ -432,6 +436,8 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.notice = ""
     s.unstow()
     s.hold()
+    let who = match s.topic { .Person(id) | .FaeOf(id) => id.clone(), _ => "" }
+    if !who.is_empty() { mootstone.bank.bring(mut s, who) }
     if s.topic is .Made(id) && s.making.news == id { s.making.news = "" }
     if s.topic is .Making || s.topic is .Made(_) { mootstone.making.enter(mut s) }
     if s.topic is .Changing || s.topic is .Changed(_) { mootstone.changing.enter(mut s) }
@@ -577,11 +583,12 @@ pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Tick => {}
-        .Open(topic) => if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None }
+        .Tick => mootstone.bank.settle(mut s)
+        .Walk(x) => mootstone.bank.step(mut s, x)
+        .Open(topic) => { mootstone.bank.release(mut s); if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None } }
         .Pick(topic) => { s.clear(); s.go_to(move topic); s.found = .None }
         .ToggleWords => s.words = !s.words
-        .See(sight) => { s.sight = sight; s.words = false; if sight is .Network { s.jobs.push(.Net) } }
+        .See(sight) => { if sight is .Loch && s.topic is .Fae { mootstone.bank.refresh(mut s) }; s.sight = sight; s.words = false; if sight is .Network { s.jobs.push(.Net) } }
         .Only(kind) => {
             s.kind = kind
             s.ticked = []
@@ -638,7 +645,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Changed(_) { .Changing } else if s.topic is .Making || s.topic is .Changing { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
-            } else if s.words { s.words = false } else { s.sight = .Loch }
+            } else if s.words { s.words = false } else { s.sight = .Loch; mootstone.bank.line_up(mut s) }
         }
         .Quit => cmds.quit()
     }

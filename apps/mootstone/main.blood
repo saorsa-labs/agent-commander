@@ -48,6 +48,10 @@ struct Options {
     can: bool = false
     /// The invented Fae come together.
     gather: bool = false
+    /// So many more people live on the far bank of the invented home.
+    crowd: u64 = 0
+    /// The far bank is seen from this house on.
+    along: f32 = 0.0
     /// How this machine stands with your others: `none`, `quiet`, `card`, or `step`.
     link: str = ""
     /// The invented home shows models that are lent: see `mootstone.lends.pose`.
@@ -67,7 +71,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --call HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --call HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -84,6 +88,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--about" => out.about = true
             "--name" => out.name = true
             "--can" => out.can = true
+            "--crowd" => { out.crowd = std.num.parse_u64(next) catch { _ => 0 }; out.demo = true; i += 1 }
+            "--along" => { let n = std.num.parse_u64(next) catch { _ => 0 }; out.along = n.to_f32(); i += 1 }
             "--gather" => { out.gather = true; out.demo = true }
             "--link" => { out.link = next; i += 1 }
             "--models" => { out.models = next; i += 1 }
@@ -387,6 +393,8 @@ priv struct Seen {
     log_h: f32 = 0.0
     /// The log stood at its newest line.
     newest: bool = true
+    /// Something is being pulled along.
+    pulling: bool = false
 }
 
 /// What the page shows that can make its log move.
@@ -405,6 +413,7 @@ priv fn drawn(mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>, rev: u64, 
     let id = mootstone.shore_view.asked_id(rev)
     let log = mootstone.shore_view.log_id()
     let seen = Seen {}
+    seen.pulling = slot.session.scene.is_dragging()
     if slot.session.scene.rect_of(log) is .Some(area) { seen.log_h = area.h }
     if slot.session.scene.scroll_range_for(log.bits) is .Some(range) {
         if !(way is .Stay) { let _ = slot.session.scene.eph.scroll_by(log, if way is .Top { -1_000_000.0 } else { 1_000_000.0 }, range.most, slot.session.scene.now_ns) }
@@ -663,7 +672,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 }
                 // This turn may have come without a message. What appears now has stood since now, not since the last one.
                 s.now_ms = now_ms()
-                if win.focused && !front { mootstone.pages.again(mut s) }
+                if win.focused && !front { mootstone.pages.again(mut s); if s.topic is .Fae { mootstone.bank.refresh(mut s) } }
                 front = win.focused
                 if mootstone.phone.turn(mut s, orders, shown) { r.invalidate(ui.app.MAIN) }
                 if !opts.demo { show(mut s, album, mut slots, mut r) }
@@ -807,9 +816,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     told = move now
                 }
                 newest = seen.newest
+                // Its hand is gone without a word, as when what it held is not there any more.
+                if s.bank.held() && !seen.pulling { mootstone.bank.release(mut s) }
                 s.log_h = seen.log_h
                 s.still = less || !win.focused
                 let size = mootstone.shore_view.loch_size(win.w, win.h)
+                if s.home is .Some(h) { let fit = home.place.houses(h, home.place.bank(h, size.w), 0.0, home.place.Bank {}).fit; mootstone.bank.fitted(mut s, fit) }
                 let want = water(size, win.scale, s.dark())
                 if wanted != .Some(want) { wanted = .Some(want); resting = false }
                 // The old picture stretches while the window is being pulled, and is painted again when it rests.
@@ -822,7 +834,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = s.wake || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -872,7 +884,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
 /// Fills the window with the invented home.
 priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
-    s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.model.make(if opts.restarted { home.demo.restarted() } else { home.demo.full() }, home.demo.NOW) }, "20:41")
+    s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.model.make(if opts.restarted { home.demo.restarted() } else if opts.crowd > 0 { home.demo.crowd(opts.crowd) } else { home.demo.full() }, home.demo.NOW) }, "20:41")
+    s.bank.at.first = opts.along
+    s.bank.rest = opts.along
     s.note("20:58", "Wren stopped answering. It may still be running.")
     s.theme = if opts.dark { .Dark } else { .Light }
     mootstone.shore.pretend(mut s, opts.question)
