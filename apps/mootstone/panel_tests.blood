@@ -156,3 +156,17 @@ test "a program that is killed, hangs, floods or lies leaves the card for a ques
         }
     }
 }
+
+test "a board of buttons keeps its rows" {
+    let s = open_()
+    let nodes: Vec<fae_ext_v1.ExtNode> = []
+    for y in 0..3 {
+        if y > 0 { nodes.push(.Text { value: "" }) }
+        for x in 0..3 { nodes.push(.Button { action_id: "c$y$x", label: "·" }) }
+    }
+    hear(mut s, .Up, .Some(ext_wire.session.View { number: 2, title: "Board", nodes }))
+    let .Framed(inside) = mootstone.shore.page(s)[0] else { assert false; return }
+    // The title and three rows, with nothing between them.
+    assert inside.len() == 4
+    for i in 1..4 { assert inside[i] is .Press(row) && row.len() == 3 }
+}
