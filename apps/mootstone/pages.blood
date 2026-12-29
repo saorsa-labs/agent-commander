@@ -58,9 +58,9 @@ pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Perso
 
 pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     if s.topic is .App { return .Nobody("This page is about the app itself.") }
-    if s.topic is .Panel { return .Nobody("This page belongs to another program.") }
-    if s.topic is .Making || s.topic is .Made(_) {
-        if s.making.now is .Some(w) { return .Nobody("${w.by} is at work on ${if s.topic is .Made(id) && id == w.id { "this" } else { "another app" }}.") }
+    if s.topic is .Panel && s.panel.id.is_empty() { return .Nobody("This page belongs to another program.") }
+    if s.topic is .Making || s.topic is .Made(_) || s.topic is .Panel {
+        if s.making.now is .Some(w) { return .Nobody("${w.by} is at work on ${if mootstone.making.here(s) == w.id { "this" } else { "another app" }}.") }
         if !mootstone.making.can() || (s.tools.is_some() && mootstone.making.chosen(s).is_none()) { return .Nobody("There is nobody here to ask yet.") }
         return .Maker
     }
@@ -114,7 +114,7 @@ pub fn box(s: mootstone.shore.State) -> (str, str) {
         .Machine(name, _) => ("Run one command on $name", "Run")
         .Here => ("A command to allow here", "Allow")
         .Address => ("The address of a model you have", "Look")
-        .Maker => if s.topic is .Made(_) { ("What should change?", "Ask") } else { ("What should the app do?", "Ask") }
+        .Maker => if !mootstone.making.here(s).is_empty() { ("What should be different?", if mootstone.making.goes_on(s) is .Some(t) { "Ask ${t.name}" } else { "Ask" }) } else { ("What should the app do?", "Ask") }
         .Several(k) => if k is .Agents { ("Ask the ticked agents", "Ask") } else { ("Run on the ticked machines", "Run") }
         .Nobody(why) => (why, "")
     }

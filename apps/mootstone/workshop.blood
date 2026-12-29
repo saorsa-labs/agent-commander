@@ -1,7 +1,9 @@
 /// The small apps that an agent makes for you: where they are kept, and the work of having one made. Each has a folder:
 ///
 ///     made/ID/app.json   what this app knows of it
-///     made/ID/work       where the agent works, and the app itself, as `bin/panel`
+///     made/ID/work       where the agent works, and leaves the app as `bin/panel`
+///     made/ID/app        the app that is opened, taken from there only once the agent is done and all went well
+///     made/ID/before     the work as it was before the last change
 namespace mootstone.workshop
 
 @derive(Copy, Eq, Show, std.Json)
@@ -19,11 +21,19 @@ pub struct App {
     pub said: str = ""
     /// It can be opened.
     pub ready: bool = false
+    /// What it calls itself, once it was seen.
+    pub called: str = ""
+    /// The last change can be taken back.
+    pub back: bool = false
 }
 
 pub enum Chore {
     Look
     Drop(str)
+    /// Takes the last change back.
+    Back(str)
+    /// Writes down what an app calls itself.
+    Call(str, str)
     /// Finds out how to run an app, by its id, in the sandbox. The number is that of the page that waits for it.
     Open(str, u64)
     /// The same for a program in any folder.
@@ -57,7 +67,7 @@ pub fn brief(app: App, folder: str, skill: str, fenced: bool) -> str {
         out.push("What it remembers for its owner has to survive the change.\n")
     }
     out.push("It is a small app that opens on a page of MootStone, a desktop app. Write it in Blood ($BLOOD), unless another language is asked for above. Blood is new, so read its skill before you write any: $skill. How such an app is made, with a whole example, is in $GUIDE\n")
-    out.push("Work only in this folder: $folder. Test the app, and leave it as one program, bin/panel, ready to run. ${if fenced { "Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. If something is missing on this computer, stop and say what and why." } else { "If something is missing on this computer, say what and why, and ask before you install it." }} At the end, say in one or two plain sentences what you made, for somebody who does not program.")
+    out.push("Work only in this folder: $folder. Test the app, use it once in your mind as its owner would, and leave it as one program, bin/panel, ready to run. ${if fenced { "Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. If something is missing on this computer, stop and say what and why." } else { "If something is missing on this computer, say what and why, and ask before you install it." }} At the end, say in one or two plain sentences what you made, for somebody who does not program.")
     out
 }
 
@@ -65,15 +75,64 @@ fn made(own: str) -> str { std.path.join(own, "made") }
 
 pub fn folder(own: str, id: str) -> str { "${made(own)}/$id/work" }
 
+/// The folder of the app that is opened. What it remembers belongs to this folder, so a change does not lose it.
+pub fn stage(own: str, id: str) -> str { "${made(own)}/$id/app" }
+
+fn before(own: str, id: str) -> str { "${made(own)}/$id/before" }
+
 /// An id is only ever made here, but it names a folder that can be deleted.
 fn good(id: str) -> bool { !id.is_empty() && id.len() <= 40 && std.bytes.of_str(id).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' }) }
 
 fn keep(own: str, app: App) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic("${made(own)}/${app.id}/app.json", std.bytes.of_str(std.json.encode(app))) }
 
-/// Whether there is a program where the app should be.
-fn stands(own: str, id: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${folder(own, id)}/${ext_host.PROGRAM}")) { .Ok(st) => st.kind is .File && st.mode & 0o111 != 0, .Err(_) => false }
+/// Whether there is a program in this folder.
+fn stands(dir: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/${ext_host.PROGRAM}")) { .Ok(st) => st.kind is .File && st.mode & 0o111 != 0, .Err(_) => false }
 }
+
+/// Puts what the agent made in the place of what was opened before, in one step. One that is open goes on as it is.
+fn put_up(own: str, id: str) -> bool needs { std.sys.Fs } {
+    let (from, to) = ("${folder(own, id)}/${ext_host.PROGRAM}", "${stage(own, id)}/${ext_host.PROGRAM}")
+    if !stands(folder(own, id)) { return false }
+    try {
+        std.sys.Fs.make_dir_all("${stage(own, id)}/bin")?
+        let bytes = std.sys.Fs.read(from)?
+        let _ = try std.sys.Fs.remove("$to.new")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$to.new"), std.sys.OpenHow.CreateNew, 0x01EDu32)?
+        let done = try std.sys.Fs.write_all(fd, bytes.view_of())
+        std.sys.Fs.close(move fd)?
+        done?
+        std.sys.Fs.rename("$to.new", to)?
+        true
+    } catch { _ => false }
+}
+
+/// Copies the work, so that a change can be taken back. The disk shares what is the same, where it can.
+fn remember(own: str, id: str) needs { std.sys.Fs, std.sys.Process } {
+    let _ = try std.sys.Fs.remove_tree(before(own, id))
+    if !stands(folder(own, id)) { return }
+    let cmd = std.sys.command("/bin/cp")
+    cmd.args = [if std.os.target() is .MacOs { "-Rpc" } else { "-Rp" }, folder(own, id), before(own, id)]
+    if !((try std.sys.Process.run_status(cmd)) is .Ok(r) && r.status is .Code(0)) { let _ = try std.sys.Fs.remove_tree(before(own, id)) }
+}
+
+/// Puts the work back as it was before the last change.
+fn take_back(own: str, id: str) needs { std.sys.Fs } {
+    if !good(id) || !stands(before(own, id)) { return }
+    let .Some(a) = read(own, id) else { return }
+    let gone = "${made(own)}/$id/gone"
+    let _ = try std.sys.Fs.remove_tree(gone)
+    if (try std.sys.Fs.rename(folder(own, id), gone)).is_err() { return }
+    if (try std.sys.Fs.rename(before(own, id), folder(own, id))).is_err() { let _ = try std.sys.Fs.rename(gone, folder(own, id)); return }
+    let _ = try std.sys.Fs.remove_tree(gone)
+    let _ = put_up(own, id)
+    if a.wishes.len() > 1 { a.wishes.truncate(a.wishes.len() - 1) }
+    a.went = .Well
+    a.said = "This is how it was before the last change."
+    keep(own, a)
+}
+
+fn read(own: str, id: str) -> Option<App> needs { std.sys.Fs } { try { .Some(std.json.decode<App>(std.sys.Fs.read_text("${made(own)}/$id/app.json")?)?) } catch { _ => .None } }
 
 /// The newest first.
 fn all(own: str) -> Vec<App> needs { std.sys.Fs } {
@@ -81,13 +140,19 @@ fn all(own: str) -> Vec<App> needs { std.sys.Fs } {
     if own.is_empty() { return out }
     for e in try { std.sys.Fs.list(made(own))? } catch { _ => [] } {
         if !good(e.name) { continue }
-        let a = try { std.json.decode<App>(std.sys.Fs.read_text("${made(own)}/${e.name}/app.json")?)? } catch { _ => continue }
+        let .Some(a) = read(own, e.name) else { continue }
         if a.id != e.name || a.wishes.is_empty() { continue }
-        a.ready = stands(own, a.id)
+        settle(own, mut a)
         out.push(a)
     }
     out.sort_by({ a, b => b.id.cmp(a.id) })
     out
+}
+
+/// What can be done with it now.
+fn settle(own: str, mut a: App) needs { std.sys.Fs } {
+    a.ready = stands(stage(own, a.id)) || (a.went is .Well && put_up(own, a.id))
+    a.back = stands(before(own, a.id)) && a.went is .Well
 }
 
 pub fn chore(own: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.Process } {
@@ -96,10 +161,12 @@ pub fn chore(own: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.Process } {
         .Look => {}
         .Drop(id) => if good(id) && !own.is_empty() {
             // What it remembers goes too.
-            if (try std.sys.Fs.resolve(folder(own, id))) is .Ok(real) { let _ = try std.sys.Fs.remove_tree(std.path.join(apart, ext_host.own_name(real))) }
+            if (try std.sys.Fs.resolve(stage(own, id))) is .Ok(real) { let _ = try std.sys.Fs.remove_tree(std.path.join(apart, ext_host.own_name(real))) }
             let _ = try std.sys.Fs.remove_tree("${made(own)}/$id")
         }
-        .Open(id, n) => return .Ready(n, if good(id) { ext_host.prepare(std.os.target(), folder(own, id), apart) } else { .Err("There is no such app.") })
+        .Back(id) => take_back(own, id)
+        .Call(id, called) => if good(id) && read(own, id) is .Some(x) { let a = x.clone(); a.called = called.clone(); keep(own, a) }
+        .Open(id, n) => return .Ready(n, if good(id) { ext_host.prepare(std.os.target(), stage(own, id), apart) } else { .Err("There is no such app.") })
         .Ready(dir, n) => return .Ready(n, ext_host.prepare(std.os.target(), dir, apart))
     }
     .Apps(all(own))
@@ -129,20 +196,23 @@ fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Cha
         reads: [blood]
         fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone() }) } else { .None }
     }, answers, tell)
-    a.ready = stands(own, a.id)
-    a.went = match r { .Ok(_) => if a.ready { .Well } else { .Badly }, .Err(.Stopped) => .Stopped, .Err(_) => .Badly }
+    // Only what was finished takes the place of what was there.
+    let up = r.is_ok() && put_up(own, a.id)
+    a.went = match r { .Ok(_) => if up { .Well } else { .Badly }, .Err(.Stopped) => .Stopped, .Err(_) => .Badly }
     a.said = match r { .Ok(said) => mootstone.making.plain(said, 4_000), .Err(why) => mootstone.making.say(why, a.by) }
+    settle(own, mut a)
     keep(own, a)
     a
 }
 
 /// Makes its folder and writes down what it is to be.
-fn begun(own: str, a: App) -> bool needs { std.sys.Fs } {
+fn begun(own: str, a: App) -> bool needs { std.sys.Fs, std.sys.Process } {
     if own.is_empty() || !good(a.id) || a.wishes.is_empty() { return false }
     let _ = try std.sys.Fs.create_dir_mode(own, 0o700)
     // A new one never takes the folder of another.
     if a.wishes.len() == 1 && (std.sys.Fs.exists("${made(own)}/${a.id}") ?? true) { return false }
     if (try std.sys.Fs.make_dir_all(folder(own, a.id))) is .Err(_) { return false }
+    if a.wishes.len() > 1 { remember(own, a.id) }
     keep(own, a)
     true
 }

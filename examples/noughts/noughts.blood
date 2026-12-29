@@ -1,0 +1,105 @@
+/// Noughts and crosses against the computer: a board, whose turn it is, and the score.
+namespace noughts
+
+const LINES: [(u64, u64, u64); 8] = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
+
+/// You are X. An empty square is "".
+@derive(std.Json, Eq, Show)
+pub struct State { pub squares: Vec<str>, pub won: u64 = 0, pub lost: u64 = 0, pub drawn: u64 = 0 }
+
+/// The line of three that is there, if there is one.
+fn line(squares: [str]) -> Option<(u64, u64, u64)> {
+    for l in LINES { if !squares[l.0].is_empty() && squares[l.0] == squares[l.1] && squares[l.1] == squares[l.2] { return .Some(l) } }
+    .None
+}
+
+fn full(squares: [str]) -> bool { squares.all({ q => !q.is_empty() }) }
+
+/// How good it is for the computer, when `who` is next and both play as well as they can.
+fn worth(squares: [str], who: str) -> i64 {
+    if line(squares) is .Some(l) { return if squares[l.0] == "O" { 10 } else { -10 } }
+    if full(squares) { return 0 }
+    let best: i64 = if who == "O" { -100 } else { 100 }
+    for i in 0..squares.len() {
+        if !squares[i].is_empty() { continue }
+        let next = squares.to_vec()
+        next[i] = who.clone()
+        let w = worth(next, if who == "O" { "X" } else { "O" })
+        // A win soon counts more than a win late.
+        w = if w > 0 { w - 1 } else if w < 0 { w + 1 } else { 0 }
+        if who == "O" { best = std.num.max(best, w) } else { best = std.num.min(best, w) }
+    }
+    best
+}
+
+/// Where the computer goes.
+fn answer(squares: [str]) -> Option<u64> {
+    let best: Option<(i64, u64)> = .None
+    // The middle and the corners first, so that among equals it takes what a person would.
+    for i in [4u64, 0, 2, 6, 8, 1, 3, 5, 7] {
+        if !squares[i].is_empty() { continue }
+        let next = squares.to_vec()
+        next[i] = "O"
+        let w = worth(next, "X")
+        if best is .None || best is .Some(b) && w > b.0 { best = .Some((w, i)) }
+    }
+    if best is .Some(b) { .Some(b.1) } else { .None }
+}
+
+fn empty() -> Vec<str> { ["", "", "", "", "", "", "", "", ""] }
+
+impl small_app.App for State {
+    fn start() -> State { State { squares: empty() } }
+
+    fn square(mut s: State, id: str, index: u64) {
+        if index >= s.squares.len() || !s.squares[index].is_empty() || line(s.squares).is_some() { return }
+        s.squares[index] = "X"
+        if line(s.squares).is_some() { s.won += 1; return }
+        if answer(s.squares) is .Some(i) { s.squares[i] = "O" }
+        if line(s.squares).is_some() { s.lost += 1 } else if full(s.squares) { s.drawn += 1 }
+    }
+
+    fn press(mut s: State, id: str) { if id == "new" { s.squares = empty() } }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Noughts and crosses")
+        let three = line(s.squares)
+        let over = three.is_some() || full(s.squares)
+        page.big(if three is .Some(l) { if s.squares[l.0] == "X" { "You win" } else { "The computer wins" } } else if over { "A draw" } else { "Your turn" })
+        page.board("board", 3)
+        for i in 0..s.squares.len() {
+            let part = three is .Some(l) && (i == l.0 || i == l.1 || i == l.2)
+            let q = s.squares[i]
+            page.square(q, if part { .Warm } else if q == "X" { .Accent } else { .Plain }, over || !q.is_empty())
+        }
+        page.quiet("Won ${s.won}, lost ${s.lost}, drawn ${s.drawn}")
+        if over { page.button("new", "Play again") }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "the computer takes a win, stops yours, and never loses" {
+    assert answer(["O", "O", "", "X", "X", "", "", "", ""]) == .Some(2)
+    assert answer(["X", "X", "", "", "O", "", "", "", ""]) == .Some(2)
+    // Every way to play against it.
+    let games: Vec<State> = [State.start()]
+    let ends: u64 = 0
+    while !games.is_empty() {
+        let s = games[games.len() - 1].clone()
+        games.truncate(games.len() - 1)
+        assert State.view(s).wrong().is_none()
+        if line(s.squares).is_some() || full(s.squares) { ends += 1; assert s.won == 0; continue }
+        for i in 0..9u64 { if s.squares[i].is_empty() { let next = s.clone(); State.square(mut next, "board", i); games.push(move next) } }
+    }
+    assert ends > 50
+}
+
+test "a game that is over stands still until the next" {
+    let s = State { squares: ["X", "X", "X", "O", "O", "", "", "", ""] }
+    State.square(mut s, "board", 5)
+    assert s.squares[5].is_empty()
+    State.press(mut s, "new")
+    assert s.squares == empty()
+}

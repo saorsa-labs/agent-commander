@@ -569,7 +569,7 @@ pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => {}
-        .Open(topic) => { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None }
+        .Open(topic) => if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None }
         .Pick(topic) => { s.clear(); s.go_to(move topic); s.found = .None }
         .ToggleWords => s.words = !s.words
         .See(sight) => { s.sight = sight; s.words = false; if sight is .Network { s.jobs.push(.Net) } }
@@ -866,6 +866,7 @@ priv fn fae(s: State, mut out: Vec<Block>) {
     if s.found is .Some(got) {
         out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} for \"${s.searched}\":" }))
         for x in got { out.push(.Row(x.0.clone(), x.1.clone())) }
+        if got.is_empty() && mootstone.making.can() && s.home.is_some() && s.searched.trim().contains(" ") { out.push(.Press([("Make it an app", .Making(.Wish(s.searched.clone())))])) }
         return
     }
     state(s, mut out)

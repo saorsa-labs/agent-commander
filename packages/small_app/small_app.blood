@@ -65,7 +65,13 @@ const KEPT: str = "state.json"
 
 /// What the app remembers from before.
 fn recall<T: App + std.Json + std.Storable>() -> T needs { std.sys.Fs } {
-    try { std.json.decode<T>(std.sys.Fs.read_text(KEPT)?)? } catch { _ => small_app.App.start<T>() }
+    let text = std.sys.Fs.read_text(KEPT) ?? ""
+    if text.is_empty() { return small_app.App.start<T>() }
+    try { std.json.decode<T>(text)? } catch { _ => {
+        // A change of the app that cannot read it any more is a mistake, so what was there is kept beside it.
+        let _ = try std.sys.Fs.write_atomic("$KEPT.old", std.bytes.of_str(text))
+        small_app.App.start<T>()
+    } }
 }
 
 /// Runs the app until MootStone ends it.

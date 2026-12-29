@@ -1,6 +1,6 @@
 # Making a small app for MootStone
 
-This is for whoever writes the app, which is usually a coding agent. A small app is a program of its own that fills one page of MootStone with text and buttons. MootStone starts it in a sandbox: it has no network, and can write only to one folder of its own.
+This is for whoever writes the app, which is usually a coding agent. A small app is a program of its own that fills one page of MootStone with texts, buttons, boards and fields to write in. MootStone starts it in a sandbox: it has no network, and can write only to one folder of its own.
 
 ## Before you write
 
@@ -8,7 +8,11 @@ Blood is young, and it is not Rust, Go or Zig, though it looks a little like the
 
 - its skill: `share/skill/SKILL.md` in the toolchain (`~/.blood/toolchains/v0.0.26/`), or in <https://github.com/anomalyco/blood>
 - `blood guide`, `blood guide std`, `blood guide traps`
-- a whole app with its test: [`examples/tally`](../examples/tally/tally.blood)
+- the four examples, each a whole app of one file with its tests. Begin with the one that is most like what was asked for:
+  - [`examples/noughts`](../examples/noughts/noughts.blood): a game on a board, against the computer
+  - [`examples/notes`](../examples/notes/notes.blood): a list, and a large box to write in
+  - [`examples/timer`](../examples/timer/timer.blood): a page with a clock
+  - [`examples/tally`](../examples/tally/tally.blood): only texts and buttons
 
 Blood needs clang, which on a Mac comes with Apple's command line tools. If either is missing, tell the owner what is needed and why, and ask before you install it.
 
@@ -25,13 +29,11 @@ Package {
     deps: [
         Dep { name: "small_app", source: .Git { url: "https://github.com/saorsa-labs/mootstone.git", branch: "main", path: "packages/small_app" }, caps: [.Fs, .Stdio] }
         Dep { name: "ext_wire", source: .Git { url: "https://github.com/saorsa-labs/mootstone.git", branch: "main", path: "packages/ext_wire" }, caps: [] }
-        Dep { name: "fae_ext_v1", source: .Git { url: "https://github.com/saorsa-labs/mootstone.git", branch: "main", path: "packages/fae_ext_v1" }, caps: [] }
-        Dep { name: "fae_io_v1", source: .Git { url: "https://github.com/saorsa-labs/mootstone.git", branch: "main", path: "packages/fae_io_v1" }, caps: [] }
     ]
 }
 ```
 
-`my_app.blood` has the state, which is all that the app remembers, and three functions:
+`my_app.blood` has the state, which is all that the app remembers, and what happens to it:
 
 ```blood
 namespace my_app
@@ -71,18 +73,40 @@ MootStone opens `bin/panel`. It has to be that one file, ready to run.
 
 ## What a page can hold
 
-- A title of up to 128 bytes, and up to 256 texts and buttons. A text has up to 4,096 bytes, a label 128, and all of it together 64 KiB.
-- Buttons that follow each other stand side by side. A text between them starts a new row, also an empty one: that is how to make a board of squares.
-- The id of a button is one word of letters, digits and `.` `_` `:` `-`, and no two are the same.
+`view` builds the page from the state, from top to bottom, every time that something has happened.
+
+| Call | What it is | What happens to the state |
+|---|---|---|
+| `page.text(words)` | a sentence. `page.big` is for what matters most, such as a score, and `page.quiet` for what matters least | |
+| `page.button(id, label)` | a button. Those that follow each other stand side by side | `press(id)` |
+| `page.board(id, across)`, then `page.square(label, look, still)` for each | equal squares, so many in a row, for games, calendars and pixel pictures. The look is `.Plain`, `.Accent`, `.Warm` or `.Quiet`. A still one cannot be pressed | `square(id, index)`, counted from 0 |
+| `page.field(id, value, hint)` | one line to type in | `typed(id, text)`, and `enter(id)` for the Enter key |
+| `page.paper(id, value, hint)` | a box with many lines, for notes and other longer text | `typed(id, text)` |
+| `page.every(ms)` | asks for a beat, from 200 to 60000 milliseconds. Only while something moves, and only while the page is seen | `beat(ms)`, with the time that has really gone by |
+
+- Keep what `typed` hands you in the state, and show it in the same field again. To empty a field after Enter or a button, put `""` in the state.
+- What was typed always arrives before the button that was pressed after it.
+- Ids are one word of letters, digits and `.` `_` `:` `-`, and no two on a page are the same.
+- At most: 256 parts, 24 squares in a row and 400 on a page, 16 fields with 32 KiB each, 4,096 bytes in a text and 128 in a label.
 - `Page.wrong()` says why MootStone would not show a page. Test it for every state that you can think of.
-- An answer has to come within two seconds. The state is kept after every press, in `state.json`, which nothing else should write.
+- An answer has to come within two seconds. The state is kept after everything that the owner does, in `state.json`, which nothing else should write.
 - When you change an app that is in use, give each new field of the state a default (`pub notes: Vec<str> = []`). Without one, what was kept can no longer be read, and the app starts empty.
 
-There is no field to type in, no picture, no clock and no network yet. If the wish needs one of them, say so rather than making something that only looks right. A list that the owner gave you belongs in the code.
+There is no picture, no sound, no keys for a game, no network and no date or time of day. If the wish needs one of them, make the nearest thing that is still good, and say at the end what is different. Chance can come from what the owner does: count the beats or mix the squares that were pressed into a number in the state.
+
+## Make it good
+
+Finish it as you would like to find it. Before you are done, go through it once as the owner would, from the first page on:
+
+- **A game** is one that can be played: somebody to play against, or a goal. It says whose turn it is, ends by itself, shows the winning squares, counts the score and offers another round.
+- **A list** is added to with Enter, and things can be ticked and removed.
+- **A tool** starts with something sensible already chosen, and shows its answer at once.
+- What cannot be done now is not offered. What cannot be undone is asked twice.
+- The first page is never empty: a hint in a field says what to do.
 
 ## In another language
 
-Any language will do that gives one program for this computer. It has to speak the pipe that [`packages/ext_wire`](../packages/ext_wire/) describes: `frame.blood` says how the pieces are cut, and `words.blood` what is in them.
+Any language will do that gives one program for this computer. It has to speak the pipe that [`packages/ext_wire`](../packages/ext_wire/) describes: `frame.blood` says how the pieces are cut, and `page.blood` what is in them.
 
 ## Write for people
 

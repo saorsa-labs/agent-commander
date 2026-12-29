@@ -138,10 +138,12 @@ pub fn Apart.end(move a: Apart, now_ms: u64) -> ext_wire.session.Stands needs { 
     talk.stands
 }
 
-/// Never waits. What does not fit into the pipe now goes with the next turn. One that guesses what it is asked, and
-/// answers without reading, is late in the end and is let go of.
+/// Never waits. What does not fit into the pipe now goes with the next turn.
 fn Apart.send(mut a: Apart) {
-    a.rest.append_move(a.talk.take_out())
+    let next = a.talk.take_out()
+    // It has answered something that it cannot have read to its end, so it only guesses.
+    if !next.is_empty() && !a.rest.is_empty() { a.talk.end(.NoAnswer) }
+    a.rest.append_move(move next)
     if a.kid.is_empty() || a.rest.is_empty() { a.rest = []; return }
     match try a.kid[0].write_some(a.rest) {
         .Ok(n) => a.rest = a.rest[n..].to_vec()
