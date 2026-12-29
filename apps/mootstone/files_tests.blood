@@ -243,7 +243,29 @@ test "the system is told to show a file, and no program to open it" {
     // It is never looked for by its name alone, also when nobody says where Windows is.
     assert shower(.Windows, file, []).program == "C:\\Windows\\explorer.exe"
     for root in ["", "Windows", "\\Windows"] { assert shower(.Windows, file, [("SystemRoot", root.clone())]).program == "C:\\Windows\\explorer.exe" }
-    assert mootstone.faces.NEEDS.any({ k => k == "SystemRoot" })
+    assert NEEDS.any({ k => k == "SystemRoot" })
+}
+
+fn ended(code: u8, late: bool) -> std.sys.Output { std.sys.Output { status: .Code(code), stdout: "", stderr: "", timed_out: late } }
+
+test "a file was shown only when the system says so in time" {
+    for os in [std.os.Os.MacOs, std.os.Os.Linux] { assert showed(os, ended(0, false)) && !showed(os, ended(1, false)) }
+    assert showed(.Windows, ended(0, false)) && showed(.Windows, ended(1, false)) && !showed(.Windows, ended(2, false)) && !showed(.Windows, ended(255, false))
+    for os in [std.os.Os.MacOs, std.os.Os.Linux, std.os.Os.Windows] { assert !showed(os, ended(0, true)) && !showed(os, ended(1, true)) }
+}
+
+test "the window finds the newest list, and nobody waits for it" {
+    let slot = std.sync.Shared.new_mutex<Option<Seen>>(.None)
+    assert fetch(slot).is_none()
+    leave(slot, Seen { at: 1, all: [], strangers: .Some(4) })
+    // Far more than any window that is busy would fetch. How many strangers there are was not asked again.
+    for i in 2..100 { leave(slot, Seen { at: i, all: [], strangers: .None }) }
+    assert fetch(slot) is .Some(x) && x.at == 99 && x.strangers == .Some(4)
+    assert fetch(slot).is_none()
+    leave(slot, Seen { at: 100, all: [], strangers: .Some(4) })
+    leave(slot, Seen { at: 101, all: [], strangers: .Some(0) })
+    assert fetch(slot) is .Some(x) && x.at == 101 && x.strangers == .Some(0)
+    std.sync.Shared.release_mutex(move slot)
 }
 
 test "what lies in a folder is told from its path, as each system writes it" {
@@ -352,7 +374,26 @@ fn serve(door: i32, orders: std.sync.Shared<std.sync.Mutex<Orders>>) needs { std
 }
 
 /// The next list: how its file stands and how many strangers there are when that was asked, or `""` when none comes in time.
-fn next(tell: std.sync.Channel<News>, ms: u64) -> str { match tell.recv_timeout(ms * 1_000_000) { .Ok(.Seen(x)) => "${x.all[0].status}${if x.strangers is .Some(n) { ", $n strangers" } else { "" }}", _ => "" } }
+fn next(slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, wait: u64) -> str needs { std.sys.Clock, std.tasks.Tasks } {
+    let until = ms() + wait
+    loop {
+        if fetch(slot) is .Some(x) { return "${x.all[0].status}${if x.strangers is .Some(n) { ", $n strangers" } else { "" }}" }
+        if ms() >= until { return "" }
+        let _ = try std.tasks.sleep(std.time.millis(2))
+    }
+}
+
+/// x0x says a word, and the list is asked for once because of it.
+fn hears_of(o: std.sync.Shared<std.sync.Mutex<Orders>>, status: str, word: str) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let before = reads(o)
+    std.sync.Shared.with_mutex(o, { mut o => o.status = status.clone(); o.say = "event: $word\ndata: {}\n\n" })
+    let until = ms() + 5_000
+    while reads(o) == before && ms() < until { let _ = try std.tasks.sleep(std.time.millis(2)) }
+    reads(o) == before + 1
+}
+
+/// How often the list was asked for.
+fn reads(o: std.sync.Shared<std.sync.Mutex<Orders>>) -> u64 { std.sync.Shared.with_mutex(o, { mut o => o.saw.filter({ p => p.starts_with("/files/transfers") }).len() }) }
 
 test "x0x says when files are different, the window is woken for it, and nobody asks in between" {
     provide { std.sys.MemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
@@ -367,12 +408,12 @@ test "x0x says when files are different, the window is woken for it, and nobody 
         let (hears, knocks) = mootstone.exchange.waker()
         assert hears >= 0 || std.os.target() is .Windows
         let o = std.sync.Shared.new_mutex<Orders>(Orders {})
-        let tell = std.sync.Channel.new<News>(4)
+        let slot = std.sync.Shared.new_mutex<Option<Seen>>(.None)
         scope {
             let x0x = fork { serve(door, o) }
-            let harker = fork { provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { watch("/x0x", tell, knocks) } }
+            let harker = fork { provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { watch("/x0x", slot, knocks) } }
             // Once when x0x begins to talk to us.
-            assert next(tell, 5_000) == "Status.Pending, 4 strangers"
+            assert next(slot, 5_000) == "Status.Pending, 4 strangers"
             // The byte that wakes the window has come.
             if hears >= 0 {
                 let woken: std.os.Fd = std.os.from_raw(hears)
@@ -383,23 +424,29 @@ test "x0x says when files are different, the window is woken for it, and nobody 
             }
             // Without news it is not asked again, and a ping or other news is none.
             std.sync.Shared.with_mutex(o, { mut o => o.say = ": ping\n\nevent: message\ndata: {}\n\n" })
-            assert next(tell, 1_500) == ""
+            assert next(slot, 1_500) == ""
             assert std.sync.Shared.with_mutex(o, { mut o => o.saw.clone() }) == ["/health", "/events key", "/files/transfers key", "/files/requests key"]
             // The stream is still open, and what x0x says on it is heard while it goes on.
             std.sync.Shared.with_mutex(o, { mut o => o.status = "InProgress"; o.say = "event: file:accepted\ndata: {}\n\n" })
-            assert next(tell, 2_000) == "Status.InProgress, 4 strangers"
+            assert next(slot, 2_000) == "Status.InProgress, 4 strangers"
             std.sync.Shared.with_mutex(o, { mut o => o.say = "event: file:progress\ndata: {}\n\n" })
-            assert next(tell, 2_000) == "Status.InProgress"
+            assert next(slot, 2_000) == "Status.InProgress"
             assert std.sync.Shared.with_mutex(o, { mut o => o.saw.filter({ p => p.starts_with("/events") }).len() }) == 1
             // x0x stops and starts again: it is listened to again, and the list is read then.
             std.sync.Shared.with_mutex(o, { mut o => o.status = "Complete"; o.drop = true })
-            assert next(tell, 5_000) == "Status.Complete, 4 strangers"
+            assert next(slot, 5_000) == "Status.Complete, 4 strangers"
             // A list that did not come is asked for again, so that no news is lost.
             std.sync.Shared.with_mutex(o, { mut o => o.broken = true; o.say = "event: file:failed\ndata: {}\n\n" })
-            assert next(tell, 300) == ""
+            assert next(slot, 300) == ""
             std.sync.Shared.with_mutex(o, { mut o => o.broken = false; o.status = "Failed" })
-            assert next(tell, 8_000) == "Status.Failed, 4 strangers"
-            // Closing the window ends it at once, although x0x says nothing.
+            assert next(slot, 8_000) == "Status.Failed, 4 strangers"
+            // A window that fetches nothing holds nobody up: every word is still heard, and only the newest list is kept.
+            for i in 0..12 { assert hears_of(o, if i == 11 { "Complete" } else { "InProgress" }, "file:progress") }
+            // The last one may still be on its way, and then the one before it lies there. No others do.
+            let got = next(slot, 5_000)
+            assert got == "Status.Complete" || (got == "Status.InProgress" && next(slot, 5_000) == "Status.Complete")
+            assert hears_of(o, "Complete", "file:complete")
+            // Closing the window ends it at once, although x0x says nothing and the last list was never fetched.
             let went = ms()
             std.tasks.Task.cancel(move harker)
             while std.sync.Shared.with_mutex(o, { mut o => o.open > 0 }) && ms() < went + 10_000 { let _ = try std.tasks.sleep(std.time.millis(5)) }
@@ -409,7 +456,7 @@ test "x0x says when files are different, the window is woken for it, and nobody 
             assert took < 2_000
         }
         for d in [door, hears, knocks] { if d >= 0 { std.sys.Net.close_quiet(std.os.from_raw(d)) } }
-        std.sync.Channel.release(move tell)
+        std.sync.Shared.release_mutex(move slot)
         std.sync.Shared.release_mutex(move o)
     }
 }

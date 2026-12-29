@@ -256,14 +256,27 @@ pub fn work(at: Option<x0x_base.daemon.Endpoint>, what: Errand) -> News needs { 
 const FIRST_MS: u64 = 1_000
 const LAST_MS: u64 = 15_000
 
+/// Puts a list where the window finds it. It never waits for the window: a list that was not fetched gives way to the
+/// newer one, which says all that it said. Only the number of strangers' offers is not in every list, so that one stays.
+fn leave(slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, move x: Seen) {
+    slot.with_mutex({ mut old =>
+        if x.strangers.is_none() && old is .Some(o) { x.strangers = o.strangers }
+        old = .Some(move x)
+    })
+}
+
+/// The newest list that the window has not seen.
+pub fn fetch(slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>) -> Option<Seen> { slot.with_mutex({ mut x => x.take() }) }
+
 /// Listens to x0x until it is cancelled. The list is read when x0x begins to talk to us and each time it says that files
-/// are different, and never by the clock. `knock` is one end of a pair of sockets: a byte there wakes the window.
+/// are different, and never by the clock. The newest one lies in `slot` until the window fetches it. `knock` is one end of
+/// a pair of sockets: a byte there wakes the window.
 ///
 /// The `http.Client` has to hand over an answer while it is still coming: see `x0x_base.files.listen`.
-pub fn watch(dir: str, tell: std.sync.Channel<News>, knock: i32) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, http.Client } {
+pub fn watch(dir: str, slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, knock: i32) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, http.Client } {
     let wait = FIRST_MS
     loop {
-        let well = try { hark(dir, tell, knock)? } catch { _ => false }
+        let well = try { hark(dir, slot, knock)? } catch { _ => false }
         if std.tasks.scope_cancelled() { return }
         if well { wait = FIRST_MS }
         if (try std.tasks.sleep(std.time.millis(wait.to_i64()))) is .Err(_) { return }
@@ -272,20 +285,24 @@ pub fn watch(dir: str, tell: std.sync.Channel<News>, knock: i32) needs { std.sys
 }
 
 /// Listens once, for as long as x0x talks. True when it said anything.
-fn hark(dir: str, tell: std.sync.Channel<News>, knock: i32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, http.Client } fails { home.wire.Trouble, x0x_base.daemon.Trouble } {
+fn hark(dir: str, slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, knock: i32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, http.Client } fails { home.wire.Trouble, x0x_base.daemon.Trouble } {
     let e = home.wire.find(dir)?.endpoint()
     // Whoever listens there gets the key only when it is x0x.
     let _ = x0x_base.daemon.health(e)?
     x0x_base.files.listen(e, { w =>
         // Without the list the news would be lost, so it begins anew.
         match try look(e, !(w is .Moved)) {
-            .Ok(x) => { let sent = tell.send(.Seen(move x)).is_ok(); if sent { mootstone.exchange.wake(knock) }; sent }
+            .Ok(x) => { leave(slot, move x); mootstone.exchange.wake(knock); true }
             .Err(_) => false
         }
     })?
 }
 
 // ---- Showing one in its folder
+
+/// What Explorer needs to know besides what is in `mootstone.faces.NEEDS`: where Windows is, and where your own folders
+/// and settings are. The browser and the window for choosing a picture do not get these.
+pub const NEEDS: [str; 9] = ["SystemRoot", "WINDIR", "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "ProgramData"]
 
 /// The file itself when it lies in x0x's folder for files that arrived, with every link followed. `.None` for whatever is
 /// not there, is no file, or lies anywhere else, however its path is written.
@@ -341,9 +358,13 @@ fn shower(os: std.os.Os, path: str, env: Vec<(str, str)>) -> std.sys.Command {
 pub fn reveal(dir: str, path: str, env: Vec<(str, str)>) -> bool needs { std.sys.Fs, std.sys.Process } {
     let .Some(real) = arrived(dir, path) else { return false }
     let os = std.os.target()
-    let done = try std.sys.Process.run_status(shower(os, real, env))
-    // The one of Windows ends with 1 also when all went well.
-    match move done { .Ok(x) => os == .Windows || x.status is .Code(0), .Err(_) => false }
+    match try std.sys.Process.run_status(shower(os, real, env)) { .Ok(x) => showed(os, x), .Err(_) => false }
+}
+
+/// Whether the system did it. Explorer ends with 1 also when all went well.
+fn showed(os: std.os.Os, x: std.sys.Output) -> bool {
+    if x.timed_out { return false }
+    x.status is .Code(0) || (os == .Windows && x.status is .Code(1))
 }
 
 // ---- The invented home
