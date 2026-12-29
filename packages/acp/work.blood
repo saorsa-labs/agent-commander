@@ -25,6 +25,9 @@ const MOST_MS: u64 = 60 * 60 * 1000
 /// How long it may take before it can be given the work.
 const START_MS: u64 = 120_000
 
+/// Whether it took too long. One that is done never did, however long that was.
+pub fn late(stage: acp.talk.Stage, worked: u64) -> bool { match stage { .Greeting | .Opening => worked > START_MS, .Working => worked > MOST_MS, .Done => false } }
+
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 /// What can hold commands that run later does not count as a file of the app: what belongs to git, and the settings
@@ -126,7 +129,7 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
         let at = now_ms()
         if t.asked.is_empty() { worked += at - last }
         last = at
-        if worked > MOST_MS || (!(t.stage is .Working) && worked > START_MS) { t.end(.TooLong) }
+        if late(t.stage, worked) { t.end(.TooLong) }
     }
     if t.over is .Some(.Ended(_)) { hear_more(mut kid, mut tail); t.over = .Some(.Ended(std.text.from_utf8_lossy(tail.view_of()))) }
     kid.abort()
