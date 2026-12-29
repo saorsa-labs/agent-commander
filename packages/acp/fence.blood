@@ -26,6 +26,8 @@ const RULES: str = r#"(version 1)
 (allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
 ; What an agent obeys or runs the next time, when there may be no fence.
 (deny file-write* (regex (param "LATER")) (regex (param "BESIDE")))
+; Antigravity writes this one anew before each command that it runs, with or without a fence.
+(allow file-write* (regex (param "ANEW")))
 (deny file-write-unlink (literal (param "KEEPS")))
 
 (deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
@@ -104,6 +106,7 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
     let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
     for (name, value) in [
         ("LATER", "^${only(keeps)}/(.*/)?${any_case("(($LATER_FOLDERS)(/|$$)|($LATER_FILES)$$)")}")
+        ("ANEW", "^${only(keeps)}/antigravity-cli/bin/(agentapi|\\.agentapi\\.[^/]*\\.tmp)$$")
         ("BESIDE", "^${only(work)}/${any_case(BESIDE)}")
         ("HOME", home.clone())
         ("OWN", own.clone())

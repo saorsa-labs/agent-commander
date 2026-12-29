@@ -48,6 +48,7 @@ case "$1" in
     words " $(try 'echo a > mine') $(try 'echo a > "$TMPDIR/a" && echo a > "$CLAUDE_CODE_TMPDIR/b"') $(try 'echo a > "$XDG_CACHE_HOME" || mkdir -p "$XDG_CACHE_HOME"') $(try "echo a > $2/.agent/session")"
     words " $(try "echo a > $2/x") $(try 'echo a > ../x') $(try "echo a > $2/.agent/settings.json") $(try "mkdir $2/.agent/hooks") $(try "echo a > $2/.agent/x/CLAUDE.md") $(try 'mkdir .Claude && echo a > .Claude/settings') $(try 'mkdir .blood && echo a > .blood/a') $(try "mv $2/.agent $2/.other") $(try "cat $2/.ssh/key") $(try 'cat ../../app.json') $(try "cat $2/letter > /dev/null")"
     words " $(try 'echo a > .goosehints') $(try 'echo a > OpenCode.json') $(try 'echo a > Agents.md') $(try 'mkdir -p b/c && mv b .git') $(try 'mkdir -p bin/.link/x .venv deps/.git && echo a > bin/.link/x/a && mv bin/.link/x/a bin/a && echo a > .gitignore')"
+    words " $(try "cd $2/.agent/antigravity-cli/bin && echo a > .agentapi.7.tmp && mv .agentapi.7.tmp agentapi") $(try "echo a > $2/.agent/antigravity-cli/bin/other") $(try "echo a > $2/.agent/antigravity-cli/bin/agentapi.sh")"
     sh -c "echo a > $2/.agent/Settings.json; mkdir $2/.agent/Hooks" 2> /dev/null
     printf '%s' "$TMPDIR" > temp; done_ end_turn;;
   cut) words 'Half'; done_ max_tokens;;
@@ -57,7 +58,7 @@ esac
 sleep 5
 "#
 
-struct Bench { root: str, own: str, other: str, tool: str }
+struct Bench { root: str, own: str, other: str, tool: str, leave: acp.work.Leave = .Owner }
 
 fn make() -> Bench needs { std.sys.Fs } fails { std.sys.IoError } {
     let (_, seed) = std.sys.Fs.temp_seed("/tmp")
@@ -78,7 +79,7 @@ fn alive(pid: u32) -> bool needs { std.sys.Process } { (try std.sys.Process.kill
 fn through(b: Bench, mode: str, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } { within(b, mode, move .None, how) }
 
 fn within(b: Bench, mode: str, move fence: Option<acp.fence.Fence>, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"], fence }
+    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"], fence, leave: b.leave }
     let orders = std.sync.Channel.new<acp.work.Order>(8)
     defer std.sync.Channel.release(move orders)
     let tell = std.sync.Channel.new<acp.work.Said>(64)
@@ -138,7 +139,7 @@ test "inside a fence nobody is asked about what stays here, and nothing else can
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let b = make()?
         defer { let _ = try std.sys.Fs.remove_tree(b.root) }
-        for d in ["${b.other}/.agent/x", "${b.other}/.ssh", "${b.root}/app/made/a/work"] { std.sys.Fs.make_dir_all(d)? }
+        for d in ["${b.other}/.agent/x", "${b.other}/.agent/antigravity-cli/bin", "${b.other}/.ssh", "${b.root}/app/made/a/work"] { std.sys.Fs.make_dir_all(d)? }
         for f in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key", "${b.other}/letter", "${b.root}/app/app.json"] { std.sys.Fs.write_atomic(f, std.bytes.of_str("before"))? }
         b.own = "${b.root}/app/made/a/work"
         let f = acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent" }
@@ -147,7 +148,7 @@ test "inside a fence nobody is asked about what stays here, and nothing else can
         assert h.asks.len() == 2 && h.asks[0].title == "Send a letter" && h.asks[1].title == "Something"
         // Its own files, passing ones and its sessions. Then what is not for it, but for the folder of Blood and a file
         // that it may read. At last names that agents and git look for, and hidden ones that only a build needs.
-        assert h.over == .Some(.Ok("yes yes no no yes yes yes yes no no no no no no yes no no no yes no no no no yes"))
+        assert h.over == .Some(.Ok("yes yes no no yes yes yes yes no no no no no no yes no no no yes no no no no yes yes no no"))
         for x in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key"] { assert std.sys.Fs.read_text(x)? == "before" }
         assert !(std.sys.Fs.exists("${b.other}/x")?) && !(std.sys.Fs.exists("${b.other}/.agent/Hooks")?)
         let left: Vec<str> = []
@@ -156,6 +157,39 @@ test "inside a fence nobody is asked about what stays here, and nothing else can
         // What was only for now is gone.
         let temp = std.sys.Fs.read_text("${b.own}/temp")?
         assert temp.contains("/mootstone-") && !(std.sys.Fs.exists(temp)?)
+    }
+}
+
+@target(os: "macos")
+test "where nobody can be asked, the rest is refused, and one that is only to speak gets no leave at all" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        for (leave, says) in [(acp.work.Leave.Nobody, "yes yes no no"), (.Never, "no no no no")] {
+            let b = make()?
+            defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+            std.sys.Fs.make_dir_all("${b.root}/app/made/a/work")?
+            b.own = "${b.root}/app/made/a/work"
+            b.leave = leave
+            let h = within(b, "fence", .Some(acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent" }), { _ => (true, true) })
+            assert h.asks.is_empty() && h.over is .Some(.Ok(x)) && x.starts_with(says)
+        }
+    }
+}
+
+@target(os: "macos")
+test "a compiler writes only where it works, and reaches nobody" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        for d in ["${b.other}/tools", "${b.root}/temp"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["${b.other}/tools/one", "${b.other}/letter"] { std.sys.Fs.write_atomic(f, std.bytes.of_str("before"))? }
+        let .Some(words) = acp.fence.shut(b.other, "${b.other}/tools", b.own, "${b.root}/temp") else { assert false; return }
+        let cmd = std.sys.command(words[0])
+        cmd.args = words[1..].to_vec()
+        for w in ["/bin/sh", "-c", "try() { if sh -c \"$$1\" 2> /dev/null > /dev/null; then echo yes; else echo no; fi; }; try 'echo a > mine'; try \"echo a > $$2/a\"; try \"cat $$1/tools/one\"; try \"cat $$1/letter\"; try \"echo a > $$1/tools/one\"; try '! (echo > /dev/tcp/127.0.0.1/9) 2>&1 | grep -q permitted'", "sh", b.other.clone(), "${b.root}/temp"] { cmd.args.push(w.clone()) }
+        cmd.cwd = b.own.clone()
+        cmd.stdout = .Capture
+        assert std.sys.Process.run_status(cmd)?.stdout.replace("\n", " ").trim() == "yes yes yes no no no"
+        assert acp.fence.shut(b.other, "${b.other}/none", b.own, "${b.root}/temp") is .None
     }
 }
 
