@@ -14,14 +14,17 @@ struct Known {
     talk: str = ""
     /// The company that its words go to, or `""` when that depends on the model that is set up in it.
     maker: str = ""
+    /// The folder in the home where it keeps its sign-in and its sessions, or `""` when that was not tried yet. With it,
+    /// a fence can be put around everything else.
+    keeps: str = ""
 }
 
 /// From the public ACP registry, December 2026. The older ones of these may not speak it yet.
 const KNOWN: [Known; 20] = [
-    Known { name: "Claude Code", bin: "claude", x0x: "claude", by: "claude-agent-acp", maker: "Anthropic" },
-    Known { name: "Gemini", bin: "gemini", x0x: "gemini", talk: "--acp", maker: "Google" },
-    Known { name: "Antigravity", bin: "agy", x0x: "agy", talk: "acp", maker: "Google" },
-    Known { name: "Grok", bin: "grok", x0x: "grok", talk: "agent stdio", maker: "xAI" },
+    Known { name: "Claude Code", bin: "claude", x0x: "claude", by: "claude-agent-acp", maker: "Anthropic", keeps: ".claude" },
+    Known { name: "Gemini", bin: "gemini", x0x: "gemini", talk: "--acp", maker: "Google", keeps: ".gemini" },
+    Known { name: "Antigravity", bin: "agy", x0x: "agy", talk: "acp", maker: "Google", keeps: ".gemini" },
+    Known { name: "Grok", bin: "grok", x0x: "grok", talk: "agent stdio", maker: "xAI", keeps: ".grok" },
     Known { name: "Codex", bin: "codex", x0x: "codex", by: "codex-acp", maker: "OpenAI" },
     Known { name: "GitHub Copilot", bin: "copilot", talk: "--acp", maker: "GitHub" },
     Known { name: "Cursor", bin: "cursor-agent", talk: "acp", maker: "Cursor" },
@@ -51,6 +54,8 @@ pub struct Tool {
     pub run: Vec<str> = []
     /// The company that its words go to, or `""`.
     pub maker: str = ""
+    /// The folder in the home where it keeps its own things, or `""` when that is not known.
+    pub keeps: str = ""
     /// When its program was last changed.
     pub at: i64 = 0
 }
@@ -105,7 +110,7 @@ fn find(os: std.os.Os, dirs: [str]) -> Vec<Tool> needs { std.sys.Fs } {
     let out: Vec<Tool> = []
     for k in KNOWN {
         let .Some((file, at)) = here(os, dirs, k.bin) else { continue }
-        let t = Tool { name: k.name.clone(), x0x: k.x0x.clone(), maker: k.maker.clone(), at }
+        let t = Tool { name: k.name.clone(), x0x: k.x0x.clone(), maker: k.maker.clone(), keeps: k.keeps.clone(), at }
         if !k.by.is_empty() {
             if here(os, dirs, k.by) is .Some(x) { t.run.push(x.0.clone()) } else { t.lacks = true }
         } else if !k.talk.is_empty() {

@@ -1,0 +1,123 @@
+/// A fence around an agent at work, kept by the system: whatever it starts, files change only where they may. So
+/// nobody has to be asked about each command.
+///
+/// It is not a sandbox. The agent reads most files and uses the network, both of which it needs, and it is signed in
+/// as its owner. What it may not do is change files elsewhere, read the keys and private data named below, or have other
+/// programs do either for it. Only macOS has one so far.
+namespace acp.fence
+
+pub struct Fence {
+    /// The home folder of its owner.
+    pub home: str
+    /// The folder of this app, in which the agent sees nothing but its own work.
+    pub own: str
+    /// The name of the folder in the home where the agent has its sign-in and its sessions.
+    pub keeps: str
+}
+
+/// Paths are never put in here. They are given beside it, as parameters. The last rule that fits is the one that counts.
+const RULES: str = r#"(version 1)
+(allow default)
+(define (home p) (subpath (string-append (param "HOME") p)))
+
+(deny file-write*)
+(allow file-write* (subpath "/dev") (subpath (param "WORK")) (subpath (param "TEMP")) (subpath (param "KEEPS")))
+; Blood has its locks there, wherever its other files are.
+(allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
+; What an agent obeys or runs the next time, when there may be no fence.
+(deny file-write* (regex (param "LATER")) (regex (param "BESIDE")))
+(deny file-write-unlink (literal (param "KEEPS")))
+
+(deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
+(deny file-read-data (home "/.x0x") (home "/Library/Application Support/x0x") (subpath (param "OWN")))
+(deny file-read-data (home "/Library/Messages") (home "/Library/Mail") (home "/Library/Cookies") (home "/Library/Safari") (home "/Library/Application Support/Google/Chrome") (home "/Library/Application Support/Firefox") (home "/Library/Application Support/BraveSoftware") (home "/Library/Application Support/Microsoft Edge") (home "/Library/Application Support/Arc"))
+(allow file-read-data (subpath (param "WORK")))
+
+(deny appleevent-send)
+(deny job-creation)
+(deny lsopen)
+"#
+
+/// In the agent's own folder: folders with what it runs or obeys, and files with its settings.
+const LATER_FOLDERS: str = "hooks|commands|agents|skills|plugins|policies|extensions|rules|bin"
+const LATER_FILES: str = "(settings[^/]*|mcp[^/]*|config)\\.json|config\\.toml|(agents|claude|claude\\.local|gemini|memory)\\.md"
+/// Beside the app, where an agent or git would look the next time. Not every hidden name: Blood and others build in
+/// such folders.
+const BESIDE: str = "(\\.(git|husky|pi|amp|agents?)(/|$$)|\\.(github|vscode|idea|zed|mcp|env|claude|gemini|antigravity|grok|codex|copilot|cursor|opencode|goose|windsurf|cline|roo|kilo|kiro|junie|qwen|kimi|factory|droid|trae|amazonq|openhands|devcontainer|vibe|augment|aider|continue)[^/]*(/|$$)|opencode\\.jsonc?$$|(agents|claude|claude\\.local|gemini)\\.md$$)"
+
+/// Whether an agent that has its things in this folder can be given one here.
+pub fn can(os: std.os.Os, keeps: str) -> bool { os is .MacOs && !keeps.is_empty() }
+
+/// The same pattern for capital letters too, because the disk makes no difference between them.
+fn any_case(pattern: str) -> str {
+    let out = ""
+    for i in 0..pattern.len() {
+        let c = pattern[i..i + 1]
+        if pattern.byte(i) >= 'a' && pattern.byte(i) <= 'z' { out.push("[$c${c.upper()}]") } else { out.push(c) }
+    }
+    out
+}
+
+/// A pattern for just this path.
+fn only(path: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { continue }
+        out.push(path[from..i])
+        out.push("\\")
+        from = i
+    }
+    out.push(path[from..])
+    out
+}
+
+/// Where this folder really is, because the system goes by that and any of them can be a link.
+fn real(at: str) -> Option<str> needs { std.sys.Fs } { if !at.starts_with("/") { return .None }; match try std.sys.Fs.resolve(at) { .Ok(x) => .Some(x), .Err(_) => .None } }
+
+/// The words that go before a command to put it inside. `work` and `temp` are the folders in which it may change files.
+/// None when anything is not where it is said to be, because a rule would then hold for nothing.
+fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if f.keeps.is_empty() || f.keeps == "." || f.keeps == ".." || f.keeps.contains("/") { return .None }
+    let .Some(home) = real(f.home) else { return .None }
+    let .Some(own) = real(f.own) else { return .None }
+    let .Some(work) = real(work) else { return .None }
+    let .Some(temp) = real(temp) else { return .None }
+    if home == "/" || own == "/" || !work.starts_with("$own/") { return .None }
+    // Before its first use there may be no such folder yet.
+    let keeps = real("$home/${f.keeps}") ?? "$home/${f.keeps}"
+    let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
+    for (name, value) in [
+        ("LATER", "^${only(keeps)}/(.*/)?${any_case("(($LATER_FOLDERS)(/|$$)|($LATER_FILES)$$)")}")
+        ("BESIDE", "^${only(work)}/${any_case(BESIDE)}")
+        ("HOME", home.clone())
+        ("OWN", own.clone())
+        ("WORK", work.clone())
+        ("TEMP", temp.clone())
+        ("KEEPS", keeps.clone())
+    ] { out.push("-D"); out.push("$name=$value") }
+    out.push("-p")
+    out.push(RULES.clone())
+    .Some(out)
+}
+
+/// Puts it up, and tries it first: a file in the work can be written, and one beside it neither read nor changed.
+/// None when that is not so.
+pub fn put_up(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(out) = words(f, work, temp) else { return .None }
+    let (_, seed) = std.sys.Fs.temp_seed(work)
+    let (inside, beside) = ("$work/fence-$seed", "${std.path.parent(work) ?? ""}/fence-$seed")
+    if (try std.sys.Fs.write_atomic(beside, std.bytes.of_str("before"))) is .Err(_) { return .None }
+    defer { for x in [inside, beside] { let _ = try std.sys.Fs.remove(x) } }
+    let args = out[1..].to_vec()
+    for w in ["/bin/sh", "-c", ": > \"$$1\" && ! : >> \"$$2\" && ! cat \"$$2\"", "sh", inside.clone(), beside.clone()] { args.push(w.clone()) }
+    let cmd = std.sys.Command { program: out[0].clone(), args: move args, cwd: work.clone(), env: .Some(["PATH=/usr/bin:/bin"]), stdout: .Capture, stderr: .Capture, timeout_ns: x0x_base.sandbox.PROBE_TIMEOUT_NS, raw_win_args: .None }
+    let got = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    if got.status is std.sys.Exit.Code { code: 0u8 } { .Some(move out) } else { .None }
+}
+
+test "a pattern is for one path, and for any capitals" {
+    assert only("/Users/fern/a b(c).d") == "/Users/fern/a\\ b\\(c\\)\\.d" && only("/é/x") == "/é/x"
+    assert any_case("bin/[^/]*\\.md") == "[bB][iI][nN]/[^/]*\\.[mM][dD]"
+}

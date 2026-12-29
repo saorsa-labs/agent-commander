@@ -40,6 +40,25 @@ test "Fae chooses by what is known" {
     assert first(s) == "Mine"
 }
 
+test "the card says what holds it back, and the agent hears it too" {
+    if !mootstone.making.can() { return }
+    let s = bench()
+    let t = tool("Kept", "", 2, 99)
+    t.keeps = ".kept"
+    s.tools = .Some([t.clone(), tool("Plain", "", 2, 5)])
+    let here = acp.fence.can(std.os.target(), t.keeps)
+    assert mootstone.making.terms(s).contains("cannot change your files outside") == here
+    press(mut s, .Open(.Making))
+    wish(mut s, "A tally of boats")
+    yes(mut s)
+    assert s.making.orders[0].keeps == if here { ".kept" } else { "" }
+    let a = s.making.orders[0].app.clone()
+    assert mootstone.workshop.brief(a, "/w", "x", true).contains("nowhere else, so do not try to install") && mootstone.workshop.brief(a, "/w", "x", false).contains("ask before you install it")
+    // One whose own folder is not known works by its own settings.
+    s.tools = .Some([tool("Plain", "", 2, 5)])
+    assert mootstone.making.terms(s).contains("It can do what you can")
+}
+
 test "nothing goes to anybody before you say so" {
     if !mootstone.making.can() { return }
     let s = bench()
@@ -172,7 +191,7 @@ test "an app is opened, changed and deleted" {
     wish(mut s, "Count birds too")
     yes(mut s)
     assert !s.panel.is_on() && s.making.orders[0].app.id == "app-1" && s.making.orders[0].app.wishes.len() == 2
-    let told = mootstone.workshop.brief(s.making.orders[0].app, "/w", mootstone.workshop.BLOOD)
+    let told = mootstone.workshop.brief(s.making.orders[0].app, "/w", mootstone.workshop.BLOOD, false)
     assert told.starts_with("Count birds too\n") && told.contains("A tally of boats") && told.contains(mootstone.workshop.BLOOD) && told.contains("unless another language")
     // Not while it is worked on, and only when asked twice.
     press(mut s, .Do(.Making(.Delete)))

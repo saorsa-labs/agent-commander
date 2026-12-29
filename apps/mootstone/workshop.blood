@@ -36,14 +36,19 @@ pub enum Done {
 }
 
 /// Something to be made, or changed, and the program that is to do it.
-pub struct Order { pub app: App, pub run: Vec<str> }
+pub struct Order {
+    pub app: App
+    pub run: Vec<str>
+    /// The folder in the home where the program keeps its own things, when a fence goes around everything else.
+    pub keeps: str = ""
+}
 
 /// Where Blood is written about, for the agent.
 pub const BLOOD: str = "https://github.com/anomalyco/blood"
 const GUIDE: str = "https://github.com/saorsa-labs/mootstone/blob/main/docs/apps.md"
 
 /// All that this app adds to your words. `skill` is the file on this computer, or where Blood is written about.
-pub fn brief(app: App, folder: str, skill: str) -> str {
+pub fn brief(app: App, folder: str, skill: str, fenced: bool) -> str {
     let out = app.wishes[app.wishes.len() - 1].trim().clone()
     out.push("\n\n---\n")
     if app.wishes.len() > 1 {
@@ -52,7 +57,7 @@ pub fn brief(app: App, folder: str, skill: str) -> str {
         out.push("What it remembers for its owner has to survive the change.\n")
     }
     out.push("It is a small app that opens on a page of MootStone, a desktop app. Write it in Blood ($BLOOD), unless another language is asked for above. Blood is new, so read its skill before you write any: $skill. How such an app is made, with a whole example, is in $GUIDE\n")
-    out.push("Work only in this folder: $folder. Test the app, and leave it as one program, bin/panel, ready to run. If something is missing on this computer, say what and why, and ask before you install it. At the end, say in one or two plain sentences what you made, for somebody who does not program.")
+    out.push("Work only in this folder: $folder. Test the app, and leave it as one program, bin/panel, ready to run. ${if fenced { "Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. If something is missing on this computer, stop and say what and why." } else { "If something is missing on this computer, say what and why, and ask before you install it." }} At the end, say in one or two plain sentences what you made, for somebody who does not program.")
     out
 }
 
@@ -115,7 +120,15 @@ fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Cha
     let blood = "${around.homes.home}/.blood/toolchains"
     let skill = "$blood/v$TOOLCHAIN/share/skill/SKILL.md"
     let path = local_discovery.tools.path(std.os.target(), around.path, around.homes.home, around.homes.appdata)
-    let r = acp.work.work(acp.work.Job { run: o.run.clone(), path, cwd: dir.clone(), prompt: brief(a, dir, if std.sys.Fs.exists(skill) ?? false { skill } else { BLOOD }), reads: [blood] }, answers, tell)
+    let fenced = !o.keeps.is_empty()
+    let r = acp.work.work(acp.work.Job {
+        run: o.run.clone()
+        path
+        cwd: dir.clone()
+        prompt: brief(a, dir, if std.sys.Fs.exists(skill) ?? false { skill } else { BLOOD }, fenced)
+        reads: [blood]
+        fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone() }) } else { .None }
+    }, answers, tell)
     a.ready = stands(own, a.id)
     a.went = match r { .Ok(_) => if a.ready { .Well } else { .Badly }, .Err(.Stopped) => .Stopped, .Err(_) => .Badly }
     a.said = match r { .Ok(said) => mootstone.making.plain(said, 4_000), .Err(why) => mootstone.making.say(why, a.by) }
