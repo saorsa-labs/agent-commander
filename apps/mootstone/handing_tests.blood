@@ -134,6 +134,8 @@ test "an app that is offered comes only when you keep it" {
     gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
     s.go_to(.Person("u-rowan"))
     assert says(s, "Rowan shares an app with you.") && says(s, "It counts boats.") && !says(s, "mootstone app 1")
+    // Where such an app cannot be opened, there is nothing to press.
+    if !mootstone.making.can() { assert says(s, "cannot be opened on this one") && !push(mut s, "Keep it"); return }
     // Files that nobody asked for are left alone.
     hear(mut s, .Files(.Ok([moves(tag(), .Pending, .Receiving, "a-rowan", .None)])))
     go_on(mut s)
@@ -179,6 +181,7 @@ test "a parcel is made beside what is on its way, and one asked for again goes a
 }
 
 test "one that x0x cannot take makes room for a newer one" {
+    if !mootstone.making.can() { return }
     let s = posed()
     let id = tag().sha256
     gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
@@ -200,6 +203,7 @@ test "one that x0x cannot take makes room for a newer one" {
 }
 
 test "one that is not what was offered is thrown away, and one for another computer is not offered" {
+    if !mootstone.making.can() { return }
     let s = posed()
     gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
     s.go_to(.Person("u-rowan"))
@@ -213,6 +217,7 @@ test "one that is not what was offered is thrown away, and one for another compu
 }
 
 test "a parcel is packed from what is used, and laid out once" {
+    if !mootstone.making.can() { return }
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let (_, seed) = std.sys.Fs.temp_seed("/tmp")
         let dir = "/tmp/moot-hand-$seed"
