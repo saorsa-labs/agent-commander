@@ -1,13 +1,13 @@
-/// Only for tests: puts `fixtures/panel-probe` in a folder of its own and starts it. The app calls none of this.
+/// Only for tests: puts `fixtures/panel-probe`, or `examples/tally`, in a folder of its own and starts it. The app calls none of this.
 namespace ext_host.bench
 
 /// The program of the tests: built before them, or built here.
-fn probe(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    for at in ["dist/fixtures/panel.probe", "../../dist/fixtures/panel.probe"] { if std.sys.Fs.exists(at) ?? false { return std.sys.Fs.resolve(at) ?? at.clone() } }
-    let from = if std.sys.Fs.exists("fixtures/panel-probe") ?? false { "." } else { "../.." }
-    let out = std.path.join(root, "panel.probe")
+fn probe(root: str, name: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    for at in ["dist/fixtures/$name.probe", "../../dist/fixtures/$name.probe"] { if std.sys.Fs.exists(at) ?? false { return std.sys.Fs.resolve(at) ?? at.clone() } }
+    let from = if std.sys.Fs.exists(source) ?? false { "." } else { "../.." }
+    let out = std.path.join(root, "$name.probe")
     let cmd = std.sys.command("blood")
-    cmd.args = ["build", "fixtures/panel-probe", "-o", out.clone()]
+    cmd.args = ["build", source.clone(), "-o", out.clone()]
     cmd.cwd = from
     let _ = try std.sys.Process.run_status(cmd)
     out
@@ -24,7 +24,7 @@ pub fn make(mode: str) -> Bench needs { std.sys.Fs, std.sys.Process, std.sys.Env
     let (dir, keep) = (std.path.join(root, "panel"), std.path.join(root, "keep"))
     std.sys.Fs.make_dir_all(std.path.join(dir, "bin"))?
     std.sys.Fs.make_dir_all(keep)?
-    let bytes = std.sys.Fs.read(probe(root))?
+    let bytes = std.sys.Fs.read(if mode == "tally" { probe(root, "tally", "examples/tally") } else { probe(root, "panel", "fixtures/panel-probe") })?
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(std.path.join(dir, ext_host.PROGRAM)), std.sys.OpenHow.CreateNew, 0x01EDu32)?
     let done = try std.sys.Fs.write_all(fd, bytes.view_of())
     std.sys.Fs.close(move fd)?

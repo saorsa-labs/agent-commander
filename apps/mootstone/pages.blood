@@ -59,13 +59,18 @@ pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Perso
 pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     if s.topic is .App { return .Nobody("This page is about the app itself.") }
     if s.topic is .Panel { return .Nobody("This page belongs to another program.") }
+    if s.topic is .Making || s.topic is .Made(_) {
+        if s.making.now is .Some(w) { return .Nobody("${w.by} is at work on ${if s.topic is .Made(id) && id == w.id { "this" } else { "another app" }}.") }
+        if !mootstone.making.can() || (s.tools.is_some() && mootstone.making.chosen(s).is_none()) { return .Nobody("There is nobody here to ask yet.") }
+        return .Maker
+    }
     if s.topic is .Models { return if s.lends.book is .Some(b) && !b.here { .Nobody("There is nothing to look for.") } else { .Address } }
     let .Some(h) = s.home else { return .Fae }
     if s.topic is .Fae || s.topic is .Can { return .Fae }
     let name = if mootstone.shore.title(s) is .Some(t) { t.0.clone() } else { "" }
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
-        .Fae | .App | .Can | .Models | .Panel => .Fae
+        .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) => .Fae
         .You => .Nobody("This is you.")
         .Unlinked => .Nobody("Open one of them to write.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
@@ -109,6 +114,7 @@ pub fn box(s: mootstone.shore.State) -> (str, str) {
         .Machine(name, _) => ("Run one command on $name", "Run")
         .Here => ("A command to allow here", "Allow")
         .Address => ("The address of a model you have", "Look")
+        .Maker => if s.topic is .Made(_) { ("What should change?", "Ask") } else { ("What should the app do?", "Ask") }
         .Several(k) => if k is .Agents { ("Ask the ticked agents", "Ask") } else { ("Run on the ticked machines", "Run") }
         .Nobody(why) => (why, "")
     }
@@ -184,6 +190,7 @@ pub fn go(mut s: mootstone.shore.State) {
             .Err(why) => s.notice = why
         }
         .Address => mootstone.lends.add(mut s, text)
+        .Maker => mootstone.making.ask(mut s, text)
         .Here => match home.act.split(text) {
             .Ok(argv) => { let n = slip(mut s, .Rule, "Allow $text", text); put(mut s, n, .Allow(n, argv)); s.clear() }
             .Err(why) => s.notice = why
@@ -208,6 +215,8 @@ pub fn again(mut s: mootstone.shore.State) {
     mootstone.phone.again(mut s)
     if s.linking.is_some() { s.linking = .Some(now) }
     s.lends.since = now
+    if std.mem.take(mut s.making.card) is .Some(c) { c.since = now; s.making.card = .Some(move c) }
+    if std.mem.take(mut s.making.now) is .Some(w) { w.since = now; s.making.now = .Some(move w) }
     if std.mem.take(mut s.many) is .Some(m) { m.since = now; s.many = .Some(move m) }
     if std.mem.take(mut s.offering) is .Some(o) { o.since = now; s.offering = .Some(move o) }
 }
@@ -223,6 +232,7 @@ pub fn agree(mut s: mootstone.shore.State, yes: bool) {
         return
     }
     if s.lends.card.is_some() { mootstone.lends.agree(mut s, yes); return }
+    if s.making.card.is_some() { mootstone.making.agree(mut s, yes); return }
     if s.many.clone() is .Some(m) {
         if yes && !ripe(s, m.since) { return }
         s.many = .None
@@ -264,6 +274,7 @@ pub fn offered(mut s: mootstone.shore.State) {
 
 pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
     if s.lends.card.is_some() { mootstone.lends.choose(mut s, move c); return }
+    if c is .Hand(who) { mootstone.making.choose(mut s, who); return }
     let now = s.now_ms
     let .Some(o) = std.mem.take(mut s.offering) else { return }
     match move c {
@@ -271,7 +282,7 @@ pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
         .What(id) => if !o.fixed_what { o.terms.thing = id }
         .Can(m) => match m { .Message => o.terms.message = !o.terms.message, .Call => o.terms.call = !o.terms.call }
         .Days(n) => o.terms.days = n
-        .Model(_, _) | .Daily(_) => {}
+        .Model(_, _) | .Daily(_) | .Hand(_) => {}
     }
     o.since = now
     s.offering = .Some(move o)
@@ -346,6 +357,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         // The one on the page, whatever comes later.
         .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
         .NoStep => { s.errand = .None; s.lends.wanted = false }
+        .Making(p) => mootstone.making.press(mut s, move p)
         .Panel(number, id) => mootstone.panel.press(mut s, number, id)
         .Rename(who) => mootstone.naming.open(mut s, who)
         .SaveNames(too) => mootstone.naming.save(mut s, too)
@@ -371,6 +383,13 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
 // ---- What came of it
 
 pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
+    // Any of it can change whom Fae would ask, while a card stands open.
+    let was = mootstone.making.asked(s)
+    heard(mut s, move news)
+    mootstone.making.steady(mut s, was)
+}
+
+fn heard(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
     match move news {
         .Came(n, o) => came(mut s, n, o)
         .Started(n, id) => { if s.slips.find_index({ x => x.n == n }) is .Some(i) { s.slips[i].stage = .Running(id.clone()); s.jobs.push(.Look(n, id)) } }
@@ -397,6 +416,8 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, s.net, s.now_ms)); s.net_why = "" } }
         .NoNet(why) => s.net_why = why
         .Tools(all) => s.tools = .Some(all)
+        .App(.Apps(all)) => mootstone.making.found(mut s, move all)
+        .App(.Ready(n, how)) => if n == s.panel.n { s.panel.how = .Some(move how) }
     }
 }
 
@@ -671,6 +692,8 @@ const NOT_YET: str = "Voice, video and screen sharing are not here yet."
 pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
     match s.topic {
         .Fae | .App | .Can | .Panel => {}
+        .Making => mootstone.making.list(s, mut out)
+        .Made(id) => mootstone.making.one(s, id, mut out)
         .Models => mootstone.lends.own(s, h, mut out)
         .You => {
             mootstone.naming.claim(s, h, mut out)

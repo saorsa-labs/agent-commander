@@ -74,6 +74,27 @@ test "it is started, shown, pressed and stopped" {
     }
 }
 
+fn texts(a: Apart) -> str { let out = ""; if a.shows is .Some(v) { for n in v.nodes { if n is .Text { value } { out.push("$value\n") } } }; out }
+
+test "the example of a small app counts, and remembers when it is opened again" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        let b = ext_host.bench.make("tally")?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let a = ext_host.bench.begin(b, "tally")?
+        let _ = go_on(mut a, 5_000, { a => a.shows.is_some() })
+        assert a.shows is .Some(v) && v.title == "Tally" && texts(a).contains("Boats: 0")
+        if a.shows is .Some(v) { let n = v.number; assert a.press(n, "add-1", ext_host.bench.now()) }
+        let _ = go_on(mut a, 3_000, { a => texts(a).contains("Boats: 1") })
+        assert texts(a).contains("1 in all.")
+        assert a.end(ext_host.bench.now()) == .Gone(.Stopped)
+        let again = ext_host.bench.begin(b, "tally")?
+        let _ = go_on(mut again, 5_000, { a => a.shows.is_some() })
+        assert texts(again).contains("Boats: 1")
+        let _ = again.end(ext_host.bench.now())
+    }
+}
+
 test "one that ends, or cannot be read, is let go of" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
         ends("crash", { w => w is .Ended })?

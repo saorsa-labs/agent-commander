@@ -31,17 +31,20 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
     if w >= WIDE { ui.Size { w: std.f32.floor(w * 0.574), h } } else { ui.Size { w, h: std.f32.floor(h * 0.54) } }
 }
 
+/// A page that is about this app, or you, and so about everything.
+fn of_app(t: home.words.Topic) -> bool { match t { .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .You => true, _ => false } }
+
 /// Whether `t` has to do with the open page. Everything else stands back while one is open.
 priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.topic is .Each(k) { return k.holds(t) }
     if t is .Unlinked && s.topic is .Person(id) && h.unlinked.any({ p => p.id == id }) { return true }
     if s.topic is .Together || t is .Together {
         let other = if s.topic is .Together { t } else { s.topic }
-        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Fae | .App | .Can | .Models | .Panel | .You | .Together => true, _ => false }
+        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Together => true, _ => of_app(other) }
     }
     if s.topic is .FaeOf(id) { return t == s.topic || (t is .Person(p) && p == id) }
-    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .Panel || s.topic is .Can || s.topic is .Models || s.topic is .You || (s.topic is .Person(p) && p == id) }
-    if s.topic is .Fae || s.topic is .App || s.topic is .Panel || s.topic is .Can || s.topic is .Models || s.topic is .You || t == s.topic { return true }
+    if t is .FaeOf(id) { return of_app(s.topic) || (s.topic is .Person(p) && p == id) }
+    if of_app(s.topic) || t == s.topic { return true }
     for x in h.shares {
         let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
         let host = h.machines.find({ m => mootstone.shore.about_machine(m, x) })
@@ -699,7 +702,7 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
                 v.space()
                 v.col("c", ui.Box { w: .Hug, gap: 3.0, align: .End }) { mut v =>
                     v.col("b", ui.Box { w: .Hug, max_w: 460.0, style: k.bubble }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
-                    v.text("w", state, k.under)
+                    if !state.is_empty() { v.text("w", state, k.under) }
                 }
             }
             .Code(text) => v.col_at("code", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.code) }
@@ -872,6 +875,15 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                     } }
                 }
                 v.text_box("t", match mootstone.lends.says(s) { .Ok(x) => x.clone(), .Err(why) => why.clone() }, .Fill, .Hug, k.body)
+            } else if s.making.card is .Some(c) {
+                let who = mootstone.making.chosen(s)
+                ready = mootstone.making.ready(s)
+                yes = if who is .Some(w) { "Ask ${w.0.name}" } else { "Ask" }
+                v.text("h", if c.id.is_empty() { "Have this made?" } else { "Have this changed?" }, ask)
+                v.scroll("w", ui.Box { max_h: std.f32.max(v.vp().h * 0.2, 60.0) }) { mut v => v.text_box("t", mootstone.making.plain(c.wish, 4_000), .Fill, .Hug, k.hers) }
+                let all = mootstone.making.hands(s)
+                if all.len() > 1 { choices(mut v, k, "Ask", { mut out => for x in all { out.push((x.0.name.clone(), who is .Some(w) && w.0.name == x.0.name, mootstone.shore.Choice.Hand(x.0.name.clone()))) } }) }
+                v.text_box("t", mootstone.making.terms(s), .Fill, .Hug, k.body)
             } else if s.many is .Some(m) {
                 ready = mootstone.pages.ripe(s, m.since)
                 yes = if m.run { "Run on ${m.to.len()}" } else { "Ask ${m.to.len()}" }
@@ -958,6 +970,7 @@ priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wid
     if all.is_empty() && s.draft.text.is_empty() && s.topic is .Fae {
         if s.talk.awake() { for i in 0..mootstone.shore.QUICK.len() { all.push((mootstone.shore.QUICK[i].0.clone(), .Quick(i))) } }
         if s.home.is_some() { for x in mootstone.shore.SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
+        if s.home.is_some() && mootstone.making.can() { let (name, at) = mootstone.making.pill(s); all.push((name, .Open(at))) }
     }
     if all.is_empty() { return }
     v.col("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>

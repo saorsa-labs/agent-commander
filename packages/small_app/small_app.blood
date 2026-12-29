@@ -1,0 +1,79 @@
+/// All that a small app needs to stand on a page of MootStone. The app says what it remembers, what a press does
+/// and what it shows. This does the rest: it talks with MootStone, and keeps what the app remembers in a file.
+///
+///     pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<my_app.State>() }
+namespace small_app
+
+/// What the app remembers, which is also all that lasts until it is opened again.
+pub trait App {
+    /// At the very first, and whenever what was kept cannot be read any more.
+    fn start() -> Self
+    /// The button with this id was pressed.
+    fn press(mut s: Self, id: str)
+    fn view(s: Self) -> small_app.Page
+}
+
+pub struct Page { pub title: str, pub parts: Vec<fae_ext_v1.ExtNode> = [] }
+
+pub fn Page.new(title: str) -> Page { Page { title: title.clone() } }
+
+pub fn Page.text(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone() }) }
+
+/// Buttons that follow each other stand side by side. The id is one word without spaces, and no two are the same.
+pub fn Page.button(mut p: Page, id: str, label: str) { p.parts.push(.Button { action_id: id.clone(), label: label.clone() }) }
+
+/// Why MootStone would not show this page, if it would not. For the tests of an app.
+pub fn Page.wrong(p: Page) -> Option<str> { ext_wire.session.wrong(p.title, p.parts) }
+
+/// In the only folder that the app can write to, which is the one it is started in.
+const KEPT: str = "state.json"
+
+/// What the app remembers from before.
+fn recall<T: App + std.Json + std.Storable>() -> T needs { std.sys.Fs } {
+    try { std.json.decode<T>(std.sys.Fs.read_text(KEPT)?)? } catch { _ => small_app.App.start<T>() }
+}
+
+/// Runs the app until MootStone ends it.
+pub fn run<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.Stdio } { try { talk<T>()? } catch { _ => 1 } }
+
+fn talk<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, ext_wire.frame.Broken, ext_wire.words.Unclear } {
+    let s = recall<T>()
+    let joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_TO)
+    let into = std.bytes.Bytes.new()
+    loop {
+        into.clear()
+        if std.sys.Stdio.read_in(mut into)? == 0 { return 0 }
+        for p in joiner.feed(into.view_of())? {
+            match ext_wire.words.read_input(p.body)? {
+                .Hello { .. } => { let _ = say(p.number, .Ready)? }
+                .RenderRequest => show(p.number, s)?
+                .Action { action_id } => {
+                    small_app.App.press<T>(mut s, action_id)
+                    // A full disk loses only what comes after the app is closed.
+                    let _ = try std.sys.Fs.write_atomic(KEPT, std.bytes.of_str(std.json.encode(s)))
+                    show(p.number, s)?
+                }
+                .Stop => { let _ = say(p.number, .Stopped)?; return 0 }
+            }
+        }
+    }
+}
+
+fn show<T: App>(number: u32, s: T) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let page = small_app.App.view<T>(s)
+    let why = page.wrong() ?? ""
+    if why.is_empty() {
+        let Page { title, parts } = move page
+        if say(number, .ViewUpdate { title, nodes: move parts })? { return }
+        why = "too much text"
+    }
+    // Said on the page itself, because MootStone would end the app and say only that it cannot be read.
+    let _ = say(number, .ViewUpdate { title: "This app has a mistake", nodes: [.Text { value: "Its page cannot be shown: $why." }] })?
+}
+
+/// False when it is too long to be said.
+fn say(number: u32, what: fae_ext_v1.ExtOutput) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(b) = ext_wire.frame.cut(number, ext_wire.words.write_output(what), ext_wire.frame.MOST_FROM) else { return false }
+    std.sys.Stdio.write_out(b)?
+    true
+}

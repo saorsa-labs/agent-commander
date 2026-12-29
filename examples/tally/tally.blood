@@ -1,0 +1,42 @@
+/// A whole small app: it counts things, one press at a time.
+namespace tally
+
+const THINGS: [str; 3] = ["Birds", "Boats", "Walkers"]
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub counts: Vec<u64> }
+
+impl small_app.App for State {
+    fn start() -> State { State { counts: [0, 0, 0] } }
+
+    fn press(mut s: State, id: str) {
+        if id == "clear" { s.counts = [0, 0, 0]; return }
+        for i in 0..THINGS.len() { if id == "add-$i" && i < s.counts.len() { s.counts[i] += 1 } }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Tally")
+        let all: u64 = 0
+        for i in 0..std.num.min(THINGS.len(), s.counts.len()) {
+            page.text("${THINGS[i]}: ${s.counts[i]}")
+            page.button("add-$i", "One more")
+            all += s.counts[i]
+        }
+        page.text("$all in all.")
+        page.button("clear", "Start again")
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "counts, and starts again" {
+    let s = State.start()
+    State.press(mut s, "add-1")
+    State.press(mut s, "add-1")
+    State.press(mut s, "nothing")
+    assert s.counts == [0, 2, 0]
+    assert State.view(s).wrong().is_none()
+    State.press(mut s, "clear")
+    assert s == State.start()
+}

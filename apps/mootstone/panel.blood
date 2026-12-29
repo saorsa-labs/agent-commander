@@ -1,12 +1,18 @@
 /// A page that a program apart fills in. The app draws it, says whose it is, and puts it away while anything waits
 /// for your yes. What a button on it says is only its own word: pressing it can never answer a question.
 ///
-/// It is only there when the app was started with `--panel DIR`.
+/// It is one of the small apps that were made for you, or that of the folder in `--panel DIR`.
 namespace mootstone.panel
 
 pub struct Panel {
     /// The name of the folder that it came from, or `""` when there is none. What it calls itself is not trusted.
     pub name: str = ""
+    /// Which of your small apps it is, or `""`.
+    pub id: str = ""
+    /// Counts what was opened here, so that the window never takes one for the other.
+    pub n: u64 = 0
+    /// How to start it, once that is known. The window does it.
+    pub how: Option<std.Result<std.sys.Command, str>> = .None
     pub stands: ext_wire.session.Stands = .Starting
     pub shows: Option<ext_wire.session.View> = .None
     /// The button that you pressed, with the number of the view that it was on. The window hands it on.
@@ -15,10 +21,17 @@ pub struct Panel {
 
 pub fn Panel.is_on(p: Panel) -> bool { !p.name.is_empty() }
 
+/// Puts another program here. The one before is ended.
+pub fn Panel.open(mut p: Panel, name: str, id: str) { p = Panel { name: if name.is_empty() { "Panel" } else { name.clone() }, id: id.clone(), n: p.n + 1 } }
+
+/// Ends it, and takes its page away.
+pub fn Panel.shut(mut p: Panel) { p = Panel { n: p.n + 1 } }
+
 /// The panel of this folder, before anything runs.
 pub fn from(dir: str) -> Panel {
-    let name = x0x_base.text.clean_capped(std.path.file_name(dir) ?? "", 24)
-    Panel { name: if name.is_empty() { "Panel" } else { name } }
+    let p = Panel {}
+    p.open(x0x_base.text.clean_capped(std.path.file_name(dir) ?? "", 24), "")
+    p
 }
 
 /// Something waits for your yes, a call too, so nothing of anybody else's is drawn, and nothing pressed on it counts.
