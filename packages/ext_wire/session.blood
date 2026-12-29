@@ -14,8 +14,8 @@ pub const EVERY_MS: u64 = 1_000
 /// It may propose something, or say how it is, without being asked, but not more often than this in a minute.
 pub const UNASKED: u64 = 4
 
-/// How long after the last key the program hears what a field holds.
-pub const TYPED_MS: u64 = 600
+/// How long after a key the program hears what a field holds, also while you go on typing.
+pub const TYPED_MS: u64 = 250
 /// How many presses wait at most while it thinks.
 pub const MOST_WAITING: u64 = 8
 
@@ -74,7 +74,7 @@ pub struct Written {
     pub text: str
     /// What the program showed in it last.
     priv shown: str
-    /// When the last key was pressed, until the program is told.
+    /// When the first key was pressed that the program was not told of.
     priv since: Option<u64> = .None
 }
 
@@ -193,14 +193,15 @@ fn Session.weigh(mut s: Session, number: u32, h: ext_wire.page.Said, now: u64) {
     }
 }
 
-/// Takes in what the program shows in its fields. What you typed since it was told stays.
+/// Takes in what the program shows in its fields. What you typed since it was told stays, and so does a space at the
+/// end, which may be the start of your next word.
 fn Session.fill(mut s: Session, nodes: [ext_wire.page.Part], acted: bool) {
     let old = std.mem.take(mut s.fields)
     for n in nodes {
         let .Field { id, value, .. } = n else { continue }
         let w = match old.find({ x => x.id == id }) { .Some(x) => x.clone(), .None => Written.new(id, value) }
         let told = w.since.is_none() && !s.waiting.any({ t => t is .Typed { id: other, .. } && other == id })
-        if told && (acted || value != w.shown) { w.text = value.clone() }
+        if told && (acted || (value != w.shown && value.trim() != w.text.trim())) { w.text = value.clone() }
         w.shown = value.clone()
         s.fields.push(move w)
     }
@@ -275,7 +276,7 @@ pub fn Session.write(mut s: Session, id: str, text: str, now: u64) {
     let .Some(i) = s.place(id) else { return }
     if s.fields[i].text == text { return }
     s.fields[i].text = text[0..text.floor_char_boundary(ext_wire.page.MOST_TYPED)].clone()
-    s.fields[i].since = .Some(now)
+    if s.fields[i].since.is_none() { s.fields[i].since = .Some(now) }
 }
 
 /// Enter was pressed in a field with one line.

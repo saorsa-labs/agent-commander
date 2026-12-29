@@ -170,13 +170,13 @@ fn written() -> Session {
     s
 }
 
-test "what is typed is told after a pause, and before a press" {
+test "what is typed is told while you go on typing, and before a press" {
     let s = written()
     s.write("f", "mil", 10)
     s.write("f", "milk", 20)
-    s.tick(20 + TYPED_MS - 1)
+    s.tick(10 + TYPED_MS - 1)
     assert s.take_out().is_empty()
-    s.tick(20 + TYPED_MS)
+    s.tick(10 + TYPED_MS)
     assert sent(mut s)? == (3, .Typed { id: "f", text: "milk", enter: false })
     // More is typed while it thinks, so its answer is old.
     s.write("f", "milk and", 700)
@@ -206,6 +206,15 @@ test "a program that forgets what was typed does not wipe it out, until a press"
     assert sent(mut s)? == (5, .Typed { id: "f", text: "milk", enter: true })
     says(mut s, 5, sheet("", "-"), 5_020)
     assert s.fields[0].text.is_empty()
+}
+
+test "a program that tidies what it is told does not take the space that you just typed" {
+    let s = written()
+    s.write("f", "milk ", 10)
+    s.tick(10 + TYPED_MS)
+    let _ = s.take_out()
+    says(mut s, 3, sheet("milk", "-"), 700)
+    assert s.fields[0].text == "milk "
 }
 
 test "a square can be pressed, but not a still one or one that is not there" {
