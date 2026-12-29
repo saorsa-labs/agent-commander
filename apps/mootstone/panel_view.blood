@@ -8,10 +8,11 @@ const GAP: f32 = 5.0
 const LARGE: f32 = 72.0
 const SMALL: f32 = 14.0
 
-/// How wide a square is when so many stand side by side.
-pub fn side(wide: f32, across: u64) -> f32 {
+/// How large a square is when so many stand side by side, in so many rows. The whole board is to be seen at once.
+pub fn side(wide: f32, tall: f32, across: u64, rows: u64) -> f32 {
     let gap = if across > 12 { 2.0 } else { GAP }
-    std.num.max(SMALL, std.num.min(LARGE, (wide + gap) / across.to_f32() - gap))
+    let low = std.num.max(26.0, (tall + gap) / std.num.max(rows, 1).to_f32() - gap)
+    std.num.max(SMALL, std.num.min(LARGE, std.num.min(low, (wide + gap) / across.to_f32() - gap)))
 }
 
 /// How large the words on a square are, so that they fit.
@@ -22,9 +23,9 @@ fn letters(side: f32, label: str) -> f32 {
 
 pub fn board(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide: f32, id: str, across: u64, squares: [ext_wire.page.Square]) {
     let p = s.palette()
-    let side = side(wide, across)
-    let gap: f32 = if across > 12 { 2.0 } else { GAP }
     let rows = (squares.len() + across - 1) / across
+    let side = side(wide, v.vp().h * 0.52, across, rows)
+    let gap: f32 = if across > 12 { 2.0 } else { GAP }
     v.col("all", ui.Box { gap, w: .Hug }) { mut v =>
         for y in 0..rows {
             v.row_at("r", y, ui.Box { gap }) { mut v =>
@@ -34,11 +35,16 @@ pub fn board(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide
                         .Accent => (p.btn_bg, p.btn_bg_hover, p.btn_ink)
                         .Warm => (p.heather, p.heather, p.btn_ink)
                         .Quiet => (p.surface, p.code_bg, p.muted)
+                        .Blue => (p.trust_known, p.trust_known, p.btn_ink)
+                        .Green => (p.ok, p.ok, p.btn_ink)
+                        .Gold => (p.trust_trusted, p.trust_trusted, p.btn_ink)
+                        .Purple => (p.space_ink, p.space_ink, p.btn_ink)
+                        .Dark => (p.ink, p.ink, p.bg)
                         _ => (p.bg_alt, p.code_bg, p.ink)
                     }
                     let style = v.style(ui.Style {
                         bg: .Some(ink(bg)), hover_bg: if q.still { .None } else { .Some(ink(over)) }, color: .Some(ink(color)), radius: std.num.min(12.0, side * 0.2)
-                        border_w: if side < 24.0 { 0.0 } else { 1.0 }, border: .Some(ink(if q.look is .Accent || q.look is .Warm { bg } else { p.line })), hover_border: if q.still { .None } else { .Some(ink(p.accent)) }
+                        border_w: if side < 24.0 { 0.0 } else { 1.0 }, border: .Some(ink(if q.look is .Plain || q.look is .Quiet || q.look is .Big { p.line } else { bg })), hover_border: if q.still { .None } else { .Some(ink(p.accent)) }
                         font: ui.Font.sized(letters(side, q.label), ui.FACE_SEMIBOLD)
                     })
                     v.col_at("q", i, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style }) { mut v =>
