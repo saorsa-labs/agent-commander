@@ -1,0 +1,255 @@
+/// Tests of handing an app to a friend: both sides, with letters and a file that are carried by hand.
+namespace mootstone.handing
+
+fn posed() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    s.making.read = true
+    s.making.apps = [mootstone.workshop.App { id: "app-1", wishes: ["count my boats, the bank must not know"], by: "Newer", went: .Well, said: "It counts boats.\n\nAnd more.", ready: true, called: "Boats" }]
+    s.jobs = []
+    s
+}
+
+fn does(mut s: mootstone.shore.State, move m: mootstone.shore.Msg) {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, move m, mut cmds)
+}
+
+/// The letter that waits to be sent, and to whom. It is taken off the list.
+fn posted(mut s: mootstone.shore.State) -> Option<home.act.Letter> {
+    let got: Option<home.act.Letter> = .None
+    for j in move std.mem.take(mut s.jobs) { match move j { .Send(_, l) => got = .Some(move l), other => s.jobs.push(move other) } }
+    got
+}
+
+fn hands(mut s: mootstone.shore.State) -> Option<Errand> {
+    let got: Option<Errand> = .None
+    for j in move std.mem.take(mut s.jobs) { match move j { .Carry(e) => got = .Some(move e), other => s.jobs.push(move other) } }
+    got
+}
+
+/// A letter arrives from this agent.
+fn gets(mut s: mootstone.shore.State, agent: str, id: u64, text: str) {
+    s.unix_ms += 1_000
+    let talks = std.mem.take(mut s.talks)
+    let line = home.act.Line { id, mine: false, to: "", text: home.act.said(text), at_ms: s.unix_ms, state: "" }
+    match talks.find_index({ t => t.agent == agent }) { .Some(i) => talks[i].lines.push(move line), .None => talks.push(home.letters.Talk { agent: agent.clone(), newest: id, lines: [move line] }) }
+    mootstone.pages.listen(mut s, move talks, [])
+}
+
+fn blocks(s: mootstone.shore.State) -> Vec<mootstone.shore.Block> {
+    let out: Vec<mootstone.shore.Block> = []
+    if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
+    out
+}
+
+fn says(s: mootstone.shore.State, part: str) -> bool { blocks(s).any({ b => match b { .Say(t) | .Hint(t) | .Theirs(t, _) | .Mine(_, t) => t.contains(part), _ => false } }) }
+
+fn push(mut s: mootstone.shore.State, name: str) -> bool {
+    for b in blocks(s) { if b is .Press(all) { for x in all { if x.0 == name { does(mut s, .Do(x.1.clone())); return true } } } }
+    false
+}
+
+fn moves(t: home.passing.Tag, status: x0x_base.files.Status, way: x0x_base.files.Direction, remote: str, path: Option<str>) -> x0x_base.files.Transfer {
+    x0x_base.files.Transfer { id: "t-1", direction: way, remote: remote.clone(), filename: home.passing.file(t.sha256), size: t.size, done: t.size, status, error: .None, output_path: path.clone() }
+}
+fn tag() -> home.passing.Tag { home.passing.Tag { sha256: "ab${"0".repeat(62)}", name: "Boats", words: "It counts boats.", system: parcel.system(std.os.target(), std.os.host_cpu()), size: 900 } }
+
+/// Shares the app with Rowan, up to the letter.
+fn offered() -> (mootstone.shore.State, home.act.Letter) fails { std.NotFound } {
+    let s = posed()
+    does(mut s, .Do(.Handing(.Share("app-1"))))
+    assert s.card_open()
+    choose(mut s, "u-rowan")
+    // Not before the name could be read.
+    does(mut s, .Agree(true))
+    assert s.card_open() && s.jobs.is_empty()
+    s.now_ms += mootstone.shore.DWELL_MS
+    does(mut s, .Agree(true))
+    let .Some(.Pack(id, name, words)) = hands(mut s) else { fail std.NotFound {} }
+    // What you asked for stays yours.
+    assert id == "app-1" && name == "Boats" && words == "It counts boats."
+    mootstone.pages.hear(mut s, .Carried(.Packed(id, .Ok(tag()))))
+    assert s.topic == .Person("u-rowan")
+    let .Some(l) = posted(mut s) else { fail std.NotFound {} }
+    assert l.to == "a-rowan" && !l.text.contains("bank")
+    (move s, l)
+}
+
+test "an app goes to a friend only when they ask for it, and to nobody else" {
+    let (s, l) = offered()?
+    assert home.passing.read(l.text) == .Some(.Offer(tag()))
+    let id = tag().sha256
+    go_on(mut s)
+    assert s.jobs.is_empty()
+    // Somebody else asks, or Rowan asks for something else.
+    gets(mut s, "a-isla", 90, home.passing.text(.Want(id.clone())))
+    gets(mut s, "a-rowan", 91, home.passing.text(.Want("cd${"0".repeat(62)}")))
+    go_on(mut s)
+    assert hands(mut s) is .None
+    gets(mut s, "a-rowan", 92, home.passing.text(.Want(id.clone())))
+    go_on(mut s)
+    let .Some(.Offer(g)) = hands(mut s) else { assert false; return }
+    assert g.with == "a-rowan" && g.sha256 == id
+    // One thing at a time.
+    go_on(mut s)
+    assert s.jobs.is_empty()
+    // Rowan is away: it is tried again, a while later.
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Err("away")))
+    go_on(mut s)
+    assert hands(mut s) is .None
+    s.unix_ms += AGAIN_MS
+    go_on(mut s)
+    assert hands(mut s) is .Some(.Offer(_))
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Ok("t-1")))
+    s.now_ms += LOOK_MS
+    go_on(mut s)
+    assert hands(mut s) is .Some(.Look)
+    // x0x was started again and knows nothing of it.
+    hear(mut s, .Files(.Ok([])))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Wanted
+    s.unix_ms += AGAIN_MS * 2
+    go_on(mut s)
+    let _ = hands(mut s)
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Ok("t-1")))
+    hear(mut s, .Files(.Ok([moves(tag(), .Complete, .Sending, "a-rowan", .None)])))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Has
+    // An answer counts once.
+    mootstone.pages.listen(mut s, std.mem.take(mut s.talks), [])
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Has
+    // And what they answered is no message that waits to be read.
+    assert s.home is .Some(h) && h.who("u-rowan") is .Some(p) && mootstone.pages.waiting(s, p).is_none()
+}
+
+test "a friend who does not want it is not asked again" {
+    let (s, _) = offered()?
+    gets(mut s, "a-rowan", 92, home.passing.text(.No(tag().sha256)))
+    go_on(mut s)
+    assert hands(mut s) is .None && gift(s, tag().sha256, "a-rowan", true) is .Some(g) && g.step is .Refused
+}
+
+test "an app that is offered comes only when you keep it" {
+    let s = posed()
+    let id = tag().sha256
+    gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
+    s.go_to(.Person("u-rowan"))
+    assert says(s, "Rowan shares an app with you.") && says(s, "It counts boats.") && !says(s, "mootstone app 1")
+    // Where such an app cannot be opened, there is nothing to press.
+    if !mootstone.making.can() { assert says(s, "cannot be opened on this one") && !push(mut s, "Keep it"); return }
+    // Files that nobody asked for are left alone.
+    hear(mut s, .Files(.Ok([moves(tag(), .Pending, .Receiving, "a-rowan", .None)])))
+    go_on(mut s)
+    assert hands(mut s) is .None
+    assert push(mut s, "Keep it")
+    assert posted(mut s) is .Some(l) && l.to == "a-rowan" && home.passing.read(l.text) == .Some(.Want(id.clone()))
+    assert says(s, "It comes when both of you are there.")
+    // The same file from somebody else, or another file from Rowan, is not it.
+    hear(mut s, .Files(.Ok([moves(tag(), .Pending, .Receiving, "a-isla", .None), moves(home.passing.Tag { size: 901, ..tag() }, .Pending, .Receiving, "a-rowan", .None)])))
+    assert hands(mut s) is .None
+    hear(mut s, .Files(.Ok([moves(tag(), .Pending, .Receiving, "a-rowan", .None)])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-1"
+    hear(mut s, .Taken(id.clone(), "a-rowan", "t-1", true))
+    hear(mut s, .Files(.Ok([moves(tag(), .Complete, .Receiving, "a-rowan", .Some("/x/y"))])))
+    assert hands(mut s) is .Some(.Keep(_, who, path)) && who == "Rowan" && path == "/x/y"
+    hear(mut s, .Kept(id.clone(), "a-rowan", .Ok("app-given-1")))
+    assert posted(mut s) is .Some(l) && home.passing.read(l.text) == .Some(.Got(id.clone()))
+    s.making.apps.push(mootstone.workshop.App { id: "app-given-1", wishes: ["It counts boats."], went: .Well, ready: true, called: "Boats", from: "Rowan" })
+    assert push(mut s, "Open it") && s.topic is .Panel && s.panel.id == "app-given-1"
+    // It stays as it is, and goes no further.
+    assert mootstone.pages.to(s) is .Nobody(_) && !can(s, s.making.apps[1])
+}
+
+test "a parcel is made beside what is on its way, and one asked for again goes again" {
+    let (s, _) = offered()?
+    let id = tag().sha256
+    gets(mut s, "a-rowan", 90, home.passing.text(.Want(id.clone())))
+    go_on(mut s)
+    assert hands(mut s) is .Some(.Offer(_)) && s.handing.busy
+    // Another one is made ready in the meantime. The first is still on its way.
+    hear(mut s, .Packed("app-2", .Err("no")))
+    go_on(mut s)
+    assert s.handing.busy && hands(mut s) is .None
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Ok("t-1")))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Sending
+    gets(mut s, "a-rowan", 91, home.passing.text(.Want(id.clone())))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Wanted && g.transfer.is_empty()
+    // Without its file it is over, and says so.
+    go_on(mut s)
+    let _ = hands(mut s)
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Err(LOST)))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Broken
+}
+
+test "one that x0x cannot take makes room for a newer one" {
+    if !mootstone.making.can() { return }
+    let s = posed()
+    let id = tag().sha256
+    gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
+    s.go_to(.Person("u-rowan"))
+    assert push(mut s, "Keep it")
+    let old = moves(tag(), .Pending, .Receiving, "a-rowan", .None)
+    hear(mut s, .Files(.Ok([old.clone()])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-1"
+    hear(mut s, .Taken(id.clone(), "a-rowan", "t-1", false))
+    hear(mut s, .Files(.Ok([old.clone()])))
+    assert hands(mut s) is .None
+    hear(mut s, .Files(.Ok([old.clone(), x0x_base.files.Transfer { id: "t-2", ..old.clone() }])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-2"
+    // It is tried once more, later.
+    hear(mut s, .Taken(id.clone(), "a-rowan", "t-2", false))
+    s.now_ms += LEAVE_MS + 1
+    hear(mut s, .Files(.Ok([old.clone()])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-1"
+}
+
+test "one that is not what was offered is thrown away, and one for another computer is not offered" {
+    if !mootstone.making.can() { return }
+    let s = posed()
+    gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
+    s.go_to(.Person("u-rowan"))
+    assert push(mut s, "Keep it")
+    hear(mut s, .Kept(tag().sha256, "a-rowan", .Err(WRONG)))
+    assert says(s, "so it was thrown away") && s.kept.gifts[0].app.is_empty()
+    let s = posed()
+    gets(mut s, "a-rowan", 80, home.passing.text(.Offer(home.passing.Tag { system: "amiga-68k", ..tag() })))
+    s.go_to(.Person("u-rowan"))
+    assert says(s, "another kind of computer") && !push(mut s, "Keep it")
+}
+
+test "a parcel is packed from what is used, and laid out once" {
+    if !mootstone.making.can() { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let dir = "/tmp/moot-hand-$seed"
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let (own, far) = ("$dir/own", "$dir/far")
+        let work = mootstone.workshop.folder(own, "app-1")
+        std.sys.Fs.make_dir_all("$work/bin")?
+        std.sys.Fs.create_dir_mode(far, 0o700)?
+        std.sys.Fs.write_atomic("$work/boats.blood", std.bytes.of_str("namespace boats"))?
+        std.sys.Fs.write_atomic("$work/state.json", std.bytes.of_str("{\"secret\":1}"))?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$work/bin/panel"), std.sys.OpenHow.CreateNew, 0x01EDu32)?
+        let put = try std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\necho one\n"))
+        std.sys.Fs.close(move fd)?
+        put?
+        std.sys.Fs.write_atomic("$own/made/app-1/app.json", std.bytes.of_str(std.json.encode(posed().making.apps[0])))?
+        let _ = mootstone.workshop.chore(own, .Look)
+        let .Ok(t) = pack(own, "app-1", "Boats", "It counts boats.") else { assert false; return }
+        let sent = parcel_file(own, t.sha256)
+        assert hash(sent) == t.sha256 && !std.sys.Fs.read_text(sent)?.contains("state.json")
+        // What the agent works on now is not what you use, so it is not handed on.
+        std.sys.Fs.write_atomic("$work/bin/panel", std.bytes.of_str("#!/bin/sh\necho two\n"))?
+        assert pack(own, "app-1", "Boats", "").is_err()
+        let g = Gift { sha256: t.sha256.clone(), with: "a-rowan", mine: false, name: "Boats", size: t.size, step: .Coming }
+        let .Ok(id) = keep(far, g, "Fern", sent) else { assert false; return }
+        assert keep(far, g, "Fern", sent) == .Ok(id.clone())
+        let .Apps(all) = mootstone.workshop.chore(far, .Look) else { return }
+        assert all.len() == 1 && all[0].from == "Fern" && all[0].called == "Boats" && all[0].ready
+        assert std.sys.Fs.read_text("${mootstone.workshop.stage(far, id)}/bin/panel")?.contains("echo one")
+        assert std.sys.Fs.read_text("${mootstone.workshop.folder(far, id)}/boats.blood")? == "namespace boats"
+        assert keep(far, Gift { sha256: "cd${"0".repeat(62)}", ..g }, "Fern", sent).is_err()
+        // One that was given to you is not given on.
+        assert pack(far, id, "Boats", "").is_err()
+    }
+}

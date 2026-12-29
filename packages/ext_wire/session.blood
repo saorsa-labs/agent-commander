@@ -14,8 +14,10 @@ pub const EVERY_MS: u64 = 1_000
 /// It may propose something, or say how it is, without being asked, but not more often than this in a minute.
 pub const UNASKED: u64 = 4
 
-pub const MOST_NODES: u64 = 256
-pub const MOST_LABEL: u64 = 128
+/// How long after a key the program hears what a field holds, also while you go on typing.
+pub const TYPED_MS: u64 = 250
+/// How many presses wait at most while it thinks.
+pub const MOST_WAITING: u64 = 8
 
 @derive(Eq, Show)
 pub enum Why {
@@ -57,18 +59,32 @@ pub enum Stands {
     Gone(Why)
 }
 
-/// What it shows. The number tells a press on this view from one on another, which may use the same words.
+/// What it shows. The number changes with what is on it.
 @derive(Eq, Show)
 pub struct View {
     pub number: u64
     pub title: str
-    pub nodes: Vec<fae_ext_v1.ExtNode>
+    pub nodes: Vec<ext_wire.page.Part>
 }
+
+/// What stands in a field. The app holds it, not the program, so that nothing typed is lost while the program thinks.
+@derive(Eq, Show)
+pub struct Written {
+    pub id: str
+    pub text: str
+    /// What the program showed in it last.
+    priv shown: str
+    /// When the first key was pressed that the program was not told of.
+    priv since: Option<u64> = .None
+}
+
+pub fn Written.new(id: str, text: str) -> Written { Written { id: id.clone(), text: text.clone(), shown: text.clone() } }
 
 @derive(Copy, Eq)
 enum Asked { Hello, View, Stop }
 
-struct Open { number: u32, what: Asked, until: u64 }
+/// `acted` when a press is being answered. Then what the program shows in its fields counts.
+struct Open { number: u32, what: Asked, until: u64, acted: bool }
 
 pub struct Session {
     priv joiner: ext_wire.frame.Joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_FROM)
@@ -82,13 +98,21 @@ pub struct Session {
     /// When it said something unasked.
     priv nudges: Vec<u64> = []
     priv out: Vec<u8> = []
+    /// What it is told as soon as it has answered, in this order.
+    priv waiting: Vec<ext_wire.page.Told> = []
+    /// How often it wants a beat, and when it had the last one.
+    priv every: u64 = 0
+    priv beat: u64 = 0
     pub stands: Stands = .Starting
     pub view: Option<View> = .None
+    pub fields: Vec<Written> = []
+    /// Its page is in front. Only then does it get a beat.
+    pub seen: bool = true
 }
 
 pub fn Session.new(now: u64) -> Session {
     let s = Session {}
-    s.ask(.Hello { version: fae_ext_v1.PROTOCOL_VERSION }, .Hello, now + START_MS)
+    s.ask(.Hello { version: ext_wire.page.VERSION }, .Hello, now + START_MS)
     s
 }
 
@@ -101,13 +125,15 @@ pub fn Session.end(mut s: Session, move why: Why) {
     s.view = .None
     s.open = .None
     s.out = []
+    s.waiting = []
+    s.fields = []
 }
 
-fn Session.ask(mut s: Session, message: fae_ext_v1.ExtInput, what: Asked, until: u64) {
+fn Session.ask(mut s: Session, message: ext_wire.page.Told, what: Asked, until: u64) {
     s.last = if s.last == 0xffff_ffff { 1 } else { s.last + 1 }
-    match ext_wire.frame.cut(s.last, ext_wire.words.write_input(message), ext_wire.frame.MOST_TO) {
-        .Some(b) => { s.out = move b; s.open = .Some(Open { number: s.last, what, until }) }
-        // Every message here is far shorter than the limit.
+    match ext_wire.frame.cut(s.last, ext_wire.words.write_told(message), ext_wire.frame.MOST_TO) {
+        .Some(b) => { s.out = move b; s.open = .Some(Open { number: s.last, what, until, acted: message is .Action { .. } || message is .Square { .. } || (message is .Typed { enter, .. } && enter) }) }
+        // Every message here is shorter than the limit.
         .None => s.end(.Garbled("too long to send"))
     }
 }
@@ -124,7 +150,7 @@ pub fn Session.hear(mut s: Session, chunk: [u8], now: u64) {
     }
     if s.joiner.waiting() == 0 { s.part = .None } else if s.part.is_none() || !pieces.is_empty() { s.part = .Some(now) }
     for p in pieces {
-        match try ext_wire.words.read_output(p.body) {
+        match try ext_wire.words.read_said(p.body) {
             .Ok(h) => s.weigh(p.number, h, now)
             .Err(e) => s.end(.Garbled(e.why.clone()))
         }
@@ -132,26 +158,29 @@ pub fn Session.hear(mut s: Session, chunk: [u8], now: u64) {
     }
 }
 
-fn Session.weigh(mut s: Session, number: u32, h: ext_wire.words.Heard, now: u64) {
+fn Session.weigh(mut s: Session, number: u32, h: ext_wire.page.Said, now: u64) {
     // Nothing in the app takes these up yet, so they are only held to the rules.
-    if h.what is .Proposal { .. } || h.what is .Health { .. } {
+    if h is .Proposal { .. } || h is .Health { .. } {
         if number != 0 || !(s.stands is .Up) { s.end(.Unasked); return }
         s.nudges.retain({ t => t + 60_000 > now })
         if s.nudges.len() >= UNASKED { s.end(.Pushy); return }
-        if h.what is .Proposal { summary } && (summary.is_empty() || summary.len() > fae_ext_v1.MAX_UI_TEXT_BYTES) { s.end(.Garbled("a proposal of the wrong length")); return }
+        if h is .Proposal { summary } && (summary.is_empty() || summary.len() > ext_wire.page.MOST_TEXT) { s.end(.Garbled("a proposal of the wrong length")); return }
         s.nudges.push(now)
         return
     }
-    let what = match s.open { .Some(o) if o.number == number => o.what, _ => { s.end(.Unasked); return } }
+    let (what, acted) = match s.open { .Some(o) if o.number == number => (o.what, o.acted), _ => { s.end(.Unasked); return } }
     s.open = .None
-    match (what, h.what) {
-        (.Hello, .Ready) => {
-            if h.version != fae_ext_v1.PROTOCOL_VERSION { s.end(.Version(h.version)); return }
+    match (what, h) {
+        (.Hello, .Ready { version }) => {
+            if version < ext_wire.page.OLDEST || version > ext_wire.page.VERSION { s.end(.Version(version)); return }
             s.stands = .Up
             s.due = now
         }
-        (.View, .ViewUpdate { title, nodes }) => {
-            if wrong(title, nodes) is .Some(why) { s.end(.Garbled(why)); return }
+        (.View, .View { title, nodes, every }) => {
+            if ext_wire.page.wrong(title, nodes, every) is .Some(why) { s.end(.Garbled(why)); return }
+            s.fill(nodes, acted)
+            if s.every == 0 { s.beat = now }
+            s.every = every
             // A new number only for a new view, so that a press on one that stayed as it was still counts.
             if !(s.view is .Some(v) && v.title == title && v.nodes == nodes) {
                 s.views += 1
@@ -164,30 +193,18 @@ fn Session.weigh(mut s: Session, number: u32, h: ext_wire.words.Heard, now: u64)
     }
 }
 
-/// The name of a button is never shown and never changed, so it has to be plain.
-fn plain(id: str) -> bool {
-    if id.is_empty() || id.len() > fae_ext_v1.MAX_EXT_ID_BYTES { return false }
-    for c in id.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') { return false } }
-    true
-}
-
-/// Why this cannot be shown, if it cannot.
-pub fn wrong(title: str, nodes: [fae_ext_v1.ExtNode]) -> Option<str> {
-    if title.is_empty() || title.len() > fae_ext_v1.MAX_TITLE_BYTES { return .Some("a title of the wrong length") }
-    if nodes.len() > MOST_NODES { return .Some("too many parts") }
-    let ids: Vec<str> = []
+/// Takes in what the program shows in its fields. What you typed since it was told stays, and so does a space at the
+/// end, which may be the start of your next word.
+fn Session.fill(mut s: Session, nodes: [ext_wire.page.Part], acted: bool) {
+    let old = std.mem.take(mut s.fields)
     for n in nodes {
-        match n {
-            .Text { value } => if value.len() > fae_ext_v1.MAX_UI_TEXT_BYTES { return .Some("a text that is too long") }
-            .Button { action_id, label } => {
-                if !plain(action_id) { return .Some("a button with a bad name") }
-                if ids.contains(action_id) { return .Some("two buttons with one name") }
-                if label.is_empty() || label.len() > MOST_LABEL { return .Some("a label of the wrong length") }
-                ids.push(action_id.clone())
-            }
-        }
+        let .Field { id, value, .. } = n else { continue }
+        let w = match old.find({ x => x.id == id }) { .Some(x) => x.clone(), .None => Written.new(id, value) }
+        let told = w.since.is_none() && !s.waiting.any({ t => t is .Typed { id: other, .. } && other == id })
+        if told && (acted || (value != w.shown && value.trim() != w.text.trim())) { w.text = value.clone() }
+        w.shown = value.clone()
+        s.fields.push(move w)
     }
-    .None
 }
 
 /// It is up, and no answer is awaited. Only then is it asked something.
@@ -199,17 +216,82 @@ pub fn Session.tick(mut s: Session, now: u64) {
     // An answer that is on its way has the time that any piece has.
     if s.open is .Some(o) && now >= o.until && s.part.is_none() { s.end(if o.what is .Hello { .SlowStart } else { .NoAnswer }); return }
     if s.part is .Some(since) && now >= since + ANSWER_MS { s.end(.NoAnswer); return }
-    if s.free() && now >= s.due { s.ask(.RenderRequest, .View, now + ANSWER_MS) }
+    s.next(now)
 }
 
-/// Presses a button of the view with this number. False when that view is no longer the one that it shows, or an
-/// answer is still awaited: then nothing was pressed.
-pub fn Session.press(mut s: Session, number: u64, id: str, now: u64) -> bool {
-    if !s.free() { return false }
-    let .Some(v) = s.view else { return false }
-    if v.number != number || !v.nodes.any({ n => n is .Button { action_id, .. } && action_id == id }) { return false }
-    s.ask(.Action { action_id: id.clone() }, .View, now + ANSWER_MS)
+/// Tells it the next thing, if it listens: what you did, what you typed, the beat, and otherwise it is asked what it shows.
+fn Session.next(mut s: Session, now: u64) {
+    if !s.free() { return }
+    if !s.waiting.is_empty() {
+        let (first, rest): (Vec<ext_wire.page.Told>, Vec<ext_wire.page.Told>) = ([], [])
+        for m in move std.mem.take(mut s.waiting) { if first.is_empty() { first.push(move m) } else { rest.push(move m) } }
+        s.waiting = move rest
+        for m in move first { s.ask(m, .View, now + ANSWER_MS) }
+        return
+    }
+    for i in 0..s.fields.len() { if s.fields[i].since is .Some(t) && now >= t + TYPED_MS { let m = s.told(i); s.ask(m, .View, now + ANSWER_MS); return } }
+    if s.seen && s.every > 0 && now >= s.beat + s.every { let ms = now - s.beat; s.beat = now; s.ask(.Beat { ms }, .View, now + ANSWER_MS); return }
+    if now >= s.due { s.ask(.Render, .View, now + ANSWER_MS) }
+}
+
+fn Session.told(mut s: Session, i: u64) -> ext_wire.page.Told {
+    s.fields[i].since = .None
+    .Typed { id: s.fields[i].id.clone(), text: s.fields[i].text.clone(), enter: false }
+}
+
+/// What you typed goes before what you press.
+fn Session.settle(mut s: Session) {
+    for i in 0..s.fields.len() { if s.fields[i].since.is_some() { let m = s.told(i); s.waiting.push(m) } }
+}
+
+fn Session.does(mut s: Session, move what: ext_wire.page.Told, now: u64) -> bool {
+    if s.waiting.len() >= MOST_WAITING { return false }
+    s.settle()
+    s.waiting.push(move what)
+    s.next(now)
     true
+}
+
+/// Presses a button. False when there is none of that name any more, or too much waits already. While an answer is
+/// awaited it waits its turn.
+pub fn Session.press(mut s: Session, id: str, now: u64) -> bool {
+    if !(s.stands is .Up) || !(s.view is .Some(v) && v.nodes.any({ n => match n { .Button { action_id, .. } => action_id == id, .Tick { id: line, away, .. } => line == id || (away == id && !id.is_empty()), _ => false } })) { return false }
+    s.does(.Action { action_id: id.clone() }, now)
+}
+
+/// Presses a square of a board.
+pub fn Session.square(mut s: Session, id: str, index: u64, now: u64) -> bool {
+    if !(s.stands is .Up) || !(s.view is .Some(v) && v.nodes.any({ n => n is .Board { id: b, squares, .. } && b == id && index < squares.len() && !squares[index].still })) { return false }
+    s.does(.Square { id: id.clone(), index }, now)
+}
+
+/// Which field has this name.
+fn Session.place(s: Session, id: str) -> Option<u64> {
+    for i in 0..s.fields.len() { if s.fields[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A field holds this now.
+pub fn Session.write(mut s: Session, id: str, text: str, now: u64) {
+    let .Some(i) = s.place(id) else { return }
+    if s.fields[i].text == text { return }
+    s.fields[i].text = text[0..text.floor_char_boundary(ext_wire.page.MOST_TYPED)].clone()
+    if s.fields[i].since.is_none() { s.fields[i].since = .Some(now) }
+}
+
+/// Enter was pressed in a field with one line.
+pub fn Session.enter(mut s: Session, id: str, now: u64) -> bool {
+    let .Some(i) = s.place(id) else { return false }
+    s.fields[i].since = .None
+    s.does(.Typed { id: id.clone(), text: s.fields[i].text.clone(), enter: true }, now)
+}
+
+/// Whether it has heard everything that you did and typed. Before it is asked to end, it is told the rest.
+pub fn Session.heard_all(mut s: Session, now: u64) -> bool {
+    if s.gone() { return true }
+    s.settle()
+    s.next(now)
+    s.free() && s.waiting.is_empty()
 }
 
 /// Asks it to end. False when it is not listening now, and has to be ended.

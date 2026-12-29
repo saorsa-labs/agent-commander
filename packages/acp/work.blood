@@ -5,7 +5,18 @@ namespace acp.work
 /// Which program, and where it works. `path` is the PATH that it gets; everything else it inherits, as when its owner
 /// starts it. What only reads in the folders of `reads` is not asked about. With a fence, nothing that stays on
 /// this computer is asked about, and it does not start when the fence does not hold.
-pub struct Job { pub run: Vec<str>, pub path: str, pub cwd: str, pub prompt: str, pub reads: Vec<str> = [], pub fence: Option<acp.fence.Fence> = .None }
+pub struct Job { pub run: Vec<str>, pub path: str, pub cwd: str, pub prompt: str, pub reads: Vec<str> = [], pub fence: Option<acp.fence.Fence> = .None, pub leave: Leave = .Owner }
+
+/// Who gives leave for what is not allowed by itself.
+@derive(Copy, Eq, Show)
+pub enum Leave {
+    /// Its owner, who is asked.
+    Owner
+    /// Nobody: it is refused, and the agent goes on without it.
+    Nobody
+    /// Nobody, for anything at all. It is only to say something.
+    Never
+}
 
 pub enum Order {
     /// The question's number, the answer, and whether the same command may run again without asking, until this ends.
@@ -137,7 +148,7 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
         hear_more(mut kid, mut tail)
         for a in t.asked.clone() {
             let ok = (job.fence.is_some() && a.stays) || (if !a.command.is_empty() { again.contains(a.exact) } else { (a.edits && here([folder.clone()], a)) || (a.reads && here(reads, a)) })
-            if ok { let _ = t.settle(a.n, true) }
+            if job.leave is .Never || (!ok && job.leave is .Nobody) { let _ = t.settle(a.n, false) } else if ok { let _ = t.settle(a.n, true) }
         }
         let now: Vec<u64> = []
         for a in t.asked { now.push(a.n) }

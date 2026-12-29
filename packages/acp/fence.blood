@@ -13,6 +13,10 @@ pub struct Fence {
     pub own: str
     /// The name of the folder in the home where the agent has its sign-in and its sessions.
     pub keeps: str
+    /// For one that is only asked about something it is given: in the home it reads its own things and nothing else.
+    pub narrow: bool = false
+    /// For Antigravity, which writes a small program in its own folder anew before each command that it runs.
+    pub helper: bool = false
 }
 
 /// Paths are never put in here. They are given beside it, as parameters. The last rule that fits is the one that counts.
@@ -26,13 +30,35 @@ const RULES: str = r#"(version 1)
 (allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
 ; What an agent obeys or runs the next time, when there may be no fence.
 (deny file-write* (regex (param "LATER")) (regex (param "BESIDE")))
+; HELPER
 (deny file-write-unlink (literal (param "KEEPS")))
-
+; NARROW
 (deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
 (deny file-read-data (home "/.x0x") (home "/Library/Application Support/x0x") (subpath (param "OWN")))
 (deny file-read-data (home "/Library/Messages") (home "/Library/Mail") (home "/Library/Cookies") (home "/Library/Safari") (home "/Library/Application Support/Google/Chrome") (home "/Library/Application Support/Firefox") (home "/Library/Application Support/BraveSoftware") (home "/Library/Application Support/Microsoft Edge") (home "/Library/Application Support/Arc"))
 (allow file-read-data (subpath (param "WORK")))
 
+(deny appleevent-send)
+(deny job-creation)
+(deny lsopen)
+"#
+
+/// Where agents are installed, where they look for their sign-in, and nothing else of the home.
+const NARROW: str = r#"
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (literal (param "HOME")) (subpath (param "WORK")) (subpath (param "TEMP")) (subpath (param "KEEPS")) (literal (string-append (param "KEEPS") ".json")))
+(allow file-read-data (home "/.local/bin") (home "/.local/lib") (home "/.local/share/claude") (home "/.npm-global") (home "/.nvm") (home "/.volta") (home "/.bun") (home "/.fnm") (home "/.asdf") (home "/.deno") (home "/Library/pnpm") (home "/Library/Keychains"))
+"#
+
+/// For a compiler that builds what somebody else wrote. It needs no network, no sign-in and none of your files.
+const SHUT: str = r#"(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write* (subpath "/dev") (subpath (param "WORK")) (subpath (param "TEMP")))
+(allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (subpath (param "TOOLS")) (subpath (param "WORK")) (subpath (param "TEMP")))
 (deny appleevent-send)
 (deny job-creation)
 (deny lsopen)
@@ -73,6 +99,12 @@ fn only(path: str) -> str {
     out
 }
 
+/// Antigravity writes its helper program again before each use, with or without a fence.
+const HELPER: str = "(allow file-write* (regex (param \"ANEW\")))"
+
+/// Whether this command starts Antigravity, which needs `HELPER`.
+pub fn is_antigravity(run: Vec<str>) -> bool { !run.is_empty() && (run[0] == "agy" || run[0].ends_with("/agy")) }
+
 /// Where this folder really is, because the system goes by that and any of them can be a link.
 fn real(at: str) -> Option<str> needs { std.sys.Fs } { if !at.starts_with("/") { return .None }; match try std.sys.Fs.resolve(at) { .Ok(x) => .Some(x), .Err(_) => .None } }
 
@@ -90,6 +122,7 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
     let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
     for (name, value) in [
         ("LATER", "^${only(keeps)}/(.*/)?${any_case("(($LATER_FOLDERS)(/|$$)|($LATER_FILES)$$)")}")
+        ("ANEW", "^${only(keeps)}/antigravity-cli/bin/(agentapi|\\.agentapi\\.[^/]*\\.tmp)$$")
         ("BESIDE", "^${only(work)}/${any_case(BESIDE)}")
         ("HOME", home.clone())
         ("OWN", own.clone())
@@ -98,7 +131,25 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
         ("KEEPS", keeps.clone())
     ] { out.push("-D"); out.push("$name=$value") }
     out.push("-p")
-    out.push(RULES.clone())
+    // Before what nobody may read, because the last rule counts.
+    let rules = if f.narrow { RULES.replace("; NARROW", NARROW) } else { RULES.clone() }
+    // One that only reads runs nothing, so it needs no helper.
+    out.push(if f.helper && !f.narrow { rules.replace("; HELPER", HELPER) } else { rules })
+    .Some(out)
+}
+
+/// The words that go before a compiler. It may write only into these two folders, reads nothing else in the home but
+/// its own tools, and reaches nobody.
+pub fn shut(home: str, tools: str, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
+    for (name, at) in [("HOME", home.clone()), ("TOOLS", tools.clone()), ("WORK", work.clone()), ("TEMP", temp.clone())] {
+        let .Some(at) = real(at) else { return .None }
+        if at == "/" { return .None }
+        out.push("-D")
+        out.push("$name=$at")
+    }
+    out.push("-p")
+    out.push(SHUT.clone())
     .Some(out)
 }
 

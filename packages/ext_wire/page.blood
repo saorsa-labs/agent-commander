@@ -1,0 +1,123 @@
+/// What a page can hold, what its program is told, and what it answers. Version 2 added the look of a text, the board,
+/// the field, the line with a tick and the beat. A program of version 1 is still understood.
+namespace ext_wire.page
+
+pub const VERSION: u16 = 2
+pub const OLDEST: u16 = 1
+
+pub const MOST_PARTS: u64 = 256
+pub const MOST_TITLE: u64 = 128
+pub const MOST_TEXT: u64 = 4_096
+pub const MOST_LABEL: u64 = 128
+pub const MOST_ID: u64 = 64
+/// What a field can hold.
+pub const MOST_TYPED: u64 = 32_768
+pub const MOST_FIELDS: u64 = 16
+pub const MOST_ACROSS: u64 = 24
+/// The squares of all boards of a page together.
+pub const MOST_SQUARES: u64 = 400
+/// How often a page can be told the time, in milliseconds.
+pub const SOONEST: u64 = 200
+pub const LATEST: u64 = 60_000
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Look { Plain, Big, Quiet, Accent, Warm, Blue, Green, Gold, Purple, Dark }
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Square {
+    pub label: str = ""
+    pub look: Look = .Plain
+    /// It cannot be pressed.
+    pub still: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Part {
+    Text { value: str, look: Look = .Plain }
+    Button { action_id: str, label: str }
+    /// Equal squares, `across` in a row.
+    Board { id: str, across: u64, squares: Vec<Square> }
+    /// One line to type in, or several when it is tall.
+    Field { id: str, value: str, hint: str = "", tall: bool = false }
+    /// One thing of a list, with a tick. Pressing it is like pressing a button of this name. `away`, when there is one,
+    /// names a small button at its end that takes it off the list.
+    Tick { id: str, label: str, on: bool = false, away: str = "" }
+}
+
+/// What the program is told. It answers each with one word of its own.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Told {
+    Hello { version: u16 }
+    Render
+    /// A button was pressed, or a line with a tick.
+    Action { action_id: str }
+    /// A square of a board, counted from 0.
+    Square { id: str, index: u64 }
+    /// A field holds this now. `enter` when it has one line and Enter was pressed in it.
+    Typed { id: str, text: str, enter: bool }
+    /// So many milliseconds have gone by since the last beat.
+    Beat { ms: u64 }
+    Stop
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Said {
+    Ready { version: u16 }
+    /// `every` asks for a beat, in milliseconds. 0 is none.
+    View { title: str, nodes: Vec<Part>, every: u64 = 0 }
+    Proposal { summary: str }
+    Health { ok: bool }
+    Stopped
+}
+
+/// Whether this can name a button, a board or a field. It is never shown and never changed, so it has to be plain.
+fn plain(id: str) -> bool {
+    if id.is_empty() || id.len() > MOST_ID { return false }
+    for c in id.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') { return false } }
+    true
+}
+
+/// Why this cannot be shown, if it cannot.
+pub fn wrong(title: str, parts: [Part], every: u64) -> Option<str> {
+    if title.is_empty() || title.len() > MOST_TITLE { return .Some("a title of the wrong length") }
+    if parts.len() > MOST_PARTS { return .Some("too many parts") }
+    if every != 0 && (every < SOONEST || every > LATEST) { return .Some("a beat that is too fast or too slow") }
+    let ids: Vec<str> = []
+    let (squares, fields): (u64, u64) = (0, 0)
+    for p in parts {
+        let id = match p {
+            .Text { value, .. } => { if value.len() > MOST_TEXT { return .Some("a text that is too long") }; continue }
+            .Button { action_id, label } => { if label.is_empty() || label.len() > MOST_LABEL { return .Some("a label of the wrong length") }; action_id }
+            .Board { id, across, squares: all } => {
+                squares += all.len()
+                if across == 0 || across > MOST_ACROSS || all.is_empty() || squares > MOST_SQUARES { return .Some("a board of the wrong size") }
+                if all.any({ q => q.label.len() > MOST_LABEL }) { return .Some("a label of the wrong length") }
+                id
+            }
+            .Field { id, value, hint, .. } => {
+                fields += 1
+                if fields > MOST_FIELDS { return .Some("too many fields") }
+                if value.len() > MOST_TYPED || hint.len() > MOST_LABEL { return .Some("a field that holds too much") }
+                id
+            }
+            .Tick { id, label, away, .. } => {
+                if label.is_empty() || label.len() > MOST_TEXT { return .Some("a label of the wrong length") }
+                if !away.is_empty() {
+                    if !plain(away) { return .Some("a part with a bad name") }
+                    if away == id || ids.contains(away) { return .Some("two parts with one name") }
+                    ids.push(away.clone())
+                }
+                id
+            }
+        }
+        if !plain(id) { return .Some("a part with a bad name") }
+        if ids.contains(id) { return .Some("two parts with one name") }
+        ids.push(id.clone())
+    }
+    .None
+}

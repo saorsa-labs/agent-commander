@@ -1,0 +1,118 @@
+namespace x0x_base.files
+
+const ROWAN: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const SUM: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const ID: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+const FILE: str = "/tmp/a"
+const SECRET: str = "secret-token-for-files"
+
+fn ep() -> x0x_base.daemon.Endpoint { x0x_base.daemon.Endpoint { base: "http://127.0.0.1:12701", token: SECRET } }
+
+fn offer() -> std.Result<str, x0x_base.daemon.Trouble> needs { http.Client } { try send(ep(), ROWAN, "/tmp/tides.parcel", "tides.parcel", 12, SUM) }
+
+fn failed(error: str) -> str { "{\"ok\":false,\"error\":\"$error\"}" }
+
+test "an offer says who, what and where, and brings back its id" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/files/send", 200, "{\"ok\":true,\"transfer_id\":\"$ID\",\"more\":[1]}")
+        assert offer() == .Ok(ID)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:12701/files/send" && sent[0].method == .Post
+        assert sent[0].headers.get("Authorization") == .Some("Bearer $SECRET")
+        // Longer than x0x itself takes for its attempts.
+        assert sent[0].timeout.total_ms > 60_000
+        match sent[0].body {
+            http.ClientBody.Json { data } => assert data == "{\"agent_id\":\"$ROWAN\",\"filename\":\"tides.parcel\",\"size\":12,\"sha256\":\"$SUM\",\"path\":\"/tmp/tides.parcel\"}"
+            _ => assert false
+        }
+    }
+}
+
+test "what cannot be sent is never asked for" {
+    provide { http.Client.Stub(.empty()) } {
+        for (who, path, name, size, sum) in [
+            ("rowan", FILE, "a", 1u64, SUM), (ROWAN.upper(), FILE, "a", 1u64, SUM), (ROWAN, "a", "a", 1u64, SUM), (ROWAN, "", "a", 1u64, SUM), (ROWAN, "/tmp/\0", "a", 1u64, SUM)
+            (ROWAN, FILE, "", 1u64, SUM), (ROWAN, FILE, "a/b", 1u64, SUM), (ROWAN, FILE, "a\\b", 1u64, SUM), (ROWAN, FILE, "..", 1u64, SUM), (ROWAN, FILE, "a\nb", 1u64, SUM), (ROWAN, FILE, "a".repeat(256), 1u64, SUM)
+            (ROWAN, FILE, "a", 0u64, SUM), (ROWAN, FILE, "a", MOST_BYTES + 1, SUM), (ROWAN, FILE, "a", 1u64, "abc"), (ROWAN, FILE, "a", 1u64, SUM.upper())
+        ] { assert (try send(ep(), who, path, name, size, sum)) is .Err(_) }
+        for id in ["", "../agent", ID.upper(), "$ID/x", "0f8fad5bd9cb469fa16570867728950e0000", "0f8fad5b-d9cb-469f-a165-70867728950g"] {
+            assert (try accept(ep(), id)) is .Err(_)
+            assert (try reject(ep(), id)) is .Err(_)
+        }
+        let far = x0x_base.daemon.Endpoint { base: "http://192.168.1.5:12701", token: SECRET }
+        assert (try send(far, ROWAN, FILE, "a", 1, SUM)) is .Err(_) && (try list(far)) is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "an offer that did not go out says why in plain words" {
+    for (said, says) in [
+        ("send offer failed: peer likely offline: phi=9.1, last_seen_ms_ago=Some(1)", "could not be reached")
+        ("send offer failed: timed out after 1 retries over 12s", "could not be reached")
+        ("send offer failed: recipient_undiscovered: abc", "could not be reached")
+        ("send offer failed: recipient rejected: queued_pending_approval", "let you write to them first")
+        ("send offer failed: recipient rejected: reject_unverified_sender", "refused")
+        ("send offer failed: peer did not accept the file control frame", "did not take it")
+        ("something\\u202e new", "x0x could not send it: something new")
+    ] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/files/send", 500, failed(said))
+            match offer() { .Err(t) => assert t.why.contains(says), .Ok(_) => assert false }
+        }
+    }
+    for (status, body) in [(500u16, "not json"), (401u16, failed("unauthorized")), (200u16, "{\"ok\":true}"), (200u16, "{\"ok\":true,\"transfer_id\":\"../x\"}"), (200u16, "[]")] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/files/send", status, body)
+            match offer() { .Err(t) => assert !t.why.contains(SECRET), .Ok(_) => assert false }
+        }
+    }
+    // With no route at all it is as if nobody listened.
+    provide { http.Client.Stub(.empty()) } { assert offer() is .Err(_) && (try list(ep())) is .Err(_) }
+}
+
+test "the list is read as x0x writes it, with fields that this app does not know" {
+    provide { http.Client.Stub(.empty()) } {
+        let row = "\"remote_agent_id\":\"$ROWAN\",\"total_size\":12,\"sha256\":\"$SUM\",\"started_at\":1,\"started_at_unix_ms\":1000,\"chunk_size\":32768,\"total_chunks\":1"
+        http.ClientStubCtrl.on_get("/files/transfers", 200, "{\"ok\":true,\"later\":{\"a\":1},\"transfers\":[{\"transfer_id\":\"$ID\",\"direction\":\"Receiving\",\"filename\":\"ti\\u202edes.parcel\",\"bytes_transferred\":12,\"status\":\"Complete\",\"error\":null,\"output_path\":\"/x0x/transfers/0f8fad5b_tides.parcel\",\"new\":[1],$row},{\"transfer_id\":\"$ID\",\"direction\":\"Sending\",\"filename\":\"a\",\"bytes_transferred\":0,\"status\":\"Rejected\",\"error\":\"rejected by user\",\"source_path\":\"/tmp/a\",$row},{\"transfer_id\":\"$ID\",\"direction\":\"Sending\",\"filename\":\"b\",\"bytes_transferred\":99,\"status\":\"Resting\",\"error\":null,$row},{\"transfer_id\":\"../x\",\"direction\":\"Sending\",\"filename\":\"c\",\"bytes_transferred\":0,\"status\":\"Pending\",\"error\":null,$row},{\"transfer_id\":\"$ID\",\"direction\":\"Sideways\",\"filename\":\"d\",\"bytes_transferred\":0,\"status\":\"Pending\",\"error\":null,$row}]}")
+        let got = list(ep())?
+        assert got.len() == 3
+        assert got[0] == Transfer { id: ID, direction: .Receiving, remote: ROWAN, filename: "tides.parcel", size: 12, done: 12, status: .Complete, error: .None, output_path: .Some("/x0x/transfers/0f8fad5b_tides.parcel") }
+        assert got[1].status == .Rejected && got[1].error == .Some("rejected by user") && got[1].output_path.is_none()
+        assert got[2].status == .Other && got[2].done == 12
+    }
+    for (status, body) in [(200u16, "{\"ok\":true}"), (200u16, "{\"transfers\":[{}]}"), (200u16, "no"), (401u16, failed("unauthorized"))] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/files/transfers", status, body)
+            assert (try list(ep())) is .Err(_)
+        }
+    }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/files/transfers", 200, "{\"ok\":true,\"transfers\":[]}")
+        assert list(ep())?.is_empty()
+    }
+}
+
+test "a file is taken, or refused, once" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/files/accept/$ID", 200, "{\"ok\":true}")
+        http.ClientStubCtrl.on_post("/files/reject/$ID", 200, "{\"ok\":true,\"warning\":\"rejected locally but failed to notify sender\"}")
+        accept(ep(), ID)?
+        reject(ep(), ID)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url.ends_with("/files/accept/$ID") && sent[1].url.ends_with("/files/reject/$ID")
+        match sent[1].body { http.ClientBody.Json { data } => assert data == "{\"reason\":\"rejected by user\"}", _ => assert false }
+    }
+    // The refusal holds here, also when nobody heard of it.
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/files/reject/$ID", 500, failed("rejected locally but the peer did not confirm"))
+        assert (try reject(ep(), ID)).is_ok()
+    }
+    for (status, body) in [(404u16, failed("transfer not found")), (400u16, failed("transfer is not pending")), (500u16, failed("accepted but failed to confirm the sender — retry is safe")), (200u16, "{}"), (403u16, "")] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/files/accept/$ID", status, body)
+            http.ClientStubCtrl.on_post("/files/reject/$ID", status, body)
+            assert (try accept(ep(), ID)) is .Err(_)
+            assert (try reject(ep(), ID)) is .Err(_)
+        }
+    }
+}

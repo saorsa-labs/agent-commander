@@ -1,0 +1,169 @@
+/// Draws what only the page of a program apart has: a board, a field, and a box with many lines.
+namespace mootstone.panel_view
+
+fn ink(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+const GAP: f32 = 5.0
+/// The largest square, and the smallest that a finger or a pointer still finds.
+const LARGE: f32 = 72.0
+const SMALL: f32 = 14.0
+
+/// How large a square is when so many stand side by side, in so many rows. The whole board is to be seen at once.
+pub fn side(wide: f32, tall: f32, across: u64, rows: u64) -> f32 {
+    let gap = if across > 12 { 2.0 } else { GAP }
+    let low = std.num.max(26.0, (tall + gap) / std.num.max(rows, 1).to_f32() - gap)
+    std.num.max(SMALL, std.num.min(LARGE, std.num.min(low, (wide + gap) / across.to_f32() - gap)))
+}
+
+/// How large the words on a square are, so that they fit.
+fn letters(side: f32, label: str) -> f32 {
+    let n = std.num.max(1, std.text.char_count(label)).to_f32()
+    std.num.max(8.0, std.num.min(side * 0.5, (side - 6.0) / (n * 0.62)))
+}
+
+pub fn board(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide: f32, id: str, across: u64, squares: [ext_wire.page.Square]) {
+    let p = s.palette()
+    let rows = (squares.len() + across - 1) / across
+    let side = side(wide, v.vp().h * 0.52, across, rows)
+    let gap: f32 = if across > 12 { 2.0 } else { GAP }
+    v.col("all", ui.Box { gap, w: .Hug }) { mut v =>
+        for y in 0..rows {
+            v.row_at("r", y, ui.Box { gap }) { mut v =>
+                for i in y * across..std.num.min(squares.len(), (y + 1) * across) {
+                    let q = squares[i]
+                    let (bg, over, color) = match q.look {
+                        .Accent => (p.btn_bg, p.btn_bg_hover, p.btn_ink)
+                        .Warm => (p.heather, p.heather, p.btn_ink)
+                        .Quiet => (p.surface, p.code_bg, p.muted)
+                        .Blue => (p.trust_known, p.trust_known, p.btn_ink)
+                        .Green => (p.ok, p.ok, p.btn_ink)
+                        .Gold => (p.trust_trusted, p.trust_trusted, p.btn_ink)
+                        .Purple => (p.space_ink, p.space_ink, p.btn_ink)
+                        .Dark => (p.ink, p.ink, p.bg)
+                        _ => (p.bg_alt, p.code_bg, p.ink)
+                    }
+                    let style = v.style(ui.Style {
+                        bg: .Some(ink(bg)), hover_bg: if q.still { .None } else { .Some(ink(over)) }, color: .Some(ink(color)), radius: std.num.min(12.0, side * 0.2)
+                        border_w: if side < 24.0 { 0.0 } else { 1.0 }, border: .Some(ink(if q.look is .Plain || q.look is .Quiet || q.look is .Big { p.line } else { bg })), hover_border: if q.still { .None } else { .Some(ink(p.accent)) }
+                        font: ui.Font.sized(letters(side, q.label), ui.FACE_SEMIBOLD)
+                    })
+                    v.col_at("q", i, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style }) { mut v =>
+                        if !q.still { v.on_click(.Do(.Panel(.Square(id.clone(), i)))) }
+                        if !q.label.is_empty() { v.text("t", q.label, v.style(ui.Style { color: .Some(ink(color)), font: ui.Font.sized(letters(side, q.label), ui.FACE_SEMIBOLD) })) }
+                        v.describe(0u8, "${if q.label.is_empty() { "empty" } else { q.label }}, row ${y + 1}, column ${i % across + 1}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One thing of a list. The whole line ticks it, and the cross at its end takes it away.
+pub fn tick(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, label: str, on: bool, away: str) {
+    let p = s.palette()
+    let line = v.style(ui.Style { hover_bg: .Some(ink(p.bg_alt)), radius: 10.0, pad: ui.Insets.xy(8.0, 6.0) })
+    let ring = v.style(ui.Style { bg: if on { .Some(ink(p.btn_bg)) } else { .None }, border_w: 1.5, border: .Some(ink(if on { p.btn_bg } else { p.line_ui })), radius: 7.0 })
+    let words = v.style(ui.Style { color: .Some(ink(if on { p.muted } else { p.ink })), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
+    let cross = v.style(ui.Style { color: .Some(ink(p.muted)), hover_color: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(17.0, ui.FACE_REGULAR), radius: 10.0 })
+    v.row("tick", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, gap: 12.0, align: .Center, style: line }) { mut v =>
+            v.on_click(.Do(.Panel(.Press(id.clone()))))
+            v.col("ring", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: ring }) { mut v => if on { v.text("t", "\u{2713}", v.style(ui.Style { color: .Some(ink(p.btn_ink)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })) } }
+            v.text_box("t", label, .Fill, .Hug, words)
+            v.describe(if on { ui.CHECKED } else { 0u8 }, label)
+        }
+        if !away.is_empty() {
+            v.button_box("away", "\u{00d7}", .Fixed(34.0), .Fixed(34.0), cross, .Do(.Panel(.Press(away.clone()))))
+            v.describe(0u8, "Take away $label")
+        }
+    }
+}
+
+pub fn field(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, hint: str) {
+    let p = s.palette()
+    let text = s.panel.written(id)
+    let style = v.style(ui.Style { color: .Some(ink(if text.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
+    v.field(id, if hint.is_empty() { "Write here" } else { hint }, text, ui.FieldSpec { h: .Fixed(28.0), style }) { move t => .Do(.Panel(.Wrote(id.clone(), move t))) }
+    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Do(.Panel(.Enter(id.clone()))))
+}
+
+const FACE: f32 = 16.0
+const PAD: f32 = 14.0
+
+/// The place in the text under the pointer.
+fn under(text: str, lines: [mootstone.paper.Line], top: u64, w: mootstone.paper.Widths, x: f32, y: f32) -> u64 {
+    let i = top + (std.num.max(0.0, y) / mootstone.paper.HIGH).to_u64()
+    mootstone.paper.place(text, lines[std.num.min(i, lines.len() - 1)], x, w)
+}
+
+/// The box with many lines. What a click or a key means is worked out here, where it is known how the lines fall.
+pub fn paper(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide: f32, id: str, hint: str) {
+    let p = s.palette()
+    let text = s.panel.written(id)
+    let mine = s.panel.paper.id == id
+    let at = if mine { s.panel.paper.clone() } else { mootstone.paper.Paper {} }
+    at.fit(text)
+    let font = ui.Font.sized(FACE, ui.FACE_REGULAR)
+    let room = std.num.max(40.0, wide - PAD * 2.0 - 8.0)
+    let widths = mootstone.paper.Widths.of(text) { t => v.measure_text(t, font) }
+    let lines = mootstone.paper.lay(text, widths, room)
+    let top = at.first(lines)
+    let to = std.num.min(lines.len(), top + mootstone.paper.ROWS)
+    let (from, end) = at.marked()
+    let (high, rows) = (mootstone.paper.HIGH, mootstone.paper.ROWS)
+    let size = ui.Size { w: room + 8.0, h: high * rows.to_f32() }
+    // Where the caret stands, and what is marked: the line, from there and to there.
+    let marks: Vec<(u64, f32, f32)> = []
+    let caret: Option<(u64, f32)> = .None
+    if mine {
+        for i in top..to {
+            let l = lines[i]
+            if from != end && l.from <= end && l.to >= from {
+                let (a, b) = (std.num.max(from, l.from), std.num.min(end, l.to))
+                if a < b || (end > l.to && l.from == l.to) {
+                    let x = v.measure_text(mootstone.paper.drawn(text[l.from..a]), font)
+                    marks.push((i - top, x, if a < b { v.measure_text(mootstone.paper.drawn(text[l.from..b]), font) } else { x + 5.0 }))
+                }
+            }
+        }
+        let on = mootstone.paper.line_of(lines, at.caret)
+        if on >= top && on < to { caret = .Some((on - top, v.measure_text(mootstone.paper.drawn(text[lines[on].from..std.num.min(at.caret, lines[on].to)]), font))) }
+    }
+    let plate = v.style(ui.Style { bg: .Some(ink(p.bg)), border_w: 1.0, border: .Some(ink(if mine { p.accent } else { p.line_ui })), radius: 12.0, pad: ui.Insets.xy(PAD, 10.0) })
+    let letters = v.style(ui.Style { color: .Some(ink(p.ink)), font })
+    v.col("box", ui.Box { style: plate }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+            v.canvas_static("marks", size) { mut c =>
+                for m in marks {
+                    let y = (m.0.to_f32() + 0.5) * high
+                    c.line(ui.canvas.Pt.new(m.1, y), ui.canvas.Pt.new(m.2, y), ui.canvas.StrokeStyle { width: high, ink: ui.Color.from_rgb(p.accent, 0.22) })
+                }
+                if caret is .Some(x) { c.line(ui.canvas.Pt.new(x.1, x.0.to_f32() * high + 2.0), ui.canvas.Pt.new(x.1, (x.0 + 1).to_f32() * high - 2.0), ui.canvas.StrokeStyle { width: 2.0, ink: ink(p.heather) }) }
+                if lines.len() > rows {
+                    // How far down you are.
+                    let part = size.h / lines.len().to_f32()
+                    c.line(ui.canvas.Pt.new(size.w - 1.5, part * top.to_f32()), ui.canvas.Pt.new(size.w - 1.5, part * to.to_f32()), ui.canvas.StrokeStyle { width: 3.0, ink: ink(p.line_ui) })
+                }
+            }
+            v.col("text", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                if text.is_empty() { v.col("hint", ui.Box { h: .Fixed(high), justify: .Center }) { mut v => v.text("t", if hint.is_empty() { "Write here" } else { hint }, v.style(ui.Style { color: .Some(ink(p.muted)), font })) } } else {
+                    for i in top..to { v.col_at("l", i - top, ui.Box { h: .Fixed(high), justify: .Center }) { mut v => v.text("t", mootstone.paper.drawn(text[lines[i].from..lines[i].to]), letters) } }
+                }
+            }
+        }
+        v.describe(0u8, text)
+    }
+    v.on_input { move e =>
+        let act: Option<mootstone.paper.Act> = match e.kind {
+            .Down { button, clicks } => if !(button is .Left) { .None } else if clicks >= 3 { .Some(.All) } else { .Some(.Grab { to: under(text, lines, top, widths, e.x - PAD, e.y - 10.0), keep: e.mods.shift }) }
+            .Up { .. } | .Cancel => if at.held { .Some(.Free) } else { .None }
+            .Move => if at.held { .Some(.Go { to: under(text, lines, top, widths, e.x - PAD, e.y - 10.0), keep: true, goal: .None }) } else { .None }
+            .Wheel { dy, .. } => if lines.len() > rows { .Some(.Look(mootstone.paper.rolled(top, dy, lines.len()))) } else { .None }
+            .Key { key, .. } => mootstone.paper.key(at, text, lines, widths, key, e.mods)
+            .Text { text: t } => .Some(.Put(t.clone()))
+            .Blur => .Some(.Leave)
+            _ => .None
+        }
+        match move act { .Some(a) => .Send(.Do(.Panel(.Paper(id.clone(), move a)))), .None => .Pass }
+    }
+}

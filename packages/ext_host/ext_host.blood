@@ -13,8 +13,13 @@ pub const PROGRAM: str = "bin/panel"
 
 /// How long it may take to end after it was asked to.
 const ENDING_NS: u64 = 500_000_000
+/// How long it may take before that to hear what you typed last, in steps.
+const HEARD_NS: u64 = 25_000_000
+const HEARD_TURNS: u64 = 12
 /// How much of the end of its error output is kept.
 const KEPT: u64 = 1_500
+/// How much can wait for it: a few fields full of text.
+const MOST_WAITING: u64 = 262_144
 /// How many lines of a view are drawn, and how many characters of one.
 const MOST_LINES: u64 = 400
 const MOST_CHARS: u64 = 2_000
@@ -49,6 +54,8 @@ pub struct Apart {
     priv kid: Vec<std.sys.IoChild> = []
     priv talk: ext_wire.session.Session
     priv complaint: str = ""
+    /// What it could not be handed yet, because its pipe is full.
+    priv rest: Vec<u8> = []
     /// The view as it may be drawn: without what cannot be seen, and within the limits. None when it has none.
     pub shows: Option<ext_wire.session.View> = .None
 }
@@ -99,15 +106,30 @@ pub fn Apart.turn(mut a: Apart, now_ms: u64) -> bool needs { std.sys.Process } {
     false
 }
 
-/// Presses a button of the view with this number. False when that is not what it shows any more.
-pub fn Apart.press(mut a: Apart, number: u64, id: str, now_ms: u64) -> bool needs { std.sys.Process } {
-    let done = a.talk.press(number, id, now_ms)
-    a.send()
-    done
-}
+/// Presses a button, or a square of a board. False when there is no such thing any more.
+pub fn Apart.press(mut a: Apart, id: str, now_ms: u64) -> bool needs { std.sys.Process } { let done = a.talk.press(id, now_ms); a.send(); done }
+pub fn Apart.square(mut a: Apart, id: str, index: u64, now_ms: u64) -> bool needs { std.sys.Process } { let done = a.talk.square(id, index, now_ms); a.send(); done }
+/// A field holds this now. It is handed on after a pause.
+pub fn Apart.write(mut a: Apart, id: str, text: str, now_ms: u64) { a.talk.write(id, text, now_ms) }
+/// Enter was pressed in it.
+pub fn Apart.enter(mut a: Apart, id: str, now_ms: u64) needs { std.sys.Process } { let _ = a.talk.enter(id, now_ms); a.send() }
+/// What stands in its fields.
+pub fn Apart.fields(a: Apart) -> Vec<ext_wire.session.Written> { a.talk.fields.clone() }
+/// Its page is in front, or not. Without it there is no beat.
+pub fn Apart.seen(mut a: Apart, yes: bool) { a.talk.seen = yes }
 
-/// Asks it to stop, gives it a moment, and ends it. One that still owes an answer is ended at once. Returns how it stood at last.
+/// Tells it what you typed last, asks it to stop, gives it a moment for each, and ends it. Returns how it stood at last.
 pub fn Apart.end(move a: Apart, now_ms: u64) -> ext_wire.session.Stands needs { std.sys.Process } {
+    if a.talk.stands is .Up {
+        let into = std.bytes.Bytes.new()
+        for _ in 0..HEARD_TURNS {
+            if a.talk.gone() || a.talk.heard_all(now_ms) { break }
+            a.send()
+            into.clear()
+            let n = try { a.kid[0].read_stdout_within(mut into, HEARD_NS)? } catch { _ => 0 }
+            if n > 0 { a.talk.hear(into.view_of(), now_ms) }
+        }
+    }
     if a.talk.stop(now_ms) {
         a.send()
         if !a.talk.gone() { let _ = try { a.kid[0].wait_within(ENDING_NS)? } catch { _ => .None } }
@@ -118,14 +140,15 @@ pub fn Apart.end(move a: Apart, now_ms: u64) -> ext_wire.session.Stands needs { 
     talk.stands
 }
 
-/// Never waits. An honest program has read what came before, so there is room for one small piece. One that guesses
-/// what it is asked, and answers without reading, fills the pipe in the end and is let go of.
+/// Never waits. What does not fit into the pipe now goes with the next turn.
 fn Apart.send(mut a: Apart) {
-    let out = a.talk.take_out()
-    if out.is_empty() || a.kid.is_empty() { return }
-    match try a.kid[0].write_some(out) {
-        .Ok(n) => if n < out.len() { a.talk.end(.NoAnswer) }
-        .Err(e) => a.talk.end(if e.kind is .WouldBlock { .NoAnswer } else { .Ended })
+    a.rest.append_move(a.talk.take_out())
+    // It does not read what it is told.
+    if a.rest.len() > MOST_WAITING { a.talk.end(.NoAnswer); a.rest = []; return }
+    if a.kid.is_empty() || a.rest.is_empty() { a.rest = []; return }
+    match try a.kid[0].write_some(a.rest) {
+        .Ok(n) => a.rest = a.rest[n..].to_vec()
+        .Err(e) => if !(e.kind is .WouldBlock) { a.talk.end(.Ended) }
     }
 }
 
@@ -143,22 +166,40 @@ fn Apart.complain(mut a: Apart) {
     }
 }
 
+/// Every line of it without what cannot be seen.
+fn lines_of(value: str, mut left: u64) -> str {
+    let out: Vec<str> = []
+    for line in value.split("\n") {
+        if left == 0 { break }
+        left -= 1
+        out.push(x0x_base.text.clean(line, MOST_CHARS))
+    }
+    std.text.join(out, "\n")
+}
+
 /// The view as it may be drawn. A button that would have no words is left out.
 pub fn tidy(v: ext_wire.session.View) -> ext_wire.session.View {
-    let out: Vec<fae_ext_v1.ExtNode> = []
-    let lines: u64 = 0
+    let out: Vec<ext_wire.page.Part> = []
+    let left = MOST_LINES
     for n in v.nodes {
         match n {
-            .Text { value } => for line in value.split("\n") {
-                if lines >= MOST_LINES { break }
-                lines += 1
-                let text = x0x_base.text.clean(line, MOST_CHARS)
-                if !text.is_empty() { out.push(.Text { value: move text }) }
-            }
+            // One without words still keeps the buttons before and after it apart.
+            .Text { value, look } => { let text = lines_of(value, mut left); if !text.trim().is_empty() || (!out.is_empty() && out[out.len() - 1] is .Button { .. }) { out.push(.Text { value: text.trim().clone(), look: look }) } }
             .Button { action_id, label } => {
                 let text = x0x_base.text.clean_capped(label, 40)
                 if !text.is_empty() { out.push(.Button { action_id: action_id.clone(), label: move text }) }
             }
+            .Board { id, across, squares } => {
+                let all: Vec<ext_wire.page.Square> = []
+                for q in squares { all.push(ext_wire.page.Square { label: x0x_base.text.clean_capped(q.label, 12), look: q.look, still: q.still }) }
+                out.push(.Board { id: id.clone(), across, squares: move all })
+            }
+            .Tick { id, label, on, away } => {
+                let text = x0x_base.text.clean_capped(label, 200)
+                if !text.is_empty() { out.push(.Tick { id: id.clone(), label: move text, on, away: away.clone() }) }
+            }
+            // What stands in it is kept apart from the view.
+            .Field { id, hint, tall, .. } => out.push(.Field { id: id.clone(), value: "", hint: x0x_base.text.clean_capped(hint, 80), tall })
         }
     }
     ext_wire.session.View { number: v.number, title: x0x_base.text.clean_capped(v.title, 60), nodes: move out }

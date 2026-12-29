@@ -84,10 +84,13 @@ pub enum Deed {
     Plan(upkeep.steps.Step)
     TakeStep
     NoStep
-    /// A button on the page of a program apart: the number of its view, and the name of the button.
-    Panel(u64, str)
+    /// Something on the page of a program apart.
+    Panel(mootstone.panel.Touch)
     /// Something about the small apps that are made for you.
     Making(mootstone.making.Press)
+    /// Something about a change to this app.
+    Changing(mootstone.changing.Press)
+    Handing(mootstone.handing.Press)
     /// Something about models that are lent.
     Model(mootstone.lends.Wish)
     /// Chooses a picture for this thing, or goes back to the drawing.
@@ -170,6 +173,8 @@ pub enum To {
     Address
     /// The agent that makes small apps, whichever it will be.
     Maker
+    /// The two that change this app, whichever they will be.
+    Changer
     /// The ticked ones.
     Several(home.words.Kind)
     /// Nobody, and why.
@@ -217,6 +222,8 @@ pub struct State {
     /// What the last search found. `.None` when nothing was searched for.
     pub found: Option<Vec<(str, home.words.Topic)>> = .None
     pub searched: str = ""
+    /// All of what was looked for, of which `searched` shows the beginning.
+    pub wanted: str = ""
     pub record: Vec<Fact> = []
     /// The home is the invented one. It says so on every page.
     pub demo: bool = false
@@ -225,6 +232,8 @@ pub struct State {
     pub talk: fae_client.talk.Talk = fae_client.talk.Talk.new()
     pub panel: mootstone.panel.Panel = mootstone.panel.Panel {}
     pub making: mootstone.making.Making = mootstone.making.Making {}
+    pub changing: mootstone.changing.Changing = mootstone.changing.Changing {}
+    pub handing: mootstone.handing.Handing = mootstone.handing.Handing {}
     /// She has never been awake here, so her folder will be made.
     pub fae_new: bool = false
     pub fae_folder: str = ""
@@ -428,6 +437,7 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.hold()
     if s.topic is .Made(id) && s.making.news == id { s.making.news = "" }
     if s.topic is .Making || s.topic is .Made(_) { mootstone.making.enter(mut s) }
+    if s.topic is .Changing || s.topic is .Changed(_) { mootstone.changing.enter(mut s) }
     if s.topic is .Machine(_) && mootstone.pages.at_home(s) { s.jobs.push(.Gate) }
 }
 
@@ -438,10 +448,12 @@ pub fn State.close_cards(mut s: State) {
     s.linking = .None
     s.lends.card = .None
     s.making.card = .None
+    s.handing.card = .None
+    s.changing.card = .None
     s.naming = .None
 }
 
-pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() || s.making.card.is_some() }
+pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() || s.making.card.is_some() || s.handing.card.is_some() || s.changing.card.is_some() }
 
 /// Whose the box's text is. A person's stays theirs, whichever x0x agent of theirs it would go to.
 fn State.whose(s: State) -> To {
@@ -569,7 +581,7 @@ pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => {}
-        .Open(topic) => { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None }
+        .Open(topic) => if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None }
         .Pick(topic) => { s.clear(); s.go_to(move topic); s.found = .None }
         .ToggleWords => s.words = !s.words
         .See(sight) => { s.sight = sight; s.words = false; if sight is .Network { s.jobs.push(.Net) } }
@@ -600,7 +612,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.clear()
                 s.go_to(.Making)
                 s.draft.edit(move wish, .Pasted)
-                if s.tools.is_some() { mootstone.pages.go(mut s) }
+                mootstone.making.soon(mut s)
             } else if s.talk.awake() { ask(mut s) } else { go(mut s) }
             .About(what) => ask_about(mut s, what)
             _ => mootstone.pages.go(mut s)
@@ -626,7 +638,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Woken => {}
         .Back => {
             if s.phone.menu { s.phone.menu = false } else if s.phone.large { s.phone.large = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
-                let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Making { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
+                let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Changed(_) { .Changing } else if s.topic is .Making || s.topic is .Changing { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
             } else if s.words { s.words = false } else { s.sight = .Loch }
@@ -705,6 +717,7 @@ priv fn go(mut s: State) {
     }
     s.go_to(.Fae)
     s.searched = x0x_base.text.clean_capped(want, 60)
+    s.wanted = want.clone()
     s.found = .Some(move got)
 }
 
@@ -743,6 +756,14 @@ pub enum Block {
     One { name: str, line: str, topic: home.words.Topic, tick: str, on: bool, wants: bool }
     /// Something that was found and has no page: its name, and a line about it.
     Found(str, str)
+    /// The parts that only a program apart has: what matters most, a board, a field and a box with many lines.
+    Big(str)
+    Board(str, u64, Vec<ext_wire.page.Square>)
+    /// Its name, the hint, and the buttons next to it.
+    Field(str, str, Vec<(str, Deed)>)
+    /// One thing of a list: its name, what it is, whether it is ticked, and the name of the cross at its end.
+    Tick(str, str, bool, str)
+    Paper(str, str)
     /// The field that narrows a list, with its hint.
     Find(str)
     /// A field for a name: its number, what it is for, and what stands in it while it is empty.
@@ -771,12 +792,14 @@ pub fn title(s: State) -> Option<(str, str)> {
     if s.topic is .Fae { return .Some(("Fae", mood(s))) }
     if s.topic is .App { return .Some(("MootStone", "version ${mootstone.about.VERSION}")) }
     if s.topic is .Can { return .Some(("What you can do", "")) }
-    if s.topic is .Panel { return .Some((s.panel.name.clone(), "runs apart from MootStone")) }
+    if s.topic is .Panel { return .Some((s.panel.name.clone(), if mootstone.making.app(s, s.panel.id) is .Some(a) { if a.from.is_empty() { "made by ${a.by}" } else { "from ${a.from}" } } else { "runs apart from MootStone" })) }
     let .Some(h) = s.home else { return .None }
     match s.topic {
         .Fae | .App | .Can | .Panel => .None
         .Making => .Some(("Your apps", ""))
         .Made(id) => if mootstone.making.app(s, id) is .Some(a) { .Some((mootstone.making.name(a), "")) } else { .None }
+        .Changing => .Some(("Change MootStone", ""))
+        .Changed(id) => if mootstone.changing.one(s, id) is .Some(a) { .Some((mootstone.changing.name(a), if s.changing.tried == id { "open beside this one" } else { "" })) } else { .None }
         .Models => .Some(("Models", "on ${h.machines[0].name}"))
         .You => .Some((h.me.clone(), if s.naming.is_some() { "other people see these names" } else { "you" }))
         .Machine(id) => {
@@ -861,6 +884,7 @@ priv fn fae(s: State, mut out: Vec<Block>) {
     if s.found is .Some(got) {
         out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} for \"${s.searched}\":" }))
         for x in got { out.push(.Row(x.0.clone(), x.1.clone())) }
+        if got.is_empty() && mootstone.making.can() && s.home.is_some() && s.wanted.trim().contains(" ") { out.push(.Press([("Make it an app", .Making(.Wish(s.wanted.clone())))])) }
         return
     }
     state(s, mut out)

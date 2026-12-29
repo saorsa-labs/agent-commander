@@ -59,6 +59,11 @@ struct Options {
     /// The folder of a program that runs apart from this app and fills a page.
     panel: str = ""
     making: str = ""
+    /// Where the code of this version is, as `URL#TAG`, so that it can be changed here.
+    source: str = ""
+    /// Another folder for what this app remembers.
+    memory: str = ""
+    changing: str = ""
     help: bool = false
 }
 
@@ -86,6 +91,9 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--call" => { out.call = next; i += 1 }
             "--panel" => { out.panel = next; i += 1 }
             "--making" => { out.making = next; i += 1 }
+            "--source" => { out.source = next; i += 1 }
+            "--memory" => { out.memory = next; i += 1 }
+            "--changing" => { out.changing = next; i += 1 }
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -113,6 +121,27 @@ priv fn options() -> Options needs { std.sys.Env } {
     if !out.picture.is_empty() { out.demo = true }
     if out.mind_list.is_empty() != out.mind_key.is_empty() { out.help = true }
     out
+}
+
+/// `URL#TAG`.
+priv fn code_of(text: str) -> Option<mootstone.bench.Source> {
+    let at = text.rfind("#") ?? return .None
+    if at == 0 || at + 1 == text.len() || text.starts_with("-") { return .None }
+    .Some(mootstone.bench.Source { url: text[..at].clone(), at: text[at + 1..].clone() })
+}
+
+/// Opens a changed copy of this program beside this one. It sees the same x0x, and remembers things in a folder of its
+/// own, which starts with what this one knows.
+priv fn open_beside(opts: Options, own: str, id: str, mut kids: Vec<std.sys.IoChild>) needs { std.sys.Fs, std.sys.Process } {
+    let memory = "${mootstone.bench.folder(own, id)}/own"
+    if !(std.sys.Fs.exists(memory) ?? false) {
+        let _ = try std.sys.Fs.make_dir_all(memory)
+        mootstone.desk.save(memory, mootstone.desk.load(own))
+    }
+    let cmd = std.sys.command(mootstone.bench.program(own, id))
+    cmd.args = ["--data-dir", opts.dir.clone(), "--memory", memory]
+    if opts.dark { cmd.args.push("--dark") }
+    try { kids.push(std.sys.spawn_io(cmd, x0x_base.upgrade.detached_spawn_options())?) } catch { _ => {} }
 }
 
 /// `480x860`, kept to what a window can sensibly be.
@@ -404,7 +433,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if opts.classic { return classic() }
         let s = mootstone.shore.State { words: opts.words }
         s.now_ms = now_ms()
-        let own = if opts.demo { "" } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
+        let own = if opts.demo { "" } else if !opts.memory.is_empty() { opts.memory.clone() } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
         s.kept = mootstone.desk.load(own)
         let args: Vec<str> = []
         while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
@@ -454,6 +483,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move desk2)
         let desk3 = std.sync.Channel.new<mootstone.desk.Job>(8)
         defer std.sync.Channel.release(move desk3)
+        let desk4 = std.sync.Channel.new<mootstone.desk.Job>(8)
+        defer std.sync.Channel.release(move desk4)
         let tend = std.sync.Channel.new<upkeep.x0x.Ask>(8)
         defer std.sync.Channel.release(move tend)
         let stands = std.sync.Channel.new<upkeep.x0x.Standing>(16)
@@ -475,6 +506,17 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move works)
         let made = std.sync.Channel.new<mootstone.workshop.App>(0)
         defer std.sync.Channel.release(move made)
+        // What is to be changed in this app itself, and what becomes of it.
+        let to_change = std.sync.Channel.new<mootstone.bench.Task>(0)
+        defer std.sync.Channel.release(move to_change)
+        let ends = std.sync.Channel.new<acp.work.Order>(0)
+        defer std.sync.Channel.release(move ends)
+        let changed = std.sync.Channel.new<mootstone.bench.Told>(64)
+        defer std.sync.Channel.release(move changed)
+        let code = code_of(opts.source)
+        if !opts.demo { s.changing.source = code.clone() }
+        // The changed one, while it is open beside this one.
+        let beside_it: Vec<std.sys.IoChild> = []
         // Which of the programs apart runs, by its number.
         let runs_apart: u64 = 0
         let apart = ext_host.nobody()
@@ -517,7 +559,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand1 = fork { hand(opts.dir, own, around, desk1, news) }
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
+            let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
             let maker = fork { if !opts.demo { mootstone.workshop.run(own, around, orders_made, replies, works, made) } }
+            let changer = fork { if !opts.demo && code is .Some(src) { mootstone.bench.run(own, around, src, to_change, ends, changed) } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
             let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest) } }
@@ -583,6 +627,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             while works.try_recv() is .Ok(_) {}
                             mootstone.making.over(mut s, move app)
                         }
+                        while changed.try_recv() is .Ok(got) {
+                            if got is .Over(_) { while ends.try_recv() is .Ok(_) {} }
+                            mootstone.changing.hear(mut s, move got)
+                        }
                         while news.try_recv() is .Ok(got) { mootstone.pages.hear(mut s, move got) }
                         // One that has just been started is given a moment.
                         while stands.try_recv() is .Ok(got) { if got is .Fine { gone = 0 }; s.x0x = move got }
@@ -602,6 +650,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         // The map is read again and again only while it is looked at.
                         if (s.sight is .Network || (s.searched_net && s.topic == .Each(.Machines))) && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
                         if mootstone.lends.due(s) { mootstone.lends.read(mut s) }
+                        mootstone.handing.go_on(mut s)
                         s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
                     } else { mootstone.shore.on(mut s, move msg, mut cmds) }
                 },
@@ -622,13 +671,26 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if !opts.demo {
                     if runs_apart != s.panel.n { runs_apart = s.panel.n; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
                     if std.mem.take(mut s.panel.how) is .Some(how) { let _ = apart.end(now_ms()); apart = match move how { .Ok(cmd) => ext_host.start(cmd, now_ms()), .Err(why) => ext_host.never(why) }; r.invalidate(ui.app.MAIN) }
+                    apart.seen(mootstone.panel.seen(s))
+                    if s.panel.copied is .Some(text) { let _ = ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text); s.panel.copied = .None }
+                    if s.panel.paste {
+                        s.panel.paste = false
+                        if ui.engine.host_clipboard_read(r.window_handle(ui.app.MAIN)) is .Some(text) { let id = s.panel.paper.id.clone(); mootstone.panel.touch(mut s, .Paper(move id, .Put(text.clone()))); r.invalidate(ui.app.MAIN) }
+                    }
+                    for t in mootstone.panel.take(mut s) {
+                        match t {
+                            .Press(id) => { let _ = apart.press(id, now_ms()) }
+                            .Square(id, i) => { let _ = apart.square(id, i, now_ms()) }
+                            .Wrote(id, text) => apart.write(id, text, now_ms())
+                            .Enter(id) => apart.enter(id, now_ms())
+                            .Paper(_, _) => {}
+                        }
+                    }
                     if apart.turn(now_ms()) {
                         r.invalidate(ui.app.MAIN)
                         if apart.stands() is .Gone(why) { std.sys.Stdio.eprintln("${s.panel.name}: ${why.say()} ${x0x_base.text.clean(apart.complained(), 1_500)}") }
                     }
-                    // First what it says by now, so that a press on a view that has just gone is forgotten.
-                    mootstone.panel.hear(mut s, apart.stands(), apart.shows.clone())
-                    if s.panel.pressed is .Some(p) && apart.press(p.0, p.1, now_ms()) { s.panel.pressed = .None }
+                    mootstone.panel.hear(mut s, apart.stands(), apart.shows.clone(), apart.fields())
                 }
                 let loading = thinks.stands is .Loading
                 let running = loading || thinks.stands is .Ready(_)
@@ -694,11 +756,23 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     if opts.demo { continue }
                     let which = j.hand()
                     // A desk that is full takes it a moment later. Nothing you pressed is dropped.
-                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), _ => desk0.try_send(move j) }
+                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
                 for o in move std.mem.take(mut s.making.orders) { let _ = orders_made.send(move o) }
                 for a in move std.mem.take(mut s.making.answers) { if !opts.demo { let _ = replies.send(move a) } }
+                for t in move std.mem.take(mut s.changing.tasks) { let _ = to_change.send(move t) }
+                if s.changing.stop { s.changing.stop = false; let _ = ends.send(.Stop) }
+                if !s.changing.start.is_empty() {
+                    let id = std.mem.take(mut s.changing.start)
+                    if beside_it.is_empty() { open_beside(opts, own, id, mut beside_it) }
+                    if beside_it.is_empty() { mootstone.changing.closed(mut s, false) }
+                }
+                if !beside_it.is_empty() && (s.changing.back || !((try beside_it[0].try_wait()) is .Ok(.None))) {
+                    for c in move std.mem.take(mut beside_it) { c.abort() }
+                    s.changing.back = false
+                    mootstone.changing.closed(mut s, true)
+                }
                 for a in std.mem.take(mut s.asks) { if !s.asks.is_empty() || asks.try_send(a) is .Err(_) { s.asks.push(a) } }
                 for a in std.mem.take(mut s.tend) { if usual { let _ = tend.try_send(a) } }
                 for a in std.mem.take(mut s.look) {
@@ -761,6 +835,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             // macOS takes a closed window off the screen only when it is asked for events again.
             if opts.picture.is_empty() { ui.WindowHost.wait(1) }
             let _ = apart.end(now_ms())
+            for c in move beside_it { c.abort() }
             // What you pressed just before the window closed is still handed to x0x, which answers at once unless
             // something is wrong. A command goes on by itself.
             let until = now_ms() + CLOSING_MS
@@ -771,6 +846,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
             let _ = std.tasks.Task.join(move caller)
             std.tasks.Task.cancel(move maker)
+            std.tasks.Task.cancel(move changer)
             std.tasks.Task.cancel(move reader)
             std.tasks.Task.cancel(move seeker)
             std.tasks.Task.cancel(move tender)
@@ -780,6 +856,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move hand1)
             std.tasks.Task.cancel(move hand2)
             std.tasks.Task.cancel(move hand3)
+            std.tasks.Task.cancel(move hand4)
         }
         // The window has closed. An approval pressed just before may still wait here, and an approved message may
         // still be on its way.
@@ -829,6 +906,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     }
     if !opts.panel.is_empty() { mootstone.panel.pose(mut s, opts.panel) }
     if !opts.making.is_empty() { mootstone.making.pose(mut s, opts.making); s.now_ms += 1000 }
+    if !opts.changing.is_empty() { mootstone.changing.pose(mut s, opts.changing); s.now_ms += 1000 }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }
