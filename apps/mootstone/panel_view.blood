@@ -52,6 +52,27 @@ pub fn board(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide
     }
 }
 
+/// One thing of a list. The whole line ticks it, and the cross at its end takes it away.
+pub fn tick(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, label: str, on: bool, away: str) {
+    let p = s.palette()
+    let line = v.style(ui.Style { hover_bg: .Some(ink(p.bg_alt)), radius: 10.0, pad: ui.Insets.xy(8.0, 6.0) })
+    let ring = v.style(ui.Style { bg: if on { .Some(ink(p.btn_bg)) } else { .None }, border_w: 1.5, border: .Some(ink(if on { p.btn_bg } else { p.line_ui })), radius: 7.0 })
+    let words = v.style(ui.Style { color: .Some(ink(if on { p.muted } else { p.ink })), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
+    let cross = v.style(ui.Style { color: .Some(ink(p.muted)), hover_color: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(17.0, ui.FACE_REGULAR), radius: 10.0 })
+    v.row("tick", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, gap: 12.0, align: .Center, style: line }) { mut v =>
+            v.on_click(.Do(.Panel(.Press(id.clone()))))
+            v.col("ring", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: ring }) { mut v => if on { v.text("t", "\u{2713}", v.style(ui.Style { color: .Some(ink(p.btn_ink)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })) } }
+            v.text_box("t", label, .Fill, .Hug, words)
+            v.describe(if on { ui.CHECKED } else { 0u8 }, label)
+        }
+        if !away.is_empty() {
+            v.button_box("away", "\u{00d7}", .Fixed(34.0), .Fixed(34.0), cross, .Do(.Panel(.Press(away.clone()))))
+            v.describe(0u8, "Take away $label")
+        }
+    }
+}
+
 pub fn field(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, hint: str) {
     let p = s.palette()
     let text = s.panel.written(id)

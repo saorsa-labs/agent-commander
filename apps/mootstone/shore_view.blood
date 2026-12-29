@@ -742,7 +742,11 @@ fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
             }
             .Big(text) => v.col_at("big", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(s.palette().ink)), font: ui.Font.sized(30.0, SERIF) })) }
             .Board(id, across, squares) => v.col_at("board", i, ui.Box {}) { mut v => mootstone.panel_view.board(s, mut v, wide - 40.0, id, across, squares) }
-            .Field(id, hint) => v.col_at("line", i, ui.Box { style: k.plate, h: .Fixed(46.0), justify: .Center }) { mut v => mootstone.panel_view.field(s, mut v, id, hint) }
+            .Field(id, hint, all) => v.row_at("line", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.col("f", ui.Box { style: k.plate, h: .Fixed(46.0), justify: .Center }) { mut v => mootstone.panel_view.field(s, mut v, id, hint) }
+                for j in 0..all.len() { v.col_at("b", j, ui.Box { w: .Hug }) { mut v => v.button_box("b", x0x_base.text.clean_capped(all[j].0, 24), .Hug, .Fixed(40.0), k.chip, .Do(all[j].1.clone())) } }
+            }
+            .Tick(id, label, on, away) => v.col_at("tick", i, ui.Box {}) { mut v => mootstone.panel_view.tick(s, mut v, id, label, on, away) }
             .Paper(id, hint) => v.col_at("paper", i, ui.Box {}) { mut v => mootstone.panel_view.paper(s, mut v, wide - 40.0, id, hint) }
             .Find(hint) => v.col_at("seek", i, ui.Box { style: k.plate }) { mut v =>
                 let p = s.palette()
@@ -888,6 +892,13 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 let all = mootstone.making.hands(s)
                 if all.len() > 1 { choices(mut v, k, inner, "Ask", { mut out => for x in all { out.push((x.0.name.clone(), who is .Some(w) && w.0.name == x.0.name, mootstone.shore.Choice.Hand(x.0.name.clone()))) } }) }
                 v.text_box("t", mootstone.making.terms(s), .Fill, .Hug, k.body)
+            } else if s.handing.card is .Some(c) {
+                ready = mootstone.handing.ready(s)
+                let .Some(h) = s.home else { return }
+                yes = "Share with ${home.words.person_name(h, c.person)}"
+                v.text_box("h", if mootstone.making.app(s, c.app) is .Some(a) { "Share ${mootstone.making.name(a)}?" } else { "Share it?" }, .Fill, .Hug, ask)
+                v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.3, 120.0) }) { mut v => choices(mut v, k, inner, "With", { mut out => whom(h, c.person, mut out) }) }
+                v.text_box("t", mootstone.handing.terms(s), .Fill, .Hug, k.body)
             } else if s.many is .Some(m) {
                 ready = mootstone.pages.ripe(s, m.since)
                 yes = if m.run { "Run on ${m.to.len()}" } else { "Ask ${m.to.len()}" }

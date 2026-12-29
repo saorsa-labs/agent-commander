@@ -401,13 +401,19 @@ pub fn list(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
         if s.making.read && s.making.apps.is_empty() { out.push(.Hint("A game, a list, a note book, a timer. Try: tic tac toe, me against the computer.")) }
     }
     for a in s.making.apps {
-        let (line, wants): (str, bool) = if s.making.now is .Some(w) && w.id == a.id { if w.asks.is_empty() { ("being made", false) } else { ("${w.by} asks you something", true) } } else { (if a.ready { "made by ${a.by}" } else { "not finished" }, false) }
+        let (line, wants): (str, bool) = if s.making.now is .Some(w) && w.id == a.id { if w.asks.is_empty() { ("being made", false) } else { ("${w.by} asks you something", true) } } else { (if !a.from.is_empty() { "from ${a.from}" } else if a.ready { "made by ${a.by}" } else { "not finished" }, false) }
         out.push(.One { name: name(a), line, topic: .Made(a.id.clone()), tick: "", on: false, wants })
     }
 }
 
 pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block>) {
     let .Some(a) = app(s, id) else { return }
+    if !a.from.is_empty() {
+        out.push(.Say("${a.from} gave you this app. It runs apart, without the network and without your files."))
+        out.push(.Theirs(plain(a.wishes[0], 2_000), a.from.clone()))
+        out.push(.Press(if s.making.dropping { [("Delete it", .Making(.Really(a.id.clone()))), ("Keep it", .Making(.Keep))] } else { [("Open it", .Making(.Open(a.id.clone()))), ("Delete", .Making(.Delete))] }))
+        return
+    }
     out.push(.Mine(plain(a.wishes[a.wishes.len() - 1], 2_000), ""))
     if s.making.now is .Some(w) && w.id == id {
         if w.stopping { out.push(.Hint("Stopping.")); return }
@@ -422,8 +428,8 @@ pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block
         return
     }
     let said = plain(a.said, 4_000)
-    let first = short(said)
-    if said.is_empty() { out.push(.Say("${a.by} did not finish it.")) } else if a.went is .Well { out.push(.Theirs(said.clone(), a.by.clone())) } else { out.push(.Say(if s.making.more { said.clone() } else { first.clone() })) }
+    let first = if a.went is .Well { said[0..said.find("\n\n") ?? said.len()].clone() } else { short(said) }
+    if said.is_empty() { out.push(.Say("${a.by} did not finish it.")) } else if a.went is .Well { out.push(.Theirs(if s.making.more { said.clone() } else { first.clone() }, a.by.clone())) } else { out.push(.Say(if s.making.more { said.clone() } else { first.clone() })) }
     if !(a.went is .Well) { out.push(.Say(if a.ready { "Your app is still as it was before." } else { "So there is no app yet." })) }
     if s.making.dropping { out.push(.Say("Delete this app, and all that it remembers?")); out.push(.Press([("Delete it", .Making(.Really(a.id.clone()))), ("Keep it", .Making(.Keep))])); return }
     let all: Vec<(str, mootstone.shore.Deed)> = []
@@ -432,15 +438,16 @@ pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block
         // Somebody else first, for the same thing would most likely happen again.
         for (t, _) in hands(s) { if t.name != a.by { all.push(("Ask ${t.name} instead", .Making(.Instead(a.id.clone(), t.name.clone())))); break } }
         if hands(s).any({ x => x.0.name == a.by }) { all.push(("Ask ${a.by} again", .Making(.Instead(a.id.clone(), a.by.clone())))) }
-        if !(a.went is .Well) && first != said { all.push((if s.making.more { "Less" } else { "More" }, .Making(.More))) }
     }
+    if first.trim() != said.trim() { all.push((if s.making.more { "Less" } else { "More" }, .Making(.More))) }
+    if mootstone.handing.can(s, a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
     if a.back { all.push(("Undo the change", .Making(.Back(a.id.clone())))) }
     all.push(("Delete", .Making(.Delete)))
     out.push(.Press(move all))
 }
 
 /// The beginning of what was said, for one who only wants to know that it did not work.
-fn short(said: str) -> str {
+pub fn short(said: str) -> str {
     let line = ""
     for l in said.trim().split("\n") { line = l.clone(); break }
     if line.len() <= 160 && line == said.trim() { return line.clone() }

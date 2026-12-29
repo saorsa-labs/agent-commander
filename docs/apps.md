@@ -8,8 +8,9 @@ Blood is young, and it is not Rust, Go or Zig, though it looks a little like the
 
 - its skill: `share/skill/SKILL.md` in the toolchain (`~/.blood/toolchains/v0.0.26/`), or in <https://github.com/anomalyco/blood>
 - `blood guide`, `blood guide std`, `blood guide traps`
-- the four examples, each a whole app of one file with its tests. Begin with the one that is most like what was asked for:
+- the five examples, each a whole app of one file with its tests. Begin with the one that is most like what was asked for:
   - [`examples/noughts`](../examples/noughts/noughts.blood): a game on a board, against the computer
+  - [`examples/shopping`](../examples/shopping/shopping.blood): a list to add to and tick off
   - [`examples/notes`](../examples/notes/notes.blood): a list, and a large box to write in
   - [`examples/timer`](../examples/timer/timer.blood): a page with a clock
   - [`examples/tally`](../examples/tally/tally.blood): only texts and buttons
@@ -78,7 +79,8 @@ MootStone opens `bin/panel`. It has to be that one file, ready to run.
 | Call | What it is | What happens to the state |
 |---|---|---|
 | `page.text(words)` | a sentence. `page.big` is for what matters most, such as a score, and `page.quiet` for what matters least | |
-| `page.button(id, label)` | a button. Those that follow each other stand side by side | `press(id)` |
+| `page.button(id, label)` | a button. Those that follow each other stand side by side, and one or two after a field stand next to it | `press(id)` |
+| `page.tick(id, label, on, away)` | one line of a list with a tick, for things to do or to buy. `away` can be left out; with it there is a small cross at the end | `press(id)`, or `press(away)` for the cross |
 | `page.board(id, across)`, then `page.square(label, look, still)` for each | equal squares, so many in a row, for games, calendars and pixel pictures. The look is `.Plain`, `.Accent`, `.Warm` or `.Quiet`. A still one cannot be pressed | `square(id, index)`, counted from 0 |
 | `page.field(id, value, hint)` | one line to type in | `typed(id, text)`, and `enter(id)` for the Enter key |
 | `page.paper(id, value, hint)` | a box with many lines, for notes and other longer text | `typed(id, text)` |
@@ -99,7 +101,7 @@ There is no picture, no sound, no keys for a game, no network and no date or tim
 Finish it as you would like to find it. Before you are done, go through it once as the owner would, from the first page on:
 
 - **A game** is one that can be played: somebody to play against, or a goal. It says whose turn it is, ends by itself, shows the winning squares, counts the score and offers another round.
-- **A list** is added to with Enter, and things can be ticked and removed.
+- **A list** has a field with one button next to it, is added to with Enter too, and holds one `tick` for each thing.
 - **A tool** starts with something sensible already chosen, and shows its answer at once.
 - What cannot be done now is not offered. What cannot be undone is asked twice.
 - The first page is never empty: a hint in a field says what to do.

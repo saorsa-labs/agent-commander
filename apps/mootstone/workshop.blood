@@ -25,6 +25,10 @@ pub struct App {
     pub called: str = ""
     /// The last change can be taken back.
     pub back: bool = false
+    /// Who gave it to you, or `""` for one that was made here.
+    pub from: str = ""
+    /// The hash of the parcel that it came in.
+    pub parcel: str = ""
 }
 
 pub enum Chore {
@@ -141,6 +145,32 @@ fn take_back(own: str, id: str) needs { std.sys.Fs } {
     a.went = .Well
     a.said = "This is how it was before the last change."
     keep(own, a)
+}
+
+/// The code of what is opened now, to be given to somebody else: where the agent worked, or what it was before a
+/// change that failed.
+pub fn source(own: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    if own.is_empty() || !good(id) || !(read(own, id) is .Some(a) && a.from.is_empty()) { return .None }
+    let now = std.sys.Fs.read_regular_bounded_nofollow("${stage(own, id)}/${ext_host.PROGRAM}", parcel.MOST_ONE) ?? return .None
+    for dir in [folder(own, id), before(own, id)] {
+        if (try std.sys.Fs.read_regular_bounded_nofollow("$dir/${ext_host.PROGRAM}", parcel.MOST_ONE)) is .Ok(x) { if x.view_of() == now.view_of() { return .Some(dir.clone()) } }
+    }
+    .None
+}
+
+/// Keeps an app that somebody gave you, in a new folder. The same one is not kept twice.
+pub fn receive(own: str, p: parcel.Parcel, hash: str, who: str) -> std.Result<str, str> needs { std.sys.Fs } {
+    if own.is_empty() || !home.passing.is_hash(hash) { return .Err("There is no place for it.") }
+    for a in all(own) { if a.parcel == hash { return .Ok(a.id.clone()) } }
+    let id = "app-given-${hash[..24]}"
+    let _ = try std.sys.Fs.create_dir_mode(own, 0o700)
+    // What a broken start left behind is this app's own, for its name is.
+    let _ = try std.sys.Fs.remove_tree("${made(own)}/$id")
+    if (try std.sys.Fs.make_dir_all("${made(own)}/$id")) is .Err(_) { return .Err("There is no place for it.") }
+    let well = try { parcel.lay(p, folder(own, id))?; put_up(own, id) } catch { _ => false }
+    if !well { let _ = try std.sys.Fs.remove_tree("${made(own)}/$id"); return .Err("It could not be kept.") }
+    keep(own, App { id: id.clone(), wishes: [if p.words.is_empty() { p.name.clone() } else { p.words.clone() }], went: .Well, called: p.name.clone(), from: who.clone(), parcel: hash.clone(), ready: true })
+    .Ok(id)
 }
 
 fn read(own: str, id: str) -> Option<App> needs { std.sys.Fs } { try { .Some(std.json.decode<App>(std.sys.Fs.read_text("${made(own)}/$id/app.json")?)?) } catch { _ => .None } }

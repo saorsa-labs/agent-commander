@@ -1,0 +1,80 @@
+/// The letters with which one person hands a small app to another. Each is an ordinary message that anybody can read,
+/// with one line at the end for the other MootStone. The app itself comes as a file, once it was asked for. Pure.
+namespace home.passing
+
+/// How large a parcel with an app may be.
+pub const MOST_BYTES: u64 = 12_582_912
+
+/// An app that is offered: what it is called, what it does, the system it runs on, and which file it is.
+@derive(std.Json, Eq, Show)
+pub struct Tag { pub sha256: str, pub name: str, pub words: str = "", pub system: str = "", pub size: u64 }
+
+@derive(Eq, Show)
+pub enum Word {
+    Offer(Tag)
+    /// Answers, each with the hash of the file that it is about.
+    Want(str)
+    Got(str)
+    No(str)
+}
+
+@derive(std.Json)
+struct Wire { say: str, sha256: str = "", name: str = "", words: str = "", system: str = "", size: u64 = 0 }
+
+const MARK: str = "[mootstone app 1] "
+
+pub fn is_hash(x: str) -> bool { x.len() == 64 && std.bytes.of_str(x).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }) }
+
+/// The text of the letter.
+pub fn text(w: Word) -> str {
+    match w {
+        .Offer(t) => "I made an app that you may like: ${t.name}. ${t.words}\nMootStone can keep it for you.\n$MARK${std.json.encode(Wire { say: "offer", sha256: t.sha256.clone(), name: t.name.clone(), words: t.words.clone(), system: t.system.clone(), size: t.size })}"
+        .Want(h) => "Yes please, I would like to have it.\n$MARK${std.json.encode(Wire { say: "want", sha256: h.clone() })}"
+        .Got(h) => "It is here. Thank you!\n$MARK${std.json.encode(Wire { say: "got", sha256: h.clone() })}"
+        .No(h) => "Not this one, but thank you.\n$MARK${std.json.encode(Wire { say: "no", sha256: h.clone() })}"
+    }
+}
+
+/// What a letter says to MootStone, if it says anything. Whoever wrote it can have put anything there, so what is
+/// given on is short, clean and whole.
+pub fn read(text: str) -> Option<Word> {
+    let at = text.rfind(MARK) ?? return .None
+    if at > 0 && !text[..at].ends_with("\n") { return .None }
+    let w = try { std.json.decode<Wire>(text[at + MARK.len()..].trim())? } catch { _ => return .None }
+    if !is_hash(w.sha256) { return .None }
+    match w.say {
+        "offer" => {
+            let name = x0x_base.text.clean_capped(w.name, 40)
+            if name.is_empty() || w.size == 0 || w.size > MOST_BYTES { return .None }
+            .Some(.Offer(Tag { sha256: w.sha256.clone(), name, words: x0x_base.text.clean_capped(w.words, 400), system: x0x_base.text.clean_capped(w.system, 40), size: w.size }))
+        }
+        "want" => .Some(.Want(w.sha256.clone()))
+        "got" => .Some(.Got(w.sha256.clone()))
+        "no" => .Some(.No(w.sha256.clone()))
+        _ => .None
+    }
+}
+
+/// Whether a letter only answers an offer, so that nobody has to read it.
+pub fn is_answer(text: str) -> bool { match read(text) { .Some(.Want(_)) | .Some(.Got(_)) | .Some(.No(_)) => true, _ => false } }
+
+/// What the file is called while it is on its way.
+pub fn file(sha256: str) -> str { "mootstone-${sha256[..16]}.app.json" }
+
+test "a letter says to a person what it says to MootStone" {
+    let h = "ab${"0".repeat(62)}"
+    let t = Tag { sha256: h.clone(), name: "Boats", words: "It counts boats.", system: "macos-aarch64", size: 900 }
+    for w in [Word.Offer(t.clone()), Word.Want(h.clone()), Word.Got(h.clone()), Word.No(h.clone())] {
+        assert read(text(w)) == .Some(w.clone())
+        assert is_answer(text(w)) != (w is .Offer(_))
+        // As x0x's messages are made ready to be drawn.
+        assert read(home.act.said(text(w))) == .Some(w.clone())
+    }
+    assert text(.Offer(t)).starts_with("I made an app that you may like: Boats. It counts boats.\n")
+}
+
+test "a letter that is not whole says nothing" {
+    let h = "ab${"0".repeat(62)}"
+    let t = Tag { sha256: h.clone(), name: "Boats", words: "", system: "", size: 900 }
+    for bad in ["", "Hello", MARK, "$MARK{}", "$MARK{\"say\":\"want\",\"sha256\":\"../x\"}", "He said $MARK{\"say\":\"want\",\"sha256\":\"$h\"}", text(.Offer(Tag { size: 0, ..t.clone() })), text(.Offer(Tag { size: MOST_BYTES + 1, ..t.clone() })), text(.Offer(Tag { name: " ", ..t.clone() }))] { assert read(bad) is .None }
+}
