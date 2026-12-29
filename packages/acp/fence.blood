@@ -25,9 +25,8 @@ const RULES: str = r#"(version 1)
 ; Blood has its locks there, wherever its other files are.
 (allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
 ; What an agent obeys or runs the next time, when there may be no fence.
-(deny file-write* (regex (param "LATER")) (regex (param "HIDDEN")))
+(deny file-write* (regex (param "LATER")) (regex (param "BESIDE")))
 (deny file-write-unlink (literal (param "KEEPS")))
-(allow file-write* (subpath (string-append (param "WORK") "/.blood")) (regex (param "PASSING")))
 
 (deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
 (deny file-read-data (home "/.x0x") (home "/Library/Application Support/x0x") (subpath (param "OWN")))
@@ -42,10 +41,9 @@ const RULES: str = r#"(version 1)
 /// In the agent's own folder: folders with what it runs or obeys, and files with its settings.
 const LATER_FOLDERS: str = "hooks|commands|agents|skills|plugins|policies|extensions|rules|bin"
 const LATER_FILES: str = "(settings[^/]*|mcp[^/]*|config)\\.json|config\\.toml|(agents|claude|claude\\.local|gemini|memory)\\.md"
-/// Beside the app: what git runs, and the settings of agents and other tools. An app needs none of them.
-const HIDDEN: str = "(\\.[^/]+(/|$$)|opencode\\.jsonc?$$)"
-/// Some write a file under such a name first, and then give it its own.
-const PASSING: str = "\\.[^/]*(tmp|temp)[^/]*$$"
+/// Beside the app, where an agent or git would look the next time. Not every hidden name: Blood and others build in
+/// such folders.
+const BESIDE: str = "(\\.(git|husky|pi|amp|agents?)(/|$$)|\\.(github|vscode|idea|zed|mcp|env|claude|gemini|antigravity|grok|codex|copilot|cursor|opencode|goose|windsurf|cline|roo|kilo|kiro|junie|qwen|kimi|factory|vibe|augment|aider|continue)[^/]*(/|$$)|opencode\\.jsonc?$$)"
 
 /// Whether an agent that has its things in this folder can be given one here.
 pub fn can(os: std.os.Os, keeps: str) -> bool { os is .MacOs && !keeps.is_empty() }
@@ -92,8 +90,7 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
     let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
     for (name, value) in [
         ("LATER", "^${only(keeps)}/(.*/)?${any_case("(($LATER_FOLDERS)(/|$$)|($LATER_FILES)$$)")}")
-        ("HIDDEN", "^${only(work)}/(.*/)?${any_case(HIDDEN)}")
-        ("PASSING", "^${only(work)}/(.*/)?${any_case(PASSING)}")
+        ("BESIDE", "^${only(work)}/${any_case(BESIDE)}")
         ("HOME", home.clone())
         ("OWN", own.clone())
         ("WORK", work.clone())
