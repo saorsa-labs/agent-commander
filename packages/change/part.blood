@@ -1,22 +1,29 @@
-/// Which part of the window a look changes. The loch on the left can be drawn by a process of its own, all the rest not
-/// yet. So this says whether a look leaves the rest alone, going by which lines the rest can come to.
+/// Which part of the window a look changes. The loch and most of the page can be drawn by a process of its own. What asks,
+/// what is typed into and what does something to one thing is always drawn by the window. So this says whether a look
+/// leaves that alone, going by which lines the window can come to.
 namespace change
 
 /// A piece of a file that stands by itself: a function, a constant, a type.
 struct Item { home: str, name: str, text: str }
 
 fn Item.full(x: Item) -> str { "${x.home}.${x.name}" }
-/// The loch itself, which this never goes on to.
-fn Item.loch(x: Item) -> bool { x.home == PAGE && x.name == LOCH }
+/// How others with the same name in front call it. A field, or a name inside a function, can be written like a function.
+fn Item.called(x: Item) -> str { if x.text.starts_with("fn ") || x.text.contains(" fn ${x.name}") { "${x.name}(" } else { x.name.clone() } }
+
+/// What a look draws in its own process, which this never goes on to.
+fn Item.apart(x: Item) -> bool { x.home == PAGE && among(APART, x.name) }
 
 const PAGE: str = "shore_view"
-/// Where the window is put together, and the page. From there it never goes on to the loch.
+/// Where the window is put together, and the frame of the page.
 const ROOTS: [str; 2] = ["page", "draw"]
-const LOCH: str = "left"
+/// Each is called by `mootstone.skin` and by nothing else.
+const APART: [str; 7] = ["left", "floor", "kinds", "deeds", "air", "said", "chips"]
+/// The pages of programs apart, which the window always draws.
+const OTHERS: str = "panel_view"
 const APP: str = "apps/mootstone/"
 
-/// Whether none of this can be seen anywhere but on the loch. When in doubt it is false.
-pub fn only_loch(clean: str, c: Change) -> bool needs { std.sys.Fs } fails { Trouble } {
+/// Whether none of this can be seen but in what a look draws apart. When in doubt it is false.
+pub fn runs_apart(clean: str, c: Change) -> bool needs { std.sys.Fs } fails { Trouble } {
     let olds: Vec<(str, str)> = []
     let news: Vec<(str, str)> = []
     if c.edits.any({ e => !among(LOOKS, e.path) }) { return false }
@@ -31,17 +38,22 @@ pub fn only_loch(clean: str, c: Change) -> bool needs { std.sys.Fs } fails { Tro
     }
     // What the rest of the app calls runs in the window, and never in the look's own process.
     let rest = ""
+    // Whoever shares the name of one of these files calls what is in it without a name in front.
+    let mates: Vec<(str, str)> = []
     let there = try { std.sys.Fs.list("$clean/$APP")? } catch { _ => fail no_source() }
     for f in there {
         if !f.name.ends_with(".blood") || f.name.ends_with("_tests.blood") || among(LOOKS, "$APP${f.name}") { continue }
-        rest.push(std.text.from_utf8_lossy(bytes_of(clean, "$APP${f.name}", MOST_OLD)?.view_of()))
+        let text = std.text.from_utf8_lossy(bytes_of(clean, "$APP${f.name}", MOST_OLD)?.view_of())
+        // A file can have parts with several names.
+        for part in "\n$text".split("\nnamespace ") { for (home, _) in olds { if part.starts_with("mootstone.$home\n") { mates.push((home.clone(), part.clone())) } } }
+        rest.push(text)
         rest.push("\n")
     }
-    seen(olds, rest) == seen(news, rest)
+    seen(olds, rest, mates) == seen(news, rest, mates)
 }
 
 /// Every piece that the page and the rest of the app can come to, by its name and without its remarks.
-fn seen(files: [(str, str)], rest: str) -> Vec<str> {
+fn seen(files: [(str, str)], rest: str, mates: [(str, str)]) -> Vec<str> {
     let all: Vec<Item> = []
     for (home, text) in files { items(home, text, mut all) }
     let out: Vec<str> = []
@@ -49,7 +61,7 @@ fn seen(files: [(str, str)], rest: str) -> Vec<str> {
     let next: Vec<u64> = []
     for i in 0..all.len() {
         let x = all[i]
-        if !x.loch() && (x.name.is_empty() || (x.home == PAGE && among(ROOTS, x.name)) || uses(rest, x.full())) { next.push(i); done[i] = true }
+        if !x.apart() && (x.name.is_empty() || x.home == OTHERS || (x.home == PAGE && among(ROOTS, x.name)) || mates.any({ m => m.0 == x.home && uses(m.1, x.called()) }) || uses(rest, x.full())) { next.push(i); done[i] = true }
     }
     while (try next.pop()) is .Ok(i) {
         let x = all[i]
@@ -57,7 +69,7 @@ fn seen(files: [(str, str)], rest: str) -> Vec<str> {
         for j in 0..all.len() {
             let y = all[j]
             // From another file only with its name in front.
-            if done[j] || y.loch() || !(uses(x.text, y.full()) || (y.home == x.home && uses(x.text, y.name))) { continue }
+            if done[j] || y.apart() || !(uses(x.text, y.full()) || (y.home == x.home && uses(x.text, y.name))) { continue }
             done[j] = true
             next.push(j)
         }
@@ -66,6 +78,7 @@ fn seen(files: [(str, str)], rest: str) -> Vec<str> {
     out
 }
 
+/// A name with "(" behind it is looked for only where it is called.
 /// Whether the name stands in the text as something that is called or handed on, and not as the name of a field.
 fn uses(text: str, name: str) -> bool {
     let from: u64 = 0
@@ -73,7 +86,7 @@ fn uses(text: str, name: str) -> bool {
         let (at, end) = (from + i, from + i + name.len())
         let field = end < text.len() && text.byte(end) == ':'
         let part = at > 0 && (in_word(text.byte(at - 1)) || (text.byte(at - 1) == '.' && !name.contains(".")))
-        if !field && !part && (end == text.len() || !in_word(text.byte(end))) { return true }
+        if !field && !part && (end == text.len() || !in_word(text.byte(end)) || name.ends_with("(")) { return true }
         from = end
     }
     false

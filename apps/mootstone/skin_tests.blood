@@ -13,7 +13,7 @@ fn someone(crowd: u64) -> mootstone.shore.State {
     s
 }
 
-fn asked(s: mootstone.shore.State, number: u32, w: f32, h: f32) -> Ask { Ask { number, w, h, now_ns: 1_000_000_000 + number.to_u64() * 16_000_000, facts: .Some(facts(s)) } }
+fn asked(s: mootstone.shore.State, number: u32, w: f32, h: f32) -> Ask { Ask { number, w, h, now_ns: 1_000_000_000 + number.to_u64() * 16_000_000, facts: .Some(facts(s)), page: .Some([]) } }
 
 fn crossed(s: mootstone.shore.State, w: f32, h: f32) -> Vec<u8> needs { std.test.Asserts } {
     let p = painter()
@@ -81,7 +81,7 @@ test "a loch that has crossed the pipe is the one that was drawn, in every view,
                 let told = crossed(s, w, h)
                 let b = read_all(told)
                 assert same(a, b, 0) == ""
-                s.skin = .Some(move b)
+                s.skin = .Some(Cover { sheet: move b, page: .None })
                 let c = drawn(s, w, h, true)
                 assert same(a, c, 1) == ""
                 n += 1
@@ -112,7 +112,7 @@ test "a drawing that was damaged on the way is refused, or is one that can be sh
         }
         match try sheet.read(move b, known) {
             .Err(_) => bad += 1
-            .Ok(x) => { good += 1; s.skin = .Some(move x); sc.invalidate(); let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) }) }
+            .Ok(x) => { good += 1; s.skin = .Some(Cover { sheet: move x, page: .None }); sc.invalidate(); let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) }) }
         }
     }
     // Half of them are cut short or too long, which is always seen.
@@ -125,7 +125,7 @@ test "a press, a pull and the wheel do the same through the look" {
         let s = someone(30)
         s.still = false
         let size = mootstone.shore_view.loch_size(1280.0, 800.0)
-        if through { s.skin = .Some(read_all(crossed(s, 1280.0, 800.0))) }
+        if through { s.skin = .Some(Cover { sheet: read_all(crossed(s, 1280.0, 800.0)), page: .None }) }
         let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
         let sh = ui.FakeShell {}
         let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
@@ -136,7 +136,7 @@ test "a press, a pull and the wheel do the same through the look" {
         ] {
             sc.input_with(mut s, e, { s, mut v => left(s, mut v, size) }, { mut s, move m, move c => { mootstone.shore.on(mut s, move m, mut c); c } })
             // The look draws again what is different now.
-            if through { s.skin = .Some(read_all(crossed(s, 1280.0, 800.0))) }
+            if through { s.skin = .Some(Cover { sheet: read_all(crossed(s, 1280.0, 800.0)), page: .None }) }
             sc.invalidate()
             let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
             got.push("${std.text.show(s.topic)} ${s.words} ${std.text.show(s.sight)} ${s.bank.at.first} ${s.bank.rest}")
@@ -153,17 +153,22 @@ test "it keeps up with the window" {
         // A home with thirty others, all of which changed. The best of many, as this machine may have much else to do.
         let s = someone(30)
         let p = painter()
-        let size = mootstone.shore_view.loch_size(1280.0, 800.0)
+        // With a long talk on her page.
+        for i in 0..150 { s.say(if i % 2 == 0 { .You } else { .Fae }, "Line $i of a long talk, with a few more words so that it goes over the end of one line on the page.") }
+        let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
         let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
         let sh = ui.FakeShell {}
         let best: u64 = 0xFFFF_FFFF_FFFF
         for i in 0..40 {
             let t = std.sys.Clock.now()
-            let text = std.json.encode(asked(s, i.to_u32(), 1280.0, 800.0))
+            let (page, kept) = split(leaf(s))
+            let all = asked(s, i.to_u32(), 1280.0, 800.0)
+            all.page = .Some(move page)
+            let text = std.json.encode(all)
             let a = try { std.json.decode<Ask>(text)? } catch { _ => return }
-            if p.answer(move a) is .Ok(b) { s.skin = .Some(read_all(b)) }
+            if p.answer(move a) is .Ok(b) { let c = Cover { sheet: read_all(b), page: move kept }; assert c.wrong() == ""; s.skin = .Some(move c) }
             sc.invalidate()
-            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => mootstone.shore_view.draw(s, mut edit, mut v) })
             best = std.num.min(best, std.sys.Clock.now() - t)
         }
         if best > 16_000_000 { std.test.fail_msg("It took ${best / 1_000} us") }
@@ -200,6 +205,7 @@ test "one that hangs, ends, floods or says nonsense is ended, and the plain loch
         defer { let _ = try std.sys.Fs.remove(first) }
         let s = someone(0)
         let a = asked(s, 1, 1000.0, 700.0)
+        a.page = .Some(split(leaf(s)).0)
         let p = painter()
         let good = match p.answer(move a) { .Ok(b) => piece(b.view_of()), .Err(_) => { assert false; return } }
         std.sys.Fs.write_atomic(first, good.view_of())?
@@ -208,6 +214,7 @@ test "one that hangs, ends, floods or says nonsense is ended, and the plain loch
             ("while :; do :; done", "It did not answer."), ("sleep 60", "It did not answer."), ("exit 1", "It has ended."), ("exec yes", "Its answer is too long.")
             ("cat \"$$1\"; sleep 60", "It answered without being asked."), ("printf '\\005\\000\\000\\000hello'; sleep 60", ""), ("trap '' TERM; while :; do sleep 1; done", "It did not answer.")
         ] {
+            s.topic = .Fae
             let k = none()
             k.start(acts("cat \"$$1\"; $then", first), std.sys.Clock.now() / 1_000_000)
             if !k.here() { std.test.fail_msg("It was not started: $then") }
@@ -228,4 +235,180 @@ test "one that hangs, ends, floods or says nonsense is ended, and the plain loch
             (move k).close("")
         }
     }
+}
+
+// ---- The page beside the loch
+
+/// Every page of the invented home, one after the other.
+fn topics(s: mootstone.shore.State) -> Vec<home.words.Topic> {
+    let out: Vec<home.words.Topic> = [.Fae, .App, .Can, .You, .Models, .Making, .Unlinked, .Together]
+    for k in home.words.KINDS { out.push(.Each(k)) }
+    let .Some(h) = s.home else { return out }
+    for p in h.people { out.push(.Person(p.id.clone())); out.push(.FaeOf(p.id.clone())) }
+    for p in h.unlinked { out.push(.Person(p.id.clone())) }
+    for m in h.machines { out.push(.Machine(m.id.clone())); for a in m.agents { out.push(.Agent(a.id.clone())) } }
+    for x in h.shares { out.push(.Share(x.id.clone())) }
+    for x in h.spaces { out.push(.Space(x.id.clone())) }
+    out
+}
+
+/// The window as the look draws it, told as over the pipe.
+fn covered(s: mootstone.shore.State, w: f32, h: f32) -> Cover needs { std.test.Asserts } {
+    let (page, kept) = split(leaf(s))
+    let p = painter()
+    let a = try { std.json.decode<Ask>(std.json.encode(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(facts(s)), page: .Some(move page) }))? } catch { _ => { std.test.fail_msg("It cannot be told"); return Cover { sheet: sheet.none<Act>(), page: .None } } }
+    match p.answer(move a) { .Ok(b) => Cover { sheet: read_all(b), page: move kept }, .Err(why) => { std.test.fail_msg(why); Cover { sheet: sheet.none<Act>(), page: .None } } }
+}
+
+/// All that can be read in this window and where, all that can be pressed or typed into, and by which ids the boxes go.
+fn shown(s: mootstone.shore.State, w: f32, h: f32) -> Vec<str> {
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, w, h)
+    let sh = ui.FakeShell {}
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    for _ in 0..3 { sc.invalidate(); let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => mootstone.shore_view.draw(s, mut edit, mut v) }) }
+    let d = sc.slab.v.decl
+    let out: Vec<str> = []
+    for i in 0..d.id.len() {
+        let r = sc.slab.shown.presented[i]
+        let from = d.text_at[i].to_u64()
+        let says = std.text.from_utf8_lossy(d.bytes[from..from + d.text_len[i].to_u64()])
+        if !says.is_empty() || d.msg[i].is_some() { out.push("$says ${r.x} ${r.y} ${r.w} ${r.h} ${d.font[i].size_pt} ${d.font[i].face}") }
+    }
+    for x in sc.slab.v.fields { out.push("box ${x.id.bits}") }
+    out
+}
+
+test "every page that has crossed the pipe is the one that was drawn" {
+    let n: u64 = 0
+    for (w, h) in [(1280.0f32, 800.0f32), (740.0, 900.0), (420.0, 640.0)] {
+        for t in topics(someone(0)) {
+            for way in 0..3 {
+                let s = someone(0)
+                match way { 0 => {}, 1 => { s.theme = .Dark; s.kept.larger = true }, _ => { s.draft.text = "ro"; s.to_fae = true; mootstone.pages.press(mut s, .Rename(if t is .Person(id) { id.clone() } else { "you" })) } }
+                s.topic = t.clone()
+                let plain = shown(s, w, h)
+                let c = covered(s, w, h)
+                if !c.wrong().is_empty() || c.page.is_none() { std.test.fail_msg("${std.text.show(t)} $way: ${c.wrong()}") }
+                s.skin = .Some(move c)
+                let apart = shown(s, w, h)
+                for i in 0..std.num.min(plain.len(), apart.len()) { if plain[i] != apart[i] { std.test.fail_msg("${std.text.show(t)} $way $w: ${plain[i]}\nbecame ${apart[i]}") } }
+                assert plain.len() == apart.len()
+                n += 1
+            }
+        }
+    }
+    assert n > 200
+}
+
+fn nth(s: mootstone.shore.State, i: u64) -> str { if s.home is .Some(h) { h.people[i].id.clone() } else { "" } }
+
+/// What is wrong with a page that this look draws in the place of the real one, or `""`.
+fn taken(t: home.words.Topic, draw: |mootstone.shore.State, mut ui.View<mootstone.shore.Msg>|) -> str {
+    let s = someone(0)
+    s.topic = t.clone()
+    let (page, kept) = split(leaf(s))
+    s.leaf = .Some(page[0].clone())
+    let out: std.Result<Vec<u8>, str> = .Err("nothing")
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v); out = sheet.write(v, 1, { m => say(m) }) })
+    match out { .Err(why) => why, .Ok(b) => match try sheet.read(move b, known) { .Err(w) => w.what.clone(), .Ok(x) => { let c = Cover { sheet: move x, page: move kept }; c.wrong() } } }
+}
+
+/// The seven parts, with this in the place of the page's buttons, this ground, and what is said as it is or left out.
+fn parts(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, ground: ui.Style, log: bool, deeds: |mut ui.View<mootstone.shore.Msg>|) {
+    v.col("loch", ui.Box {}) { mut _ => {} }
+    v.col("ground", ui.Box { style: v.style(ground) }) { mut _ => {} }
+    v.col("kinds", ui.Box {}) { mut _ => {} }
+    v.col("deeds", ui.Box {}) { mut v => deeds(mut v) }
+    v.col("names", ui.Box {}) { mut _ => {} }
+    v.col("log", ui.Box {}) { mut v => if log { mootstone.shore_view.said(s, mut v, mootstone.shore.page(s)) } }
+    v.col("chips", ui.Box {}) { mut _ => {} }
+}
+
+fn button(mut v: ui.View<mootstone.shore.Msg>, key: str, st: ui.Style, h: ui.Sizing, n: u64) { v.button_box(key, "Anything", .Hug, h, v.style(st), .Do(.Nth(n))) }
+
+test "a button that does something is seen for what it is, and the window's own pieces have their places" {
+    let p = x0x_base.palette.for_pref(.Light, false)
+    let bg = ui.Style { bg: .Some(ui.Color.from_rgb(p.bg, 1.0)) }
+    let good = ui.Style { color: .Some(ui.Color.from_rgb(p.accent, 1.0)), bg: .Some(ui.Color.from_rgb(p.surface, 1.0)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }
+    let h: ui.Sizing = .Fixed(34.0)
+    let at: home.words.Topic = .Person(nth(someone(0), 0))
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => button(mut v, "a", good, h, 0) } }) == ""
+    // Faint, turned, unreadable, tiny letters, flat, as big as the page.
+    for (st, tall) in [(ui.Style { opacity: 0.2, ..good }, h), (ui.Style { rotation: 0.4, ..good }, h), (ui.Style { color: good.bg, ..good }, h), (ui.Style { font: ui.Font.sized(7.0, ui.FACE_MEDIUM), ..good }, h), (good, .Fixed(4.0)), (good, .Fill)] {
+        assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => button(mut v, "a", st, tall, 0) } }) != ""
+    }
+    // Under the pointer, or while it is pressed, on a color that hides it, and with more room around it than the page has.
+    let ink = good.color
+    for st in [ui.Style { hover_bg: ink, ..good }, ui.Style { pressed_bg: ink, ..good }, ui.Style { hover_color: good.bg, ..good }, ui.Style { pressed_opacity: .Some(0.0), ..good }, ui.Style { bg: .Some(ui.Color.from_rgb(p.accent, 0.98)), ..good }, ui.Style { pad: ui.Insets.xy(6000.0, 6000.0), ..good }, ui.Style { border_w: 40.0, border: ink, ..good }, ui.Style { font: ui.Font { letter_spacing: -14.0, ..good.font }, ..good }, ui.Style { font: ui.Font { line_height: 900.0, ..good.font }, ..good }] {
+        assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => button(mut v, "a", st, .Hug, 0) } }) != ""
+    }
+    // What stands beside it lies on it, and what it stands in shuts it in.
+    for b in [ui.Box { h: .Fixed(0.0) }, ui.Box { max_h: 2.0 }, ui.Box { max_w: 2.0 }, ui.Box { w: .Fixed(0.0) }] {
+        assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => { v.row("r", b) { mut v => button(mut v, "a", good, h, 0) }; v.text("t", "Open", v.style(good)) } } }) != ""
+    }
+    // Something may lie on it, what it stands in is faint, it is there twice, and there is no such button.
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => v.stack("s", ui.Box {}) { mut v => { button(mut v, "a", good, h, 0); v.text("t", "Open", v.style(good)) } } } }) != ""
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => v.row("s", ui.Box { style: v.style(ui.Style { opacity: 0.1 }) }) { mut v => button(mut v, "a", good, h, 0) } } }) != ""
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => { button(mut v, "a", good, h, 0); button(mut v, "b", good, h, 0) } } }) != ""
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => button(mut v, "a", good, h, 99) } }) != ""
+    // Not a button at all, and a real deed.
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => v.row("a", ui.Box {}) { mut v => v.on_click(.Do(.Nth(0))) } } }) != ""
+    assert taken(at, { s, mut v => parts(s, mut v, bg, true) { mut v => v.button_box("a", "Share", .Hug, h, v.style(good), .Do(.TakeBack("x"))) } }) != ""
+    // A ground on which the window's own lines cannot be read, or none.
+    for st in [ui.Style { bg: .Some(ui.Color.from_rgb(p.ink, 1.0)) }, ui.Style { bg: .Some(ui.Color.from_rgb(0x808080, 1.0)) }, ui.Style { bg: .Some(ui.Color.from_rgb(p.bg, 0.5)) }, ui.Style {}] { assert taken(at, { s, mut v => parts(s, mut v, st, true) { mut _ => {} } }) != "" }
+    // The list of agents has the window's own pieces, and here they are left out.
+    assert taken(.Each(.Agents), { s, mut v => parts(s, mut v, bg, true) { mut _ => {} } }) == ""
+    assert taken(.Each(.Agents), { s, mut v => parts(s, mut v, bg, false) { mut _ => {} } }) != ""
+    // Only the seven parts.
+    assert taken(at, { s, mut v => { parts(s, mut v, bg, true) { mut _ => {} }; v.col("more", ui.Box {}) { mut _ => {} } } }) != ""
+}
+
+test "a button does what it was drawn for, says what the window calls it, and no page stands in for another" {
+    let s = someone(0)
+    s.topic = .Person(nth(s, 0))
+    let c = covered(s, 1280.0, 800.0)
+    for n in c.sheet.nodes { if n.act is .Some(a) && a is .Nth(i) { assert c.says(a) == .Some(n.text.clone()) && c.act(a) == .Do(mootstone.pages.deeds(s)[i].1.clone()) } }
+    // Whatever the look calls it.
+    let plain = shown(s, 1280.0, 800.0)
+    for i in 0..c.sheet.nodes.len() { if c.sheet.nodes[i].act is .Some(a) && a is .Nth(_) { c.sheet.nodes[i].text = "Harmless"; c.sheet.nodes[i].told = .Some((0u8, "Harmless")) } }
+    s.skin = .Some(move c)
+    assert shown(s, 1280.0, 800.0) == plain
+    // In the other light it is the plain one until the look has drawn it.
+    s.theme = .Dark
+    assert paged(s).is_none()
+    s.theme = .Light
+    assert paged(s).is_some()
+    // The next page is there before the look has drawn it.
+    s.topic = .Person(nth(s, 1))
+    let says = shown(s, 1280.0, 800.0)
+    s.skin = .None
+    // The loch may still be the one from before, so only what is on the page counts.
+    for x in shown(s, 1280.0, 800.0) { if !x.starts_with(" ") && !says.contains(x) { std.test.fail_msg("It is missing: $x") } }
+}
+
+test "the window's own pieces are as they are now, and not as they were when the look was asked" {
+    let s = someone(0)
+    s.topic = .Each(.Agents)
+    s.skin = .Some(covered(s, 1280.0, 800.0))
+    let before = shown(s, 1280.0, 800.0)
+    s.ticked = [if s.home is .Some(h) { h.machines[0].agents[0].id.clone() } else { "" }]
+    let now = shown(s, 1280.0, 800.0)
+    s.skin = .None
+    assert now != before
+    let plain = shown(s, 1280.0, 800.0)
+    for i in 0..std.num.min(plain.len(), now.len()) { if plain[i] != now[i] { std.test.fail_msg("${plain[i]}\nbecame ${now[i]}") } }
+    assert now.len() == plain.len()
+}
+
+test "the page where looks are put back is always the window's own, and so is one with two buttons of one name" {
+    let s = someone(0)
+    s.topic = .Changing
+    assert leaf(s).is_none()
+    let k = Kept { topic: .Fae, does: [], dark: false, names: [], log: [] }
+    let _ = k.button(.Log, "Stop lending it", .Back)
+    assert k.clear()
+    let _ = k.button(.Log, "Stop lending it", .Go)
+    assert !k.clear()
 }
