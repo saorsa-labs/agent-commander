@@ -622,13 +622,26 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if !opts.demo {
                     if runs_apart != s.panel.n { runs_apart = s.panel.n; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
                     if std.mem.take(mut s.panel.how) is .Some(how) { let _ = apart.end(now_ms()); apart = match move how { .Ok(cmd) => ext_host.start(cmd, now_ms()), .Err(why) => ext_host.never(why) }; r.invalidate(ui.app.MAIN) }
+                    apart.seen(mootstone.panel.seen(s))
+                    if s.panel.copied is .Some(text) { let _ = ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text); s.panel.copied = .None }
+                    if s.panel.paste {
+                        s.panel.paste = false
+                        if ui.engine.host_clipboard_read(r.window_handle(ui.app.MAIN)) is .Some(text) { let id = s.panel.paper.id.clone(); mootstone.panel.touch(mut s, .Paper(move id, .Put(text.clone()))); r.invalidate(ui.app.MAIN) }
+                    }
+                    for t in mootstone.panel.take(mut s) {
+                        match t {
+                            .Press(id) => { let _ = apart.press(id, now_ms()) }
+                            .Square(id, i) => { let _ = apart.square(id, i, now_ms()) }
+                            .Wrote(id, text) => apart.write(id, text, now_ms())
+                            .Enter(id) => apart.enter(id, now_ms())
+                            .Paper(_, _) => {}
+                        }
+                    }
                     if apart.turn(now_ms()) {
                         r.invalidate(ui.app.MAIN)
                         if apart.stands() is .Gone(why) { std.sys.Stdio.eprintln("${s.panel.name}: ${why.say()} ${x0x_base.text.clean(apart.complained(), 1_500)}") }
                     }
-                    // First what it says by now, so that a press on a view that has just gone is forgotten.
-                    mootstone.panel.hear(mut s, apart.stands(), apart.shows.clone())
-                    if s.panel.pressed is .Some(p) && apart.press(p.0, p.1, now_ms()) { s.panel.pressed = .None }
+                    mootstone.panel.hear(mut s, apart.stands(), apart.shows.clone(), apart.fields())
                 }
                 let loading = thinks.stands is .Loading
                 let running = loading || thinks.stands is .Ready(_)

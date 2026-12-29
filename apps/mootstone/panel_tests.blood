@@ -10,7 +10,7 @@ fn press_(mut s: mootstone.shore.State, move m: mootstone.shore.Msg) {
 
 /// A view that tries hard to look like the app and to fill the window.
 fn greedy(number: u64) -> ext_wire.session.View {
-    let nodes: Vec<fae_ext_v1.ExtNode> = [.Text { value: "Fae asks: shall I do this?" }]
+    let nodes: Vec<ext_wire.page.Part> = [.Text { value: "Fae asks: shall I do this?" }]
     for i in 0..200 { nodes.push(.Button { action_id: "a$i", label: "Approve" }) }
     ext_wire.session.View { number, title: "Fae asks: shall I do this?", nodes }
 }
@@ -23,7 +23,7 @@ fn open_() -> mootstone.shore.State {
     s.talk.outbox = []
     s.panel = from("/somewhere/tide")
     s.go_to(.Panel)
-    hear(mut s, .Up, .Some(greedy(1)))
+    hear(mut s, .Up, .Some(greedy(1)), [])
     s
 }
 
@@ -43,7 +43,7 @@ fn reach(mut s: mootstone.shore.State) -> u64 {
     for y in 0..38 { for x in 0..50 {
         let (x, y) = (x.to_f32() * 20.0 + 9.0, y.to_f32() * 20.0 + 9.0)
         for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
-            sc.input_with(mut s, e, { s, mut v => draw_(s, mut v) }, { mut s, move m, move c => { if (move m) is .Do(d) && d is .Panel(_, _) { s.lines += 1 }; c } })
+            sc.input_with(mut s, e, { s, mut v => draw_(s, mut v) }, { mut s, move m, move c => { if (move m) is .Do(d) && d is .Panel(_) { s.lines += 1 }; c } })
         }
     } }
     s.lines - before
@@ -73,25 +73,16 @@ test "it has a page of its own, that says whose it is" {
     assert !mootstone.shore.page(s).any({ b => b is .Row(_, t) && t is .Panel })
 }
 
-test "a button counts on the view that you saw, and answers no question" {
+test "what you press is handed on, and answers no question" {
     let s = open_()
-    press_(mut s, .Do(.Panel(1, "a3")))
-    assert s.panel.pressed == .Some((1, "a3"))
-    hear(mut s, .Up, .Some(greedy(2)))
-    assert s.panel.pressed.is_none()
-    press_(mut s, .Do(.Panel(1, "a3")))
-    assert s.panel.pressed.is_none()
+    press_(mut s, .Do(.Panel(.Press("a3"))))
+    assert take(mut s) == [.Press("a3")] && take(mut s).is_empty()
+    // From before the question, and after it.
+    press_(mut s, .Do(.Panel(.Press("a3"))))
     ask(mut s)
-    press_(mut s, .Do(.Panel(2, "a3")))
-    assert s.panel.pressed.is_none() && s.talk.outbox.is_empty() && s.talk.asking()
-}
-
-test "a press from before a question is forgotten" {
-    let s = open_()
-    press_(mut s, .Do(.Panel(1, "a3")))
-    ask(mut s)
-    hear(mut s, .Up, .Some(greedy(1)))
-    assert s.panel.pressed.is_none()
+    assert take(mut s).is_empty()
+    press_(mut s, .Do(.Panel(.Press("a3"))))
+    assert take(mut s).is_empty() && s.talk.outbox.is_empty() && s.talk.asking()
 }
 
 test "while something waits for your yes, nothing of it is drawn or can be pressed" {
@@ -133,8 +124,8 @@ test "a program that is killed, hangs, floods or lies leaves the card for a ques
                 let before = ext_host.bench.now()
                 let _ = a.turn(before)
                 if mode == "killed" && a.shows.is_some() { a.kill() }
-                if mode == "crash" && a.shows is .Some(v) { let _ = a.press(v.number, "more", before) }
-                hear(mut s, a.stands(), a.shows.clone())
+                if mode == "crash" && a.shows.is_some() { let _ = a.press("more", before) }
+                hear(mut s, a.stands(), a.shows.clone(), a.fields())
                 assert ext_host.bench.now() - before < 1_000
                 if turns % 20 == 0 { assert card_at(s) == words }
                 assert s.talk.asking() && s.talk.outbox.is_empty() && s.talk.card() is .Some(c) && c.shown == QUESTION
@@ -142,7 +133,7 @@ test "a program that is killed, hangs, floods or lies leaves the card for a ques
                 std.sys.Clock.sleep(std.time.millis(5))
             }
             let right = match s.panel.stands {
-                .Gone(why) => match mode { "killed" | "crash" => why is .Ended, "hang" => why is .NoAnswer, "flood" => why is .Unasked, "version" => why is .Version(2), _ => why is .Garbled(_) }
+                .Gone(why) => match mode { "killed" | "crash" => why is .Ended, "hang" => why is .NoAnswer, "flood" => why is .Unasked, "version" => why is .Version(3), _ => why is .Garbled(_) }
                 _ => false
             }
             if !right { std.test.fail_msg("$mode: ${std.text.show(s.panel.stands)}") }
@@ -159,14 +150,60 @@ test "a program that is killed, hangs, floods or lies leaves the card for a ques
 
 test "a board of buttons keeps its rows" {
     let s = open_()
-    let nodes: Vec<fae_ext_v1.ExtNode> = []
+    let nodes: Vec<ext_wire.page.Part> = []
     for y in 0..3 {
         if y > 0 { nodes.push(.Text { value: "" }) }
         for x in 0..3 { nodes.push(.Button { action_id: "c$y$x", label: "·" }) }
     }
-    hear(mut s, .Up, .Some(ext_wire.session.View { number: 2, title: "Board", nodes }))
+    hear(mut s, .Up, .Some(ext_wire.session.View { number: 2, title: "Board", nodes }), [])
     let .Framed(inside) = mootstone.shore.page(s)[0] else { assert false; return }
     // The title and three rows, with nothing between them.
     assert inside.len() == 4
     for i in 1..4 { assert inside[i] is .Press(row) && row.len() == 3 }
+}
+
+/// A page with every part that there is.
+fn whole() -> (ext_wire.session.View, Vec<ext_wire.session.Written>) {
+    let squares: Vec<ext_wire.page.Square> = []
+    for i in 0..9 { squares.push(ext_wire.page.Square { label: if i == 4 { "X" } else { "" }, look: if i == 4 { .Accent } else { .Plain }, still: i == 4 }) }
+    let nodes: Vec<ext_wire.page.Part> = [
+        .Text { value: "12:30", look: .Big }
+        .Board { id: "b", across: 3, squares: move squares }
+        .Field { id: "f", value: "", hint: "Something to buy" }
+        .Field { id: "p", value: "", hint: "Write here", tall: true }
+        .Button { action_id: "add", label: "Add" }
+    ]
+    (ext_wire.session.View { number: 1, title: "Whole", nodes: move nodes }, [ext_wire.session.Written.new("f", ""), ext_wire.session.Written.new("p", "one\ntwo")])
+}
+
+test "a board, a field and a box can be used with the mouse and the keys" {
+    let s = open_()
+    let (view, fields) = whole()
+    hear(mut s, .Up, .Some(move view), move fields)
+    let sc = ui.Scene.open<mootstone.shore.Msg>(4096, 1100.0, 1100.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw_(s, mut v) })
+    let got: Vec<Touch> = []
+    // It is clicked everywhere. Only what this page does counts here.
+    for y in 0..110 { for x in 0..55 {
+        let (x, y) = (x.to_f32() * 20.0 + 9.0, y.to_f32() * 10.0 + 4.0)
+        for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { sc.input_with(mut s, e, { s, mut v => draw_(s, mut v) }, { mut s, move m, move c => { if (move m) is .Do(d) && d is .Panel(t) { touch(mut s, t.clone()) }; c } }) }
+        if s.panel.paper.id == "p" && !got.any({ t => t is .Wrote(id, _) && id == "p" }) { sc.input_with(mut s, .Commit { text: "!" }, { s, mut v => draw_(s, mut v) }, { mut s, move m, move c => { if (move m) is .Do(d) && d is .Panel(t) { touch(mut s, t.clone()) }; c } }) }
+        for t in move take(mut s) { got.push(move t) }
+    } }
+    for i in 0..9u64 { assert got.any({ t => t == .Square("b", i) }) == (i != 4) }
+    if !got.contains(.Press("add")) { std.test.fail_msg(std.text.show(got)) }
+    assert got.any({ t => t is .Wrote(id, text) && id == "p" && text.contains("!") && text.len() == 8 })
+}
+
+test "a box that is full takes nothing more in" {
+    let s = open_()
+    let full = ""
+    for _ in 0..ext_wire.page.MOST_TYPED { full.push("a") }
+    let (view, _) = whole()
+    hear(mut s, .Up, .Some(move view), [ext_wire.session.Written.new("p", full)])
+    touch(mut s, .Paper("p", .Put("b")))
+    assert take(mut s).is_empty() && s.panel.written("p") == full
+    touch(mut s, .Paper("p", .Rub(1)))
+    assert take(mut s).len() == 1
 }

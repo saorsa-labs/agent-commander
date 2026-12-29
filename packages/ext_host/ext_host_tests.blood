@@ -30,13 +30,13 @@ fn ends(mode: str, why: |ext_wire.session.Why| -> bool) needs { std.sys.Clock, s
     let pid = a.kid[0].pid()
     // Pressed as soon as there is something to press, for the one that ends there.
     let slowest = go_on(mut a, 9_000, { a => gone(a) || (mode == "crash" && a.shows.is_some()) })
-    if a.shows is .Some(v) { let n = v.number; let until = ext_host.bench.now() + 2_000; while ext_host.bench.now() < until && !a.press(n, "more", ext_host.bench.now()) { let _ = a.turn(ext_host.bench.now()); std.sys.Clock.sleep(std.time.millis(5)) } }
+    if a.shows.is_some() { let until = ext_host.bench.now() + 2_000; while ext_host.bench.now() < until && !a.press("more", ext_host.bench.now()) { let _ = a.turn(ext_host.bench.now()); std.sys.Clock.sleep(std.time.millis(5)) } }
     slowest = std.num.max(slowest, go_on(mut a, 9_000, { a => gone(a) }))
     match a.stands() { .Gone(w) => if !why(w) { std.test.fail_msg("$mode ended with ${std.text.show(w)}") }, x => std.test.fail_msg("$mode is ${std.text.show(x)}") }
     // Generous, for a machine that has much else to do, and still less than any wait for an answer.
     if slowest > 1_000 { std.test.fail_msg("$mode held the window for $slowest ms") }
     assert a.shows.is_none() && a.kid.is_empty() && !alive(pid)
-    assert !a.press(1, "more", ext_host.bench.now()) && !a.turn(ext_host.bench.now())
+    assert !a.press("more", ext_host.bench.now()) && !a.turn(ext_host.bench.now())
     let _ = a.end(0)
     // On Linux the process above is only the sandbox, so the program itself is looked at too.
     let last = ext_host.bench.beat(b)
@@ -59,9 +59,9 @@ test "it is started, shown, pressed and stopped" {
         let .Some(v) = a.shows else { std.test.fail_msg("nothing was shown: ${std.text.show(a.stands())} ${a.complaint}"); let _ = a.end(0); return }
         assert v.title == "Counter" && v.nodes.len() == 2
         let first = v.number
-        assert a.press(first, "more", ext_host.bench.now())
+        assert a.press("more", ext_host.bench.now())
         let _ = go_on(mut a, 3_000, { a => a.shows is .Some(v) && v.number != first })
-        assert a.shows is .Some(v) && v.nodes[0] == fae_ext_v1.ExtNode.Text { value: "Pressed 1 times." }
+        assert a.shows is .Some(v) && v.nodes[0] == ext_wire.page.Part.Text { value: "Pressed 1 times." }
         // It is still there after it was asked a few more times.
         let _ = go_on(mut a, 2_500, { a => gone(a) })
         assert a.stands() is .Up
@@ -74,7 +74,7 @@ test "it is started, shown, pressed and stopped" {
     }
 }
 
-fn texts(a: Apart) -> str { let out = ""; if a.shows is .Some(v) { for n in v.nodes { if n is .Text { value } { out.push("$value\n") } } }; out }
+fn texts(a: Apart) -> str { let out = ""; if a.shows is .Some(v) { for n in v.nodes { if n is .Text { value, .. } { out.push("$value\n") } } }; out }
 
 test "the example of a small app counts, and remembers when it is opened again" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
@@ -84,7 +84,7 @@ test "the example of a small app counts, and remembers when it is opened again" 
         let a = ext_host.bench.begin(b, "tally")?
         let _ = go_on(mut a, 5_000, { a => a.shows.is_some() })
         assert a.shows is .Some(v) && v.title == "Tally" && texts(a).contains("Boats: 0")
-        if a.shows is .Some(v) { let n = v.number; assert a.press(n, "add-1", ext_host.bench.now()) }
+        assert a.press("add-1", ext_host.bench.now())
         let _ = go_on(mut a, 3_000, { a => texts(a).contains("Boats: 1") })
         assert texts(a).contains("1 in all.")
         assert a.end(ext_host.bench.now()) == .Gone(.Stopped)
@@ -101,7 +101,7 @@ test "one that ends, or cannot be read, is let go of" {
         ends("junk", { w => w is .Garbled(_) })?
         ends("huge", { w => w is .Garbled(_) })?
         ends("frame", { w => w is .Garbled(_) })?
-        ends("version", { w => w == .Version(2) })?
+        ends("version", { w => w == .Version(3) })?
         ends("wrong", { w => w is .Unasked })?
     }
 }
@@ -177,13 +177,19 @@ test "nothing is started without a sandbox, a program or a folder" {
     }
 }
 
+fn lines_n(s: str) -> u64 { let n: u64 = 0; for _ in s.split("\n") { n += 1 }; n }
+
 test "what cannot be seen is not drawn" {
     let v = tidy(ext_wire.session.View { number: 7, title: "Pan\u{202e}el", nodes: [.Text { value: "one\n\u{200b}\ntwo\u{7}" }, .Button { action_id: "a", label: "\u{200b}" }, .Button { action_id: "b", label: "Go" }] })
-    assert v == ext_wire.session.View { number: 7, title: "Panel", nodes: [.Text { value: "one" }, .Text { value: "two" }, .Button { action_id: "b", label: "Go" }] }
+    assert v == ext_wire.session.View { number: 7, title: "Panel", nodes: [.Text { value: "one\n\ntwo" }, .Button { action_id: "b", label: "Go" }] }
     // A text without words is not drawn, but it still ends a row of buttons, once.
     let board = tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Text { value: "" }, .Button { action_id: "a", label: "A" }, .Text { value: "" }, .Text { value: " " }, .Button { action_id: "b", label: "B" }] })
     assert board.nodes == [.Button { action_id: "a", label: "A" }, .Text { value: "" }, .Button { action_id: "b", label: "B" }]
     let many = ""
     for _ in 0..4_000 { many.push("a\n") }
-    assert tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Text { value: move many }] }).nodes.len() == MOST_LINES
+    let short = tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Text { value: many.clone() }, .Text { value: move many }] })
+    assert short.nodes.len() == 1 && short.nodes[0] is .Text { value, .. } && lines_n(value) == MOST_LINES
+    let squares: Vec<ext_wire.page.Square> = [ext_wire.page.Square { label: "X\u{202e}", look: .Accent, still: true }, ext_wire.page.Square {}]
+    let more = tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Board { id: "b", across: 2, squares: move squares }, .Field { id: "f", value: "kept apart", hint: "Wri\u{200b}te", tall: true }] })
+    assert more.nodes == [.Board { id: "b", across: 2, squares: [ext_wire.page.Square { label: "X", look: .Accent, still: true }, ext_wire.page.Square {}] }, .Field { id: "f", value: "", hint: "Write", tall: true }]
 }
