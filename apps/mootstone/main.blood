@@ -64,10 +64,12 @@ struct Options {
     /// Another folder for what this app remembers.
     memory: str = ""
     changing: str = ""
+    /// How the invented home shows the files page: see `mootstone.files.pose`.
+    files: Option<str> = .None
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --call HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --files HOW, --call HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -94,6 +96,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--source" => { out.source = next; i += 1 }
             "--memory" => { out.memory = next; i += 1 }
             "--changing" => { out.changing = next; i += 1 }
+            // How is only said when it is not the usual.
+            "--files" => if next.is_empty() || next.starts_with("--") { out.files = .Some("") } else { out.files = .Some(next.clone()); i += 1 }
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -238,7 +242,7 @@ priv fn watch(dir: str, own: str, feed: std.sync.Channel<Reading>, quest: std.sy
 }
 
 /// Does what it is asked, one thing after another, until it is cancelled.
-priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, http.Client } {
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
         // Looks at a running command are a moment apart.
@@ -485,6 +489,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move desk3)
         let desk4 = std.sync.Channel.new<mootstone.desk.Job>(8)
         defer std.sync.Channel.release(move desk4)
+        let desk5 = std.sync.Channel.new<mootstone.desk.Job>(8)
+        defer std.sync.Channel.release(move desk5)
+        // What x0x tells of files by itself.
+        let tidings = std.sync.Channel.new<mootstone.files.News>(4)
+        defer std.sync.Channel.release(move tidings)
         let tend = std.sync.Channel.new<upkeep.x0x.Ask>(8)
         defer std.sync.Channel.release(move tend)
         let stands = std.sync.Channel.new<upkeep.x0x.Standing>(16)
@@ -560,6 +569,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
             let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
+            let hand5 = fork { hand(opts.dir, own, around, desk5, news) }
+            let harker = fork { if !opts.demo {
+                // The client above waits for the end of an answer. What x0x tells of files has none.
+                provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { mootstone.files.watch(opts.dir, tidings, knocks) }
+            } }
             let maker = fork { if !opts.demo { mootstone.workshop.run(own, around, orders_made, replies, works, made) } }
             let changer = fork { if !opts.demo && code is .Some(src) { mootstone.bench.run(own, around, src, to_change, ends, changed) } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
@@ -666,6 +680,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if win.focused && !front { mootstone.pages.again(mut s) }
                 front = win.focused
                 if mootstone.phone.turn(mut s, orders, shown) { r.invalidate(ui.app.MAIN) }
+                while tidings.try_recv() is .Ok(got) { mootstone.files.hear(mut s, move got); r.invalidate(ui.app.MAIN) }
                 if !opts.demo { show(mut s, album, mut slots, mut r) }
                 s.front = win.focused || !opts.picture.is_empty()
                 if !opts.demo {
@@ -756,7 +771,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     if opts.demo { continue }
                     let which = j.hand()
                     // A desk that is full takes it a moment later. Nothing you pressed is dropped.
-                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), _ => desk0.try_send(move j) }
+                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), 5 => desk5.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
                 for o in move std.mem.take(mut s.making.orders) { let _ = orders_made.send(move o) }
@@ -822,7 +837,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = s.wake || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || !s.files.busy.is_empty() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -857,6 +872,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move hand2)
             std.tasks.Task.cancel(move hand3)
             std.tasks.Task.cancel(move hand4)
+            std.tasks.Task.cancel(move hand5)
+            std.tasks.Task.cancel(move harker)
         }
         // The window has closed. An approval pressed just before may still wait here, and an approved message may
         // still be on its way.
@@ -907,6 +924,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     if !opts.panel.is_empty() { mootstone.panel.pose(mut s, opts.panel) }
     if !opts.making.is_empty() { mootstone.making.pose(mut s, opts.making); s.now_ms += 1000 }
     if !opts.changing.is_empty() { mootstone.changing.pose(mut s, opts.changing); s.now_ms += 1000 }
+    if opts.files is .Some(how) { mootstone.files.pose(mut s, how); if opts.open.is_empty() { s.go_to(.Files) } }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }

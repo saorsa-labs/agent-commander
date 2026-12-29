@@ -76,6 +76,7 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
         .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) => .Fae
+        .Files => .Nobody("Sending a file from here is not here yet.")
         .You => .Nobody("This is you.")
         .Unlinked => .Nobody("Open one of them to write.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
@@ -371,6 +372,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         .Making(p) => mootstone.making.press(mut s, move p)
         .Changing(p) => mootstone.changing.press(mut s, move p)
         .Handing(p) => mootstone.handing.press(mut s, move p)
+        .Files(p) => mootstone.files.press(mut s, move p)
         .Panel(what) => mootstone.panel.touch(mut s, move what)
         .Rename(who) => mootstone.naming.open(mut s, who)
         .SaveNames(too) => mootstone.naming.save(mut s, too)
@@ -431,6 +433,7 @@ fn heard(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .NoNet(why) => s.net_why = why
         .Tools(all) => { s.tools = .Some(all); if s.making.waits { mootstone.making.soon(mut s) } }
         .Carried(n) => mootstone.handing.hear(mut s, move n)
+        .Files(n) => mootstone.files.hear(mut s, move n)
         .Change(d) => mootstone.changing.found(mut s, move d)
         .App(.Apps(all)) => mootstone.making.found(mut s, move all)
         .App(.Ready(n, how)) => if n == s.panel.n { s.panel.how = .Some(move how) }
@@ -521,11 +524,11 @@ pub fn listen(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>, 
     wrote(mut s)
 }
 
-/// Notes who has written to you, so that they are drawn.
+/// Notes who has written to you, or offers you a file, so that they are drawn.
 pub fn wrote(mut s: mootstone.shore.State) {
     let .Some(h) = s.home else { return }
     let who: Vec<str> = []
-    for p in h.everyone() { if waiting(s, p).is_some() { who.push(p.id.clone()) } }
+    for p in h.everyone() { if waiting(s, p).is_some() || mootstone.files.offers(s, p) { who.push(p.id.clone()) } }
     let .Some(now) = std.mem.take(mut s.home) else { return }
     now.wrote = move who
     s.home = .Some(move now)
@@ -723,6 +726,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
         .Made(id) => mootstone.making.one(s, id, mut out)
         .Changing => mootstone.changing.list(s, mut out)
         .Changed(id) => mootstone.changing.page(s, id, mut out)
+        .Files => mootstone.files.fill(s, h, mut out)
         .Models => mootstone.lends.own(s, h, mut out)
         .You => {
             mootstone.naming.claim(s, h, mut out)
@@ -774,6 +778,8 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             for l in lines { if !mootstone.handing.show(s, l, agent_of(s, l), p.name, mut out) { said(s, [l.clone()], p.name, mut out) } }
             let a = address(s, h, p)
             unsent(s, a, mut out)
+            // The page opens at its end, so it stands there, as a new message does.
+            if mootstone.files.offers(s, p) { out.push(.Row("${p.name} offers you a file", .Files)) }
             if !a.is_empty() && !p.lone { out.push(.Small("Messages go to their agent ${home.model.short(a)}.")) }
             out.push(.Small(if p.lone { "Agent id: $id" } else { "Person id: $id" }))
         }
