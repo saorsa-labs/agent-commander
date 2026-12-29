@@ -1,0 +1,251 @@
+namespace parcel
+
+const PANEL: str = "#!/bin/sh\nexit 0\n"
+
+/// A disk that is full when it comes to this text.
+priv layer Full(at: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if (std.text.from_utf8_slice(bytes) ?? "") == at { fail std.sys.IoError { path: "", kind: .Other { code: 28 } } }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+fn put(path: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, words)?
+}
+
+fn sized(n: u64) -> Vec<u8> { Vec.filled<u8>(n, 'a') }
+
+fn file(path: str, words: str) -> File { File { path: path.clone(), bytes: std.bytes.of_str(words) } }
+
+fn panel() -> File { file(PROGRAM, PANEL) }
+
+/// A parcel as somebody else could have written it, with nothing checked.
+fn raw(files: Vec<File>, name: str = "Tides", words: str = "Shows the tides.", system: str = "macos-arm64") -> Vec<u8> {
+    let pieces = [Piece { path: f.path.clone(), base64: std.enc.base64_str(f.bytes.view_of(), .Standard) } for f in files]
+    std.bytes.of_str(std.json.encode(Wire { format: 1, name: name.clone(), words: words.clone(), system: system.clone(), files: pieces }))
+}
+
+fn named(name: str, words: str = "", system: str = "macos-arm64") -> Vec<u8> { raw([panel()], name, words, system) }
+
+fn why_not(bytes: Vec<u8>) -> str { match try open(bytes.view_of()) { .Ok(_) => "", .Err(t) => t.why.clone() } }
+
+fn mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.mode & 0o7777 }
+
+@target(os: "macos", os: "linux")
+test "an app goes into a parcel, and comes out the same without what stays at home" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("parcel")?
+        defer { let _ = try t.close() }
+        let (from, other, to) = ("${t.path()}/work", "${t.path()}/other", "${t.path()}/new")
+        for (p, w) in [("bin/panel", PANEL), ("main.blood", "namespace tides"), ("package.lock", "Lock {}"), ("src/deep/moon.blood", "namespace moon"), ("src/bin/tool.rs", "fn main() {}"), ("README", "Tides")] { put("$from/$p", w)? }
+        for p in [
+            ".git/config", ".env", "src/.hidden.blood", "state.json", "src/State.json", "app.json", "node_modules/a.js", "target/a.rs", "build/a.c", "src/dist/a.js", "bin/other", "bin/a.sh", "bin/deep/panel"
+            "AGENTS.md", "Claude.md", "src/claude.local.md", "GEMINI.MD", "opencode.json", "OpenCode.jsonc", "letters.db", "fern.pem", "fern"
+        ] { put("$from/$p", "stays")? }
+        put("$other/secret.txt", "stays")?
+        std.sys.Fs.symlink("$other/secret.txt", "$from/link.txt")?
+        std.sys.Fs.symlink(other, "$from/linked")?
+
+        let p = open(pack(from, " Tides\n", "Shows the tides.\nFor Rowan.", .MacOs, .Aarch64)?.view_of())?
+        assert p.name == "Tides" && p.words == "Shows the tides. For Rowan." && p.system == "macos-arm64"
+        let names = [f.path.clone() for f in p.files]
+        names.sort()
+        assert names == ["README", "bin/panel", "main.blood", "package.lock", "src/bin/tool.rs", "src/deep/moon.blood"]
+        assert fits(p, .MacOs, .Aarch64) && !fits(p, .MacOs, .X86_64) && !fits(p, .Linux, .Aarch64)
+
+        lay(p, to)?
+        for f in p.files { assert std.sys.Fs.read("$to/${f.path}")? == f.bytes }
+        assert mode("$to/bin/panel")? == 0o755 && mode("$to/main.blood")? == 0o644 && mode("$to/src/deep/moon.blood")? == 0o644
+        for d in [to.clone(), "$to/bin", "$to/src/deep"] { assert mode(d)? == 0o755 }
+        // The same again from there.
+        assert open(pack(to, p.name, p.words, .MacOs, .Aarch64)?.view_of())? == p
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a parcel needs a folder, a program, a name and few enough words" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("parcel")?
+        defer { let _ = try t.close() }
+        let d = "${t.path()}/work"
+        assert (try pack(d, "Tides", "")) is .Err(_)
+        put("$d/main.blood", "namespace tides")?
+        assert (try pack(d, "Tides", "")) == .Err(Trouble { why: "There is no program in it. The app has to be finished first." })
+        // One that is a link is none.
+        std.sys.Fs.make_dir_all("$d/bin")?
+        std.sys.Fs.symlink("/bin/sh", "$d/bin/panel")?
+        assert (try pack(d, "Tides", "")) is .Err(_)
+        std.sys.Fs.remove("$d/bin/panel")?
+        put("$d/bin/panel", PANEL)?
+        assert (try pack(d, "Tides", "")).is_ok()
+        assert (try pack(d, "\n \u{200b}", "")) is .Err(_)
+        assert (try pack(d, "ä".repeat(60), "w".repeat(600))).is_ok()
+        assert (try pack(d, "ä".repeat(61), "")) is .Err(_)
+        assert (try pack(d, "Tides", "w".repeat(601))) is .Err(_)
+        std.sys.Fs.symlink(d, "${t.path()}/link")?
+        assert (try pack("${t.path()}/link", "Tides", "")) is .Err(_)
+        // A name that cannot be sent is said, not left out.
+        put("$d/tïdes.blood", "x")?
+        assert (try pack(d, "Tides", "")) is .Err(_)
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "too much is a reason, not a cut" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("parcel")?
+        defer { let _ = try t.close() }
+        let d = "${t.path()}/work"
+        put("$d/bin/panel", PANEL)?
+        for i in 0..199 { put("$d/src/f$i.txt", "x")? }
+        assert (try pack(d, "Tides", "")).is_ok()
+        put("$d/src/one-more.txt", "x")?
+        assert (try pack(d, "Tides", "")) == .Err(too_many())
+        std.sys.Fs.remove_tree("$d/src")?
+
+        std.sys.Fs.write("$d/a.txt", sized(MOST_ONE))?
+        assert (try pack(d, "Tides", "")).is_ok()
+        std.sys.Fs.write("$d/a.txt", sized(MOST_ONE + 1))?
+        assert (try pack(d, "Tides", "")) == .Err(one_too_large("a.txt"))
+        std.sys.Fs.write("$d/a.txt", sized(MOST_ONE))?
+        std.sys.Fs.write("$d/b.txt", sized(MOST_ALL - MOST_ONE - PANEL.len()))?
+        // The largest there can be also fits into the largest file.
+        let largest = pack(d, "Tides", "")?
+        assert open(largest.view_of())?.files.len() == 3
+        std.sys.Fs.write("$d/b.txt", sized(MOST_ALL - MOST_ONE - PANEL.len() + 1))?
+        assert (try pack(d, "Tides", "")) == .Err(too_large())
+        std.sys.Fs.remove("$d/a.txt")?
+        std.sys.Fs.remove("$d/b.txt")?
+
+        put("$d/1/2/3/4/5/6/7/a.txt", "x")?
+        assert (try pack(d, "Tides", "")).is_ok()
+        put("$d/1/2/3/4/5/6/7/8/a.txt", "x")?
+        assert (try pack(d, "Tides", "")) is .Err(_)
+    }
+}
+
+test "only paths that lead down, and mean the same everywhere, are opened" {
+    let long = "${"a".repeat(194)}.blood"
+    for good in ["main.blood", "a b.txt", "src/bin/x.rs", "1/2/3/4/5/6/7/a.txt", long.clone(), "Makefile", "build.blood"] { assert why_not(raw([panel(), file(good, "x")])) == "" }
+    for bad in [
+        "", "/etc/a.txt", "../a.txt", "a/../b.txt", "a/..", "a//b.txt", "a/", "./a.txt", "a/./b.txt", ".", "a\\b.txt", "a\0.txt", "a\n.txt", "a\u{7f}.txt", "C:a.txt", "a.txt.", "a /b.txt", "con.txt"
+        "a$long", "1/2/3/4/5/6/7/8/a.txt", "ünder.txt", "agent\u{17f}.md", "a\u{200d}.txt"
+        ".env", "a/.git/a.txt", ".claude/a.md", "state.json", "a/STATE.json", "app.json", "node_modules/a.js", "Target/a.rs", "build/a.c", "a/build", "dist/a.js"
+        "bin/other", "bin/a.sh", "bin", "BIN/panel", "bin/Panel", "Bin/a.sh", "bin/panel/a.txt"
+        "AGENTS.md", "a/agents.md", "Claude.md", "CLAUDE.local.md", "gemini.md", "opencode.json", "OPENCODE.jsonc"
+        "run.command", "letters.db", "a.app/run", "fern"
+    ] { if why_not(raw([panel(), file(bad, "x")])).is_empty() { std.test.fail_msg("opened $bad") } }
+}
+
+test "nothing in a parcel is there twice, and it has one program" {
+    let clash = [("a.txt", "a.txt"), ("a.txt", "A.TXT"), ("src/a.c", "SRC/A.c"), ("src/a.c", "Src/b.c"), ("a.txt", "a.txt/b.c"), ("A.txt/b.c", "a.TXT"), (PROGRAM, "a.c")]
+    for (a, b) in clash { if why_not(raw([panel(), file(a, "x"), file(b, "x")])).is_empty() { std.test.fail_msg("opened $a and $b") } }
+    assert why_not(raw([panel(), file("src/a.c", "x"), file("src/b.c", "x"), file("src/b/c.c", "x")])) == ""
+    assert why_not(raw([])) != "" && why_not(raw([file("a.c", "x")])) != "" && why_not(raw([file(PROGRAM, "")])) != ""
+}
+
+test "what is said about it is cleaned, and has its limits" {
+    let p = open(named("Ti\u{202e}des\u{7}", "One\n\u{200b}two").view_of())?
+    assert p.name == "Tides" && p.words == "One two"
+    assert why_not(named("")) != "" && why_not(named("\u{200b}\n")) != ""
+    assert why_not(named("ä".repeat(60), "ä".repeat(600))) == ""
+    // What cannot be seen does not count, and hides nothing either.
+    assert why_not(named("${"\u{200b}".repeat(500)}Tides")) == ""
+    assert why_not(named("${" ".repeat(500)}${"n".repeat(61)}")) != ""
+    assert why_not(named("n".repeat(61))) != "" && why_not(named("Tides", "w".repeat(601))) != ""
+    for s in ["", "MacOS", "macos arm64", "../x", "x".repeat(41)] { assert why_not(named("Tides", "", s)) != "" }
+    // One for a system that this app does not know can be opened, and does not fit.
+    assert !fits(open(named("Tides", "", "plan9-mips").view_of())?)
+}
+
+test "what is not quite a parcel is refused" {
+    let good = r#"{"format":1,"name":"Tides","words":"","system":"macos-arm64","files":[{"path":"bin/panel","base64":"eA=="}]}"#
+    assert why_not(std.bytes.of_str(good)) == ""
+    for (from, to) in [
+        ("\"format\":1,", "")
+        ("\"format\":1", "\"format\":0")
+        ("\"format\":1", "\"format\":\"1\"")
+        ("\"format\":1", "\"format\":1,\"more\":1")
+        ("\"format\":1", "\"format\":1,\"format\":1")
+        ("\"format\":1", "\"format\":1,\"for\\u006dat\":1")
+        ("\"path\"", "\"mode\":493,\"path\"")
+        ("\"path\"", "\"path\":\"a.txt\",\"path\"")
+        ("\"words\":\"\",", "")
+        ("eA==", "eA=")
+        ("eA==", "eA")
+        ("eA==", "eB==")
+        ("eA==", "e A=")
+        ("eA==", "eA==\\n")
+        ("}]}", "}]} x")
+        ("}]}", "}]")
+        ("[{", "{")
+    ] { assert good.contains(from); if why_not(std.bytes.of_str(good.replace(from, to))).is_empty() { std.test.fail_msg("opened with $to") } }
+    assert why_not([]) != "" && why_not([0xffu8, 0xfeu8]) != "" && why_not(std.bytes.of_str("[".repeat(100_000))) != ""
+    // A later one is told apart, whatever it has in it.
+    assert why_not(std.bytes.of_str(good.replace("\"format\":1", "\"more\":[],\"format\":2"))) == from_later().why
+    assert why_not(std.bytes.of_str(good.replace("\"format\":1", "\"format\":2"))) == from_later().why
+}
+
+test "a parcel from elsewhere has the same limits" {
+    let many = [file("f$i.txt", "x") for i in 0..199]
+    many.push(panel())
+    assert why_not(raw(many)) == ""
+    many.push(file("one-more.txt", "x"))
+    assert why_not(raw(many)) == too_many().why
+    assert why_not(raw([panel(), File { path: "a.txt", bytes: sized(MOST_ONE) }])) == ""
+    assert why_not(raw([panel(), File { path: "a.txt", bytes: sized(MOST_ONE + 1) }])) == one_too_large("a.txt").why
+    assert why_not(raw([panel(), File { path: "a.txt", bytes: sized(MOST_ONE) }, File { path: "b.txt", bytes: sized(MOST_ALL - MOST_ONE) }])) == too_large().why
+    assert why_not(Vec.filled<u8>(MOST_RAW + 1, ' ')) == too_large().why
+}
+
+@target(os: "macos", os: "linux")
+test "a parcel is read from a real file that is not too large" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("parcel")?
+        defer { let _ = try t.close() }
+        let d = t.path().clone()
+        std.sys.Fs.write("$d/a", raw([panel()]))?
+        assert read("$d/a")?.name == "Tides"
+        std.sys.Fs.symlink("$d/a", "$d/link")?
+        assert (try read("$d/link")) is .Err(_) && (try read(d)) is .Err(_) && (try read("$d/none")) is .Err(_)
+        std.sys.Fs.write("$d/a", Vec.filled<u8>(MOST_RAW + 1, ' '))?
+        assert (try read("$d/a")) == .Err(too_large())
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "an app is laid only where nothing is, and leaves nothing when it fails" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("parcel")?
+        defer { let _ = try t.close() }
+        let d = t.path().clone()
+        let p = Parcel { name: "Tides", words: "", system: "macos-arm64", files: [file("a/b/c.txt", "one"), panel(), file("z.txt", "two")] }
+        // A folder, a file and a link are all something, and stay as they were.
+        put("$d/there/keep.txt", "keep")?
+        put("$d/file", "keep")?
+        std.sys.Fs.symlink("$d/nowhere", "$d/link")?
+        std.sys.Fs.symlink("$d/there", "$d/linked")?
+        for x in ["there", "file", "link", "linked"] { assert (try lay(p, "$d/$x")) is .Err(_) }
+        // Nor is it put through a link, or where there is no folder.
+        assert (try lay(p, "$d/linked/new")) is .Err(_) && (try lay(p, "$d/none/new")) is .Err(_) && (try lay(p, "")) is .Err(_)
+        assert [e.name.clone() for e in std.sys.Fs.list("$d/there")?] == ["keep.txt"]
+        assert std.sys.Fs.read_text("$d/file")? == "keep" && !std.sys.Fs.exists("$d/nowhere")?
+
+        provide { Full("two") } { assert (try lay(p, "$d/new")) == .Err(unwritten()) }
+        assert !std.sys.Fs.exists("$d/new")?
+        lay(p, "$d/new")?
+        assert std.sys.Fs.read_text("$d/new/a/b/c.txt")? == "one"
+
+        // One that was never opened is checked here too.
+        let bad = Parcel { name: "Tides", words: "", system: "macos-arm64", files: [panel(), file("../out.txt", "x")] }
+        assert (try lay(bad, "$d/bad")) is .Err(_)
+        assert !std.sys.Fs.exists("$d/bad")? && !std.sys.Fs.exists("$d/out.txt")?
+    }
+}
+
+test "systems have the names that Blood gives them" {
+    assert system(.MacOs, .Aarch64) == "macos-arm64" && system(.Linux, .X86_64) == "linux-x86_64" && system(.Linux, .Aarch64) == "linux-arm64" && system(.Windows, .X86_64) == "windows-x86_64"
+}
