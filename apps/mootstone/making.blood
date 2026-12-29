@@ -78,6 +78,7 @@ pub fn say(why: acp.talk.Why, who: str) -> str {
         .Ended(last) => { let l = plain(last, 300).trim(); "$who ended before it was done. ${if l.is_empty() { "Open it once by itself to see whether it works." } else { "Its last words: $l" }}" }
         .Cut(_) => "$who stopped before it was done."
         .WontStart => "$who could not be started."
+        .NoFence => "What keeps $who from changing your other files could not be put up, so it was not started, and your words went nowhere."
         .TooLong => "$who took too long, so it was stopped."
         .Stopped => "You stopped it."
     }
@@ -131,8 +132,11 @@ pub fn asked(s: mootstone.shore.State) -> str { if chosen(s) is .Some((t, _)) { 
 pub fn terms(s: mootstone.shore.State) -> str {
     let .Some((t, why)) = chosen(s) else { return "There is nobody here to ask." }
     let to = if t.maker.is_empty() { "whoever runs the model set up in it" } else { t.maker }
-    "${if why.is_empty() { "You chose ${t.name}." } else { "Fae would ask ${t.name}, because it $why." }} These words go to $to, and so does what ${t.name} reads while it works on this computer. It can do what you can, and its settings say when it asks you."
+    "${if why.is_empty() { "You chose ${t.name}." } else { "Fae would ask ${t.name}, because it $why." }} These words go to $to, and so does what ${t.name} reads while it works on this computer. ${if fenced(t) { "It can read most of your files and use the internet without asking you, but cannot change your files outside this app's folder." } else { "It can do what you can, and its settings say when it asks you." }}"
 }
+
+/// Whether the system keeps it away from your other files. Then it does not have to ask you about each step.
+fn fenced(t: local_discovery.tools.Tool) -> bool { acp.fence.can(std.os.target(), t.keeps) }
 
 /// The first few words of what you asked for.
 pub fn name(a: mootstone.workshop.App) -> str {
@@ -199,7 +203,7 @@ pub fn agree(mut s: mootstone.shore.State, yes: bool) {
     let id = a.id.clone()
     s.making.apps.retain({ x => x.id != id })
     let _ = try s.making.apps.insert(0, a.clone())
-    s.making.orders.push(mootstone.workshop.Order { app: move a, run: tool.run.clone() })
+    s.making.orders.push(mootstone.workshop.Order { app: move a, run: tool.run.clone(), keeps: if fenced(tool) { tool.keeps.clone() } else { "" } })
     s.go_to(.Made(id))
 }
 

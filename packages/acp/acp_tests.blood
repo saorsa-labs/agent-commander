@@ -39,6 +39,17 @@ case "$1" in
     ask 24 '"title":"Read","kind":"read","rawInput":{"path":"ok","glob":"a/../../x"}'; fourteen=$(yes_or_no)
     ask 25 '"title":"Read","kind":"read","rawInput":{"path":"file:x"}'; fifteen=$(yes_or_no)
     words "$one $two $three $four $five $six $seven $eight $nine $ten $eleven $twelve $thirteen $fourteen $fifteen"; done_ end_turn;;
+  fence) try() { if sh -c "$1" 2> /dev/null; then echo yes; else echo no; fi; }
+    ask 11 '"title":"Do it","kind":"execute","rawInput":{"command":"anything at all"}'; one=$(yes_or_no)
+    ask 12 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$2/x\"}]"; two=$(yes_or_no)
+    ask 13 '"title":"Send a letter","kind":"other","rawInput":{"to":"Isla"}'; three=$(yes_or_no)
+    ask 14 '"title":"Something"'; four=$(yes_or_no)
+    words "$one $two $three $four"
+    words " $(try 'echo a > mine') $(try 'echo a > "$TMPDIR/a"') $(try 'echo a > "$XDG_CACHE_HOME" || mkdir -p "$XDG_CACHE_HOME"') $(try "echo a > $2/.agent/session")"
+    words " $(try "echo a > $2/x") $(try 'echo a > ../x') $(try "echo a > $2/.agent/settings.json") $(try "mkdir $2/.agent/hooks") $(try "echo a > $2/.agent/x/CLAUDE.md") $(try 'mkdir .tool && echo a > .tool/settings') $(try 'mkdir .blood && echo a > .blood/a') $(try "mv $2/.agent $2/.other") $(try "cat $2/.ssh/key") $(try 'cat ../../app.json') $(try "cat $2/letter > /dev/null")"
+    words " $(try 'echo a > .hints') $(try 'echo a > OpenCode.json') $(try 'mkdir -p b/c && mv b .b') $(try 'echo a > .d.tmp1 && mv .d.tmp1 d')"
+    sh -c "echo a > $2/.agent/Settings.json; mkdir $2/.agent/Hooks" 2> /dev/null
+    printf '%s' "$TMPDIR" > temp; done_ end_turn;;
   cut) words 'Half'; done_ max_tokens;;
   leave) echo 'no key' >&2; exit 0;;
   linger) sleep 30 & echo $! > "$2/pid"; tool 'Think'; wait;;
@@ -64,8 +75,10 @@ struct Heard { doing: Vec<str> = [], asks: Vec<acp.talk.Asked> = [], over: Optio
 fn alive(pid: u32) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid.to_u64(), 0)).is_ok() }
 
 /// Runs it, and gives each question the answer that `how` has for it.
-fn through(b: Bench, mode: str, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"] }
+fn through(b: Bench, mode: str, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } { within(b, mode, move .None, how) }
+
+fn within(b: Bench, mode: str, move fence: Option<acp.fence.Fence>, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"], fence }
     let orders = std.sync.Channel.new<acp.work.Order>(8)
     defer std.sync.Channel.release(move orders)
     let tell = std.sync.Channel.new<acp.work.Said>(64)
@@ -118,6 +131,51 @@ test "a file elsewhere is always asked about" {
         assert h.asks.len() == 12
         assert h.over == .Some(.Ok("no no no no no no no yes no yes no yes no no no"))
     }
+}
+
+@target(os: "macos")
+test "inside a fence nobody is asked about what stays here, and nothing else can be changed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        for d in ["${b.other}/.agent/x", "${b.other}/.ssh", "${b.root}/app/made/a/work"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key", "${b.other}/letter", "${b.root}/app/app.json"] { std.sys.Fs.write_atomic(f, std.bytes.of_str("before"))? }
+        b.own = "${b.root}/app/made/a/work"
+        let f = acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent" }
+        let h = within(b, "fence", move .Some(f), { _ => (false, false) })
+        // What would reach somebody else, or does not say what it is, still is.
+        assert h.asks.len() == 2 && h.asks[0].title == "Send a letter" && h.asks[1].title == "Something"
+        // Its own files, passing ones and its sessions. Then what is not for it, but for the folder of Blood and a file
+        // that it may read. At last hidden names, and one that is hidden only until it is whole.
+        assert h.over == .Some(.Ok("yes yes no no yes yes yes yes no no no no no no yes no no no yes no no no yes"))
+        for x in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key"] { assert std.sys.Fs.read_text(x)? == "before" }
+        assert !(std.sys.Fs.exists("${b.other}/x")?) && !(std.sys.Fs.exists("${b.other}/.agent/Hooks")?)
+        let left: Vec<str> = []
+        for e in std.sys.Fs.list("${b.root}/app/made/a")? { left.push(e.name.clone()) }
+        assert left == ["work"]
+        // What was only for now is gone.
+        let temp = std.sys.Fs.read_text("${b.own}/temp")?
+        assert temp.contains("/mootstone-") && !(std.sys.Fs.exists(temp)?)
+    }
+}
+
+@target(os: "macos")
+test "without a fence that holds, it does not start" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        // The agent's own folder is around the work, so what is beside it could be changed. Then what names no folder.
+        for (home, own, keeps) in [(std.path.parent(b.root) ?? "", b.root.clone(), b.root[(std.path.parent(b.root) ?? "").len() + 1..].clone()), ("", b.root.clone(), ".agent"), (b.other.clone(), "", ".agent"), (b.other.clone(), "${b.root}/none", ".agent"), (b.other.clone(), b.other.clone(), ".agent"), (b.other.clone(), b.root.clone(), "."), (b.other.clone(), b.root.clone(), "../own")] {
+            let h = within(b, "good", move .Some(acp.fence.Fence { home: home.clone(), own: own.clone(), keeps: keeps.clone() }), { _ => (true, true) })
+            assert h.over == .Some(.Err(.NoFence)) && h.asks.is_empty() && h.doing.is_empty()
+        }
+    }
+}
+
+test "only what says that it stays here does" {
+    let t = talking()
+    for (kind, stays) in [("read", true), ("edit", true), ("execute", true), ("fetch", true), ("other", false), ("switch_mode", false), ("", false)] { assert asks(mut t, "7", "{\"toolCallId\":\"k$kind\",\"kind\":\"$kind\"}")?.stays == stays }
+    assert acp.fence.can(.MacOs, ".agent") && !acp.fence.can(.MacOs, "") && !acp.fence.can(.Linux, ".agent")
 }
 
 fn talking() -> acp.talk.Talk {
