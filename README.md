@@ -53,7 +53,8 @@ blood build apps/mootstone -o build/mootstone
 
 - **The near shore** is yours: each machine with its agents stacked on it. A dashed edge means it is not answering; it may still be running.
 - **The far bank** is the people you have marked as known or trusted, and anyone you have a share with. Strangers are counted, never drawn.
-- **On the water** are the shares in force (sandstone is yours, green is theirs) and your spaces, as islands.
+- **On the water** are the shares in force, as rowing boats with a machine or an agent aboard (sand is yours, green is theirs, a pennant
+  means it ends soon), and your spaces, as islands.
 - **Fae** stands by your boat. Press her to talk. A person who shared their Fae with you has her above their house, with her light on: press the house to write to the person, or their Fae to write to her.
 - **Smoke** from a chimney means that this person wrote to you and you have not read it yet.
 - **The page** beside the loch is about whatever you pressed. The bar on top of it shows everything, or only people, agents, machines or spaces. *In words* shows the loch as lists.

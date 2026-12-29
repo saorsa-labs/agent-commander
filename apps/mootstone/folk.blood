@@ -3,8 +3,9 @@
 namespace mootstone.folk
 
 /// How large to draw, and whether what is drawn is silent: then it is pale, with a dashed edge. `left` is what stays
-/// free on the left.
-pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false, left: f32 = 0.0 }
+/// free on the left. `aboard` leaves out the feet and the shadow: the boat hides them, but they would show through it
+/// while it is dimmed.
+pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false, pub aboard: bool = false, left: f32 = 0.0 }
 
 pub const ROBOT_W: f32 = 40.0
 pub const ROBOT_H: f32 = 44.0
@@ -82,7 +83,7 @@ priv fn dot(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32, k: ui.Color) {
 
 /// What it stands on: a soft shadow, `w` wide.
 priv fn ground(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, w: f32) {
-    if !p.silent { c.line(pt(p, x - w / 2.0, y), pt(p, x + w / 2.0, y), ui.canvas.StrokeStyle { width: 3.2 * p.f, ink: ui.Color.from_rgb(0x213034, if p.dark { 0.3 } else { 0.13 }), caps: ui.CAP_ROUND }) }
+    if !p.silent && !p.aboard { c.line(pt(p, x - w / 2.0, y), pt(p, x + w / 2.0, y), ui.canvas.StrokeStyle { width: 3.2 * p.f, ink: ui.Color.from_rgb(0x213034, if p.dark { 0.3 } else { 0.13 }), caps: ui.CAP_ROUND }) }
 }
 
 /// An agent, 40 by 44. `id` gives it its band. Its lamp breathes while it `works`. A silent one sleeps.
@@ -92,7 +93,8 @@ pub fn robot(mut c: ui.canvas.Ctx, p: Pen, id: str, works: bool) {
     c.line(pt(p, 20.0, 8.0), pt(p, 20.0, 4.5), ui.canvas.StrokeStyle { width: 1.6 * p.f, ink: tint(p, k.frame) })
     if works { c.arc(pt(p, 20.0, 3.4), 3.6 * p.f, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 1.4 * p.f, ink: ink(k.lamp), drift: .Breathe { period_ns: 1_800_000_000, low: 0.1 } }) }
     dot(mut c, p, 20.0, 3.4, 2.3, tint(p, if p.silent { k.frame } else { k.lamp }))
-    for (x, y, w, h, r, rgb) in [(4.6f32, 13.0f32, 3.6f32, 7.0f32, 1.6f32, k.frame), (31.8, 13.0, 3.6, 7.0, 1.6, k.frame), (17.0, 24.0, 6.0, 4.0, 0.5, k.frame), (6.6, 28.0, 3.6, 8.0, 1.8, k.limb), (29.8, 28.0, 3.6, 8.0, 1.8, k.limb), (13.0, 37.0, 5.6, 4.2, 1.6, k.frame), (21.4, 37.0, 5.6, 4.2, 1.6, k.frame)] { slab(mut c, p, x, y, w, h, r, rgb) }
+    for (x, y, w, h, r, rgb) in [(4.6f32, 13.0f32, 3.6f32, 7.0f32, 1.6f32, k.frame), (31.8, 13.0, 3.6, 7.0, 1.6, k.frame), (17.0, 24.0, 6.0, 4.0, 0.5, k.frame), (6.6, 28.0, 3.6, 8.0, 1.8, k.limb), (29.8, 28.0, 3.6, 8.0, 1.8, k.limb)] { slab(mut c, p, x, y, w, h, r, rgb) }
+    if !p.aboard { for x in [13.0f32, 21.4] { slab(mut c, p, x, 37.0, 5.6, 4.2, 1.6, k.frame) } }
     slab(mut c, p, 11.0, 26.6, 18.0, 11.6, 4.5, k.shell)
     slab(mut c, p, 7.0, 7.0, 26.0, 18.0, 8.0, k.shell)
     slab(mut c, p, 15.0, 30.2, 10.0, 4.0, 2.0, BANDS[home.names.hue(id, BANDS.len())])
@@ -131,7 +133,7 @@ pub fn computer(mut c: ui.canvas.Ctx, p: Pen, form: Form, this: bool) {
         }
         .Desktop => {
             slab(mut c, p, 26.5, 28.0, 7.0, 9.0, 0.5, k.limb)
-            slab(mut c, p, 18.0, 35.0, 24.0, 4.0, 2.0, k.shell)
+            if !p.aboard { slab(mut c, p, 18.0, 35.0, 24.0, 4.0, 2.0, k.shell) }
             slab(mut c, p, 7.0, 2.0, 46.0, 29.0, 3.8, k.frame)
             slab(mut c, p, 10.0, 5.0, 40.0, 23.0, 1.8, glass)
             c.line(pt(p, 16.0, 13.5), pt(p, 29.0, 13.5), st)
@@ -207,4 +209,73 @@ pub fn yours(mut c: ui.canvas.Ctx, p: Pen) {
     box(mut c, p, 33.0, 41.0, 3.0, 22.0, ink(0xC98F6B))
     dot(mut c, p, WINDOW.0, WINDOW.1, 11.0, ink(0xF3CDB0))
     c.arc(pt(p, WINDOW.0, WINDOW.1), 11.0 * p.f, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 2.2 * p.f, ink: ink(rim) })
+}
+
+/// A rowing boat that carries what somebody lent, 72 by 44, with its waterline at 36. The cargo stands between its two
+/// halves.
+pub const SKIFF_W: f32 = 72.0
+pub const SKIFF_H: f32 = 44.0
+
+/// The paint of a boat. `low` is its lower planks, and `image` is how strongly it shows in the water.
+struct Boards { hull: u32, low: u32, rim: u32, inside: u32, image: f32 }
+
+/// What they lent you is painted like the far bank, and what you lent is wood and sand like yours.
+priv fn boards(dark: bool, theirs: bool) -> Boards {
+    match (dark, theirs) {
+        (false, true) => Boards { hull: 0x2E7072, low: 0x205558, rim: 0xF4EDE0, inside: 0x173B3E, image: 0.26 }
+        (false, false) => Boards { hull: 0xF0E4CF, low: 0xD3BF9E, rim: 0x8A6F52, inside: 0x7A6046, image: 0.30 }
+        (true, true) => Boards { hull: 0x4C8C8C, low: 0x356B6D, rim: 0xBFD6D0, inside: 0x16292C, image: 0.30 }
+        (true, false) => Boards { hull: 0xCDBD9F, low: 0xA5947A, rim: 0x6E5943, inside: 0x3F3429, image: 0.26 }
+    }
+}
+
+/// A bend from `a` to `b`, drawn towards `m`.
+@derive(Copy)
+struct Bend { a: (f32, f32), m: (f32, f32), b: (f32, f32) }
+
+fn Bend.at(x: Bend, t: f32) -> (f32, f32) {
+    let u = 1.0 - t
+    (u * u * x.a.0 + 2.0 * u * t * x.m.0 + t * t * x.b.0, u * u * x.a.1 + 2.0 * u * t * x.m.1 + t * t * x.b.1)
+}
+
+/// The far edge of the boat, the near one, and its keel.
+const FAR: Bend = Bend { a: (6.0, 23.5), m: (36.0, 25.0), b: (71.0, 15.5) }
+const NEAR: Bend = Bend { a: (6.0, 23.5), m: (36.0, 31.5), b: (71.0, 15.5) }
+const KEEL: Bend = Bend { a: (9.0, 36.0), m: (60.0, 39.0), b: (71.0, 15.5) }
+/// Where the lower planks begin.
+const PLANK: Bend = Bend { a: (7.8, 31.0), m: (49.0, 35.5), b: (71.0, 15.5) }
+/// Where the boat meets the water, and how far down its image reaches.
+const WATERLINE: Bend = Bend { a: (9.0, 36.0), m: (40.0, 36.0), b: (61.0, 35.0) }
+const IMAGE: Bend = Bend { a: (9.0, 36.0), m: (36.0, 48.0), b: (61.0, 35.0) }
+
+/// The point of a boat that lies with its bow to the right, or to the left when it is theirs.
+priv fn on(p: Pen, theirs: bool, x: (f32, f32)) -> ui.canvas.Pt { pt(p, if theirs { SKIFF_W - x.0 } else { x.0 }, x.1) }
+
+/// What lies between two bends that run beside each other.
+priv fn between(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, over: Bend, under: Bend, k: ui.Color) {
+    for i in 0..14 {
+        let (t, n) = (i.to_f32() / 14.0, (i + 1).to_f32() / 14.0)
+        let (a, b, d, e) = (on(p, theirs, over.at(t)), on(p, theirs, over.at(n)), on(p, theirs, under.at(n)), on(p, theirs, under.at(t)))
+        c.tri_solid(a, b, d, k, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+        c.tri_solid(a, d, e, k, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+}
+
+/// The far side of the boat and its inside, with its image in the water. One that leaves soon flies a small `pennant`.
+pub fn skiff_back(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, pennant: Option<ui.Color>) {
+    let k = boards(p.dark, theirs)
+    if pennant is .Some(red) {
+        c.line(on(p, theirs, (9.0, 25.0)), on(p, theirs, (9.0, 7.0)), ui.canvas.StrokeStyle { width: 1.3 * p.f, ink: ink(tones(p.dark).frame), caps: ui.CAP_ROUND })
+        c.tri_solid(on(p, theirs, (9.0, 6.5)), on(p, theirs, (19.0, 10.0)), on(p, theirs, (9.0, 13.5)), red, 0)
+    }
+    between(mut c, p, theirs, WATERLINE, IMAGE, ui.Color.from_rgb(k.low, k.image))
+    between(mut c, p, theirs, FAR, NEAR, ink(k.inside))
+}
+
+/// The near side, which hides the feet of the cargo.
+pub fn skiff_front(mut c: ui.canvas.Ctx, p: Pen, theirs: bool) {
+    let k = boards(p.dark, theirs)
+    between(mut c, p, theirs, NEAR, KEEL, ink(k.hull))
+    between(mut c, p, theirs, PLANK, KEEL, ink(k.low))
+    c.quad_bezier(on(p, theirs, NEAR.a), on(p, theirs, NEAR.m), on(p, theirs, NEAR.b), ui.canvas.StrokeStyle { width: 1.7 * p.f, ink: ink(k.rim), caps: ui.CAP_ROUND })
 }

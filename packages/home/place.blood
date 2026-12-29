@@ -16,10 +16,10 @@ pub const CREW_H: f32 = 58.0
 /// The least a machine takes up beside another.
 const SLOT: f32 = 118.0
 
-pub const STONE_W: f32 = 166.0
-pub const STONE_H: f32 = 48.0
+pub const SHARE_W: f32 = 116.0
+pub const SHARE_H: f32 = 76.0
 pub const ISLE_W: f32 = 140.0
-pub const ISLE_H: f32 = 100.0
+pub const ISLE_H: f32 = 96.0
 
 /// `at` is an index into the home's own list; `x` is a centre and `y` a top edge.
 @derive(Copy, Eq, Show)
@@ -188,11 +188,30 @@ priv fn even(w: f32, n: u64, i: u64, margin: f32) -> f32 { margin + (w - 2.0 * m
 
 struct Taken { x: f32, y: f32, w: f32, h: f32 }
 
-priv fn free(taken: [Taken], x: f32, y: f32) -> bool {
+/// Whether a boat can lie there, with `air` to what is above and below it.
+priv fn free(taken: [Taken], x: f32, y: f32, air: f32) -> bool {
     for t in taken {
-        if std.f32.abs(t.x - x) < (t.w + STONE_W) / 2.0 + 6.0 && y < t.y + t.h + 8.0 && t.y < y + STONE_H + 8.0 { return false }
+        if std.f32.abs(t.x - x) < (t.w + SHARE_W) / 2.0 + 2.0 && y < t.y + t.h + air && t.y < y + SHARE_H + air { return false }
     }
     true
+}
+
+/// The middle and the top of open water for a boat, between `top` and `low`: at `near`, under its person, when there is
+/// room, and otherwise as close to that as can be. Boats lie loosely when that keeps them near, and close together when not.
+priv fn berth(taken: [Taken], near: f32, w: f32, top: f32, low: f32) -> Option<(f32, f32)> {
+    let edge = SHARE_W / 2.0 + 8.0
+    for (air, steps) in [(12.0f32, 9u64), (2.0, 60)] {
+        for step in 0..steps {
+            let side = ((step + 1) / 2).to_f32() * 16.0
+            let x = std.f32.clamp(if step % 2 == 0 { near + side } else { near - side }, edge, std.f32.max(w - edge, edge))
+            for row in 0..60 {
+                let y = top + row.to_f32() * 10.0
+                if y + SHARE_H > low { break }
+                if free(taken, x, y, air) { return .Some((x, y)) }
+            }
+        }
+    }
+    .None
 }
 
 /// How many places behind a machine are taken.
@@ -259,23 +278,11 @@ pub fn place_at(home: home.model.Home, w: f32, h: f32, b: Bank) -> Places {
         // Somebody's Fae is with their house.
         if home.shares[i].is_fae() { faes += 1; continue }
         if p.shares.len() == MAX_SHARES { continue }
-        // A stone whose person is not drawn would float with nobody behind it.
+        // A boat whose person is not drawn would float with nobody behind it.
         let near = if p.houses.all.find({ s => home.people[s.at].id == home.shares[i].person }) is .Some(who) { who.x } else if p.post is .Some(at) && home.unlinked.any({ x => x.id == home.shares[i].person }) { at.0 } else { continue }
-        let spot: Option<Spot> = .None
-        // Under its person when there is room, otherwise the nearest open water.
-        for step in 0..24 {
-            if spot.is_some() { break }
-            let side = ((step + 1) / 2).to_f32() * 40.0
-            let x = std.f32.clamp(if step % 2 == 0 { near + side } else { near - side }, STONE_W / 2.0 + 8.0, std.f32.max(w - STONE_W / 2.0 - 8.0, STONE_W / 2.0 + 8.0))
-            for row in 0..12 {
-                let y = top + row.to_f32() * 28.0
-                if y + STONE_H > p.shore - 20.0 { break }
-                if free(taken, x, y) { spot = .Some(Spot { at: i, x, y }); break }
-            }
-        }
-        let .Some(s) = spot else { continue }
-        p.shares.push(s)
-        taken.push(Taken { x: s.x, y: s.y, w: STONE_W, h: STONE_H })
+        let .Some((x, y)) = berth(taken, near, w, top, p.shore - 14.0) else { continue }
+        p.shares.push(Spot { at: i, x, y })
+        taken.push(Taken { x, y, w: SHARE_W, h: SHARE_H })
     }
     p.more = home.machines.len() + home.spaces.len() + home.shares.len() - p.machines.len() - p.spaces.len() - p.shares.len() - faes - met
     p
