@@ -14,3 +14,8 @@ int32_t desktop_held(float *out, size_t len);
 // Brings the app with this number to the front, when it is still running and `part` is in the path of its program.
 // 1 when it is, and 0 when there is no such app or where this cannot be done.
 uint32_t desktop_bring(uint32_t pid, const uint8_t *part, size_t len);
+
+// 1 when some part of one of the app's windows can be seen, or where this cannot be known, and 0 when none can.
+//
+// Only for the thread that draws.
+uint32_t desktop_seen(void);

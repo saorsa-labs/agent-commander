@@ -113,13 +113,16 @@ priv fn half(mut c: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, up: bool,
 
 struct Paint { wall: u32, roof: u32, lit: u32, rock: u32, weed: u32, pine: u32, bark: u32, moss: u32, moss2: u32, heather: u32, mast: u32 }
 
-priv fn paint(dark: bool) -> Paint {
-    if dark { Paint { wall: 0xA9B7B6, roof: 0x0F181B, lit: 0xF6D3B4, rock: 0x54625F, weed: 0x222E2D, pine: 0x101B1E, bark: 0x3A3631, moss: 0x2F484A, moss2: 0x23383B, heather: 0x5A4850, mast: 0x74827E } } else { Paint { wall: 0xFCFBF8, roof: 0x4A6468, lit: 0xE9B9A6, rock: 0xD9CDB9, weed: 0x8A8B76, pine: 0x37605F, bark: 0x9C7F63, moss: 0x8FAE9F, moss2: 0x6F9489, heather: 0xBC929A, mast: 0x4A6468 } }
+/// In the light `c`. A window or a lamp has its own.
+priv fn paint(dark: bool, c: loch.Cast) -> Paint {
+    let k = if dark { Paint { wall: 0xA9B7B6, roof: 0x0F181B, lit: 0xF6D3B4, rock: 0x54625F, weed: 0x222E2D, pine: 0x101B1E, bark: 0x3A3631, moss: 0x2F484A, moss2: 0x23383B, heather: 0x5A4850, mast: 0x74827E } } else { Paint { wall: 0xFCFBF8, roof: 0x4A6468, lit: 0xE9B9A6, rock: 0xD9CDB9, weed: 0x8A8B76, pine: 0x37605F, bark: 0x9C7F63, moss: 0x8FAE9F, moss2: 0x6F9489, heather: 0xBC929A, mast: 0x4A6468 } }
+    Paint { wall: c.on(k.wall), roof: c.on(k.roof), rock: c.on(k.rock), weed: c.on(k.weed), pine: c.on(k.pine), bark: c.on(k.bark), moss: c.on(k.moss), moss2: c.on(k.moss2), heather: c.on(k.heather), mast: c.on(k.mast), ..k }
 }
 
 /// Two mooring posts with a rope between them, 62 by 40. All unlinked agents share them.
-priv fn moorings(mut c: ui.canvas.Ctx, dark: bool) {
+priv fn moorings(mut c: ui.canvas.Ctx, dark: bool, cast: loch.Cast) {
     let (wood, top, rope) = if dark { (0x5E4D3Bu32, 0x7C6A55u32, 0xA9B7B6u32) } else { (0x8A6F52u32, 0xB79C7Cu32, 0x4A6468u32) }
+    let (wood, top, rope) = (cast.on(wood), cast.on(top), cast.on(rope))
     for (x, y) in [(16.0f32, 14.0f32), (38.0, 9.0)] {
         block(mut c, x, y, 8.0, 40.0 - y, ink(wood))
         block(mut c, x, y, 3.0, 40.0 - y, ink(top))
@@ -198,8 +201,8 @@ priv fn pine(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, k: Paint) {
 }
 
 /// An island, 140 by 60, in one of three shapes.
-priv fn isle(mut c: ui.canvas.Ctx, dark: bool, shape: u64) {
-    let k = paint(dark)
+priv fn isle(mut c: ui.canvas.Ctx, dark: bool, cast: loch.Cast, shape: u64) {
+    let k = paint(dark, cast)
     ground(mut c, k, 70.0, 53.0, 64.0, 18.0)
     match shape {
         0 => {
@@ -239,9 +242,9 @@ priv fn boat(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, hull: u32, k: Paint) 
 }
 
 /// Two boats in the strip of water that is always free, between the names on the bank and the first island.
-priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool) {
+priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool, cast: loch.Cast) {
     v.canvas_static("boats", ui.Size { w, h: horizon + 96.0 }) { mut c =>
-        let k = paint(dark)
+        let k = paint(dark, cast)
         boat(mut c, w * 0.17, horizon + 84.0, 18.0, k.wall, k)
         boat(mut c, w * 0.87, horizon + 78.0, 15.0, k.heather, k)
     }
@@ -261,13 +264,13 @@ const GOLD: (u32, u32) = (0xF3BE78, 0xF6C98A)
 
 /// The island of the Fae, `MOOT_ISLE_W` by `MOOT_ISLE_H`: a ring of standing stones with a light in it. In layers:
 /// the land and the far stones, the light, and the near stones.
-priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
+priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool, cast: loch.Cast) {
     let size = ui.Size { w: home.place.MOOT_ISLE_W, h: home.place.MOOT_ISLE_H }
     let gold = if dark { GOLD.1 } else { GOLD.0 }
-    let (lit, shade) = (ink(if dark { 0x8D9B97 } else { 0xEFE6D6 }), ink(if dark { 0x46534F } else { 0x9F9079 }))
+    let (lit, shade) = (ink(cast.on(if dark { 0x8D9B97 } else { 0xEFE6D6 })), ink(cast.on(if dark { 0x46534F } else { 0x9F9079 })))
     v.stack("land", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
         v.canvas_static("far", size) { mut c =>
-            let k = paint(dark)
+            let k = paint(dark, cast)
             ground(mut c, k, 115.0, 68.0, 107.0, 26.0)
             for (x, y, h, lean) in [(82.0f32, 49.0f32, 25.0f32, 2.0f32), (104.0, 46.0, 31.0, -1.0), (127.0, 46.0, 27.0, 1.5), (148.0, 49.0, 23.0, -2.5)] { menhir(mut c, x, y, h, lean, lit, shade) }
         }
@@ -406,7 +409,9 @@ priv fn share(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, x: 
     v.text("w", lasts(x), if soon { told } else { small })
 }
 
-priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool) {
+priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool, cast: loch.Cast) {
+    // There is no light on the water to glitter.
+    if cast.glow < 0.02 { return }
     let top = home.place.horizon(size.h)
     let deep = home.place.shore(size.h) - top
     v.canvas("glints", size) { mut c, _ =>
@@ -414,9 +419,9 @@ priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool) {
             let f = i.to_f32()
             let d = (f * 0.61803) % 1.0
             let y = top + 8.0 + d * d * (deep - 36.0)
-            let x = size.w * loch.SUN_X + ((f * 0.7548) % 1.0 - 0.5) * 2.0 * (8.0 + 62.0 * d)
+            let x = size.w * cast.x + ((f * 0.7548) % 1.0 - 0.5) * 2.0 * (8.0 + 62.0 * d)
             let long = 3.0 + 13.0 * d
-            let k = ui.Color.from_rgb(if dark { 0xDCEBE6 } else { 0xFFFFFF }, 0.18 + 0.14 * d)
+            let k = ui.Color.from_rgb(cast.on(if dark { 0xDCEBE6 } else { 0xFFFFFF }), (0.18 + 0.14 * d) * cast.glow)
             let drift = ui.canvas.Drift.Breathe { period_ns: 3_100_000_000 + i * 170_000_000, low: 0.0 }
             for n in 0..3 {
                 let g = 1.0 - n.to_f32() * 0.3
@@ -488,7 +493,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let dark = s.dark()
     let p = s.palette()
     if !s.loch.is_none() { v.image("water", size, s.loch) }
-    if !s.still { glints(mut v, size, dark) }
+    if !s.still { glints(mut v, size, dark, s.cast) }
     let name = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(21.0, SERIF) })
     let small = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
@@ -498,7 +503,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let bank = home.place.bank(h, size.w)
     let row = along(s, h, mut v, bank, where.horizon)
     // On a very low loch they would lie on the sand.
-    if where.shore > where.horizon + 120.0 { boats(mut v, size.w, where.horizon, dark) }
+    if where.shore > where.horizon + 120.0 { boats(mut v, size.w, where.horizon, dark, s.cast) }
     // Those whose house is drawn come first, when there are more than can hover there.
     let met: Vec<str> = []
     if where.moot.is_some() {
@@ -554,7 +559,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
             seen(s, h, mut v, "person", key, spot.x, spot.y, wide, clear, pitch, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
                 let of = ui.Size { w: mootstone.folk.HOUSE_W * f, h: mootstone.folk.HOUSE_H * f }
                 v.stack("house", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
-                    v.canvas_static("c", of) { mut c => mootstone.folk.house(mut c, mootstone.folk.Pen { f, dark }, who.id, who.standing.here() || !call.is_empty()) }
+                    v.canvas_static("c", of) { mut c => mootstone.folk.house(mut c, mootstone.folk.Pen { f, dark, cast: s.cast }, who.id, who.standing.here() || !call.is_empty()) }
                     // In front of the right half, so that the left chimney, the one that smokes, can still be seen.
                     chosen(s, mut v, who.id, (mootstone.folk.HOUSE_LEFT + 30.0) * f, 8.0 * f, 32.0 * f)
                 }
@@ -604,14 +609,14 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         let wrote = h.unlinked.filter({ p => mootstone.pages.waiting(s, p).is_some() }).len()
         let many = home.words.count(h.unlinked.len(), "unlinked agent")
         thing(s, h, mut v, "post", 0, x, y, home.place.POST_W, .Unlinked, if wrote > 0 { "$many. $wrote of them wrote to you." } else { "$many that you know. Nobody has proven whose they are." }) { mut v =>
-            v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => moorings(mut c, dark) }
+            v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => moorings(mut c, dark, s.cast) }
             v.text("n", "Unlinked agents", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets { top: 6.0 } }))
             v.text("w", if wrote > 0 { "$wrote wrote to you" } else { "${h.unlinked.len()} you know" }, if wrote > 0 { told } else { small })
         }
     }
     if where.moot is .Some((x, y)) {
         thing(s, h, mut v, "moot", 0, x, y + home.place.HOVER, home.place.MOOT_ISLE_W, .Together, "The Fae: ${home.words.whose_fae(h, h.gathered())}, for ${home.words.cause(h)}.") { mut v =>
-            moot(mut v, dark, s.still)
+            moot(mut v, dark, s.still, s.cast)
             v.text("n", "The Fae", name)
             v.text("w", x0x_base.text.clean_capped(home.words.cause(h), 24), small)
         }
@@ -621,7 +626,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         let x = h.spaces[spot.at]
         thing(s, h, mut v, "space", i, spot.x, spot.y, home.place.ISLE_W, .Space(x.id.clone()), home.words.space_line(x)) { mut v =>
             v.stack("land", ui.Box { w: .Fixed(140.0), h: .Fixed(60.0) }) { mut v =>
-                v.canvas_static("c", ui.Size { w: 140.0, h: 60.0 }) { mut c => isle(mut c, dark, i) }
+                v.canvas_static("c", ui.Size { w: 140.0, h: 60.0 }) { mut c => isle(mut c, dark, s.cast, i) }
                 chosen(s, mut v, x.id, 76.0, 14.0, 36.0)
             }
             v.text("n", x0x_base.text.clean_capped(x.name, 18), bold)
@@ -762,7 +767,7 @@ priv fn croft(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<moots
             v.on_click(.Open(.You))
             v.describe(if s.topic is .You { ui.SELECTED } else { 0u8 }, "You, ${h.me}. Your own house.")
             v.stack("me", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
-                v.canvas_static("c", of) { mut c => mootstone.folk.yours(mut c, mootstone.folk.Pen { f, dark: s.dark() }) }
+                v.canvas_static("c", of) { mut c => mootstone.folk.yours(mut c, mootstone.folk.Pen { f, dark: s.dark(), cast: s.cast }) }
                 let (x, y, wide) = mootstone.folk.WINDOW
                 v.col("own", ui.Box { w: .Hug, pad: at((x - wide / 2.0) * f, (y - wide / 2.0) * f) }) { mut v =>
                     if s.picture("you") is .Some(id) { ui.kit.avatar_image(mut v, "a", id, wide * f, .Circle) } else {

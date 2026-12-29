@@ -1,5 +1,5 @@
-/// What a window is not told by itself: which of the keys that go with others are down, where the pointer is, and
-/// another app of ours.
+/// What a window is not told by itself: which of the keys that go with others are down, where the pointer is, whether
+/// anybody can see it, and another app of ours.
 ///
 /// A window hears of these keys only through whatever has the keyboard, and on macOS a move of the pointer does not
 /// say which are down. So whoever wants to know whether they are held over something has to look here.
@@ -10,6 +10,7 @@ namespace desktop
 pub shareable extern service Native {
     fn held(mut at: [f32]) -> i32 = "desktop_held"
     fn bring(pid: u32, part: [u8]) -> u32 = "desktop_bring"
+    fn seen() -> u32 = "desktop_seen"
 }
 
 @derive(Copy, Eq, Show)
@@ -37,3 +38,7 @@ pub fn held() -> Option<Held> needs { Native } {
 /// Brings the app with this number to the front. False when it does not run any more, or when `part` is not in the path
 /// of its program, because then the number has gone to somebody else.
 pub fn bring(pid: u32, part: str) -> bool needs { Native } { let of = std.bytes.of_str(part); Native.bring(pid, of.view_of()) != 0 }
+
+/// Whether any window of this app can be seen: it is not hidden, not in the Dock, and not all behind others. True where
+/// this cannot be known. Only for the thread that draws.
+pub fn seen() -> bool needs { Native } { Native.seen() != 0 }

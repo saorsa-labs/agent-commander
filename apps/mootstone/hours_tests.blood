@@ -1,0 +1,147 @@
+namespace mootstone.hours_tests
+
+priv fn scene(dark: bool, w: f32, h: f32, light: Option<loch.Light>) -> loch.Scene {
+    loch.Scene { w, h, scale: 0.5, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(h), shore: home.place.shore(h), light }
+}
+
+priv fn line(v: u8) -> f32 { let c = v.to_f32() / 255.0; if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+priv fn bright(r: u8, g: u8, b: u8) -> f32 { 0.2126 * line(r) + 0.7152 * line(g) + 0.0722 * line(b) }
+priv fn part(rgb: u32, by: u32) -> u8 { ((rgb >> by) & 255u32).to_u8() }
+
+/// The least contrast that letters of this ink have anywhere they may stand: at the top, under the houses, on the
+/// water, and on the sand.
+priv fn least(s: loch.Scene, px: [u8], ink: u32) -> [f32; 4] {
+    let own = bright(part(ink, 16), part(ink, 8), part(ink, 0))
+    let out: [f32; 4] = [99.0, 99.0, 99.0, 99.0]
+    // The letters of a name begin below the stones of the bank.
+    let bands = [(8.0f32, 46.0f32), (s.horizon + 9.0, s.horizon + 52.0), (s.horizon + 52.0, s.shore - 24.0), (s.shore + 24.0, s.h - 2.0)]
+    let w = s.px_w()
+    for b in 0..4 {
+        // The hills are never under letters, and on a low loch they begin higher.
+        if b == 0 && s.horizon < 120.0 { continue }
+        let row = (bands[b].0 * s.scale).to_u64()
+        while row < (bands[b].1 * s.scale).to_u64() {
+            for x in 0..w {
+                let at = (row * w + x) * 4
+                let l = bright(px[at], px[at + 1], px[at + 2])
+                let c = (std.f32.max(l, own) + 0.05) / (std.f32.min(l, own) + 0.05)
+                if c < out[b] { out[b] = c }
+            }
+            row += 1
+        }
+    }
+    out
+}
+
+priv fn both(s: loch.Scene, p: x0x_base.palette.Palette) -> [[f32; 4]; 2] needs { std.tasks.Tasks } {
+    let px = loch.paint(s)
+    [least(s, px, p.ink), least(s, px, p.heather)]
+}
+
+/// The sun at every height, on both sides, and the moon at night: high, low, full, thin and not there.
+priv fn all() -> Vec<loch.Light> {
+    let out: Vec<loch.Light> = []
+    let up: f32 = -16.0
+    while up < 62.0 {
+        let x = std.f32.clamp(0.07 + 0.43 * (up + 2.0) / 50.0, 0.07, 0.5)
+        out.push(loch.Light { sun: up, sun_x: x })
+        out.push(loch.Light { sun: up, sun_x: 1.0 - x, late: 1.0 })
+        if up < 2.0 { for (h, at, lit) in [(4.0f32, 0.1f32, 1.0f32), (20.0, 0.42, 1.0), (55.0, 0.6, 0.98), (16.0, 0.85, 0.25)] { out.push(loch.Light { sun: up, sun_x: 0.93, late: 1.0, moon: h, moon_x: at, lit }) } }
+        up += if up < 14.0 { 2.0 } else { 8.0 }
+    }
+    out
+}
+
+test "at every hour, in light and in dark, what is written on the loch can be read" {
+    provide { std.tasks.PoolTasks } {
+        for dark in [false, true] {
+            let p = if dark { x0x_base.palette.dark() } else { x0x_base.palette.light() }
+            for (w, h) in [(734.0f32, 800.0f32), (740.0, 486.0), (574.0, 700.0)] {
+                let usual = both(scene(dark, w, h, .None), p)
+                for l in all() {
+                    let now = both(scene(dark, w, h, .Some(l)), p)
+                    for i in 0..2 { for b in 0..4 {
+                        // As well as it always could, or as well as anybody asks for: 7 to 1, and 3 for the few words in heather.
+                        let must = std.f32.min(usual[i][b], if i == 0 { 7.0 } else { 3.0 }) - 0.06
+                        if now[i][b] < must { std.test.fail_msg("dark $dark, $w x $h, ink $i, band $b: ${now[i][b]} and not $must ($l)") }
+                    } }
+                }
+            }
+        }
+    }
+}
+
+test "the light changes so little from one turn to the next that nobody sees it" {
+    provide { std.tasks.PoolTasks } {
+        let tromso = almanac.Place { north: 69.65, east: 18.96 }
+        let singapore = almanac.Place { north: 1.28, east: 103.85 }
+        let (worst, which) = (0.0f32, "")
+        // Midsummer, a full moon in September, a half one and a full one in December, and the day on which the sun of
+        // Singapore begins to go the other way.
+        for (p, day) in [(mootstone.hours.LONDON, 1_782_000_000u64), (mootstone.hours.LONDON, 1_790_380_800), (mootstone.hours.LONDON, 1_797_465_600), (mootstone.hours.LONDON, 1_798_070_400), (tromso, 1_782_000_000), (tromso, 1_790_380_800), (tromso, 1_798_070_400), (singapore, 1_774_310_400), (singapore, 1_774_396_800)] {
+            for dark in [false, true] {
+                let was: Option<Vec<u8>> = .None
+                let steps: Vec<f32> = []
+                for i in 0..721 {
+                    let of = loch.Scene { scale: 0.1, ..scene(dark, 734.0, 800.0, .Some(mootstone.hours.light(p, mootstone.hours.turn(day) + i))) }
+                    let px = loch.paint(of)
+                    if was is .Some(old) {
+                        // The row that changes most, of 255. The sun and the moon themselves move on, so one spot counts for little.
+                        let row = of.px_w() * 4
+                        let most: u64 = 0
+                        for y in 0..px.len() / row {
+                            let sum: u64 = 0
+                            for at in y * row..(y + 1) * row { sum += std.num.min(std.num.max(px[at], old[at]).to_u64() - std.num.min(px[at], old[at]).to_u64(), 12) }
+                            most = std.num.max(most, sum)
+                        }
+                        steps.push(most.to_f32() / (row / 4 * 3).to_f32())
+                    }
+                    was = .Some(move px)
+                }
+                // Dusk near the equator goes fast. What must not be is one step that is larger than those around it.
+                for i in 1..steps.len() - 1 {
+                    let alone = steps[i] - std.f32.max(steps[i - 1], steps[i + 1]) * 1.5
+                    if alone > worst { worst = alone; which = "$day, ${p.north}, dark $dark, turn $i: ${steps[i]} after ${steps[i - 1]}, before ${steps[i + 1]}" }
+                }
+            }
+        }
+        if worst > 0.8 { std.test.fail_msg(which) }
+    }
+}
+
+test "what is high goes over the crag, and only what is low sets behind it" {
+    let s = scene(false, 734.0, 800.0, .None)
+    let at: fn(loch.Scene, f32, f32) -> f32 = { s, up, x => loch.sun_at(loch.Scene { light: .Some(loch.Light { sun: up, sun_x: x }), ..s }) - s.ridge(2, s.w * x) }
+    assert at(s, 25.0, 0.70) < 0.0 && at(s, 18.0, 0.78) < 0.0
+    assert at(s, 3.0, 0.72) > 0.0
+}
+
+test "in a night without a moon nothing is painted again" {
+    // 15 June 2026, new moon, seen from farther south, where it gets dark.
+    let p = almanac.Place { north: 37.98, east: 23.73 }
+    let from = mootstone.hours.turn(1_781_557_200)
+    for i in 0..40 { assert mootstone.hours.light(p, from + i) == mootstone.hours.light(p, from) }
+}
+
+test "the sun goes over the loch from the left to the right, and in the south from the right to the left" {
+    let noon = 1_782_043_200u64
+    let at: fn(almanac.Place, u64) -> loch.Light = { p, unix => mootstone.hours.light(p, mootstone.hours.turn(unix)) }
+    let (a, b, c) = (at(mootstone.hours.LONDON, noon - 25_000), at(mootstone.hours.LONDON, noon), at(mootstone.hours.LONDON, noon + 25_000))
+    assert a.sun_x < 0.2 && std.f32.abs(b.sun_x - 0.5) < 0.01 && c.sun_x > 0.8
+    assert a.late < 0.5 && c.late > 0.5
+    let sydney = almanac.Place { north: -33.87, east: 151.22 }
+    // Noon there is ten hours earlier.
+    let (a, c) = (at(sydney, noon - 36_300 - 12_000), at(sydney, noon - 36_300 + 12_000))
+    assert a.sun_x > 0.6 && c.sun_x < 0.4
+    assert a.late < 0.5 && c.late > 0.5
+}
+
+test "an hour is only read when it is one" {
+    assert mootstone.hours.asked("2026-06-21T21:30") == .Some(1_782_077_400)
+    for x in ["", "21:30", "2026-13-01T00:00", "tonight"] { assert mootstone.hours.asked(x).is_none() }
+}
+
+test "without an hour everything on the loch keeps its own colours" {
+    assert loch.Scene { w: 100.0, h: 100.0, horizon: 30.0, shore: 70.0 }.cast() == loch.Cast {}
+    for x in [0x000000u32, 0xFFFFFF, 0x4C6A61, 0x5A4850] { assert loch.Cast {}.on(x) == x }
+}

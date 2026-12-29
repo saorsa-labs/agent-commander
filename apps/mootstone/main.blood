@@ -75,6 +75,10 @@ struct Options {
     /// The look that this program is, and the plain MootStone that it stands in for.
     worn: str = ""
     plain: str = ""
+    /// The hour over the invented loch, as `2026-06-21T21:30` in UTC. Without it the light is always the same.
+    sky: str = ""
+    /// How many seconds pass there in one of ours, so that a day can be watched in a few minutes.
+    pace: u64 = 0
     /// Fae was awake in the window before this one.
     wake: bool = false
     /// The invented home shows how a look is asked for: see `mootstone.wish.pose`.
@@ -82,7 +86,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --call HOW, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --call HOW, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -114,6 +118,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--worn" => { out.worn = next; i += 1 }
             "--plain" => { out.plain = next; i += 1 }
             "--wake" => out.wake = true
+            "--sky" => { out.sky = next; i += 1 }
+            "--pace" => { out.pace = std.num.parse_u64(next) catch { _ => 0 }; i += 1 }
             "--wish" => { out.wish = next; i += 1 }
             "--look-over" => { out.look_over = next; i += 1 }
             "--look" => { out.look = next; i += 1 }
@@ -324,9 +330,21 @@ priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app
 }
 
 /// The loch as this window needs it now.
-priv fn water(size: ui.Size, scale: f32, dark: bool) -> loch.Scene {
-    loch.Scene { w: size.w, h: size.h, scale, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h) }
+priv fn water(size: ui.Size, scale: f32, dark: bool, light: Option<loch.Light>) -> loch.Scene {
+    loch.Scene { w: size.w, h: size.h, scale, dark: if dark { 1.0 } else { 0.0 }, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h), light }
 }
+
+/// Puts the loch `of`, painted as `px`, under everything, and its light on what stands there.
+priv fn lay(mut s: mootstone.shore.State, of: loch.Scene, px: Vec<u8>, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) needs { ui.WindowHost } {
+    let id = s.loch
+    let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, px, of.px_w(), of.px_h()) })
+    s.loch = id
+    s.cast = of.cast()
+    r.invalidate_all()
+}
+
+/// Whether they are alike but for the hour.
+priv fn same_but_hour(a: loch.Scene, b: loch.Scene) -> bool { (loch.Scene { light: b.light, ..a }) == b }
 
 /// Where this app is installed, or why it cannot take a new version there.
 priv fn settle(own: str, plain: str) -> std.Result<upkeep.renewal.Home, str> needs { std.sys.Fs, std.sys.Process } {
@@ -582,6 +600,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let changed = std.sync.Channel.new<mootstone.bench.Told>(64)
         defer std.sync.Channel.release(move changed)
         if !opts.demo || trial { s.changing.source = code.clone() }
+        let hours = std.sync.Channel.new<loch.Scene>(1)
+        defer std.sync.Channel.release(move hours)
+        let lochs = std.sync.Channel.new<(loch.Scene, Vec<u8>)>(1)
+        defer std.sync.Channel.release(move lochs)
         // The changed one, while it is open beside this one.
         let beside_it: Vec<std.sys.IoChild> = []
         // Which of the programs apart runs, by its number.
@@ -633,6 +655,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
             let maker = fork { if !opts.demo { mootstone.workshop.run(own, around, orders_made, replies, works, made) } }
             let changer = fork { if (!opts.demo || trial) && code is .Some(src) { mootstone.bench.run(own, around, src, to_change, ends, changed) } }
+            // The light of the next hour is painted beside the window, so that it never waits for that.
+            let painter = fork { loop { let .Ok(of) = try hours.recv() else { break }; if lochs.send((of, loch.paint(of))) is .Err(_) { break } } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
             let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest) } }
@@ -643,6 +667,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let painted: Option<loch.Scene> = .None
             let slots: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
             let wanted: Option<loch.Scene> = .None
+            // The one that is being painted for another hour, and where the sun is looked for. The invented home has no hour,
+            // unless one was asked for.
+            let under_way = false
+            let asked: Option<u64> = if opts.demo { mootstone.hours.asked(opts.sky) } else { .None }
+            let since = now_ms()
+            let sun_over: Option<almanac.Place> = if !opts.demo { .Some(almanac.here(s.utc_secs)) } else if asked.is_some() { .Some(mootstone.hours.LONDON) } else { .None }
             let ticks: u64 = 0
             let resting = false
             let heard = unix_now()
@@ -735,6 +765,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if win.focused && !front && opts.picture.is_empty() {
                     s.system_dark = x0x_base.palette.detect_system_dark()
                     less = less_motion()
+                    // You may have gone to another time zone meanwhile.
+                    if !opts.demo { s.utc_secs = from_utc(); sun_over = .Some(almanac.here(s.utc_secs)) }
                 }
                 // This turn may have come without a message. What appears now has stood since now, not since the last one.
                 s.now_ms = now_ms()
@@ -904,19 +936,28 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 s.still = less || !win.focused
                 let size = mootstone.shore_view.loch_size(win.w, win.h)
                 if s.home is .Some(h) { let fit = home.place.houses(h, home.place.bank(h, size.w), 0.0, home.place.Bank {}).fit; mootstone.bank.fitted(mut s, fit) }
-                let want = water(size, win.scale, s.dark())
+                let turn = mootstone.hours.turn(if asked is .Some(t) { t + (now_ms() - since) * opts.pace / 1000 } else { unix_now() })
+                let light: Option<loch.Light> = if sun_over is .Some(p) { .Some(mootstone.hours.light(p, turn)) } else { .None }
+                let want = water(size, win.scale, s.dark(), light)
+                // Only the hour is another one, and there is no hurry.
+                let later = painted is .Some(p) && p != want && same_but_hour(p, want)
+                if later && !under_way && (desktop.seen() || !opts.picture.is_empty()) { under_way = hours.try_send(want) is .Ok(_) }
+                while lochs.try_recv() is .Ok(got) {
+                    under_way = false
+                    let (of, px) = move got
+                    // The window was made another size meanwhile, or dark, or was painted anew since.
+                    if !same_but_hour(of, want) || painted == .Some(want) { continue }
+                    lay(mut s, of, px, mut r)
+                    painted = .Some(of)
+                }
                 if wanted != .Some(want) { wanted = .Some(want); resting = false }
                 // The old picture stretches while the window is being pulled, and is painted again when it rests.
                 let same_light = painted is .Some(p) && p.dark == want.dark
-                if painted != .Some(want) && (resting || !same_light) && size.w >= 1.0 && size.h >= 1.0 {
-                    let px = loch.paint(want)
-                    let id = s.loch
-                    let _ = r.with_window(ui.app.MAIN, { mut w => id = w.replace_image(id, px, want.px_w(), want.px_h()) })
-                    s.loch = id
+                if !later && painted != .Some(want) && (resting || !same_light) && size.w >= 1.0 && size.h >= 1.0 {
+                    lay(mut s, want, loch.paint(want), mut r)
                     painted = .Some(want)
-                    r.invalidate_all()
                 }
-                s.brisk = s.wake || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || opts.pace > 0 || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || (!later && painted != .Some(want)) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE && skin.done() {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -941,6 +982,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let _ = try std.tasks.sleep(std.time.millis(50))
             }
             let _ = std.tasks.Task.join(move caller)
+            // It may be in the middle of a picture, which takes a moment.
+            std.sync.Channel.close(hours)
+            std.sync.Channel.close(lochs)
+            let _ = std.tasks.Task.join(move painter)
             std.tasks.Task.cancel(move maker)
             std.tasks.Task.cancel(move changer)
             std.tasks.Task.cancel(move reader)

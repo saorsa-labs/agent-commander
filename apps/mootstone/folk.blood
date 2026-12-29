@@ -4,8 +4,8 @@ namespace mootstone.folk
 
 /// How large to draw, and whether what is drawn is silent: then it is pale, with a dashed edge. `left` is what stays
 /// free on the left. `aboard` leaves out the feet and the shadow: the boat hides them, but they would show through it
-/// while it is dimmed.
-pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false, pub aboard: bool = false, left: f32 = 0.0 }
+/// while it is dimmed. `cast` is the light that a house stands in.
+pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false, pub aboard: bool = false, left: f32 = 0.0, pub cast: loch.Cast = loch.Cast {} }
 
 pub const ROBOT_W: f32 = 40.0
 pub const ROBOT_H: f32 = 44.0
@@ -154,8 +154,9 @@ pub fn computer(mut c: ui.canvas.Ctx, p: Pen, form: Form, this: bool) {
 
 struct Paint { wall: u32, rock: u32, roof: u32, slope: u32, lit: u32, leaf: u32, bark: u32 }
 
-priv fn paint(dark: bool) -> Paint {
-    if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, slope: 0x101B1E, lit: 0xF6D3B4, leaf: 0x4C6A61, bark: 0x4A4136 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, slope: 0x37605F, lit: 0xE9B9A6, leaf: 0xA3BD9F, bark: 0xB79C7C } }
+priv fn paint(dark: bool, c: loch.Cast) -> Paint {
+    let k = if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, slope: 0x101B1E, lit: 0xF6D3B4, leaf: 0x4C6A61, bark: 0x4A4136 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, slope: 0x37605F, lit: 0xE9B9A6, leaf: 0xA3BD9F, bark: 0xB79C7C } }
+    Paint { wall: c.on(k.wall), rock: c.on(k.rock), roof: c.on(k.roof), slope: c.on(k.slope), leaf: c.on(k.leaf), bark: c.on(k.bark), ..k }
 }
 
 /// A cabbage palm, `h` high: they grow along the street of a village on a mild western loch.
@@ -173,7 +174,7 @@ priv fn palm(mut c: ui.canvas.Ctx, p: Pen, x: f32, h: f32, k: Paint) {
 /// Somebody's house on the far bank, 100 by 40, with a chimney at each gable. The windows are lit when its person is
 /// here. Beside every other house there are palms, and `id` says which.
 pub fn house(mut c: ui.canvas.Ctx, p: Pen, id: str, here: bool) {
-    let k = paint(p.dark)
+    let k = paint(p.dark, p.cast)
     let p = Pen { f: p.f, dark: p.dark, left: HOUSE_LEFT }
     let glass = ink(if here { k.lit } else { k.roof })
     for x in [14.0f32, 39.0] {
@@ -196,6 +197,7 @@ pub fn house(mut c: ui.canvas.Ctx, p: Pen, id: str, here: bool) {
 /// chose, or your letter, is put into the round window.
 pub fn yours(mut c: ui.canvas.Ctx, p: Pen) {
     let (wall, side, roof, slope, rim) = if p.dark { (0xB9C9C4u32, 0x8FA39Fu32, 0x3E5B5Eu32, 0x314A4Du32, 0x3E5B5Eu32) } else { (0xFBF8F2u32, 0xDDD2C1u32, 0x3F5F61u32, 0x35595Au32, 0x3F5F61u32) }
+    let (wall, side, roof, slope) = (p.cast.on(wall), p.cast.on(side), p.cast.on(roof), p.cast.on(slope))
     box(mut c, p, 10.0, 62.4, 77.0, 2.0, ui.Color.from_rgb(0x213034, if p.dark { 0.3 } else { 0.13 }))
     box(mut c, p, 64.0, 1.0, 8.0, 13.0, ink(roof))
     box(mut c, p, 62.6, 0.0, 10.8, 3.0, ink(slope))

@@ -1,0 +1,106 @@
+namespace almanac.tests
+
+const LONDON: almanac.Place = almanac.Place { north: 51.508, east: -0.125 }
+const TROMSO: almanac.Place = almanac.Place { north: 69.65, east: 18.96 }
+const SYDNEY: almanac.Place = almanac.Place { north: -33.87, east: 151.22 }
+const DAY: i64 = 86_400
+
+/// Seconds since 1970 of that day in 2026, by its number, and that time in UTC.
+priv fn t(day: i64, hour: i64, minute: i64) -> i64 { 1_767_225_600 + (day - 1) * DAY + hour * 3600 + minute * 60 }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool needs { std.test.Asserts } { if std.f64.abs(a - b) <= by { true } else { std.test.fail_msg("$a is not $b"); false } }
+
+test "the sun stands at noon as high as the season says" {
+    // 20 March, 21 June and 21 December, when it is highest in London.
+    assert near(almanac.at(LONDON, t(79, 12, 8)).sun.up, 38.4, 0.3)
+    assert near(almanac.at(LONDON, t(172, 12, 2)).sun.up, 61.9, 0.1)
+    assert near(almanac.at(LONDON, t(355, 11, 58)).sun.up, 15.1, 0.1)
+}
+
+test "it rises on the left and sets on the right when it should" {
+    let (rise, noon, set) = (almanac.at(LONDON, t(172, 3, 43)).sun, almanac.at(LONDON, t(172, 12, 2)).sun, almanac.at(LONDON, t(172, 20, 21)).sun)
+    assert near(rise.up, -0.8, 0.2)
+    assert near(set.up, -0.8, 0.2)
+    assert rise.along < -0.95 && near(noon.along, 0.0, 0.01) && set.along > 0.95
+    // In winter it keeps to the middle.
+    let low = almanac.at(LONDON, t(355, 8, 4)).sun
+    assert near(low.up, -0.8, 0.3)
+    assert low.along > -0.70 && low.along < -0.55
+}
+
+test "in the far north it does not set in summer, and does not rise in winter" {
+    for h in 0..24 {
+        assert almanac.at(TROMSO, t(172, h.to_i64(), 0)).sun.up > 2.5
+        assert almanac.at(TROMSO, t(355, h.to_i64(), 0)).sun.up < -2.5
+    }
+    // At midnight it is behind whoever looks to where it stands at noon.
+    assert almanac.at(TROMSO, t(172, 22, 45)).sun.before < 0.05
+    assert almanac.at(TROMSO, t(172, 12, 0)).sun.before == 1.0
+}
+
+test "in the southern half it goes from the right to the left" {
+    assert near(almanac.at(SYDNEY, t(355, 1, 53)).sun.up, 79.6, 0.3)
+    assert almanac.at(SYDNEY, t(354, 20, 0)).sun.along > 0.8
+    assert almanac.at(SYDNEY, t(355, 8, 0)).sun.along < -0.8
+}
+
+test "near the equator it goes the way that it really does, and never jumps across" {
+    let singapore = almanac.Place { north: 1.28, east: 103.85 }
+    assert almanac.at(singapore, t(172, 0, 0)).sun.along > 0.5
+    assert almanac.at(singapore, t(355, 0, 0)).sun.along < -0.5
+    let honolulu = almanac.Place { north: 21.31, east: -157.86 }
+    // Around the days on which it begins to go the other way as well.
+    for (p, day) in [(singapore, 172i64), (LONDON, 172), (SYDNEY, 172), (singapore, 82), (singapore, 83), (singapore, 262), (singapore, 263), (singapore, 264), (honolulu, 146), (honolulu, 147), (honolulu, 148), (honolulu, 196), (honolulu, 197), (honolulu, 198)] {
+        let was = almanac.at(p, t(day, 0, 0))
+        for i in 1..720 {
+            let now = almanac.at(p, t(day, 0, 0) + i.to_i64() * 120)
+            if now.sun.up > -12.0 && now.sun.before > 0.0 && was.sun.before > 0.0 { assert std.f64.abs(now.sun.along - was.sun.along) < 0.06 }
+            // The moon is only seen when the sun is nearly down.
+            if now.sun.up < 2.0 && now.moon.up > -3.5 && now.moon.before > 0.0 && was.moon.before > 0.0 { assert std.f64.abs(now.moon.along - was.moon.along) < 0.03 }
+            was = now
+        }
+    }
+}
+
+test "the moon is new, half and full on the days it was" {
+    assert almanac.at(LONDON, t(166, 2, 54)).lit < 0.01
+    assert near(almanac.at(LONDON, t(172, 21, 55)).lit, 0.5, 0.02)
+    assert almanac.at(LONDON, t(180, 23, 57)).lit > 0.985
+    assert almanac.at(LONDON, t(224, 17, 37)).lit < 0.005
+    assert almanac.at(LONDON, t(240, 4, 18)).lit > 0.99
+}
+
+test "at the eclipse of 12 August 2026 the moon stands before the sun" {
+    let s = almanac.at(almanac.Place { north: 43.37, east: -8.40 }, t(224, 18, 28))
+    assert near(s.sun.up, 12.0, 1.0)
+    assert near(s.moon.up, s.sun.up, 0.5)
+    assert near(s.moon.along, s.sun.along, 0.02)
+}
+
+test "a young moon is lit from where the sun went down" {
+    // 18 June 2026, an hour after sunset: the sun is down to the right.
+    let s = almanac.at(LONDON, t(169, 21, 20))
+    assert s.lit > 0.1 && s.lit < 0.25 && s.moon.up > 0.0
+    assert std.f64.cos(s.side) > 0.4 && std.f64.sin(s.side) < 0.0
+}
+
+test "a zone is found by its name, by an older one, or not at all" {
+    let table = "# comment\nAU\t-3352+15113\tAustralia/Sydney\tNew South Wales\nGB\t+513030-0000731\tEurope/London\n"
+    let older = "L Europe/London GB\nR x 1 2\n"
+    assert almanac.zone("/var/db/timezone/zoneinfo/Europe/London") == "Europe/London"
+    assert almanac.zone("/usr/share/zoneinfo/posix/Europe/London") == "Europe/London"
+    assert almanac.zone("/etc/localtime").is_empty()
+    assert almanac.find("Australia/Sydney", table, older) is .Some(p) && near(p.north, -33.867, 0.001) && near(p.east, 151.217, 0.001)
+    assert almanac.find("GB", table, older) is .Some(q) && near(q.north, 51.508, 0.001) && near(q.east, -0.125, 0.001)
+    assert almanac.find("Mars/Base", table, older).is_none()
+    for bad in ["GB\t+51\tX/Y", "GB\t\tX/Y", "GB\t+5130\tX/Y", "GB\t+51a0-00007\tX/Y"] { assert almanac.find("X/Y", bad, "").is_none() }
+}
+
+test "without a table the sun is up from six to six" {
+    let p = almanac.guess(3600)
+    for day in [10i64, 172, 300] {
+        assert near(almanac.at(p, t(day, 5, 0)).sun.up, 0.0, 4.0)
+        assert near(almanac.at(p, t(day, 17, 0)).sun.up, 0.0, 4.0)
+        assert almanac.at(p, t(day, 5, 0)).sun.along < 0.0
+    }
+}
