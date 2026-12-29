@@ -27,18 +27,20 @@ const START_MS: u64 = 120_000
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
-/// What belongs to git does not count as a file of the app, because it can hold commands that run later.
-fn hers(path: str) -> bool { !path.split("/").any({ x => x.lower() == ".git" || x == ".." }) }
+/// What can hold commands that run later does not count as a file of the app: what belongs to git, and the settings
+/// of agents and other tools, whose names start with a dot. An app needs none of them.
+fn hers(path: str) -> bool { !path.split("/").any({ x => x.starts_with(".") || x.lower() == "opencode.json" || x.lower() == "opencode.jsonc" }) }
 
 /// Whether this file lies in the folder, wherever links lead.
 fn inside(folder: str, file: str) -> bool needs { std.sys.Fs } {
-    if !file.starts_with("/") || !hers(file) { return false }
+    if !file.starts_with("/") || file.split("/").any({ x => x == ".." }) { return false }
     // A file that is a link is judged by where it leads, and a new one by the nearest folder that is there.
     let at = file.clone()
     loop {
         if (try { std.sys.Fs.lstat(at)?; true } catch { _ => false }) {
             let real = try { std.sys.Fs.resolve(at)? } catch { _ => return false }
-            return real == folder || (real.starts_with("$folder/") && hers(real))
+            if real != folder && !real.starts_with("$folder/") { return false }
+            return hers(real[folder.len()..]) && hers(file[at.len()..])
         }
         at = try { std.path.parent(at)? } catch { _ => return false }
         if at == "/" || at.is_empty() { return false }
@@ -50,6 +52,9 @@ fn within(folders: [str], files: [str]) -> bool needs { std.sys.Fs } {
     for f in files { let ok = false; for d in folders { if inside(d, f) { ok = true } }; if !ok { return false } }
     files.len() > 0
 }
+
+/// Whether all that it names lies there, and the folder that it does it in as well.
+fn here(folders: [str], a: acp.talk.Asked) -> bool needs { std.sys.Fs } { within(folders, a.places) && (a.at.is_empty() || within(folders, [a.at.clone()])) }
 
 /// Keeps the end of what it writes to its error output.
 fn hear_more(mut kid: std.sys.IoChild, mut tail: std.bytes.Bytes) needs { std.sys.Process } {
@@ -111,7 +116,7 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
         // Read so that it never waits for room, and looked at by nobody: it may hold anything.
         hear_more(mut kid, mut tail)
         for a in t.asked.clone() {
-            let ok = if !a.command.is_empty() { again.contains(a.exact) } else { (a.edits && within([folder.clone()], a.places)) || (a.reads && within(reads, a.places)) }
+            let ok = if !a.command.is_empty() { again.contains(a.exact) } else { (a.edits && here([folder.clone()], a)) || (a.reads && here(reads, a)) }
             if ok { let _ = t.settle(a.n, true) }
         }
         let now: Vec<u64> = []

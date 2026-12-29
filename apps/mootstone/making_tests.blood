@@ -41,6 +41,7 @@ test "Fae chooses by what is known" {
 }
 
 test "nothing goes to anybody before you say so" {
+    if !mootstone.making.can() { return }
     let s = bench()
     press(mut s, .Open(.Making))
     wish(mut s, "A tally of boats")
@@ -49,7 +50,16 @@ test "nothing goes to anybody before you say so" {
     // Too early to have been read.
     press(mut s, .Agree(true))
     assert s.making.orders.is_empty() && s.card_open()
-    // Somebody else, and the card has to stand again.
+    // What is found out meanwhile changes whom Fae would ask, and the card has to stand again.
+    s.now_ms += DWELL_MS
+    let before = mootstone.workshop.App { id: "app-1", wishes: ["x"], by: "Plain", went: .Well }
+    mootstone.pages.hear(mut s, .App(.Apps([move before])))
+    assert mootstone.making.asked(s) == "Plain"
+    press(mut s, .Agree(true))
+    assert s.making.orders.is_empty() && s.card_open()
+    mootstone.pages.hear(mut s, .App(.Apps([])))
+    s.making.apps = []
+    // So it does when you choose somebody else.
     s.now_ms += DWELL_MS
     press(mut s, .Choose(.Hand("Plain")))
     press(mut s, .Agree(true))
@@ -66,6 +76,8 @@ test "a wish said to Fae opens the card, and other words do not" {
     let s = bench()
     s.go_to(.Fae)
     wish(mut s, "Please make me an app that counts boats")
+    // Without a sandbox for it, nobody is asked.
+    if !mootstone.making.can() { assert !(s.topic is .Making) && !s.card_open() && s.making.orders.is_empty(); return }
     assert s.topic is .Making && s.card_open() && s.making.orders.is_empty()
     for x in ["make me a cup of tea", "what makes an app good?", "an app", "write an app store text for my game", "make an app store text"] { assert !mootstone.making.wished(x) }
 }
@@ -73,6 +85,7 @@ test "a wish said to Fae opens the card, and other words do not" {
 fn asked(command: str) -> acp.talk.Asked { acp.talk.Asked.invented("Look around", command) }
 
 test "what an agent asks is shown whole, and waits for you" {
+    if !mootstone.making.can() { return }
     let s = bench()
     press(mut s, .Open(.Making))
     wish(mut s, "A tally of boats")
@@ -94,7 +107,11 @@ test "what an agent asks is shown whole, and waits for you" {
     // What cannot be seen, or read to its end, can only be refused.
     let long = ""
     for _ in 0..7_000 { long.push("x") }
-    for bad in ["ls \u{202e}fdp", move long] {
+    // Shown with four spaces for each tab, this is longer than it looks, and its end would be cut off.
+    let tabbed = ""
+    for _ in 0..10 { for _ in 0..200 { tabbed.push("\t") }; tabbed.push("x\n") }
+    tabbed.push("the end")
+    for bad in ["ls \u{202e}fdp", move long, move tabbed] {
         mootstone.making.hear(mut s, .Asks([asked(bad)]))
         assert says(page(s), "cannot be allowed here") && !page(s).any({ b => b is .Press(l) && l.any({ x => x.0.starts_with("Yes") }) })
     }
@@ -102,6 +119,18 @@ test "what an agent asks is shown whole, and waits for you" {
     let c = acp.talk.Asked.invented("fetch the weather", "")
     mootstone.making.hear(mut s, .Asks([move c]))
     assert says(page(s), "This is all it says") && page(s).any({ b => b is .Code(t) && t == "fetch the weather" })
+    // Whatever comes with a command is there to read, and one that is no command is never allowed for good.
+    let d = asked("npm")
+    d.raw = "publish it"
+    d.at = "/elsewhere"
+    mootstone.making.hear(mut s, .Asks([move d]))
+    assert says(page(s), "It gives more with it") && says(page(s), "/elsewhere") && page(s).any({ b => b is .Code(t) && t == "publish it" })
+    let e = acp.talk.Asked.invented("Remove it", "")
+    e.places = ["/w/a", "/w/b"]
+    e.raw = "for ever"
+    mootstone.making.hear(mut s, .Asks([move e]))
+    for x in ["Remove it", "/w/a\n/w/b", "for ever"] { assert page(s).any({ b => b is .Code(t) && t == x }) }
+    assert page(s).any({ b => b is .Press(l) && l.any({ x => x.0 == "Yes, once" }) && !l.any({ x => x.0 == "Yes, each time" }) })
     press(mut s, .Do(.Making(.Stop)))
     assert s.making.answers.len() == 2 && s.making.answers[1] is .Stop && says(page(s), "Stopping.")
     let a = s.making.apps[0].clone()
@@ -115,9 +144,16 @@ test "what an agent asks is shown whole, and waits for you" {
     assert s.making.apps[0].went is .Stopped
     mootstone.pages.hear(mut s, .App(.Apps([])))
     assert s.making.now.is_none() && s.making.apps.len() == 1
+    // Nor one from before a change to an app that was done already.
+    let older = s.making.apps[0].clone()
+    older.went = .Well
+    s.making.apps[0].wishes.push("In blue")
+    mootstone.pages.hear(mut s, .App(.Apps([move older])))
+    assert s.making.apps[0].wishes.len() == 2 && s.making.apps[0].went is .Stopped
 }
 
 test "an app is opened, changed and deleted" {
+    if !mootstone.making.can() { return }
     let s = bench()
     s.making.read = true
     s.making.apps = [mootstone.workshop.App { id: "app-1", wishes: ["A tally of boats"], by: "Plain", went: .Well, said: "It counts.", ready: true }]

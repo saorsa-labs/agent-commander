@@ -27,7 +27,16 @@ case "$1" in
     ask 12 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/.GIT/hooks/post-commit\"}]"; two=$(yes_or_no)
     ask 13 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/ok\"},{\"path\":\"$2/x\"}]"; three=$(yes_or_no)
     ask 14 '"title":"Write","kind":"edit"'; four=$(yes_or_no)
-    words "$one $two $three $four"; done_ end_turn;;
+    ask 15 '"title":"Read","kind":"read","rawInput":{"path":"~/x"}'; five=$(yes_or_no)
+    ask 16 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"x\",\"cwd\":\"$2\"}"; six=$(yes_or_no)
+    ask 17 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"x\",\"what\":\"$2/x\"}"; seven=$(yes_or_no)
+    ask 18 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"ok\",\"cwd\":\"$PWD\"}"; eight=$(yes_or_no)
+    ask 19 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/.claude/settings.json\"}]"; nine=$(yes_or_no)
+    ask 20 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"$2/.blood/toolchains/std\"}"; ten=$(yes_or_no)
+    ask 21 "\"title\":\"Write\",\"kind\":\"edit\",\"rawInput\":{\"path\":\"$2/.blood/toolchains/std\"}"; eleven=$(yes_or_no)
+    ask 22 '"title":"Write","kind":"edit","rawInput":{"path":"new/one.blood"}'; twelve=$(yes_or_no)
+    ask 23 '"title":"Write","kind":"edit","rawInput":{"path":"new/../../one"}'; thirteen=$(yes_or_no)
+    words "$one $two $three $four $five $six $seven $eight $nine $ten $eleven $twelve $thirteen"; done_ end_turn;;
   cut) words 'Half'; done_ max_tokens;;
   leave) echo 'no key' >&2; exit 0;;
   linger) sleep 30 & echo $! > "$2/pid"; tool 'Think'; wait;;
@@ -54,7 +63,7 @@ fn alive(pid: u32) -> bool needs { std.sys.Process } { (try std.sys.Process.kill
 
 /// Runs it, and gives each question the answer that `how` has for it.
 fn through(b: Bench, mode: str, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines" }
+    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"] }
     let orders = std.sync.Channel.new<acp.work.Order>(8)
     defer std.sync.Channel.release(move orders)
     let tell = std.sync.Channel.new<acp.work.Said>(64)
@@ -98,12 +107,14 @@ test "a file elsewhere is always asked about" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
         if std.os.target() is .Windows { return }
         let b = make()?
+        std.sys.Fs.make_dir_all("${b.other}/.blood/toolchains")?
         defer { let _ = try std.sys.Fs.remove_tree(b.root) }
         // A link out of its folder, what git would run, a second file elsewhere, and one that is not named.
         std.sys.Fs.symlink(b.other, "${b.own}/link")?
         let h = through(b, "far", { _ => (false, false) })
-        assert h.asks.len() == 4
-        assert h.over == .Some(.Ok("no no no no"))
+        // Reading in its own folder and in the tools, and a new file of its own, are not asked about.
+        assert h.asks.len() == 10
+        assert h.over == .Some(.Ok("no no no no no no no yes no yes no yes no"))
     }
 }
 
@@ -141,6 +152,13 @@ test "what was said of a tool before counts when it asks" {
     assert !g.command.is_empty() && g.exact == b.exact
     let h = asks(mut t, "13", "{\"toolCallId\":\"h\",\"kind\":\"read\",\"locations\":[{\"path\":\"/w/x\"}],\"rawInput\":{\"paths\":[\"/far/y\"],\"edits\":[{\"file_path\":\"/far/z\"}]}}")?
     assert h.places.contains("/far/y") && h.places.contains("/far/z")
+    // What is given besides the command is shown too, but not what changes nothing.
+    let i = asks(mut t, "14", "{\"toolCallId\":\"i\",\"rawInput\":{\"command\":\"npm\",\"args\":[\"publish\"]}}")?
+    assert i.command == "npm" && i.raw.contains("publish")
+    let j = asks(mut t, "15", "{\"toolCallId\":\"i\",\"rawInput\":{\"command\":\"ls\",\"description\":\"Look\",\"timeout\":5,\"cwd\":\"/w\",\"later\":false}}")?
+    assert j.command == "ls" && j.raw.is_empty()
+    let k = asks(mut t, "16", "{\"toolCallId\":\"i\",\"rawInput\":{\"command\":\"\"}}")?
+    assert k.command == "ls"
     assert t.settle(1, true) && t.take_out().contains("\"id\":\"q\"")
 }
 

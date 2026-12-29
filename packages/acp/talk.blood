@@ -45,7 +45,7 @@ pub struct Asked {
     pub places: Vec<str> = []
     /// The folder that a command runs in, when it names one.
     pub at: str = ""
-    /// Everything it gave its tool, as JSON, when none of the above says what it is about.
+    /// Everything it gave its tool, as JSON, when the above does not say all of it.
     pub raw: str = ""
     /// What has to be the same for the same yes to count again.
     pub exact: str = ""
@@ -173,6 +173,17 @@ fn Talk.update(mut t: Talk, u: std.json.Value) {
 
 fn short(s: str, most: u64) -> str { s[0..s.floor_char_boundary(std.num.min(s.len(), most))].clone() }
 
+/// Whether there is nothing in it, however it is wrapped.
+fn blank(v: std.json.Value) -> bool {
+    match v {
+        .Null => true
+        .Str { value } => value.is_empty()
+        .List { .. } => { for i in 0..v.len() { if v.at_view(i) is .Some(x) && !blank(x) { return false } }; true }
+        .Object { keys, .. } => { for i in 0..v.len() { if v.get_view(keys[i]) is .Some(x) && !blank(x) { return false } }; true }
+        _ => false
+    }
+}
+
 /// Adds what this says to what is known of the same use of a tool, and gives all of it.
 fn Talk.learn(mut t: Talk, u: std.json.Value) -> Call {
     let id = word(u, "toolCallId")
@@ -180,9 +191,8 @@ fn Talk.learn(mut t: Talk, u: std.json.Value) -> Call {
     if !id.is_empty() && t.calls.find_index({ x => x.id == id }) is .Some(i) { if (try t.calls.remove(i)) is .Ok(old) { c = old } }
     for (key, now) in [("title", word(u, "title")), ("kind", word(u, "kind"))] { if !now.is_empty() { if key == "title" { c.title = short(now, MOST_WORDS) } else { c.kind = now.clone() } } }
     if u.get_view("rawInput") is .Some(x) && !x.is_null() {
-        let now = x.encode()
         // One without anything in it does not take back what was said before.
-        if now != "{}" { c.input = move now }
+        if !blank(x) { c.input = x.encode() }
         t.named(mut c, x, false, 0)
     }
     if u.get_view("locations") is .Some(ls) { for i in 0..ls.len() { if ls.at_view(i) is .Some(l) { t.place(mut c, word(l, "path")) } } }
@@ -199,21 +209,25 @@ fn Talk.named(t: Talk, mut c: Call, v: std.json.Value, file: bool, deep: u64) {
     // Too deep to follow, so it counts as a place that is nobody's to allow but yours.
     if deep > 8 { t.place(mut c, "/"); return }
     match v {
-        .Str { value } => if file { t.place(mut c, value) }
+        // One that looks like a place counts as one, whatever it is called. A comment in a program does not.
+        .Str { value } => if file || (!value.contains("\n") && !value.starts_with("// ") && !value.starts_with("/// ") && ["/", "~", "$", "../", "file:"].any({ x => value.starts_with(x) })) { t.place(mut c, value) }
         .List { .. } => for i in 0..v.len() { if v.at_view(i) is .Some(x) { t.named(mut c, x, file, deep + 1) } }
         .Object { keys, .. } => for i in 0..v.len() {
             let k: str = keys[i].clone()
             let low = k.lower()
-            let is_file = low.ends_with("path") || low.ends_with("paths") || low.ends_with("file") || low.ends_with("files") || low.ends_with("filename") || low == "destination" || low == "target"
+            let is_file = low.ends_with("path") || low.ends_with("paths") || low.ends_with("file") || low.ends_with("files") || low.ends_with("filename") || low == "destination" || low == "target" || (file && (low == "name" || low == "uri"))
             if v.get_view(k) is .Some(x) { t.named(mut c, x, is_file, deep + 1) }
         }
         _ => {}
     }
 }
 
+/// A place that is written in short, such as `~/x` or `file:/x`, stays as it is, and so lies in no folder.
+fn Talk.whole(t: Talk, file: str) -> str { if ["/", "~", "$"].any({ x => file.starts_with(x) }) || file.contains(":/") { file.clone() } else { "${t.cwd}/$file" } }
+
 fn Talk.place(t: Talk, mut c: Call, file: str) {
     if file.is_empty() { return }
-    let whole = if file.starts_with("/") { file.clone() } else { "${t.cwd}/$file" }
+    let whole = t.whole(file)
     if !c.places.contains(whole) { c.places.push(whole) }
 }
 
@@ -234,14 +248,24 @@ fn Talk.ask(mut t: Talk, id: str, v: std.json.Value) {
     t.count += 1
     let a = Asked { n: t.count, title: c.title.clone(), places: c.places.clone(), id: id.clone(), yes: move yes, no: move no }
     if (try std.json.Value.parse_bytes(std.bytes.of_str(c.input))) is .Ok(raw) {
+        // What a command or a folder is called here. Everything else that it gave is shown as it is.
+        let told: Vec<str> = []
         for key in ["command", "cmd", "script"] {
             let .Some(x) = raw.get_view(key) else { continue }
             if x.as_str() is .Some(s) { a.command = s } else {
                 for i in 0..x.len() { if x.at_view(i) is .Some(w) { if i > 0 { a.command.push(" ") }; let s = w.as_str() ?? w.encode(); a.command.push(if s.contains(" ") { "\"$s\"" } else { s }) } }
             }
-            if !a.command.is_empty() { break }
+            if !a.command.is_empty() { told.push(key.clone()); break }
         }
-        for key in ["cwd", "workdir", "working_directory", "directory", "dir_path"] { if a.at.is_empty() { a.at = word(raw, key) } }
+        for key in ["cwd", "workdir", "working_directory", "directory", "dir_path"] { let x = word(raw, key); if a.at.is_empty() && !x.is_empty() { a.at = t.whole(x); told.push(key.clone()) } }
+        if !a.command.is_empty() && raw is .Object { keys, .. } {
+            for i in 0..raw.len() {
+                let k: str = keys[i].clone()
+                // How long it may take, and a few words about it, change nothing that is done.
+                if told.contains(k) || k == "description" || k == "timeout" { continue }
+                if raw.get_view(k) is .Some(x) && !blank(x) && x.as_bool() != .Some(false) { a.raw = c.input.clone() }
+            }
+        }
     }
     a.edits = c.kind == "edit" && a.command.is_empty()
     a.reads = c.kind == "read" && a.command.is_empty()

@@ -5,7 +5,7 @@ A desktop app for x0x, written in Blood. If you came to make a small app that op
 ## Blood
 
 - Read its skill first: `share/skill/SKILL.md` in the toolchain (`~/.blood/toolchains/v0.0.26/`), or in <https://github.com/anomalyco/blood>. Then `blood guide`, `blood guide std` and `blood guide traps`.
-- The version is pinned in `workspace.blood`, `scripts/build.sh` and the workflows.
+- The version is pinned in `workspace.blood`, `scripts/build.sh`, `apps/mootstone/workshop.blood` (`TOOLCHAIN`) and the workflows.
 
 ## Where things are
 
