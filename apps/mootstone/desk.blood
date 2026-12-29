@@ -41,6 +41,8 @@ pub enum Job {
     Tools
     /// Something about the small apps that were made for you.
     App(mootstone.workshop.Chore)
+    /// Something about changes to this app. The id is that of the one that is worked on.
+    Change(str, mootstone.changing.Chore)
     /// Something about an app that is handed from one person to another.
     Carry(mootstone.handing.Errand)
     /// Asks for a picture for this thing.
@@ -67,6 +69,7 @@ pub enum News {
     NoNet(str)
     Tools(Vec<local_discovery.tools.Tool>)
     App(mootstone.workshop.Done)
+    Change(mootstone.changing.Done)
     Carried(mootstone.handing.News)
     /// For what, and the name of its file; that is empty when none was chosen.
     Face(str, str)
@@ -120,7 +123,7 @@ pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) 
 /// Which of the five hands does a job. A command, a lender, an open file window or a file on its way to a friend must
 /// not hold up a message.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Tools | .App(_) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Carry(_) => 4, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Carry(_) => 4, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
 pub struct Around {
@@ -138,6 +141,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
     if job is .Face(key, env) { return try { News.Face(key.clone(), mootstone.faces.pick(own, key, env)?) } catch { x => News.NoFace(x.why) } }
     if job is .Tools { return .Tools(local_discovery.tools.look(std.os.target(), around.path, around.homes.home, around.homes.appdata)) }
     if job is .App(c) { return .App(mootstone.workshop.chore(own, c)) }
+    if job is .Change(busy, c) { return .Change(mootstone.changing.chore(own, busy, c)) }
     if job is .Carry(_) { let .Carry(e) = move job else { return .Kept(0, "") }; return .Carried(mootstone.handing.work(try { .Some(home.wire.find(dir)?) } catch { _ => .None }, own, move e)) }
     if job is .Forget(file) { mootstone.faces.forget(own, file); return .Kept(0, "") }
     if job is .Plan(step) {
@@ -182,7 +186,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Plan(_) | .Open(_) => .NoPlan("")
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
-        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Carry(_) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) | .Carry(_) => .Kept(0, "")
         .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
     }
 }
@@ -197,7 +201,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
-        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Carry(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) | .Carry(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
 

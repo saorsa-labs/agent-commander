@@ -1,0 +1,282 @@
+/// MootStone, changed the way you want it. You say what should be different, one agent changes a copy of its code, and
+/// another one reads every line of that. You try the changed one beside the one you have, which stays as it is.
+///
+/// It is only here when the program was started with the place where its code is.
+namespace mootstone.changing
+
+/// The card that asks before anybody is given anything: what you want, or a change that is here and is to be read.
+@derive(Eq, Show)
+pub struct Card { pub wish: str, pub id: str = "", pub since: u64 }
+
+pub struct Changing {
+    /// Where the code is, when changes can be made here.
+    pub source: Option<mootstone.bench.Source> = .None
+    pub all: Vec<mootstone.bench.Alter> = []
+    pub read: bool = false
+    pub card: Option<Card> = .None
+    /// The one that is worked on, since when, and what is being done.
+    pub now: str = ""
+    pub from: u64 = 0
+    pub doing: str = ""
+    pub stopping: bool = false
+    /// The one that is open beside this window.
+    pub tried: str = ""
+    /// Every changed line is shown.
+    pub lines: Option<(str, str)> = .None
+    pub dropping: bool = false
+    pub last: u64 = 0
+    /// The window hands these on.
+    pub tasks: Vec<mootstone.bench.Task> = []
+    pub stop: bool = false
+    pub start: str = ""
+    pub back: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Press {
+    /// Has somebody read one that came from a friend.
+    Check(str)
+    Stop
+    Try(str)
+    GoBack
+    /// Shows every changed line, or puts them away.
+    Lines(str)
+    Again(str)
+    Delete
+    Really(str)
+    Keep
+}
+
+pub enum Chore { Look, Drop(str), Lines(str) }
+
+pub enum Done { All(Vec<mootstone.bench.Alter>), Lines(str, str) }
+
+pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs } {
+    match c {
+        .Look => {}
+        .Drop(id) => mootstone.bench.drop(own, id)
+        .Lines(id) => return .Lines(id.clone(), mootstone.bench.lines(own, id))
+    }
+    .All(mootstone.bench.all(own, busy))
+}
+
+/// The fence that all of it needs is there only on macOS yet.
+pub fn can(s: mootstone.shore.State) -> bool { s.changing.source.is_some() && (s.demo || std.os.target() is .MacOs) }
+
+pub fn one(s: mootstone.shore.State, id: str) -> Option<mootstone.bench.Alter> { if s.changing.all.find({ a => a.id == id }) is .Some(a) { .Some(a.clone()) } else { .None } }
+
+pub fn name(a: mootstone.bench.Alter) -> str { if !a.called.is_empty() { a.called.clone() } else { mootstone.making.name(mootstone.workshop.App { id: "", wishes: [a.wish.clone()] }) } }
+
+/// Whether it can be given to somebody: it was made here, read here, and it works here.
+pub fn gives(a: mootstone.bench.Alter) -> bool { a.stage is .Ready && a.from.is_empty() }
+
+/// Who can be asked behind a fence, whom Fae would ask first.
+fn hands(s: mootstone.shore.State) -> Vec<mootstone.bench.Hand> {
+    let out: Vec<mootstone.bench.Hand> = []
+    for (t, _) in mootstone.making.hands(s) { if acp.fence.can(std.os.target(), t.keeps) { out.push(mootstone.bench.Hand { name: t.name.clone(), run: t.run.clone(), keeps: t.keeps.clone() }) } }
+    // Whom you chose comes first.
+    if out.find_index({ h => h.name == s.making.other }) is .Some(i) { let h = out[i].clone(); let _ = try out.remove(i); let _ = try out.insert(0, h) }
+    out
+}
+
+/// Who would write it and who would read it: two of them, when there are two.
+pub fn pair(s: mootstone.shore.State) -> Option<(mootstone.bench.Hand, mootstone.bench.Hand)> {
+    let all = hands(s)
+    if all.is_empty() { return .None }
+    .Some((all[0].clone(), all[if all.len() > 1 { 1 } else { 0 }].clone()))
+}
+
+pub fn enter(mut s: mootstone.shore.State) {
+    s.changing.dropping = false
+    s.changing.lines = .None
+    if s.demo { return }
+    if s.tools.is_none() && !s.jobs.any({ j => j is .Tools }) { s.jobs.push(.Tools) }
+    if !s.changing.read { s.changing.read = true; s.jobs.push(.Change("", .Look)) }
+}
+
+pub fn ask(mut s: mootstone.shore.State, wish: str) {
+    if pair(s).is_none() { s.notice = if s.tools.is_none() { "Still looking for somebody to ask. Try again in a moment." } else { "There is nobody here who can do that behind a fence." }; return }
+    s.close_cards()
+    s.changing.card = .Some(Card { wish: wish.clone(), since: s.now_ms })
+}
+
+/// The card has to stand again, because another name is on it now.
+pub fn stand(mut s: mootstone.shore.State) { if std.mem.take(mut s.changing.card) is .Some(c) { c.since = s.now_ms; s.changing.card = .Some(move c) } }
+
+pub fn ready(s: mootstone.shore.State) -> bool { s.changing.now.is_empty() && pair(s).is_some() && s.changing.card is .Some(c) && mootstone.pages.ripe(s, c.since) }
+
+pub fn terms(s: mootstone.shore.State) -> str {
+    let .Some(c) = s.changing.card else { return "" }
+    let .Some((a, b)) = pair(s) else { return "There is nobody here to ask." }
+    if !c.id.is_empty() { return "${a.name} gets every changed line, and nothing else, and says what they do. Then the changed MootStone is built on this computer. It is not opened until you say so." }
+    let reads = if a.name == b.name { "${a.name} then reads every line of it once more, for there is nobody else here" } else { "${b.name} then reads every line of it" }
+    "${a.name} changes a copy of MootStone's code, and $reads. These words go to both of them. The one you have stays as it is, and you try the new one beside it."
+}
+
+pub fn agree(mut s: mootstone.shore.State, yes: bool) {
+    if !yes { s.changing.card = .None; return }
+    if !ready(s) { return }
+    let .Some(c) = std.mem.take(mut s.changing.card) else { return }
+    let .Some((first, second)) = pair(s) else { return }
+    s.clear()
+    if s.demo { s.notice = "This home is invented, so nobody is asked."; return }
+    if c.id.is_empty() {
+        s.changing.last = if s.unix_ms > s.changing.last { s.unix_ms } else { s.changing.last + 1 }
+        let a = mootstone.bench.Alter { id: "change-${s.changing.last}", wish: c.wish.clone(), by: first.name.clone(), reader: second.name.clone() }
+        begin(mut s, a.clone())
+        s.changing.tasks.push(.Make(a, first, second))
+    } else if one(s, c.id) is .Some(a) {
+        a.reader = first.name.clone()
+        a.stage = .Reading
+        begin(mut s, a.clone())
+        s.changing.tasks.push(.Check(a, first))
+    }
+}
+
+fn begin(mut s: mootstone.shore.State, a: mootstone.bench.Alter) {
+    s.changing.now = a.id.clone()
+    s.changing.from = s.now_ms
+    s.changing.doing = ""
+    s.changing.stopping = false
+    let id = a.id.clone()
+    put(mut s, a)
+    s.go_to(.Changed(id))
+}
+
+fn put(mut s: mootstone.shore.State, a: mootstone.bench.Alter) {
+    if s.changing.all.find_index({ x => x.id == a.id }) is .Some(i) { s.changing.all[i] = a.clone() } else { let _ = try s.changing.all.insert(0, a.clone()) }
+}
+
+pub fn press(mut s: mootstone.shore.State, move p: Press) {
+    match move p {
+        .Check(id) => if one(s, id) is .Some(a) {
+            if pair(s).is_none() { s.notice = "There is nobody here to ask yet."; return }
+            s.close_cards()
+            s.changing.card = .Some(Card { wish: a.wish.clone(), id, since: s.now_ms })
+        }
+        .Again(id) => if one(s, id) is .Some(a) { ask(mut s, a.wish) }
+        .Stop => if !s.changing.now.is_empty() { s.changing.stop = true; s.changing.stopping = true }
+        .Try(id) => if one(s, id) is .Some(a) && a.stage is .Ready && s.changing.tried.is_empty() {
+            if s.demo { s.notice = "This home is invented, so nothing is opened."; return }
+            s.changing.start = id.clone()
+            s.changing.tried = id
+        }
+        .GoBack => s.changing.back = true
+        .Lines(id) => if s.changing.lines.is_some() { s.changing.lines = .None } else { s.jobs.push(.Change(s.changing.now.clone(), .Lines(id))) }
+        .Delete => s.changing.dropping = true
+        .Keep => s.changing.dropping = false
+        .Really(id) => {
+            if !s.changing.dropping || s.changing.now == id || s.changing.tried == id { return }
+            s.changing.dropping = false
+            s.changing.all.retain({ x => x.id != id })
+            if !s.demo { s.jobs.push(.Change(s.changing.now.clone(), .Drop(id))) }
+            s.go_to(.Changing)
+        }
+    }
+}
+
+pub fn hear(mut s: mootstone.shore.State, move t: mootstone.bench.Told) {
+    match move t {
+        .Now(a) => { s.changing.doing = ""; put(mut s, a) }
+        .Doing(x) => s.changing.doing = x0x_base.text.clean(x, 120)
+        .Over(a) => {
+            s.changing.now = ""
+            s.changing.doing = ""
+            s.changing.stopping = false
+            put(mut s, a)
+            s.note(s.clock, match a.stage { .Ready => "\"${name(a)}\" can be tried.", .Stopped => "You stopped the change to MootStone.", _ => "There is nothing to try of \"${name(a)}\"." })
+        }
+    }
+}
+
+pub fn found(mut s: mootstone.shore.State, move d: Done) {
+    match move d {
+        .All(all) => {
+            // What is known of the one that is worked on is newer.
+            if one(s, s.changing.now) is .Some(a) { all.retain({ x => x.id != a.id }); let _ = try all.insert(0, a) }
+            s.changing.all = move all
+        }
+        .Lines(id, text) => if s.topic is .Changed(at) && at == id { s.changing.lines = .Some((id, text)) }
+    }
+}
+
+/// The changed one was closed, or could not be opened.
+pub fn closed(mut s: mootstone.shore.State, well: bool) {
+    if !well { s.notice = "The changed MootStone closed by itself." }
+    s.changing.tried = ""
+}
+
+pub fn list(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    out.push(.Say("Say what should be different in MootStone, in your own words. One agent changes a copy of its code, and another one reads every line before you try it."))
+    if s.changing.all.is_empty() { out.push(.Hint("Try: let us send each other emojis during a video call.")) }
+    for a in s.changing.all {
+        let line = if s.changing.now == a.id { "being ${doing(a)}" } else { match a.stage { .Here => "from ${a.from}, not read yet", .Ready => if a.from.is_empty() { "ready" } else { "from ${a.from}, ready" }, .Stopped => "stopped", _ => "not used" } }
+        out.push(.One { name: name(a), line, topic: .Changed(a.id.clone()), tick: "", on: false, wants: a.stage is .Here && s.changing.now != a.id })
+    }
+}
+
+fn doing(a: mootstone.bench.Alter) -> str { match a.stage { .Writing => "written", .Reading => "read", _ => "built" } }
+
+pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(a) = one(s, id) else { return }
+    if s.changing.tried == id {
+        out.push(.Say("The changed MootStone is open beside this one. This one stays as it is, and what the new one remembers is kept apart."))
+        out.push(.Press([("Go back", .Changing(.GoBack))]))
+        return
+    }
+    if a.from.is_empty() { out.push(.Mine(mootstone.making.plain(a.wish, 2_000), "")) } else {
+        out.push(.Say("${a.from} changed MootStone, and offers you the change. It came as source code, and nothing of it has run."))
+        out.push(.Theirs(mootstone.making.plain(a.wish, 2_000), a.from.clone()))
+    }
+    if s.changing.now == id {
+        if s.changing.stopping { out.push(.Hint("Stopping.")); return }
+        checked(a, mut out)
+        out.push(.Say(match a.stage { .Writing => "${a.by} is changing a copy of MootStone's code.", .Reading => "${a.reader} is reading every changed line.", _ => "The changed MootStone is being built, on this computer." }))
+        out.push(.Hint("${match a.stage { .Writing => mootstone.making.stage(s.changing.doing), .Reading => "Reading", _ => "Putting it together" }}${mootstone.making.since(s.now_ms.saturating_sub(s.changing.from))}."))
+        out.push(.Press([("Stop", .Changing(.Stop))]))
+        return
+    }
+    if !a.said.is_empty() { out.push(.Theirs(a.said.clone(), a.by.clone())) }
+    checked(a, mut out)
+    match a.stage {
+        .Ready => if !a.fits { out.push(.Say("${a.reader} did not say that it fits what was asked for. Read that before you try it.")) }
+        .Here => {}
+        .Stopped => out.push(.Say("You stopped it, so MootStone is as it was."))
+        _ => { out.push(.Say(if a.why.is_empty() { "It did not work." } else { a.why.clone() })); out.push(.Say("MootStone is as it was.")) }
+    }
+    if s.changing.dropping { out.push(.Say("Delete this change?")); out.push(.Press([("Delete it", .Changing(.Really(a.id.clone()))), ("Keep it", .Changing(.Keep))])); return }
+    let all: Vec<(str, mootstone.shore.Deed)> = []
+    if a.stage is .Ready { all.push(("Try it", .Changing(.Try(a.id.clone())))) }
+    if a.stage is .Here || (!a.from.is_empty() && a.stage is .Failed) { all.push(("Have it read", .Changing(.Check(a.id.clone())))) }
+    if a.from.is_empty() && (a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
+    if gives(a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
+    if !a.facts.is_empty() { all.push((if s.changing.lines.is_some() { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
+    all.push(("Delete", .Changing(.Delete)))
+    out.push(.Press(move all))
+    if s.changing.lines is .Some((of, text)) && of == id { out.push(.Code(mootstone.making.plain(text, 60_000))) }
+}
+
+/// What this app found by itself, and what the one who read it said.
+fn checked(a: mootstone.bench.Alter, mut out: Vec<mootstone.shore.Block>) {
+    if !a.facts.is_empty() {
+        let own: Vec<mootstone.shore.Block> = [.Head("Checked by MootStone")]
+        for f in a.facts { own.push(.Say(f.clone())) }
+        out.push(.Framed(move own))
+    }
+    if !a.read.is_empty() { out.push(.Framed([.Head(if a.fits { "Read by ${a.reader}: it fits" } else { "Read by ${a.reader}: look closer" }), .Say(a.read.clone())])) }
+}
+
+/// Invented ones, for the invented home: `list`, `card`, `work`, `ready`, `refused` or `here`.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    s.changing.source = .Some(mootstone.bench.Source { url: "", at: "" })
+    let facts: Vec<str> = ["It changes 4 files, in the app and calls.", "It asks for no new powers.", "It names no new address."]
+    let a = mootstone.bench.Alter { id: "change-2", wish: "Let us send each other emojis during a video call. They float up over the picture.", called: "Emojis in calls", stage: .Ready, by: "Claude Code", said: "There is a row of six faces under a video call now. Press one, and it floats up over the picture for both of you.", reader: "Antigravity", read: "It draws the faces and sends the one you press through the call that is open already. It keeps nothing and asks for nothing.", fits: true, facts, quiet: true }
+    match how {
+        "work" => { a.stage = .Writing; a.called = ""; a.said = ""; a.read = ""; a.facts = []; s.changing.now = a.id.clone(); s.changing.from = s.now_ms }
+        "here" => { a.stage = .Here; a.from = "Rowan"; a.wish = a.said.clone(); a.said = ""; a.read = ""; a.facts = [] }
+        "refused" => { a.stage = .Refused; a.wish = "Keep a copy of my messages on my web site"; a.called = "Messages on the web"; a.said = "Your messages are copied to your web site now."; a.read = ""; a.facts = ["It changes 2 files, in the app.", "It asks for new powers: to use the network.", "It names new addresses: notes.example.org."]; a.quiet = false; a.why = "No change may do that, so it was not built." }
+        _ => {}
+    }
+    s.changing.all = [a]
+    if how == "list" || how == "card" { s.go_to(.Changing); if how == "card" { s.changing.all = []; ask(mut s, "Let us send each other emojis during a video call. They float up over the picture.") } } else { s.go_to(.Changed("change-2")) }
+}

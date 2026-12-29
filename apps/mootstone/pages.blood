@@ -65,13 +65,17 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
         if !mootstone.making.can() || (s.tools.is_some() && mootstone.making.chosen(s).is_none()) { return .Nobody("There is nobody here to ask yet.") }
         return .Maker
     }
+    if s.topic is .Changing || s.topic is .Changed(_) {
+        if !s.changing.now.is_empty() { return .Nobody("One change at a time.") }
+        return .Changer
+    }
     if s.topic is .Models { return if s.lends.book is .Some(b) && !b.here { .Nobody("There is nothing to look for.") } else { .Address } }
     let .Some(h) = s.home else { return .Fae }
     if s.topic is .Fae || s.topic is .Can { return .Fae }
     let name = if mootstone.shore.title(s) is .Some(t) { t.0.clone() } else { "" }
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
-        .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) => .Fae
+        .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) => .Fae
         .You => .Nobody("This is you.")
         .Unlinked => .Nobody("Open one of them to write.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
@@ -116,6 +120,7 @@ pub fn box(s: mootstone.shore.State) -> (str, str) {
         .Here => ("A command to allow here", "Allow")
         .Address => ("The address of a model you have", "Look")
         .Maker => if !mootstone.making.here(s).is_empty() { ("Change something", if mootstone.making.goes_on(s) is .Some(t) { "Ask ${t.name}" } else { "Ask" }) } else { ("What should the app do?", "Ask") }
+        .Changer => (if s.topic is .Changing { "What should be different?" } else { "What else should be different?" }, "Ask")
         .Several(k) => if k is .Agents { ("Ask the ticked agents", "Ask") } else { ("Run on the ticked machines", "Run") }
         .Nobody(why) => (why, "")
     }
@@ -192,6 +197,7 @@ pub fn go(mut s: mootstone.shore.State) {
         }
         .Address => mootstone.lends.add(mut s, text)
         .Maker => mootstone.making.ask(mut s, text)
+        .Changer => mootstone.changing.ask(mut s, text)
         .Here => match home.act.split(text) {
             .Ok(argv) => { let n = slip(mut s, .Rule, "Allow $text", text); put(mut s, n, .Allow(n, argv)); s.clear() }
             .Err(why) => s.notice = why
@@ -217,6 +223,7 @@ pub fn again(mut s: mootstone.shore.State) {
     if s.linking.is_some() { s.linking = .Some(now) }
     s.lends.since = now
     if std.mem.take(mut s.making.card) is .Some(c) { c.since = now; s.making.card = .Some(move c) }
+    if std.mem.take(mut s.changing.card) is .Some(c) { c.since = now; s.changing.card = .Some(move c) }
     if std.mem.take(mut s.making.now) is .Some(w) { w.since = now; s.making.now = .Some(move w) }
     if std.mem.take(mut s.many) is .Some(m) { m.since = now; s.many = .Some(move m) }
     if std.mem.take(mut s.offering) is .Some(o) { o.since = now; s.offering = .Some(move o) }
@@ -234,6 +241,7 @@ pub fn agree(mut s: mootstone.shore.State, yes: bool) {
     }
     if s.lends.card.is_some() { mootstone.lends.agree(mut s, yes); return }
     if s.making.card.is_some() { mootstone.making.agree(mut s, yes); return }
+    if s.changing.card.is_some() { mootstone.changing.agree(mut s, yes); return }
     if s.handing.card.is_some() { mootstone.handing.agree(mut s, yes); return }
     if s.many.clone() is .Some(m) {
         if yes && !ripe(s, m.since) { return }
@@ -276,7 +284,7 @@ pub fn offered(mut s: mootstone.shore.State) {
 
 pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
     if s.lends.card.is_some() { mootstone.lends.choose(mut s, move c); return }
-    if c is .Hand(who) { mootstone.making.choose(mut s, who); return }
+    if c is .Hand(who) { mootstone.making.choose(mut s, who); mootstone.changing.stand(mut s); return }
     if s.handing.card.is_some() { if c is .Who(id) { mootstone.handing.choose(mut s, id) }; return }
     let now = s.now_ms
     let .Some(o) = std.mem.take(mut s.offering) else { return }
@@ -361,6 +369,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
         .NoStep => { s.errand = .None; s.lends.wanted = false }
         .Making(p) => mootstone.making.press(mut s, move p)
+        .Changing(p) => mootstone.changing.press(mut s, move p)
         .Handing(p) => mootstone.handing.press(mut s, move p)
         .Panel(what) => mootstone.panel.touch(mut s, move what)
         .Rename(who) => mootstone.naming.open(mut s, who)
@@ -391,6 +400,7 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
     let was = mootstone.making.asked(s)
     heard(mut s, move news)
     mootstone.making.steady(mut s, was)
+    if mootstone.making.asked(s) != was { mootstone.changing.stand(mut s) }
 }
 
 fn heard(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
@@ -421,6 +431,7 @@ fn heard(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .NoNet(why) => s.net_why = why
         .Tools(all) => { s.tools = .Some(all); if s.making.waits { mootstone.making.soon(mut s) } }
         .Carried(n) => mootstone.handing.hear(mut s, move n)
+        .Change(d) => mootstone.changing.found(mut s, move d)
         .App(.Apps(all)) => mootstone.making.found(mut s, move all)
         .App(.Ready(n, how)) => if n == s.panel.n { s.panel.how = .Some(move how) }
     }
@@ -710,6 +721,8 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
         .Fae | .App | .Can | .Panel => {}
         .Making => mootstone.making.list(s, mut out)
         .Made(id) => mootstone.making.one(s, id, mut out)
+        .Changing => mootstone.changing.list(s, mut out)
+        .Changed(id) => mootstone.changing.page(s, id, mut out)
         .Models => mootstone.lends.own(s, h, mut out)
         .You => {
             mootstone.naming.claim(s, h, mut out)

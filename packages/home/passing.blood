@@ -7,7 +7,7 @@ pub const MOST_BYTES: u64 = 12_582_912
 
 /// An app that is offered: what it is called, what it does, the system it runs on, and which file it is.
 @derive(std.Json, Eq, Show)
-pub struct Tag { pub sha256: str, pub name: str, pub words: str = "", pub system: str = "", pub size: u64 }
+pub struct Tag { pub sha256: str, pub name: str, pub words: str = "", pub system: str = "", pub size: u64, pub change: bool = false }
 
 @derive(Eq, Show)
 pub enum Word {
@@ -28,6 +28,7 @@ pub fn is_hash(x: str) -> bool { x.len() == 64 && std.bytes.of_str(x).all({ b =>
 /// The text of the letter.
 pub fn text(w: Word) -> str {
     match w {
+        .Offer(t) if t.change => "I changed my MootStone, and you can have the change: ${t.name}. ${t.words}\nYours can have it read before it uses it.\n$MARK${std.json.encode(Wire { say: "change", sha256: t.sha256.clone(), name: t.name.clone(), words: t.words.clone(), size: t.size })}"
         .Offer(t) => "I made an app that you may like: ${t.name}. ${t.words}\nMootStone can keep it for you.\n$MARK${std.json.encode(Wire { say: "offer", sha256: t.sha256.clone(), name: t.name.clone(), words: t.words.clone(), system: t.system.clone(), size: t.size })}"
         .Want(h) => "Yes please, I would like to have it.\n$MARK${std.json.encode(Wire { say: "want", sha256: h.clone() })}"
         .Got(h) => "It is here. Thank you!\n$MARK${std.json.encode(Wire { say: "got", sha256: h.clone() })}"
@@ -43,10 +44,11 @@ pub fn read(text: str) -> Option<Word> {
     let w = try { std.json.decode<Wire>(text[at + MARK.len()..].trim())? } catch { _ => return .None }
     if !is_hash(w.sha256) { return .None }
     match w.say {
-        "offer" => {
+        // A MootStone that knows nothing of changes takes this for an ordinary message.
+        "offer" | "change" => {
             let name = x0x_base.text.clean_capped(w.name, 40)
             if name.is_empty() || w.size == 0 || w.size > MOST_BYTES { return .None }
-            .Some(.Offer(Tag { sha256: w.sha256.clone(), name, words: x0x_base.text.clean_capped(w.words, 400), system: x0x_base.text.clean_capped(w.system, 40), size: w.size }))
+            .Some(.Offer(Tag { sha256: w.sha256.clone(), name, words: x0x_base.text.clean_capped(w.words, 400), system: x0x_base.text.clean_capped(w.system, 40), size: w.size, change: w.say == "change" }))
         }
         "want" => .Some(.Want(w.sha256.clone()))
         "got" => .Some(.Got(w.sha256.clone()))
@@ -64,7 +66,8 @@ pub fn file(sha256: str) -> str { "mootstone-${sha256[..16]}.app.json" }
 test "a letter says to a person what it says to MootStone" {
     let h = "ab${"0".repeat(62)}"
     let t = Tag { sha256: h.clone(), name: "Boats", words: "It counts boats.", system: "macos-aarch64", size: 900 }
-    for w in [Word.Offer(t.clone()), Word.Want(h.clone()), Word.Got(h.clone()), Word.No(h.clone())] {
+    let c = Tag { name: "Emojis in calls", system: "", change: true, ..t.clone() }
+    for w in [Word.Offer(t.clone()), Word.Offer(c), Word.Want(h.clone()), Word.Got(h.clone()), Word.No(h.clone())] {
         assert read(text(w)) == .Some(w.clone())
         assert is_answer(text(w)) != (w is .Offer(_))
         // As x0x's messages are made ready to be drawn.

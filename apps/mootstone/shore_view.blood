@@ -32,7 +32,7 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
 }
 
 /// A page that is about this app, or you, and so about everything.
-fn of_app(t: home.words.Topic) -> bool { match t { .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .You => true, _ => false } }
+fn of_app(t: home.words.Topic) -> bool { match t { .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) | .You => true, _ => false } }
 
 /// Whether `t` has to do with the open page. Everything else stands back while one is open.
 priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
@@ -892,6 +892,15 @@ priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.M
                 let all = mootstone.making.hands(s)
                 if all.len() > 1 { choices(mut v, k, inner, "Ask", { mut out => for x in all { out.push((x.0.name.clone(), who is .Some(w) && w.0.name == x.0.name, mootstone.shore.Choice.Hand(x.0.name.clone()))) } }) }
                 v.text_box("t", mootstone.making.terms(s), .Fill, .Hug, k.body)
+            } else if s.changing.card is .Some(c) {
+                let who = mootstone.changing.pair(s)
+                ready = mootstone.changing.ready(s)
+                yes = if who is .Some(w) { "Ask ${w.0.name}" } else { "Ask" }
+                v.text_box("h", if c.id.is_empty() { "Have MootStone changed?" } else { "Have this change read?" }, .Fill, .Hug, ask)
+                v.scroll("w", ui.Box { max_h: std.f32.max(v.vp().h * 0.2, 60.0) }) { mut v => v.text_box("t", mootstone.making.plain(c.wish, 4_000), .Fill, .Hug, k.hers) }
+                let all = mootstone.making.hands(s)
+                if all.len() > 1 { choices(mut v, k, inner, "Ask", { mut out => for x in all { out.push((x.0.name.clone(), who is .Some(w) && w.0.name == x.0.name, mootstone.shore.Choice.Hand(x.0.name.clone()))) } }) }
+                v.text_box("t", mootstone.changing.terms(s), .Fill, .Hug, k.body)
             } else if s.handing.card is .Some(c) {
                 ready = mootstone.handing.ready(s)
                 let .Some(h) = s.home else { return }
@@ -987,6 +996,7 @@ priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wid
         if s.talk.awake() { for i in 0..mootstone.shore.QUICK.len() { all.push((mootstone.shore.QUICK[i].0.clone(), .Quick(i))) } }
         if s.home.is_some() { for x in mootstone.shore.SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
         if s.home.is_some() && mootstone.making.can() { let (name, at) = mootstone.making.pill(s); all.push((name, .Open(at))) }
+        if s.home.is_some() && mootstone.changing.can(s) { all.push(("Change MootStone", .Open(if s.changing.now.is_empty() { .Changing } else { .Changed(s.changing.now.clone()) }))) }
     }
     if all.is_empty() { return }
     v.col("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>

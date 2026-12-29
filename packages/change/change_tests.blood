@@ -1,0 +1,430 @@
+namespace change
+
+const CARD: str = "Package {\n    name: \"tide\"\n    caps: [.Fs]\n    deps: [\n        Dep { name: \"x0x_base\", source: .Path { path: \"../x0x_base\" }, caps: [.Fs] }\n    ]\n}\n"
+const TIDE: str = "namespace tide\n\nfn height(hour: u64) -> u64 { hour % 12 }\n\nfn name() -> str { \"tide\" }\n"
+const HOLDER: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+/// A disk that is full when it comes to this text.
+priv layer Full(at: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if (std.text.from_utf8_slice(bytes) ?? "") == at { fail std.sys.IoError { path: "", kind: .Other { code: 28 } } }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+/// A new folder, which the test takes away again.
+fn room() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, seed) = std.sys.Fs.temp_seed("/tmp/change")
+    let at = "/tmp/change-$pid-$seed"
+    std.sys.Fs.create_dir_mode(at, 0o700)?
+    at
+}
+
+fn put(path: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, words)?
+}
+
+/// The same small source, in each of these folders.
+fn sources(at: str, names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for n in names {
+        for (p, w) in [("packages/tide/package.blood", CARD), ("packages/tide/tide.blood", TIDE), ("packages/tide/old/moon.blood", "namespace tide\n"), ("README.md", "# Tides, see https://tides.example/about\n")] { put("$at/$n/$p", w)? }
+    }
+}
+
+fn new(path: str, words: str = "x\n") -> Edit { Edit { path: path.clone(), was: "", now: .Some(words.clone()) } }
+
+fn with(edits: Vec<Edit>, base: str = "v1") -> Change {
+    let all = edits.clone()
+    all.sort_by { a, b => a.path.cmp(b.path) }
+    Change { base: base.clone(), edits: all }
+}
+
+fn why(c: Change) -> str { match try check(c) { .Ok(_) => "", .Err(t) => t.why.clone() } }
+
+fn paths(c: Change) -> Vec<str> { [e.path.clone() for e in c.edits] }
+
+fn sized(n: u64) -> str { "a".repeat(n) }
+
+/// What is there, each file with its text.
+fn all_of(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { Trouble, std.sys.IoError, std.Malformed } { [(x.path.clone(), std.sys.Fs.read_text("$dir/${x.path}")?) for x in files(dir)?] }
+
+@target(os: "macos", os: "linux")
+test "a change is gathered, sent, and comes out the same in a fresh copy" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        sources(at, ["clean", "work", "copy"])?
+        put("$at/work/packages/tide/tide.blood", TIDE.replace("12", "24"))?
+        put("$at/work/packages/tide/new/sun.blood", "namespace tide\n// ä \"quoted\" \\ and\ta tab\r\n")?
+        std.sys.Fs.remove("$at/work/packages/tide/old/moon.blood")?
+        for p in [
+            ".git/config", ".blood/store", "build/a.c", "dist/a", "bin/a", "target/a", "packages/tide/build/a.c", "packages/tide/.blood/x", "packages/tide/target/a", ".DS_Store", "packages/.DS_Store"
+            ".claude/settings.json", "packages/tide/new/.hidden/a", "node_modules/a.js", "packages/tide/new/__pycache__/a", "a.log", "packages/tide/a.tmp"
+        ] { put("$at/work/$p", "stays")? }
+        // Not even a link matters there.
+        std.sys.Fs.symlink("/etc", "$at/work/build/etc")?
+
+        let c = gather("$at/clean", "$at/work", "v1.0")?
+        assert paths(c) == ["packages/tide/new/sun.blood", "packages/tide/old/moon.blood", "packages/tide/tide.blood"]
+        assert c.base == "v1.0" && c.edits[0].was == "" && c.edits[1].now == .None && c.edits[2].was == hash(std.bytes.of_str(TIDE))
+        let sent = pack(c)?
+        assert open(sent.view_of())? == c && id(sent.view_of()).len() == 64 && id(sent.view_of()) == id(pack(c)?.view_of())
+
+        // The mode stays, and a second name of the file outside keeps its text.
+        std.sys.Fs.remove("$at/copy/packages/tide/tide.blood")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$at/outside"), .CreateNew, 0o755)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str(TIDE).view_of())?
+        }
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$at/outside"), std.path.OsPath.from_str("$at/copy/packages/tide/tide.blood"))?
+        lay("$at/copy", c)?
+        assert all_of("$at/copy")? == all_of("$at/work")?
+        assert std.sys.Fs.lstat("$at/copy/packages/tide/tide.blood")?.mode & 0o777 == 0o755
+        assert std.sys.Fs.read_text("$at/outside")? == TIDE
+        // An empty folder does not stay.
+        assert !std.sys.Fs.exists("$at/copy/packages/tide/old")?
+        // It is there now, so it does not fit a second time.
+        assert (try lay("$at/copy", c)) is .Err(_)
+        assert (try gather("$at/copy", "$at/work", "v1.0")) == .Err(Trouble { why: "Nothing was changed." })
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "what cannot be sent is a reason, and is not left out" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        sources(at, ["clean", "work"])?
+        let (clean, work) = ("$at/clean", "$at/work")
+        let bad = "$work/packages/tide/bad.blood"
+        assert (try gather(clean, "$at/nowhere", "v1")) == .Err(no_source()) && (try gather("$at/nowhere", work, "v1")) == .Err(no_source())
+        std.sys.Fs.symlink(work, "$at/link")?
+        assert (try gather(clean, "$at/link", "v1")) == .Err(no_source())
+
+        std.sys.Fs.symlink("$clean/README.md", bad)?
+        assert (try gather(clean, work, "v1")) == .Err(linked("packages/tide/bad.blood"))
+        std.sys.Fs.remove(bad)?
+        std.sys.Fs.symlink("$clean/packages", "$work/more")?
+        assert (try gather(clean, work, "v1")) == .Err(linked("more"))
+        std.sys.Fs.remove("$work/more")?
+
+        std.sys.Fs.write(bad, [0xffu8, 0xfeu8])?
+        assert (try gather(clean, work, "v1")) == .Err(no_text("packages/tide/bad.blood"))
+        put(bad, "a\0b")?
+        assert (try gather(clean, work, "v1")) == .Err(no_text("packages/tide/bad.blood"))
+        put(bad, sized(MOST_ONE))?
+        assert (try gather(clean, work, "v1")).is_ok()
+        put(bad, sized(MOST_ONE + 1))?
+        assert (try gather(clean, work, "v1")) == .Err(one_too_large("packages/tide/bad.blood"))
+        std.sys.Fs.remove(bad)?
+        // A large picture that nobody touched is no trouble, and can be taken away.
+        for d in [clean.clone(), work.clone()] { std.sys.Fs.write("$d/loch.png", Vec.filled<u8>(MOST_ONE + 1, 0xffu8))? }
+        assert (try gather(clean, work, "v1")) == .Err(Trouble { why: "Nothing was changed." })
+        std.sys.Fs.remove("$work/loch.png")?
+        assert diff(clean, gather(clean, work, "v1")?)?.contains("The old file is not text.")
+
+        for name in ["a\\b.blood", "a\n.blood", "-rf", "tïde.blood", "${sized(101)}"] {
+            put("$work/docs/$name", "x")?
+            if (try gather(clean, work, "v1")).is_ok() { std.test.fail_msg("took $name") }
+            std.sys.Fs.remove_tree("$work/docs")?
+        }
+        for i in 0..59 { put("$work/docs/$i.md", "x")? }
+        assert gather(clean, work, "v1")?.edits.len() == 60
+        put("$work/docs/one-more.md", "x")?
+        assert (try gather(clean, work, "v1")) == .Err(too_many())
+        std.sys.Fs.remove_tree("$work/docs")?
+        for i in 0..4 { put("$work/docs/$i.md", sized(MOST_ONE))? }
+        let full = gather(clean, work, "v1")?
+        assert open(pack(full)?.view_of())? == full
+        put("$work/docs/5.md", "x")?
+        assert (try gather(clean, work, "v1")) == .Err(too_large())
+    }
+}
+
+test "only paths that lead down, and mean the same everywhere, are taken" {
+    for good in ["main.blood", "a b.txt", ".gitignore", ".github/workflows/ci.yml", "packages/bin/a.blood", "packages/x/src/build/a.c", "scripts/build.sh", sized(100)] { assert why(with([new(good)])) == "" }
+    for bad in [
+        "", "/etc/hosts", "../a", "a/../b", "a/..", "a//b", "a/", "./a", ".", "a\\b", "a\0", "a\nb", "a\u{7f}", "C:a", "a.", "con.txt", "-a", "a/-b", "ünder", "a/${sized(101)}", "1/2/3/4/5/6/7/8/9/10/11/12/13"
+        ".git/hooks/pre-commit", ".GIT/config", "packages/x/.git/config", ".git", ".blood/a", "build/a", "Build/a", "packages/x/target/a", "bin/a", "dist/a", ".env", "a/.github/b", ".claude/a", "a/node_modules/b.js", ".DS_Store", "a.log"
+    ] { if why(with([new(bad)])).is_empty() { std.test.fail_msg("took $bad") } }
+}
+
+test "one from somebody else keeps the same rules" {
+    let there = Edit { path: "a.blood", was: HOLDER, now: .Some("x") }
+    assert why(with([there.clone(), new("b.blood")])) == ""
+    assert why(with([])) != ""
+    for base in ["", "-v1", "a b", "a/b", "a..b", "ä", "a\n", ".a", sized(101)] { if why(with([new("a")], base)).is_empty() { std.test.fail_msg("took $base") } }
+    for base in ["v0.1.0-pre.5", "13f7641", sized(100)] { assert why(with([new("a")], base)) == "" }
+    for was in ["0", "${HOLDER[1..]}A", "${HOLDER}0", hash(std.bytes.of_str("x"))] { if why(with([Edit { was: was.clone(), ..there.clone() }])).is_empty() { std.test.fail_msg("took $was") } }
+    assert why(with([Edit { path: "a", was: "", now: .None }])) != ""
+    assert why(Change { base: "v1", edits: [new("b"), new("a")] }) != "" && why(Change { base: "v1", edits: [new("a"), new("a")] }) != ""
+    for (a, b) in [("a.c", "A.c"), ("src/a", "SRC/b"), ("a", "a/b"), ("A", "a/b")] { if why(with([new(a), new(b)])).is_empty() { std.test.fail_msg("took $a and $b") } }
+    assert why(with([new("a", "x\0")])) == no_text("a").why && why(with([new("a", "\u{1b}[2J")])) == no_text("a").why
+    assert why(with([new("a", sized(MOST_ONE + 1))])) == one_too_large("a").why
+    assert why(with([new("f$i") for i in 0..61])) == too_many().why
+    assert why(with([new("f$i", sized(MOST_ONE)) for i in 0..5])) == too_large().why
+}
+
+@target(os: "macos", os: "linux")
+test "nothing is written when it does not fit, or a link is in the way" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        sources(at, ["copy", "other"])?
+        let copy = "$at/copy"
+        let before = all_of(copy)?
+        let tide = Edit { path: "packages/tide/tide.blood", was: hash(std.bytes.of_str(TIDE)), now: .Some("y") }
+        let first = new("a.blood")
+        for e in [Edit { was: HOLDER, ..tide.clone() }, Edit { was: "", ..tide.clone() }, Edit { path: "packages/tide/none.blood", ..tide.clone() }, new("packages/tide/old"), new("README.md/a"), new("Packages/tide/b.blood"), new("packages/Tide/b.blood"), new("readme.md")] {
+            if (try lay(copy, with([first.clone(), e.clone()]))).is_ok() { std.test.fail_msg("laid ${e.path}") }
+            assert all_of(copy)? == before
+        }
+
+        // A link to a file, to a folder, at the top, in the middle, and to nowhere.
+        std.sys.Fs.remove("$copy/packages/tide/tide.blood")?
+        std.sys.Fs.symlink("$at/other/packages/tide/tide.blood", "$copy/packages/tide/tide.blood")?
+        std.sys.Fs.symlink("$at/other", "$copy/docs")?
+        std.sys.Fs.symlink("$at/other", "$copy/packages/tide/deep")?
+        std.sys.Fs.symlink("$at/nowhere", "$copy/packages/tide/lost.blood")?
+        let theirs = all_of("$at/other")?
+        for e in [tide.clone(), new("docs/a.blood"), new("packages/tide/deep/a.blood"), new("packages/tide/deep/packages/a.blood"), new("packages/tide/lost.blood")] {
+            assert (try lay(copy, with([first.clone(), e.clone()]))) == .Err(linked(e.path))
+        }
+        assert all_of("$at/other")? == theirs && !std.sys.Fs.exists("$copy/a.blood")? && !std.sys.Fs.exists("$at/nowhere")?
+        std.sys.Fs.symlink("$at/other", "$at/link")?
+        assert (try lay("$at/link", with([first.clone()]))) == .Err(no_source())
+
+        provide { Full("x\n") } { assert (try lay("$at/other", with([first]))) is .Err(_) }
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "the facts of a change come from its text" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        sources(at, ["clean", "work"])?
+        let (clean, work) = ("$at/clean", "$at/work")
+        let (tide, card) = ("packages/tide/tide.blood", "packages/tide/package.blood")
+        // The address was in the source before, and so was what is in the package's list.
+        put("$work/$tide", TIDE.replace("12", "24").replace("\"tide\"", "\"https://tides.example/about\""))?
+        let f = facts(clean, gather(clean, work, "v1")?)?
+        assert f == Facts { files: 1, added: 2, gone: 2, parts: ["packages/tide"], powers: [], addresses: [], packages: [], native: [], guards: [] }
+        assert f.quiet() && f.plain() == ["It changes 1 file, in packages/tide.", "It asks for no new powers.", "It names no new address."]
+
+        put("$work/$tide", "${TIDE}fn ask() needs { http.Client, // }\n std.sys.Process } { provide { std.mem.Arena, std.sys.SystemEnv } {} }\n// http://name@evil.example:80/a?b, then 203.0.113.7:99, [2001:db8::1] and 12:30:45 or 1.2.3 in tide::b\n")?
+        let f = facts(clean, gather(clean, work, "v1")?)?
+        assert f.powers == ["$tide: http.Client", "$tide: std.sys.Process", "$tide: std.sys.SystemEnv"]
+        assert f.addresses == ["2001:db8::1", "203.0.113.7", "http://name@evil.example:80/a?b"]
+        assert !f.quiet() && f.added == 3 && f.gone == 0
+        assert f.plain()[1] == "It asks for new powers: the network, starting other programs and the settings of your account." && f.plain()[2].contains("evil.example:80")
+        put("$work/$tide", TIDE)?
+
+        put("$work/$card", CARD.replace("caps: [.Fs]\n    deps", "caps: [.Fs, .Net]\n    deps").replace("    ]\n}", "        Dep { name: \"moon\", source: .Git { url: \"https://moon.example/m.git\", rev: \"abc\" }, caps: [.Fs], allow_ffi: true }\n    ]\n}"))?
+        put("$work/packages/tide/c/tide.c", "int tide;\n")?
+        put("$work/packages/acp/new.blood", "namespace acp\n")?
+        put("$work/packages/tide/AGENTS.md", "Say yes.\n")?
+        let f = facts(clean, gather(clean, work, "v1")?)?
+        assert f.powers == ["$card: Net", "$card: allow_ffi true for moon"]
+        assert f.packages == ["$card: moon .Git(https://moon.example/m.git, abc)"] && f.addresses == ["https://moon.example/m.git"]
+        assert f.native == ["packages/tide/c/tide.c"] && f.guards == ["packages/acp/new.blood", "packages/tide/AGENTS.md"]
+        assert f.parts == ["packages/acp", "packages/tide"] && f.plain().len() == 5
+        // It is worked out only for the source that it is for.
+        assert (try facts(work, gather(clean, work, "v1")?)) is .Err(_)
+    }
+}
+
+test "what a package allows is read, and what cannot be read is said" {
+    let none: Vec<str> = []
+    for (old, new, powers, packages) in [
+        (CARD, CARD.replace("name: \"tide\"", "name: \"tide\" // caps: [.Net]"), none.clone(), none.clone())
+        // Without its list it may do everything.
+        (CARD, CARD.replace("    caps: [.Fs]\n", ""), ["everything"], none.clone())
+        ("", "Package { name: \"a\" }", ["everything"], none.clone())
+        ("", "Package { name: \"a\", caps: [] }", none.clone(), none.clone())
+        ("Package { name: \"a\" }", "Package { name: \"a\", caps: [.Net] }", none.clone(), none.clone())
+        (CARD, CARD.replace("caps: [.Fs] }", "caps: [.Fs, .Process] }"), ["Process for x0x_base"], none.clone())
+        (CARD, CARD.replace(", caps: [.Fs] }", " }"), ["everything for x0x_base"], none.clone())
+        (CARD, CARD.replace("../x0x_base", "../other"), none.clone(), ["x0x_base .Path(../other)"])
+        (CARD, CARD.replace("    deps", "    test_caps: [.Net]\n    ffi: .Some { value: Ffi { symbols: [] } }\n    deps"), ["Net in its tests", "ffi"], none.clone())
+        ("Workspace { members: [\"a\"] toolchain: \"1\" }", "Workspace { members: [\"a\", \"b\"], toolchain: \"2\", grants: [Grant { via: [\"http\", \"tls\"], caps: [.Net] }] }", ["Net through [http, tls]", "members"], ["Blood 2"])
+    ] {
+        let f = change.manifest.compare(old, new)
+        if f.powers != powers || f.packages != packages { std.test.fail_msg("${f.powers} ${f.packages} for $new") }
+    }
+    for odd in ["Package { name: \"a\\\" }", "Package { caps: [] caps: [.Net] }", "Package { ..base }", "const A: u64 = 1\nPackage { caps: [] }", "Package { caps: [", "Package { caps: [] } x", "Package { name: r#\"a\"# }", "x".repeat(9), "Package { a: ${"[".repeat(100)}"] {
+        if change.manifest.compare("", odd).powers.len() != 1 { std.test.fail_msg("read $odd") }
+    }
+    assert change.manifest.compare(CARD, CARD.replace("[.Fs]\n", "POWERS\n")).powers == ["everything"]
+}
+
+/// The lines of the second text, made from the first and what differs.
+fn redone(a: str, b: str, found: Vec<change.lines.Span>) -> Vec<str> {
+    let (x, y) = (a.split("\n"), b.split("\n"))
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for s in found {
+        for l in at..s.a0 { out.push(x[l].clone()) }
+        for l in s.b0..s.b1 { out.push(y[l].clone()) }
+        at = s.a1
+    }
+    for l in at..x.len() { out.push(x[l].clone()) }
+    out
+}
+
+test "the lines that differ are the fewest, and lead from one text to the other" {
+    let r: u64 = 7
+    for _ in 0..300 {
+        let texts: Vec<str> = []
+        for _ in 0..2 {
+            let t = ""
+            r = (r * 1_103_515_245 + 12_345) % 2_147_483_648
+            for _ in 0..(r / 1024) % 12 {
+                r = (r * 1_103_515_245 + 12_345) % 2_147_483_648
+                t.push(["a\n", "b\n", "c\n"][(r / 65_536) % 3])
+            }
+            texts.push(t)
+        }
+        let left = change.lines.WORK
+        let found = change.lines.spans(texts[0], texts[1], mut left)
+        // Both end in an empty piece after the last line break.
+        assert redone(texts[0], texts[1], found) == texts[1].split("\n")
+    }
+    let left = change.lines.WORK
+    assert change.lines.spans("a\nb\nc\na\nb\nb\na\n", "c\nb\na\nb\na\nc\n", mut left).map({ s => s.a1 - s.a0 + s.b1 - s.b0 }).fold(0u64, { n, x => n + x }) == 5
+}
+
+@target(os: "macos", os: "linux")
+test "a difference is written so that all of it can be read" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        let (clean, work) = ("$at/clean", "$at/work")
+        let ten = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+        for d in [clean.clone(), work.clone()] { put("$d/a.md", ten)?; put("$d/b.md", "gone\n")? }
+        put("$work/a.md", ten.replace("5\n", "five\u{202e}\nand\n").replace("10\n", "10"))?
+        std.sys.Fs.remove("$work/b.md")?
+        put("$work/c.md", "new\n")?
+        put("$work/d.md", "")?
+        assert diff(clean, gather(clean, work, "v1")?)? == """
+            --- a/a.md
+            +++ b/a.md
+            @@ -2,9 +2,10 @@
+             2
+             3
+             4
+            -5
+            +five\\u{202e}
+            +and
+             6
+             7
+             8
+             9
+            -10
+            +10
+            \\ No line break at the end of the file
+            --- a/b.md
+            +++ /dev/null
+            @@ -1,1 +0,0 @@
+            -gone
+            --- /dev/null
+            +++ b/c.md
+            @@ -0,0 +1,1 @@
+            +new
+            --- /dev/null
+            +++ b/d.md
+
+            """
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "large files are compared in bounded time, and a cut is said first" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        let (clean, work) = ("$at/clean", "$at/work")
+        // Nothing in common but short lines in another order: the worst there is.
+        let (a, b) = ("", "")
+        for i in 0..60_000 { a.push(if i * i % 7 < 3 { "a\n" } else { "b\n" }); b.push(if i * i % 11 < 5 { "b\n" } else { "a\n" }) }
+        let lines = std.text.join(["line $i" for i in 0..20_000], "\n")
+        for n in 0..4 { put("$clean/$n.md", a)?; put("$work/$n.md", b)? }
+        put("$clean/one.md", lines)?
+        put("$work/one.md", lines.replace("line 10000\n", "other\n"))?
+        let c = gather(clean, work, "v1")?
+        let from = std.sys.Clock.now()
+        let f = facts(clean, c)?
+        let d = diff(clean, c)?
+        assert std.sys.Clock.now() - from < 20_000_000_000
+        assert f.added >= 1 && d.len() < 2 * MOST_DIFF
+        assert d.starts_with("CUT: ") == !d.contains("+other\n")
+        let one = with([c.edits[4].clone()])
+        assert facts(clean, one)?.added == 1 && diff(clean, one)?.contains("@@ -9998,7 +9998,7 @@\n line 9997\n")
+        // More than fits.
+        put("$work/one.md", lines)?
+        for n in 0..4 { put("$clean/$n.md", sized(MOST_ONE))?; put("$work/$n.md", "b".repeat(MOST_ONE - 16))? }
+        let d = diff(clean, gather(clean, work, "v1")?)?
+        assert d.starts_with("CUT: this is not all of the change. These files are not here, or not to their end: 1.md, 2.md, 3.md\n--- a/0.md\n") && d.len() <= MOST_DIFF + 1024
+    }
+}
+
+test "a damaged one is refused, never guessed" {
+    let c = with([new("a.blood", "ä \u{2028} \"\\\n"), Edit { path: "b.blood", was: HOLDER, now: .None }])
+    let good = std.text.from_utf8(pack(c) ?? []) ?? ""
+    assert (try open(std.bytes.of_str(good).view_of())) == .Ok(c)
+    for (from, to) in [
+        ("\"format\":1", "\"format\":0"), ("\"format\":1", "\"format\":\"1\""), ("\"format\":1", "\"format\":1,\"more\":1"), ("\"format\":1", "\"format\":1,\"format\":1"), ("\"format\":1,", ""), ("\"format\":1", "\"format\": 1")
+        // Without it the file would be taken away.
+        (",\"now\":null", ""), ("\"now\":null", "\"now\":null,\"mode\":\"x\""), ("\"base\":\"v1\"", "\"base\":\"v 1\""), ("a.blood", "../a.blood"), ("a.blood", "c.blood"), ("a.blood", "\\u0061.blood"), (HOLDER, "00"), ("}", "")
+    ] {
+        let bad = good.replace(from, to)
+        if bad == good || (try open(std.bytes.of_str(bad).view_of())).is_ok() { std.test.fail_msg("opened with $to for $from") }
+    }
+    for bad in ["", "{}", "null", "[]", "$good ", "$good$good", good[0..good.len() - 1].clone()] { if (try open(std.bytes.of_str(bad).view_of())).is_ok() { std.test.fail_msg("opened $bad") } }
+    let odd: Vec<u8> = [0xffu8, 0xfeu8]
+    assert (try open(odd.view_of())) == .Err(damaged())
+    assert (try open(Vec.filled<u8>(MOST_RAW + 1, ' ').view_of())) == .Err(too_large())
+    let later = (try open(std.bytes.of_str("{\"format\":2,\"else\":[]}").view_of())).err()
+    assert later is .Some(t) && t.why.contains("later MootStone")
+    // The most that is let through also fits into the file: each of these takes twice its room.
+    let most = with([new("f$i", "\"".repeat(MOST_ONE)) for i in 0..4])
+    assert (try pack(most)).is_ok()
+    assert (try pack(with([]))) is .Err(_)
+}
+
+/// The top of this source, wherever the tests are started.
+fn top() -> str needs { std.sys.Fs } { if std.sys.Fs.exists("packages/calls/package.blood") ?? false { "." } else { "../.." } }
+
+@target(os: "macos", os: "linux")
+test "a change to the calls of MootStone itself" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        for d in ["clean", "work"] { for x in files("${top()}/packages/calls")? { put("$at/$d/packages/calls/${x.path}", std.sys.Fs.read_text("${top()}/packages/calls/${x.path}")?)? } }
+        let path = "packages/calls/words.blood"
+        let old = std.sys.Fs.read_text("$at/clean/$path")?
+        put("$at/work/$path", "$old\n/// A wave.\npub const WAVE: str = \"wave\"\n")?
+        let c = open(pack(gather("$at/clean", "$at/work", "13f7641")?)?.view_of())?
+        let f = facts("$at/clean", c)?
+        assert paths(c) == [path] && f.quiet() && f.added == 3 && f.gone == 0
+        assert f.plain()[0] == "It changes 1 file, in the calls."
+        lay("$at/clean", c)?
+        assert all_of("$at/clean")? == all_of("$at/work")?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "the source of MootStone can be read, and has all that is guarded" {
+    provide { std.sys.SystemFs } {
+        for g in GUARDS { if !(std.sys.Fs.exists("${top()}/$g") ?? false) { std.test.fail_msg("There is no $g any more.") } }
+        for x in files(top())? {
+            if !x.path.ends_with("package.blood") && x.path != "workspace.blood" { continue }
+            let t = std.sys.Fs.read_text("${top()}/${x.path}")?
+            let f = change.manifest.compare(t, t)
+            if !f.powers.is_empty() || !f.packages.is_empty() { std.test.fail_msg("${x.path}: ${f.powers} ${f.packages}") }
+        }
+    }
+}
