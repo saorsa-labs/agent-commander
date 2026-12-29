@@ -43,6 +43,33 @@ test "a look is worn again at the next start, and not when it went badly or is f
     }
 }
 
+test "a look that runs apart may stop twice, and is off after the third time" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/wear-apart-$seed"
+        std.sys.Fs.make_dir_all("$own/changes")?
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        put(own, "change-1", "v1", .Ready)
+        begun(own, "change-1")
+        // One that never drew itself is not started again.
+        assert read(own).apart && first(own, "v1") is .Err(_) && read(own).id.is_empty()
+        begun(own, "change-1")
+        drew(own, "change-1")
+        assert first(own, "v1") == .Ok("change-1")
+        for _ in 0..2 { assert stopped(own, "change-1"); begun(own, "change-1"); drew(own, "change-1") }
+        assert first(own, "v1") == .Ok("change-1")
+        // It ran well for a while, so it is counted from the start.
+        closed(own, "change-1")
+        assert stopped(own, "change-1") && stopped(own, "change-1")
+        assert !stopped(own, "change-1") && read(own).id.is_empty()
+        // Another one that is put on begins at nothing.
+        begun(own, "change-1")
+        begun(own, "change-2")
+        assert read(own).fell == 0 && !stopped(own, "change-1")
+        assert none(own) && first(own, "v1") == .Err("")
+    }
+}
+
 test "a look that does not start leaves on what was on" {
     provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let (_, seed) = std.sys.Fs.temp_seed("/tmp")

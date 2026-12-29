@@ -50,7 +50,7 @@ pub enum Msg {
 }
 
 /// The ways to look at the left side.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Sight { Loch, Yours, Network }
 
 /// What a button on a page does.
@@ -360,7 +360,16 @@ pub struct State {
     /// You asked for the new version. The window closes once nothing is on its way.
     pub renew: bool = false
     pub phone: mootstone.phone.Phone = mootstone.phone.Phone {}
+    /// The left side as the look that is worn draws it, in a process of its own.
+    pub skin: Option<sheet.Sheet<mootstone.skin.Act>> = .None
+    /// In that process: what it was told, because it has neither your letters nor a clock.
+    pub far: Option<mootstone.skin.Far> = .None
 }
+
+/// Fae has a question for you.
+pub fn State.asks(s: State) -> bool { if s.far is .Some(f) { f.asks } else { s.talk.asking() } }
+
+pub fn State.awake(s: State) -> bool { if s.far is .Some(f) { f.awake } else { s.talk.awake() } }
 
 pub fn State.dark(s: State) -> bool { x0x_base.palette.resolve_pref(s.theme, s.system_dark) is .Dark }
 
@@ -528,6 +537,7 @@ const TRIP_MS: u64 = 5_000
 /// Where your Fae is: `.None` with you, `""` on the island with the others, otherwise the space that she works on.
 /// She is always with you while she sleeps or waits for your answer.
 pub fn State.out(s: State) -> Option<str> {
+    if s.far is .Some(f) { return f.out.clone() }
     let .Some(h) = s.home else { return .None }
     if !s.talk.awake() || s.talk.asking() { return .None }
     if s.trip is .Some(t) && (s.talk.busy() || s.now_ms < t.since + TRIP_MS) && h.spaces.any({ x => x.id == t.space }) { return .Some(t.space.clone()) }

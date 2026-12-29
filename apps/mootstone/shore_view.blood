@@ -353,7 +353,7 @@ priv fn fae(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: 
 /// Your own Fae, over your house. She opens her page, or turns the box to her while something else is open. `gone` is
 /// how far she is on her way to an island; then her light stays here, and still opens her page.
 priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, name: ui.StyleId, gone: f32) {
-    let asks = s.talk.asking()
+    let asks = s.asks()
     let big = home.place.fae_size(size.h)
     let y = home.place.fae_y(size.h)
     if asks {
@@ -367,10 +367,10 @@ priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
     v.col("fae", ui.Box { w: .Hug, pad: at(home.place.yours_x(size.w) - 48.0, y) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(96.0), align: .Center }) { mut v =>
             v.on_click(.Open(.Fae))
-            v.describe(if s.topic is .Fae { ui.SELECTED } else { 0u8 }, if asks { "Your Fae has a question for you." } else if gone > 0.5 { "Your Fae is out on the loch. Opens her page." } else if s.talk.awake() { "Your Fae. Opens her page." } else { "Your Fae, asleep. Opens her page." })
+            v.describe(if s.topic is .Fae { ui.SELECTED } else { 0u8 }, if asks { "Your Fae has a question for you." } else if gone > 0.5 { "Your Fae is out on the loch. Opens her page." } else if s.awake() { "Your Fae. Opens her page." } else { "Your Fae, asleep. Opens her page." })
             if gone > 0.004 {
                 v.col("p", ui.Box { w: .Fixed(big), h: .Fixed(big), align: .Center, justify: .End }) { mut v => lantern(mut v, s.still, gone * 2.0) }
-            } else { fae(s, mut v, "p", big, s.talk.awake() || asks) }
+            } else { fae(s, mut v, "p", big, s.awake() || asks) }
             v.text("n", if asks { "Fae asks" } else { "Fae" }, name)
         }
     }
@@ -698,24 +698,24 @@ priv fn ease(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key:
 
 /// Something that the bank can be pulled along by, `pitch` for each house. If it opens a page as well, a press that
 /// went nowhere is a click.
-priv fn pulled(mut v: ui.View<mootstone.shore.Msg>, pitch: f32, opens: Option<home.words.Topic>) {
-    v.on_drag { e =>
-        match e.kind {
-            .Start => .Some(.Walk(.Grab))
-            .Move => .Some(.Walk(.Pull(-e.dx / pitch)))
-            .End => if opens is .Some(t) && std.f32.abs(e.dx) < 4.0 && std.f32.abs(e.dy) < 4.0 { .Some(.Open(t.clone())) } else { .Some(.Walk(.Let)) }
-            .Cancel => .Some(.Walk(.Let))
-        }
+priv fn pulled(mut v: ui.View<mootstone.shore.Msg>, pitch: f32, opens: Option<home.words.Topic>) { v.on_drag { e => pull(e, pitch, opens) } }
+
+fn pull(e: ui.DragEvent, pitch: f32, opens: Option<home.words.Topic>) -> Option<mootstone.shore.Msg> {
+    match e.kind {
+        .Start => .Some(.Walk(.Grab))
+        .Move => .Some(.Walk(.Pull(-e.dx / pitch)))
+        .End => if opens is .Some(t) && std.f32.abs(e.dx) < 4.0 && std.f32.abs(e.dy) < 4.0 { .Some(.Open(t.clone())) } else { .Some(.Walk(.Let)) }
+        .Cancel => .Some(.Walk(.Let))
     }
 }
 
 /// The bank can be rolled along with two fingers. To be told right after its block.
-priv fn rolled(mut v: ui.View<mootstone.shore.Msg>, pitch: f32) {
-    v.on_input { move e =>
-        match e.kind {
-            .Wheel { dx, dy, precise } => if std.f32.abs(dx) > std.f32.abs(dy) { .Send(.Walk(.Roll((if precise { dx } else { dx * 40.0 }) / pitch))) } else { .Pass }
-            _ => .Pass
-        }
+priv fn rolled(mut v: ui.View<mootstone.shore.Msg>, pitch: f32) { v.on_input { move e => roll(e, pitch) } }
+
+fn roll(e: ui.InputEvent, pitch: f32) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind {
+        .Wheel { dx, dy, precise } => if std.f32.abs(dx) > std.f32.abs(dy) { .Send(.Walk(.Roll((if precise { dx } else { dx * 40.0 }) / pitch))) } else { .Pass }
+        _ => .Pass
     }
 }
 
@@ -1017,7 +1017,7 @@ priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wid
 
 /// `edit` belongs to the caller and has to outlive the drawing: Blood draws once to offer the box an event and
 /// again to collect the edit it caused.
-priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui.View<mootstone.shore.Msg>) {
+pub fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui.View<mootstone.shore.Msg>) {
     let p = s.palette()
     let k = look(s, mut v)
     let wide = v.vp().w >= WIDE
@@ -1119,7 +1119,7 @@ priv fn sight(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, ix:
 }
 
 /// The loch, or the same in words, with the few controls that stand over it.
-priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+pub fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let p = s.palette()
     let ground = v.style(ui.Style { bg: .Some(ink(p.code_bg)), clip_children: true })
     let short = size.h < SHORT
@@ -1163,9 +1163,9 @@ pub fn draw(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     if mootstone.phone_view.cinema(s, mut v) { return }
     if vp.w >= WIDE {
-        v.row("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
+        v.row("root", ui.Box { h: .Fill }) { mut v => { mootstone.skin.left(s, mut v, size); page(s, mut edit, mut v) } }
     } else {
         // In a small window the picture of a call has the place of the loch.
-        v.col("root", ui.Box { h: .Fill }) { mut v => { if !s.phone.looks() { left(s, mut v, size) }; page(s, mut edit, mut v) } }
+        v.col("root", ui.Box { h: .Fill }) { mut v => { if !s.phone.looks() { mootstone.skin.left(s, mut v, size) }; page(s, mut edit, mut v) } }
     }
 }

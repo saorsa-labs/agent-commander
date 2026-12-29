@@ -29,15 +29,15 @@ const NO_SANDBOX: str = "This system has no sandbox that MootStone can use yet, 
 /// Finds out whether the sandbox works here, and what to start. It runs two small programs and may take a moment, so
 /// it is not for the window's own thread. `dir` is the folder of the extension, which it can read. `keep` is where
 /// this app keeps such things: each folder gets one of its own there, the only one that it can write.
-pub fn prepare(os: std.os.Os, dir: str, keep: str) -> std.Result<std.sys.Command, str> needs { std.sys.Fs, std.sys.Process } {
+pub fn prepare(os: std.os.Os, dir: str, keep: str, program: str = PROGRAM, args: Vec<str> = []) -> std.Result<std.sys.Command, str> needs { std.sys.Fs, std.sys.Process } {
     if x0x_base.sandbox.backend_for_os(os) is .WindowsUnsupported { return .Err(NO_SANDBOX) }
     if keep.is_empty() { return .Err("There is no folder of this app to keep its files in.") }
     let real = try { std.sys.Fs.resolve(dir)? } catch { _ => return .Err("The folder was not found.") }
-    if !(std.sys.Fs.exists(std.path.join(real, PROGRAM)) ?? false) { return .Err("There is no $PROGRAM in that folder.") }
+    if !(std.sys.Fs.exists(std.path.join(real, program)) ?? false) { return .Err("There is no $program in that folder.") }
     try {
         let _ = x0x_base.sandbox.probe_backend(os, keep)?
         let own = std.path.join(keep, own_name(real))
-        .Ok(x0x_base.sandbox.build_command(x0x_base.sandbox.build_invocation_for_os(os, real, own, PROGRAM)?))
+        .Ok(x0x_base.sandbox.build_command(x0x_base.sandbox.build_invocation_for_os(os, real, own, program, args)?))
     } catch {
         x0x_base.sandbox.SandboxError.UnsupportedPlatform(_) => .Err(NO_SANDBOX)
         x0x_base.sandbox.SandboxError.MissingPrimitive { instructions, .. } => .Err("The sandbox is missing, so it was not started. $instructions")

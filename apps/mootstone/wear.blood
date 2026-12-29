@@ -16,18 +16,22 @@ pub struct Worn {
     pub fell: u64 = 0
     /// It was put on just now, and not at the start of the app.
     pub fresh: bool = false
+    /// It runs in a process of its own beside this window, and not in its place.
+    pub apart: bool = false
     /// The number of its program while it runs.
     pub pid: u32 = 0
 }
 
 /// How long a look may take to draw itself.
 const DRAW_MS: u64 = 8_000
+/// How often one that runs apart may stop before it is left off.
+const MOST_STOPS: u64 = 2
 
 fn place(own: str) -> str { std.path.join(own, "changes/worn.json") }
 
 pub fn read(own: str) -> Worn needs { std.sys.Fs } { if own.is_empty() { return Worn {} }; try { std.json.decode<Worn>(std.sys.Fs.read_text(place(own))?)? } catch { _ => Worn {} } }
 
-fn write(own: str, w: Worn) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_atomic(place(own), std.bytes.of_str(std.json.encode(w)))).is_ok() }
+fn write(own: str, w: Worn) -> bool needs { std.sys.Fs } { !own.is_empty() && (try std.sys.Fs.write_atomic(place(own), std.bytes.of_str(std.json.encode(w)))).is_ok() }
 
 /// What the plain one does at its start: the look to put on, or why there is none. `at` is the code of this version.
 pub fn first(own: str, at: str) -> std.Result<str, str> needs { std.sys.Fs } {
@@ -36,7 +40,7 @@ pub fn first(own: str, at: str) -> std.Result<str, str> needs { std.sys.Fs } {
     let all = mootstone.bench.all(own, "")
     let one = all.find({ a => a.id == w.id })
     let name = if one is .Some(a) { "\"${mootstone.changing.name(a)}\"" } else { "Your look" }
-    let why = if w.begun || w.fell > 1 { "$name did not go well, so this is MootStone without it." } else if one is .Some(a) && a.quick && a.stage is .Ready && a.at == at { "" } else { "$name was made for another version of MootStone. You can ask for it again." }
+    let why = if w.begun || w.fell > (if w.apart { MOST_STOPS } else { 1 }) { "$name did not go well, so this is MootStone without it." } else if one is .Some(a) && a.quick && a.stage is .Ready && a.at == at { "" } else { "$name was made for another version of MootStone. You can ask for it again." }
     if why.is_empty() { return .Ok(w.id.clone()) }
     let _ = write(own, Worn {})
     .Err(why)
@@ -44,6 +48,23 @@ pub fn first(own: str, at: str) -> std.Result<str, str> needs { std.sys.Fs } {
 
 /// The look has drawn itself.
 pub fn well(own: str, id: str) needs { std.sys.Fs, std.sys.Process } { let w = read(own); if w.id == id && w.begun { w.begun = false; w.fresh = false; w.pid = std.sys.Process.pid(); let _ = write(own, w) } }
+
+/// A look is put on that runs apart: `begun`. Then it has drawn itself, or it stopped.
+pub fn begun(own: str, id: str) needs { std.sys.Fs } { let was = read(own); let _ = write(own, Worn { id: id.clone(), begun: true, fell: if was.id == id { was.fell } else { 0 }, apart: true }) }
+pub fn drew(own: str, id: str) needs { std.sys.Fs } { let w = read(own); if w.id == id && w.begun { w.begun = false; let _ = write(own, w) } }
+/// False when it stopped too often, and is not worn any more.
+pub fn stopped(own: str, id: str) -> bool needs { std.sys.Fs } {
+    // Nothing is kept in an invented home.
+    if own.is_empty() { return true }
+    let w = read(own)
+    if w.id != id { return false }
+    w.fell += 1
+    w.begun = false
+    let on = w.fell <= MOST_STOPS
+    let _ = write(own, if on { w } else { Worn {} })
+    on
+}
+pub fn none(own: str) -> bool needs { std.sys.Fs } { write(own, Worn {}) }
 
 /// The look was closed as it should be.
 pub fn closed(own: str, id: str) needs { std.sys.Fs } { let w = read(own); if w.id == id { w.fell = 0; w.pid = 0; let _ = write(own, w) } }

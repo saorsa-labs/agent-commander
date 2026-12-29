@@ -1,0 +1,231 @@
+/// Tests of a look that runs apart: what crosses the pipe is what was drawn, and nothing that comes over it can do harm.
+namespace mootstone.skin
+
+fn someone(crowd: u64) -> mootstone.shore.State {
+    let s = mootstone.shore.State { demo: true, front: true, still: true, brisk: false, theme: .Light }
+    s.take(if crowd == 1 { home.demo.gathered() } else { home.model.make(if crowd > 0 { home.demo.crowd(crowd) } else { home.demo.full() }, home.demo.NOW) }, "20:41")
+    s.unix_ms = home.demo.NOW * 1000
+    s.now_ms = 60_000
+    s.kept.since = home.demo.READ * 1000
+    s.loch = ui.ImageId { raw: 7 }
+    s.art = mootstone.figure.Art { lit: ui.ImageId { raw: 8 }, pale: ui.ImageId { raw: 9 } }
+    mootstone.pages.listen(mut s, home.demo.talks(), [])
+    s
+}
+
+fn asked(s: mootstone.shore.State, number: u32, w: f32, h: f32) -> Ask { Ask { number, w, h, now_ns: 1_000_000_000 + number.to_u64() * 16_000_000, facts: .Some(facts(s)) } }
+
+fn crossed(s: mootstone.shore.State, w: f32, h: f32) -> Vec<u8> needs { std.test.Asserts } {
+    let p = painter()
+    // Told as it is told over the pipe.
+    let a = try { std.json.decode<Ask>(std.json.encode(asked(s, 5, w, h)))? } catch { _ => { assert false; return [] } }
+    match p.answer(move a) { .Ok(b) => b, .Err(why) => { assert why == ""; [] } }
+}
+
+fn drawn(s: mootstone.shore.State, w: f32, h: f32, through: bool) -> sheet.Sheet<Act> needs { std.test.Asserts } {
+    let out: std.Result<Vec<u8>, str> = .Err("nothing")
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, w, h)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v =>
+        let vp = v.vp()
+        let size = mootstone.shore_view.loch_size(vp.w, vp.h)
+        if through { left(s, mut v, size) } else { mootstone.shore_view.left(s, mut v, size) }
+        out = sheet.write(v, 5, { m => say(m) })
+    })
+    match out { .Ok(b) => read_all(b), .Err(why) => { assert why == ""; sheet.none<Act>() } }
+}
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 }
+
+fn same(a: sheet.Sheet<Act>, b: sheet.Sheet<Act>, at: u64) -> str {
+    if a.nodes.len() + at != b.nodes.len() { return "${a.nodes.len()} parts became ${b.nodes.len() - at}" }
+    for i in 0..a.nodes.len() {
+        let x = a.nodes[i]
+        let y = b.nodes[i + at]
+        if x.what is .Canvas { strokes: s, tris: t, still: o } && y.what is .Canvas { strokes: s2, tris: t2, still: o2 } && (s.1 - s.0 != s2.1 - s2.0 || t.1 - t.0 != t2.1 - t2.0 || o != o2) { return "canvas $i: ${s.1 - s.0} strokes and ${t.1 - t.0} triangles, $o, became ${s2.1 - s2.0}, ${t2.1 - t2.0}, $o2" }
+        let kind = match (x.what, y.what) {
+            (.Canvas { strokes: s, tris: t, still: o }, .Canvas { strokes: s2, tris: t2, still: o2 }) => s.1 - s.0 == s2.1 - s2.0 && t.1 - t.0 == t2.1 - t2.0 && o == o2
+            (p, q) => p == q
+        }
+        let numbers = near(x.by[0], y.by[0]) && near(x.by[1], y.by[1]) && near(x.by[2], y.by[2]) && near(x.by[3], y.by[3]) && near(x.by[4], y.by[4])
+        if !kind || x.end + at.to_u32() != y.end || x.w != y.w || x.h != y.h || !numbers || x.justify != y.justify || x.snap != y.snap || x.pad.is_some() != y.pad.is_some() { return "part $i has another size or place: ${x.text} ${y.text} $kind ${x.end} ${y.end} ${x.w == y.w} ${x.h == y.h} $numbers ${x.justify == y.justify} ${x.snap} ${y.snap} ${x.pad.is_some()} ${y.pad.is_some()} ${x.by[0]} ${x.by[1]} ${x.by[2]} ${x.by[3]} ${x.by[4]} / ${y.by[0]} ${y.by[1]} ${y.by[2]} ${y.by[3]} ${y.by[4]}" }
+        if x.text != y.text || x.act != y.act || x.told != y.told || x.heading != y.heading || x.ornament != y.ornament || x.pulled != y.pulled || x.rolled != y.rolled { return "part $i says something else: ${x.text} ${y.text} acts ${x.act == y.act} told ${x.told == y.told} ${x.told.is_some()} ${y.told.is_some()} heading ${x.heading} ${y.heading} ornament ${x.ornament} ${y.ornament} pulled ${x.pulled} ${y.pulled} rolled ${x.rolled} ${y.rolled}" }
+        if a.styles[x.style.to_u64()] != b.styles[y.style.to_u64()] { return "part $i has another style: ${x.text}" }
+    }
+    ""
+}
+
+fn read_all(b: Vec<u8>) -> sheet.Sheet<Act> needs { std.test.Asserts } { try { sheet.read(b.clone(), known)? } catch { w => { assert w.what == ""; sheet.none<Act>() } } }
+
+test "a loch that has crossed the pipe is the one that was drawn, in every view, light and size" {
+    let n: u64 = 0
+    for crowd in [0u64, 1u64, 9u64, 30u64] {
+        for (w, h) in [(1280.0f32, 800.0f32), (1000.0, 700.0), (740.0, 900.0), (520.0, 640.0)] {
+            for way in 0..10 {
+                let s = someone(crowd)
+                let fit = home.place.houses(s.home ?? home.model.Home {}, home.place.bank(s.home ?? home.model.Home {}, mootstone.shore_view.loch_size(w, h).w), 0.0, home.place.Bank {}).fit
+                mootstone.bank.fitted(mut s, fit)
+                match way {
+                    0 => {}
+                    1 => s.theme = .Dark
+                    2 => s.words = true
+                    3 => s.sight = .Yours
+                    4 => s.sight = .Network
+                    5 => if s.home is .Some(p) { s.topic = .Person(p.people[0].id.clone()) }
+                    6 => if s.home is .Some(p) { s.topic = .Machine(p.machines[0].id.clone()) }
+                    7 => s.still = false
+                    8 => s.kept.larger = true
+                    _ => s.home = .None
+                }
+                let a = drawn(s, w, h, false)
+                let told = crossed(s, w, h)
+                let b = read_all(told)
+                assert same(a, b, 0) == ""
+                s.skin = .Some(move b)
+                let c = drawn(s, w, h, true)
+                assert same(a, c, 1) == ""
+                n += 1
+            }
+        }
+    }
+    assert n == 160
+}
+
+test "a drawing that was damaged on the way is refused, or is one that can be shown" {
+    let s = someone(9)
+    let whole = crossed(s, 1000.0, 700.0)
+    let size = mootstone.shore_view.loch_size(1000.0, 700.0)
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1000.0, 700.0)
+    let sh = ui.FakeShell {}
+    let dice: u64 = 4711
+    let (bad, good) = (0u64, 0u64)
+    for i in 0..1_500 {
+        dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let at = (dice >> 20) % whole.len()
+        let b = whole.clone()
+        match i % 4 {
+            // Cut short, a wrong byte, a large number, and a piece twice.
+            0 => b = whole[..at].to_vec()
+            1 => b[at] = ((dice >> 50) & 255).to_u8()
+            2 => for k in 0..4 { if at + k < b.len() { b[at + k] = 255 } }
+            _ => { let more = whole[at..].to_vec(); b.append_move(move more) }
+        }
+        match try sheet.read(move b, known) {
+            .Err(_) => bad += 1
+            .Ok(x) => { good += 1; s.skin = .Some(move x); sc.invalidate(); let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) }) }
+        }
+    }
+    // Half of them are cut short or too long, which is always seen.
+    assert bad >= 750 && bad + good == 1_500
+}
+
+test "a press, a pull and the wheel do the same through the look" {
+    let ways: Vec<Vec<str>> = []
+    for through in [false, true] {
+        let s = someone(30)
+        s.still = false
+        let size = mootstone.shore_view.loch_size(1280.0, 800.0)
+        if through { s.skin = .Some(read_all(crossed(s, 1280.0, 800.0))) }
+        let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
+        let sh = ui.FakeShell {}
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
+        let got: Vec<str> = []
+        for e in [
+            ui.Input.Wheel { x: 300.0, y: 170.0, dy: 0.0, dx: 150.0, precise: true }, .Move { x: 300.0, y: 170.0 }, .Down { x: 300.0, y: 170.0 }, .Move { x: 260.0, y: 171.0 }, .Move { x: 180.0, y: 172.0 }, .Up { x: 180.0, y: 172.0 }
+            .Move { x: 100.0, y: 740.0 }, .Down { x: 100.0, y: 740.0 }, .Up { x: 100.0, y: 740.0 }, .Move { x: 560.0, y: 28.0 }, .Down { x: 560.0, y: 28.0 }, .Up { x: 560.0, y: 28.0 }
+        ] {
+            sc.input_with(mut s, e, { s, mut v => left(s, mut v, size) }, { mut s, move m, move c => { mootstone.shore.on(mut s, move m, mut c); c } })
+            // The look draws again what is different now.
+            if through { s.skin = .Some(read_all(crossed(s, 1280.0, 800.0))) }
+            sc.invalidate()
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
+            got.push("${std.text.show(s.topic)} ${s.words} ${std.text.show(s.sight)} ${s.bank.at.first} ${s.bank.rest}")
+        }
+        ways.push(move got)
+    }
+    // The wheel and the pull moved the houses, and the two presses opened something.
+    assert ways[0][0] != ways[0][5] && ways[0][5] != ways[0][8] && ways[0][8] != ways[0][11]
+    assert ways[0] == ways[1]
+}
+
+test "it keeps up with the window" {
+    provide { std.sys.Clock.Live } {
+        // A home with thirty others, all of which changed. The best of many, as this machine may have much else to do.
+        let s = someone(30)
+        let p = painter()
+        let size = mootstone.shore_view.loch_size(1280.0, 800.0)
+        let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
+        let sh = ui.FakeShell {}
+        let best: u64 = 0xFFFF_FFFF_FFFF
+        for i in 0..40 {
+            let t = std.sys.Clock.now()
+            let text = std.json.encode(asked(s, i.to_u32(), 1280.0, 800.0))
+            let a = try { std.json.decode<Ask>(text)? } catch { _ => return }
+            if p.answer(move a) is .Ok(b) { s.skin = .Some(read_all(b)) }
+            sc.invalidate()
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
+            best = std.num.min(best, std.sys.Clock.now() - t)
+        }
+        if best > 16_000_000 { std.test.fail_msg("It took ${best / 1_000} us") }
+    }
+}
+
+// ---- Programs that behave badly
+
+/// A program that does this in place of a look. The first answer that it should give is in `$1`.
+fn acts(script: str, first: str) -> std.sys.Command {
+    let c = std.sys.command("/bin/sh")
+    for a in ["-c", script.clone(), "look", first.clone()] { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Goes on as the window does, until it has ended or drawn itself when `up` is asked for. The slowest turn, in ms.
+fn go_on(mut k: Skin, mut s: mootstone.shore.State, most_ms: u64, up: bool, ahead_ms: u64) -> u64 needs { std.sys.Clock, std.sys.Process } {
+    let slowest: u64 = 0
+    let from = std.sys.Clock.now()
+    while k.here() && !(up && k.up) && std.sys.Clock.now() - from < most_ms * 1_000_000 {
+        let t = std.sys.Clock.now()
+        let _ = k.turn(mut s, ui.Size { w: 1000.0, h: 700.0 }, t / 1_000_000 + ahead_ms)
+        slowest = std.num.max(slowest, (std.sys.Clock.now() - t) / 1_000_000)
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    slowest
+}
+
+@target(os: "macos", os: "linux")
+test "one that hangs, ends, floods or says nonsense is ended, and the plain loch is back at once" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let first = "/tmp/skin-test-$seed"
+        defer { let _ = try std.sys.Fs.remove(first) }
+        let s = someone(0)
+        let a = asked(s, 1, 1000.0, 700.0)
+        let p = painter()
+        let good = match p.answer(move a) { .Ok(b) => piece(b.view_of()), .Err(_) => { assert false; return } }
+        std.sys.Fs.write_atomic(first, good.view_of())?
+        // What it does after its first drawing, and why it is ended.
+        for (then, why) in [
+            ("while :; do :; done", "It did not answer."), ("sleep 60", "It did not answer."), ("exit 1", "It has ended."), ("exec yes", "Its answer is too long.")
+            ("cat \"$$1\"; sleep 60", "It answered without being asked."), ("printf '\\005\\000\\000\\000hello'; sleep 60", ""), ("trap '' TERM; while :; do sleep 1; done", "It did not answer.")
+        ] {
+            let k = none()
+            k.start(acts("cat \"$$1\"; $then", first), std.sys.Clock.now() / 1_000_000)
+            if !k.here() { std.test.fail_msg("It was not started: $then") }
+            let _ = go_on(mut k, mut s, 6_000, true, 0)
+            if !k.up || s.skin.is_none() { std.test.fail_msg("It never drew itself: $then ${k.gone}") }
+            // Now something new is there to be drawn.
+            s.now_ms += 1_000
+            s.topic = if s.topic is .Fae { .You } else { .Fae }
+            let from = std.sys.Clock.now()
+            // You press after a quiet minute, in which the window had nothing to do.
+            k.press(mut s, from / 1_000_000 + 60_000)
+            let slowest = go_on(mut k, mut s, 6_000, false, 60_000)
+            let took = (std.sys.Clock.now() - from) / 1_000_000
+            if k.here() || s.skin.is_some() { std.test.fail_msg("It is still there: $then") }
+            if !why.is_empty() && k.gone != why { std.test.fail_msg("$then: ${k.gone}") }
+            if took > 1_000 { std.test.fail_msg("$then took $took ms") }
+            if slowest > 200 { std.test.fail_msg("$then held the window for $slowest ms") }
+            (move k).close("")
+        }
+    }
+}

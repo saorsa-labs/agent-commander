@@ -1,0 +1,427 @@
+/// A look runs in a process of its own, behind the fence of the system. It is told what there is to draw, and answers
+/// with boxes, texts and strokes. This window puts them in their place, so whatever becomes of a look, it can neither do
+/// anything here nor stand in the way: one that does not answer in time is ended, and the plain drawing goes on.
+///
+/// Both sides are here. The changed program is the one that answers: `--as-look` starts it as that and as nothing else.
+namespace mootstone.skin
+
+/// What a press in a look can do: go somewhere, or choose what is seen.
+@derive(Eq, std.Json)
+pub enum Act { Open(home.words.Topic), Page(bool), To(str), Words, See(mootstone.shore.Sight), Theme }
+
+fn Act.msg(a: Act) -> mootstone.shore.Msg {
+    match a { .Open(t) => .Open(t.clone()), .Page(right) => .Walk(.Page(right)), .To(id) => .Walk(.To(id.clone())), .Words => .ToggleWords, .See(x) => .See(x), .Theme => .NextTheme }
+}
+
+fn say(m: mootstone.shore.Msg) -> Option<str> {
+    let a: Act = match m { .Open(t) => .Open(t.clone()), .Walk(.Page(right)) => .Page(right), .Walk(.To(id)) => .To(id.clone()), .ToggleWords => .Words, .See(x) => .See(x), .NextTheme => .Theme, _ => return .None }
+    .Some(std.json.encode(a))
+}
+
+fn known(t: str) -> Option<Act> { try { .Some(std.json.decode<Act>(t)?) } catch { _ => .None } }
+
+/// Who, and what is said of them.
+@derive(Eq, std.Json)
+pub struct Pair { pub who: str, pub what: str }
+
+/// A picture that the window has, and what it is of.
+@derive(std.Json)
+struct Shown { of: str, id: u32 }
+
+/// What a look cannot find out: it has no clock, and nobody's letters.
+@derive(Eq, std.Json)
+pub struct Far {
+    /// Who wrote to you, whom something is on its way to, and who calls.
+    pub wrote: Vec<str>
+    pub sends: Vec<home.words.Topic>
+    pub calls: Vec<Pair>
+    /// How your Fae is, and where.
+    pub asks: bool
+    pub awake: bool
+    pub out: Option<str>
+}
+
+/// All that a look is told of what there is.
+@derive(std.Json)
+struct Facts {
+    home: Option<home.model.Drawn>
+    far: Far
+    topic: home.words.Topic
+    words: bool
+    sight: mootstone.shore.Sight
+    dark: bool
+    theme: u8
+    still: bool
+    larger: bool
+    /// How the houses stand: their order, whether it is for everybody, the first, where it rests, how many fit, and whether it is held.
+    order: Vec<str>
+    sorted: bool
+    first: f32
+    rest: f32
+    fit: u64
+    held: bool
+    space: Option<str>
+    trouble: str
+    kind: home.words.Kind
+    ticked: Vec<str>
+    net: Option<home.net.Net>
+    net_why: str
+    loch: u32
+    lit: u32
+    pale: u32
+    pictures: Vec<Shown>
+}
+
+/// One question: how big the window is, by which clock, and what there is when that is not as it was.
+@derive(std.Json)
+struct Ask { number: u32, w: f32, h: f32, now_ns: u64, facts: Option<Facts> = .None }
+
+fn far(s: mootstone.shore.State) -> Far {
+    let f = Far { wrote: [], sends: [], calls: [], asks: s.asks(), awake: s.awake(), out: s.out() }
+    let .Some(h) = s.home else { return f }
+    for p in h.people {
+        if mootstone.pages.waiting(s, p).is_some() { f.wrote.push(p.id.clone()) }
+        if mootstone.pages.sending(s, h, .Person(p.id.clone())) { f.sends.push(.Person(p.id.clone())) }
+        let call = mootstone.phone.house(s, p.id)
+        if !call.is_empty() { f.calls.push(Pair { who: p.id.clone(), what: call }) }
+    }
+    for p in h.unlinked { if mootstone.pages.waiting(s, p).is_some() { f.wrote.push(p.id.clone()) } }
+    for m in h.machines {
+        if mootstone.pages.sending(s, h, .Machine(m.id.clone())) { f.sends.push(.Machine(m.id.clone())) }
+        for a in m.agents { if mootstone.pages.sending(s, h, .Agent(a.id.clone())) { f.sends.push(.Agent(a.id.clone())) } }
+    }
+    f
+}
+
+fn facts(s: mootstone.shore.State) -> Facts {
+    Facts {
+        home: if s.home is .Some(h) { .Some(h.drawn()) } else { .None }
+        far: far(s), topic: s.topic.clone(), words: s.words, sight: s.sight, dark: s.dark()
+        theme: match s.theme { .System => 0, .Light => 1, .Dark => 2 }, still: s.still, larger: s.kept.larger
+        order: s.bank.at.order.clone(), sorted: s.bank.at.sorted, first: s.bank.at.first, rest: s.bank.rest, fit: s.bank.fit, held: s.bank.held()
+        space: if s.trip is .Some(t) { .Some(t.space.clone()) } else { .None }, trouble: s.trouble.clone(), kind: s.kind, ticked: s.ticked.clone()
+        // The map is large, and only looked at on its own page.
+        net: if s.sight is .Network && s.net is .Some(n) { .Some(n.shown()) } else { .None }, net_why: s.net_why.clone()
+        loch: s.loch.raw, lit: s.art.lit.raw, pale: s.art.pale.raw, pictures: [Shown { of: x.0.clone(), id: x.1.raw } for x in s.pictures]
+    }
+}
+
+/// The pictures that a look may show: those it was told of.
+fn pictures(s: mootstone.shore.State) -> Vec<u32> {
+    let all: Vec<u32> = [s.loch.raw, s.art.lit.raw, s.art.pale.raw]
+    for x in s.pictures { all.push(x.1.raw) }
+    all
+}
+
+fn Facts.state(move f: Facts) -> mootstone.shore.State {
+    let s = mootstone.shore.State { far: .Some(f.far), topic: f.topic, words: f.words, sight: f.sight, system_dark: f.dark, still: f.still, trouble: f.trouble, kind: f.kind, ticked: f.ticked, net: f.net, net_why: f.net_why }
+    s.home = if f.home is .Some(d) { .Some(d.clone().home()) } else { .None }
+    s.theme = match f.theme { 1 => .Light, 2 => .Dark, _ => .System }
+    s.kept.larger = f.larger
+    s.bank = mootstone.bank.told(home.place.Bank { order: f.order, sorted: f.sorted, first: f.first }, f.rest, f.fit, f.held)
+    s.trip = if f.space is .Some(x) { .Some(mootstone.shore.Trip { space: x.clone(), since: 0 }) } else { .None }
+    s.loch = ui.ImageId { raw: f.loch }
+    s.art = mootstone.figure.Art { lit: ui.ImageId { raw: f.lit }, pale: ui.ImageId { raw: f.pale } }
+    s.pictures = [(x.of.clone(), ui.ImageId { raw: x.id }) for x in f.pictures]
+    s
+}
+
+// ---- The look's side
+
+/// Draws the left side, and answers with it. `scene` is only there for what glides from one drawing to the next.
+struct Painter { s: mootstone.shore.State, scene: ui.Scene<mootstone.shore.Msg>, shell: ui.FakeShell, size: (f32, f32) }
+
+fn painter() -> Painter { Painter { size: (100.0, 100.0),  s: mootstone.shore.State {}, scene: ui.Scene.open<mootstone.shore.Msg>(1024, 100.0, 100.0), shell: ui.FakeShell {} } }
+
+fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) { let vp = v.vp(); mootstone.shore_view.left(s, mut v, mootstone.shore_view.loch_size(vp.w, vp.h)) }
+
+fn Painter.input(mut p: Painter, move i: ui.Input) { p.scene.input_with(mut p.s, i, sketch, { mut _, move _, move c => c }) }
+
+fn Painter.answer(mut p: Painter, move a: Ask) -> std.Result<Vec<u8>, str> {
+    let Ask { number, w, h, now_ns, facts } = move a
+    if move facts is .Some(f) { p.s = (move f).state() }
+    if p.size != (w, h) { p.size = (w, h); p.input(.Resize { width: w, height: h }) }
+    p.input(.Tick { now_ns })
+    p.scene.invalidate()
+    let out: std.Result<Vec<u8>, str> = .Err("nothing")
+    let _ = p.scene.step_with(p.s, mut p.shell, ui.OutlineText {}, { s, mut v => sketch(s, mut v); out = sheet.write(v, number, { m => say(m) }) })
+    // What only shimmers does so by itself in the window.
+    let moving = p.scene.slab.v.springs.moving
+    match move out { .Ok(b) => { let b = move b; if moving { sheet.moves(mut b) }; .Ok(b) }, .Err(why) => .Err(why) }
+}
+
+/// Pieces on the pipe: how long, and then that much.
+fn piece(body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(body.len.to_u32())
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// Takes the next whole piece out of what has come, or nothing. The error is a piece longer than `most`.
+fn next(mut held: std.bytes.Bytes, most: u64) -> std.Result<Option<Vec<u8>>, ()> {
+    if held.len() < 4 { return .Ok(.None) }
+    let len = std.bytes.load_u32_le(held.view_of(), 0).to_u64()
+    if len > most { return .Err(()) }
+    if held.len() < 4 + len { return .Ok(.None) }
+    let one = held.view_of()[4..4 + len].to_vec()
+    held.consume(4 + len)
+    .Ok(.Some(move one))
+}
+
+/// Whether this left side, as this program draws it, can be sent and is taken.
+pub fn crosses(s: mootstone.shore.State, w: f32, h: f32) -> bool {
+    let p = painter()
+    match p.answer(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(facts(s)) }) { .Ok(b) => (try sheet.read(move b, known)).is_ok(), .Err(_) => false }
+}
+
+/// The most that a look is told at once.
+const TOLD: u64 = 8_000_000
+
+/// The changed program as nothing but its look. It ends when nobody asks any more.
+pub fn answer() -> u8 needs { std.sys.Stdio } {
+    let p = painter()
+    let held = std.bytes.Bytes.new()
+    try {
+        loop {
+            if std.sys.Stdio.read_in(mut held)? == 0 { return 0 }
+            while next(mut held, TOLD) is .Ok(.Some(b)) {
+                let a = try { std.json.decode<Ask>(std.text.from_utf8(b)?)? } catch { _ => return 2 }
+                match p.answer(move a) {
+                    .Ok(x) => std.sys.Stdio.write_out(piece(x.view_of()).view_of())?
+                    .Err(why) => { std.sys.Stdio.eprintln("This look draws $why."); return 3 }
+                }
+            }
+        }
+    } catch { _ => 1 }
+}
+
+// ---- The window's side
+
+/// How the look in this folder is started: it can read that folder and nothing else of yours, and has no network and no window.
+pub fn prepare(dir: str, keep: str) -> std.Result<std.sys.Command, str> needs { std.sys.Fs, std.sys.Process } { ext_host.prepare(std.os.target(), dir, keep, mootstone.bench.PROGRAM, ["--as-look"]) }
+
+/// How long a look may take to answer, and to come up.
+const ANSWER_MS: u64 = 500
+const START_MS: u64 = 8_000
+/// After this long, what went wrong before does not count any more.
+const WELL_MS: u64 = 60_000
+/// The window goes on every moment while it waits for an answer, so a gap like this is no slow turn.
+const ASLEEP_MS: u64 = 2_000
+/// How long a press waits for the answer before the window is drawn without it, unless the look is late already.
+const PRESS_NS: u64 = 4_000_000
+const LATE_MS: u64 = 50
+/// How long a turn of the window waits for it.
+const WAIT_NS: u64 = 1_000_000
+/// How often one that moves is asked again.
+pub const MOVE_MS: u64 = 8
+
+pub struct Skin {
+    priv kid: Vec<std.sys.IoChild> = []
+    priv held: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// What did not fit into its pipe yet.
+    priv rest: Vec<u8> = []
+    /// What it was told last, as it was written, and how big the window was.
+    priv told: str = ""
+    priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    priv number: u32 = 0
+    /// The question that is open, and since when.
+    priv asked: Option<u64> = .None
+    /// When this was last looked at. While the window does not run, no time passes for a look.
+    priv looked: u64 = 0
+    priv moving: bool = false
+    /// When it was asked last.
+    priv last: u64 = 0
+    /// The one that ran before this one, for when this one does not come up.
+    priv before: str = ""
+    /// It has answered.
+    pub up: bool = false
+    /// Which look it is, until it is known here that it has ended.
+    priv id: str = ""
+    /// When it first drew itself, until it has run well for a while.
+    priv since: Option<u64> = .None
+    /// Why it was ended, for whoever makes looks. It ended if this is not `""`.
+    pub gone: str = ""
+}
+
+pub fn none() -> Skin { Skin {} }
+
+pub fn Skin.here(k: Skin) -> bool { !k.kid.is_empty() }
+
+/// An answer is still to come, so the window has to go on looking.
+pub fn Skin.waits(k: Skin) -> bool { k.up && k.here() && (k.asked.is_some() || !k.rest.is_empty()) }
+
+/// Something in it glides, or it is still coming up, so the window goes on looking now and then.
+pub fn Skin.moves(k: Skin) -> bool { k.here() && (k.moving || !k.up) }
+
+/// It has drawn what is there now.
+pub fn Skin.done(k: Skin) -> bool { !k.here() || (k.up && k.asked.is_none()) }
+
+/// Starts this one in the place of the one before.
+pub fn Skin.start(mut k: Skin, cmd: std.sys.Command, now_ms: u64) needs { std.sys.Process } {
+    k.end("")
+    k.told = ""
+    k.up = false
+    k.looked = now_ms
+    try { k.kid.push(std.sys.spawn_io(cmd, x0x_base.sandbox.talk_spawn_options())?) } catch { _ => k.gone = "It could not be started." }
+}
+
+/// Ends it at once and waits for nothing.
+pub fn Skin.end(mut k: Skin, why: str) needs { std.sys.Process } {
+    for c in move std.mem.take(mut k.kid) { c.abort() }
+    k.asked = .None
+    k.moving = false
+    k.since = .None
+    k.rest = []
+    k.held.clear()
+    k.gone = why.clone()
+}
+
+/// Asks for a drawing when there is something new, or something moves. One question at a time.
+fn Skin.ask(mut k: Skin, s: mootstone.shore.State, now_ms: u64) needs { std.sys.Process } {
+    if !k.here() || k.asked.is_some() || k.size.w < 1.0 { return }
+    let all = facts(s)
+    let said = std.json.encode(all)
+    let same = said == k.told
+    if same && k.up && !(k.moving && now_ms >= k.last + MOVE_MS) { return }
+    k.last = now_ms
+    k.looked = now_ms
+    k.number = k.number.wrapping_add(1)
+    let ask = Ask { number: k.number, w: k.size.w, h: k.size.h, now_ns: now_ms * 1_000_000, facts: if same { .None } else { .Some(move all) } }
+    k.told = move said
+    k.rest.append_move(piece(std.bytes.of_str(std.json.encode(ask)).view_of()))
+    k.asked = .Some(now_ms)
+    k.send()
+}
+
+fn Skin.send(mut k: Skin) needs { std.sys.Process } {
+    if k.rest.is_empty() || !k.here() { return }
+    match try k.kid[0].write_some(k.rest) {
+        .Ok(n) => k.rest = k.rest[n..].to_vec()
+        .Err(e) => if !(e.kind is .WouldBlock) { k.end("It has ended.") }
+    }
+}
+
+/// Reads what has come, for no longer than `most_ns`, and gives the last whole drawing in it.
+fn Skin.hear(mut k: Skin, most_ns: u64) -> Option<sheet.Sheet<Act>> needs { std.sys.Clock, std.sys.Process } {
+    let out: Option<sheet.Sheet<Act>> = .None
+    let until = std.sys.Clock.now() + most_ns
+    for _ in 0..64 {
+        if !k.here() { break }
+        let n = try { k.kid[0].read_stdout_within(mut k.held, std.u64.saturating_sub(until, std.sys.Clock.now()))? } catch { e => { if !(e.kind is .TimedOut) { k.end("It has ended.") }; break } }
+        if n == 0 { k.end("It has ended."); break }
+        match next(mut k.held, sheet.MOST) {
+            .Ok(.None) => {}
+            .Err(_) => k.end("Its answer is too long.")
+            .Ok(.Some(b)) => {
+                match try sheet.read(move b, known) {
+                    .Err(w) => k.end("It drew ${w.what}.")
+                    .Ok(x) => if k.asked.is_none() || x.number != k.number { k.end("It answered without being asked.") } else {
+                        k.asked = .None
+                        k.up = true
+                        k.moving = x.moving
+                        out = .Some(move x)
+                    }
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Goes on with it, in every turn of the window. True when there is something else to draw.
+pub fn Skin.turn(mut k: Skin, mut s: mootstone.shore.State, size: ui.Size, now_ms: u64) -> bool needs { std.sys.Clock, std.sys.Process } {
+    if !k.here() { return false }
+    // This machine slept, and the look with it.
+    if k.asked is .Some(t) && now_ms > k.looked + ASLEEP_MS { k.asked = .Some(t + (now_ms - k.looked)) }
+    k.looked = now_ms
+    if k.size.w != size.w || k.size.h != size.h { k.size = size; k.told = "" }
+    k.send()
+    // A moment, so that the window does not go round and round while it draws.
+    let new = k.hear(if k.asked.is_some() { WAIT_NS } else { 0 })
+    if k.asked is .Some(t) && now_ms > t + (if k.up { ANSWER_MS } else { START_MS }) { k.end("It did not answer.") }
+    if !k.here() { s.skin = .None; return true }
+    k.ask(s, now_ms)
+    if new.is_none() { return false }
+    s.skin = move new
+    true
+}
+
+/// Right after a press: what it changed is on the window with the next drawing, if the look is quick.
+pub fn Skin.press(mut k: Skin, mut s: mootstone.shore.State, now_ms: u64) needs { std.sys.Clock, std.sys.Process } {
+    if !k.up { return }
+    k.ask(s, now_ms)
+    // One that is late already is not waited for at every press.
+    if k.asked is .Some(t) && now_ms < t + LATE_MS && k.hear(PRESS_NS) is .Some(x) { s.skin = .Some(move x) }
+    if !k.here() { s.skin = .None }
+}
+
+/// All that has to do with the look in one turn of the window: puts on what is ready, goes on with it, and says so when it
+/// has stopped. True when there is something else to draw.
+pub fn Skin.go(mut k: Skin, mut s: mootstone.shore.State, own: str, size: ui.Size, now_ms: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if move std.mem.take(mut s.wish.dressed) is .Some((id, fresh, how)) {
+        k.before = if k.up && k.here() && k.id != id { k.id.clone() } else { "" }
+        s.wish.worn = mootstone.changing.one(s, id)
+        s.wish.fresh = fresh
+        s.wish.fell = ""
+        mootstone.wear.begun(own, id)
+        // What was drawn last stays until the new one has drawn itself.
+        match move how { .Ok(cmd) => k.start(cmd, now_ms), .Err(why) => { k.up = false; k.end(why) } }
+        k.id = id
+    }
+    let up = k.up
+    let new = k.turn(mut s, size, now_ms)
+    if !up && k.up { mootstone.wear.drew(own, k.id); k.since = .Some(now_ms) }
+    if k.since is .Some(t) && k.here() && now_ms > t + WELL_MS { k.since = .None; mootstone.wear.closed(own, k.id) }
+    if k.id.is_empty() || k.here() { return new }
+    // It is over, and not because you wished it.
+    let id = std.mem.take(mut k.id)
+    std.sys.Stdio.eprintln("The look $id: ${k.gone}")
+    let name = if mootstone.changing.one(s, id) is .Some(a) { mootstone.changing.name(a) } else { "Your look" }
+    bare(mut s)
+    let before = std.mem.take(mut k.before)
+    if !up {
+        let _ = mootstone.wear.none(own)
+        if !before.is_empty() { mootstone.changing.dress(mut s, before, false) }
+        s.notice = "\"$name\" did not start, so it was left off."
+    } else if mootstone.wear.stopped(own, id) { s.wish.fell = id } else { s.notice = "\"$name\" stopped again and again, so it is off now." }
+    true
+}
+
+/// The window without a look.
+fn bare(mut s: mootstone.shore.State) { s.skin = .None; s.wish.worn = .None; s.wish.fresh = false }
+
+/// Takes it off: the next drawing is the plain one.
+pub fn Skin.off(mut k: Skin, mut s: mootstone.shore.State, own: str) needs { std.sys.Fs, std.sys.Process } {
+    k.end("")
+    k.id = ""
+    s.wish.dressing = ""
+    s.wish.dressed = .None
+    bare(mut s)
+    let _ = mootstone.wear.none(own)
+}
+
+/// The window closes. That is no fault of a look that is still coming up, and one that drew itself went well.
+pub fn Skin.close(move k: Skin, own: str) needs { std.sys.Fs, std.sys.Process } {
+    if k.here() { mootstone.wear.drew(own, k.id); if k.up { mootstone.wear.closed(own, k.id) } }
+    let Skin { kid, .. } = move k
+    for c in move kid { c.abort() }
+}
+
+/// What the window makes of a drawing. How far a pull goes is measured here, by the houses as they stand.
+struct Hands { pitch: f32 }
+
+impl sheet.Puts<Act, mootstone.shore.Msg> for Hands {
+    fn act(_p: Hands, a: Act) -> mootstone.shore.Msg { a.msg() }
+    fn pull(p: Hands, opens: Option<Act>, e: ui.DragEvent) -> Option<mootstone.shore.Msg> { mootstone.shore_view.pull(e, p.pitch, if opens is .Some(.Open(t)) { .Some(t.clone()) } else { .None }) }
+    fn roll(p: Hands, e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> { mootstone.shore_view.roll(e, p.pitch) }
+}
+
+/// The left side: as the look draws it, or as this program does. Nothing of a look reaches beyond its place.
+pub fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+    let .Some(k) = s.skin else { mootstone.shore_view.left(s, mut v, size); return }
+    let pitch: f32 = if s.home is .Some(h) { home.place.houses(h, home.place.bank(h, size.w), 0.0, mootstone.bank.resting(s)).pitch } else { 1.0 }
+    let held = v.style(ui.Style { clip_children: true })
+    v.stack("skin", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: held }) { mut v => sheet.put(k, Hands { pitch: std.f32.max(pitch, 1.0) }, pictures(s), mut v) }
+}

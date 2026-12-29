@@ -1,0 +1,530 @@
+/// How one program says to another what is to be drawn: not as a picture, but as the boxes, texts and strokes that `ui`
+/// lays out. Whoever has the window puts them among its own, so words are measured, read aloud, focused and
+/// clipped only there, and nothing of a sheet can lie above what is drawn after it.
+///
+/// Nothing in a sheet is trusted. A sheet with one thing wrong is refused as a whole.
+namespace sheet
+
+/// The largest sheet, in bytes.
+pub const MOST: u64 = 2_000_000
+const NODES: u64 = 2_000
+const DEPTH: u64 = 24
+const STYLES: u64 = 400
+const STROKES: u64 = 12_000
+const TRIS: u64 = 3_000
+/// Of all texts and spoken lines together, in bytes.
+const TEXT: u64 = 65_536
+/// No place or size is farther out than this.
+const FAR: f32 = 20_000.0
+const NONE: u32 = 0xFFFF_FFFF
+/// Which edges of a triangle are sharp. Every other bit could lift it above what is drawn after it.
+const SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+/// What `ui` draws of one canvas. It leaves out the rest without a word.
+const CANVAS: (u32, u32) = (256, 128)
+
+@derive(Copy, Eq)
+pub enum What {
+    Row(ui.Align)
+    Col(ui.Align)
+    Stack
+    Scroll
+    Text
+    Button
+    Space
+    /// Strokes and triangles, `from..to` of each, and whether they stand still.
+    Canvas { strokes: (u32, u32), tris: (u32, u32), still: bool }
+    /// A picture that the window has, by its number there.
+    Picture(u32)
+}
+
+fn holds(w: What) -> bool { w is .Row(_) || w is .Col(_) || w is .Stack || w is .Scroll }
+
+pub struct Node<A> {
+    pub what: What
+    /// The same from sheet to sheet, so that what has the focus, or moves, goes on.
+    pub key: u64
+    /// Where the next one that is not inside this one stands.
+    pub end: u32
+    pub w: ui.Sizing
+    pub h: ui.Sizing
+    /// Gap, then the least and the most of the width and of the height.
+    pub by: [f32; 5]
+    pub justify: ui.Justify
+    pub snap: bool
+    pub pad: Option<ui.Insets>
+    pub style: u32
+    pub text: str = ""
+    /// What a click does.
+    pub act: Option<A> = .None
+    /// For who hears the window instead of seeing it.
+    pub told: Option<(u8, str)> = .None
+    pub heading: bool = false
+    pub ornament: bool = false
+    /// It can be pulled, or rolled with two fingers. What that does is not said here.
+    pub pulled: bool = false
+    pub rolled: bool = false
+}
+
+@derive(Copy)
+pub struct Stroke { kind: u32, a: ui.canvas.Pt, mid: ui.canvas.Pt, b: ui.canvas.Pt, with: ui.canvas.StrokeStyle, clip: ui.Rect }
+
+@derive(Copy)
+pub struct Tri { a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, ink: [ui.Color; 3], sharp: u32, clip: ui.Rect }
+
+pub struct Sheet<A> {
+    /// Of the question that this answers.
+    pub number: u32
+    /// Something in it is on its way, so the next one looks different.
+    pub moving: bool
+    pub nodes: Vec<Node<A>>
+    pub styles: Vec<ui.Style>
+    priv strokes: Vec<Stroke>
+    priv tris: Vec<Tri>
+}
+
+pub fn none<A>() -> Sheet<A> { Sheet { number: 0, moving: false, nodes: [], styles: [], strokes: [], tris: [] } }
+
+/// What whoever has the window makes of a sheet.
+pub trait Puts<A, Msg> {
+    fn act(p: Self, a: A) -> Msg
+    /// The node can be pulled, and does `opens` when it is only pressed.
+    fn pull(p: Self, opens: Option<A>, e: ui.DragEvent) -> Option<Msg>
+    fn roll(p: Self, e: ui.InputEvent) -> ui.Reply<Msg>
+}
+
+// ---- Into bytes
+
+priv fn f(mut o: std.bytes.Bytes, x: f32) { o.push_u32_le(x.to_bits()) }
+
+priv fn color(mut o: std.bytes.Bytes, c: ui.Color) { f(mut o, c.r); f(mut o, c.g); f(mut o, c.b); f(mut o, c.a) }
+
+priv fn maybe(mut o: std.bytes.Bytes, c: Option<ui.Color>) { if c is .Some(k) { o.push_byte(1); color(mut o, k) } else { o.push_byte(0) } }
+
+priv fn text(mut o: std.bytes.Bytes, t: [u8]) { o.push_u32_le(t.len.to_u32()); o.push_bytes(t) }
+
+priv fn rect(mut o: std.bytes.Bytes, r: ui.Rect) { if r.w == 0.0 && r.h == 0.0 { o.push_byte(0) } else { o.push_byte(1); f(mut o, r.x); f(mut o, r.y); f(mut o, r.w); f(mut o, r.h) } }
+
+priv fn size(mut o: std.bytes.Bytes, s: ui.Sizing) { match s { .Fixed { pt } => { o.push_byte(0); f(mut o, pt) }, .Fill => o.push_byte(1), .Hug => o.push_byte(2) } }
+
+priv fn align_no(a: ui.Align) -> u8 { match a { .Start => 0, .Center => 1, .End => 2, .Baseline => 3 } }
+
+priv fn insets(mut o: std.bytes.Bytes, p: ui.Insets) { if p.specified { o.push_byte(1); f(mut o, p.left); f(mut o, p.top); f(mut o, p.right); f(mut o, p.bottom) } else { o.push_byte(0) } }
+
+/// Ink that was made lighter by how much of it shows, as it was before.
+priv fn plain_ink(v: simd<f16, 4>) -> ui.Color {
+    let c = std.simd.f16x4.to_array(v)
+    let a = c[3].to_f32()
+    if a <= 0.0 { return ui.Color.clear() }
+    ui.Color { r: c[0].to_f32() / a, g: c[1].to_f32() / a, b: c[2].to_f32() / a, a }
+}
+
+/// Only what is written here can cross. The rest of `ui.Style` could lay a node above others or keep presses from them.
+priv fn style(mut o: std.bytes.Bytes, s: ui.Style) {
+    insets(mut o, s.pad)
+    for c in [s.bg, s.hover_bg, s.pressed_bg, s.border, s.hover_border, s.pressed_border, s.color, s.hover_color, s.pressed_color] { maybe(mut o, c) }
+    let r = s.radii ?? ui.CornerRadii { tl: s.radius, tr: s.radius, br: s.radius, bl: s.radius }
+    o.push_byte(if s.radii.is_some() { 1 } else { 0 })
+    for x in [r.tl, r.tr, r.br, r.bl, s.border_w, s.shadow_blur, s.shadow_dy, s.shadow_alpha, s.scale, s.rotation, s.anchor_x, s.anchor_y, s.opacity, s.enter_dy] { f(mut o, x) }
+    o.push_byte(match s.corners { .Sharp => 0, .Rounded => 1, .Squircle => 2, .Capsule => 3, .Circle => 4 })
+    let n = s.font
+    o.push_byte(n.face)
+    for x in [n.scale, n.size_pt, n.line_height, n.letter_spacing] { f(mut o, x) }
+    o.push_byte(aligned(n.align))
+    o.push_byte(if s.text_align is .Some(a) { aligned(a) } else { 3 })
+    maybe_f(mut o, s.hover_opacity)
+    maybe_f(mut o, s.pressed_opacity)
+    let bits: u32 = 0
+    for (i, on) in [(0u32, n.explicit_face), (1u32, n.trim_line_height), (2u32, n.tabular_digits), (3u32, s.text_trim is .Cap), (4u32, s.squircle), (5u32, s.inherit_hover), (6u32, s.animate), (7u32, s.fade_enter), (8u32, s.fade_exit), (9u32, s.clip_children), (10u32, s.group_opacity)] { if on { bits = bits | (1 << i) } }
+    o.push_u32_le(bits)
+    match s.transition { .Inherit => o.push_byte(0), .Snap => o.push_byte(1), .Curve(c) => { o.push_byte(2); f(mut o, c.duration); f(mut o, c.bounce) } }
+    if s.gradient is .Some(g) { o.push_byte(if g.vertical { 2 } else { 1 }); color(mut o, g.from); color(mut o, g.to); f(mut o, g.rim_alpha) } else { o.push_byte(0) }
+}
+
+priv fn aligned(a: ui.TextAlign) -> u8 { match a { .Left => 0, .Center => 1, .Right => 2 } }
+
+priv fn maybe_f(mut o: std.bytes.Bytes, x: Option<f32>) { if x is .Some(v) { o.push_byte(1); f(mut o, v) } else { o.push_byte(0) } }
+
+priv fn point(mut o: std.bytes.Bytes, x: f32, y: f32) { f(mut o, x); f(mut o, y) }
+
+/// Something in it is on its way. That is only known once the drawing is over.
+pub fn moves(mut b: Vec<u8>) { b[4] = 1 }
+
+/// What was drawn into `v`, as bytes, at the end of the drawing. `say` gives what a click does, or nothing when it may not cross. The error is what in it
+/// cannot cross.
+pub fn write<Msg>(v: ui.View<Msg>, number: u32, say: |Msg| -> Option<str>) -> std.Result<Vec<u8>, str> {
+    let d = v.decl
+    let n = d.id.len()
+    let marks: Vec<Vec<u64>> = []
+    let canvas: Vec<u32> = []
+    let picture: Vec<u32> = []
+    let tris: Vec<(u32, u32)> = []
+    for _ in 0..n { marks.push([]); canvas.push(NONE); picture.push(NONE); tris.push((0, 0)) }
+    for i in 0..d.marks.len() { marks[d.marks[i].node.to_u64()].push(i) }
+    for i in 0..d.canvases.len() { canvas[d.canvases[i].node.to_u64()] = i.to_u32() }
+    for x in d.images { picture[x.node.to_u64()] = x.image.raw }
+    // Those of one canvas follow each other.
+    for i in 0..d.tris.len() { let at = d.tris[i].node.to_u64(); if tris[at].1 == 0 { tris[at] = (i.to_u32(), i.to_u32() + 1) } else { tris[at].1 = i.to_u32() + 1 } }
+    let o = std.bytes.Bytes.new()
+    o.push_u32_le(number)
+    o.push_byte(0)
+    // Only the styles that are used, in the order they are met.
+    let slots: Vec<u32> = []
+    for _ in 0..d.styles.len() { slots.push(NONE) }
+    let used: Vec<u64> = []
+    for x in d.style { if slots[x.to_u64()] == NONE { slots[x.to_u64()] = used.len().to_u32(); used.push(x.to_u64()) } }
+    o.push_u32_le(used.len().to_u32())
+    for i in used { style(mut o, d.styles[i]) }
+    o.push_u32_le(d.strokes.len().to_u32())
+    for i in 0..d.strokes.len() {
+        let s = d.strokes[i]
+        let (a, b, c, m) = (std.simd.f32x4.to_array(s.ctrl), std.simd.f32x4.to_array(s.end_w), std.simd.f16x4.to_array(s.arc), std.simd.u32x4.to_array(s.meta))
+        o.push_byte((m[3] & 255).to_u8())
+        o.push_byte((m[2] & (ui.CAP_ROUND | ui.CAP_DASH)).to_u8())
+        o.push_byte((m[1] & 255).to_u8())
+        for x in a { f(mut o, x) }
+        f(mut o, b[0]); f(mut o, b[1]); f(mut o, b[2])
+        for x in c { f(mut o, x.to_f32()) }
+        color(mut o, plain_ink(s.ink))
+        match d.drift[i] {
+            .Still => o.push_byte(0)
+            .Slide { period_ns } => { o.push_byte(1); o.push_u64_le(period_ns) }
+            .Spin { rad_per_s } => { o.push_byte(2); f(mut o, rad_per_s) }
+            .Fill { period_ns } => { o.push_byte(3); o.push_u64_le(period_ns) }
+            .Breathe { period_ns, low } => { o.push_byte(4); o.push_u64_le(period_ns); f(mut o, low) }
+        }
+        rect(mut o, d.canvas_clip[i])
+    }
+    o.push_u32_le(d.tris.len().to_u32())
+    for t in d.tris {
+        for p in [std.simd.f32x2.to_array(t.tri.a), std.simd.f32x2.to_array(t.tri.b), std.simd.f32x2.to_array(t.tri.c)] { point(mut o, p[0], p[1]) }
+        for k in [t.tri.ink_a, t.tri.ink_b, t.tri.ink_c] { color(mut o, plain_ink(k)) }
+        o.push_byte((std.simd.u32x4.to_array(t.tri.meta)[1] & SHARP).to_u8())
+        rect(mut o, t.clip)
+    }
+    o.push_u32_le(n.to_u32())
+    for i in 0..n {
+        let of = d.kind[i]
+        let c = canvas[i]
+        if c != NONE || tris[i].1 > 0 {
+            let r = if c != NONE { d.canvases[c.to_u64()] } else { ui.canvas.Rec { node: i.to_u32(), from: 0, to: 0, pure: true } }
+            o.push_byte(7)
+            for x in [r.from, r.to, tris[i].0, tris[i].1, if r.pure { 1u32 } else { 0u32 }] { o.push_u32_le(x) }
+        } else if picture[i] != NONE { o.push_byte(8); o.push_u32_le(picture[i]) } else {
+            match of {
+                .Row { align } => { o.push_byte(0); o.push_byte(align_no(align)) }
+                .Col { align } => { o.push_byte(1); o.push_byte(align_no(align)) }
+                .Stack => o.push_byte(2)
+                .Scroll => o.push_byte(3)
+                .Text => o.push_byte(4)
+                .Button => o.push_byte(5)
+                .Spacer => o.push_byte(6)
+                .Grid { .. } => return .Err("a grid")
+                .List { .. } => return .Err("a long list")
+                .Icon => return .Err("an icon of the system")
+                .Surface { .. } => return .Err("a view of the system")
+            }
+        }
+        o.push_u64_le(d.id[i].bits)
+        o.push_u32_le(d.end[i])
+        size(mut o, d.w[i]); size(mut o, d.h[i])
+        for x in [d.gap[i], d.min_w[i], d.max_w[i], d.min_h[i], d.max_h[i]] { f(mut o, x) }
+        o.push_byte(match d.justify[i] { .Start => 0, .Center => 1, .End => 2, .SpaceBetween => 3, .SpaceAround => 4, .SpaceEvenly => 5 })
+        insets(mut o, d.pad[i])
+        o.push_u32_le(slots[d.style[i].to_u64()])
+        let from = d.text_at[i].to_u64()
+        text(mut o, d.bytes.view_of()[from..from + d.text_len[i].to_u64()])
+        if d.msg[i] is .Some(at) {
+            let .Some(a) = say(v.msgs[at.to_u64()]) else { return .Err("a press that a look may not ask for") }
+            o.push_byte(1); text(mut o, std.bytes.of_str(a).view_of())
+        } else { o.push_byte(0) }
+        let flags: u8 = if d.snap[i] { 1 } else { 0 }
+        let told: Option<(u8, u32, u32)> = .None
+        for j in marks[i] {
+            let m = d.marks[j]
+            if m.is_heading { flags = flags | 2 }
+            if m.decorative { flags = flags | 4 }
+            if m.draggable { flags = flags | 8 }
+            if m.input_mask != 0 { flags = flags | 16 }
+            if m.value_len > 0 || m.flags != 0 { told = .Some((m.flags, m.value_at, m.value_len)) }
+        }
+        o.push_byte(flags)
+        if told is .Some((k, at, len)) { o.push_byte(1); o.push_byte(k); text(mut o, d.bytes.view_of()[at.to_u64()..at.to_u64() + len.to_u64()]) } else { o.push_byte(0) }
+    }
+    if o.len() > MOST { return .Err("too much") }
+    .Ok(o.into_vec())
+}
+
+// ---- Out of bytes
+
+/// What is wrong with a sheet. There is no mending it.
+@derive(Eq, Show)
+pub struct Wrong { pub what: str }
+
+struct Cursor { b: Vec<u8>, at: u64 = 0, text: u64 = 0 }
+
+priv fn wrong(what: str) -> Wrong { Wrong { what: what.clone() } }
+
+priv fn Cursor.need(c: Cursor, n: u64) fails { Wrong } { if n > c.b.len() - c.at { fail wrong("it ends too early") } }
+
+priv fn Cursor.byte(mut c: Cursor) -> u8 fails { Wrong } { c.need(1)?; c.at += 1; c.b[c.at - 1] }
+
+priv fn Cursor.yes(mut c: Cursor) -> bool fails { Wrong } { match c.byte()? { 0 => false, 1 => true, _ => fail wrong("neither yes nor no") } }
+
+priv fn Cursor.n32(mut c: Cursor) -> u32 fails { Wrong } { c.need(4)?; c.at += 4; std.bytes.load_u32_le(c.b, c.at - 4) }
+
+priv fn Cursor.n64(mut c: Cursor) -> u64 fails { Wrong } { c.need(8)?; c.at += 8; std.bytes.load_u64_le(c.b, c.at - 8) }
+
+priv fn Cursor.count(mut c: Cursor, most: u64, what: str) -> u64 fails { Wrong } { let n = c.n32()?.to_u64(); if n > most { fail wrong("too many $what") }; n }
+
+priv fn Cursor.f(mut c: Cursor) -> f32 fails { Wrong } {
+    let x = std.f32.from_bits(c.n32()?)
+    if !std.f32.is_finite(x) || std.f32.abs(x) > FAR { fail wrong("a number out of bounds") }
+    x
+}
+
+priv fn Cursor.most(mut c: Cursor, most: f32) -> f32 fails { Wrong } { let x = c.up()?; if x > most { fail wrong("a size that is too much") }; x }
+
+/// From 0 on.
+priv fn Cursor.up(mut c: Cursor) -> f32 fails { Wrong } { let x = c.f()?; if x < 0.0 { fail wrong("a size below 0") }; x }
+
+priv fn Cursor.part(mut c: Cursor) -> f32 fails { Wrong } { let x = c.f()?; if x < 0.0 || x > 1.0 { fail wrong("a share that is none") }; x }
+
+priv fn Cursor.color(mut c: Cursor) -> ui.Color fails { Wrong } { let r = c.part()?; let g = c.part()?; let b = c.part()?; ui.Color { r, g, b, a: c.part()? } }
+
+priv fn Cursor.maybe(mut c: Cursor) -> Option<ui.Color> fails { Wrong } { if c.yes()? { .Some(c.color()?) } else { .None } }
+
+priv fn Cursor.maybe_f(mut c: Cursor) -> Option<f32> fails { Wrong } { if c.yes()? { .Some(c.part()?) } else { .None } }
+
+priv fn Cursor.point(mut c: Cursor) -> ui.canvas.Pt fails { Wrong } { let x = c.f()?; ui.canvas.Pt.new(x, c.f()?) }
+
+priv fn Cursor.rect(mut c: Cursor) -> ui.Rect fails { Wrong } { if !c.yes()? { return ui.Rect.zero() }; let x = c.f()?; let y = c.f()?; let w = c.up()?; ui.Rect { x, y, w, h: c.up()? } }
+
+priv fn Cursor.size(mut c: Cursor) -> ui.Sizing fails { Wrong } { match c.byte()? { 0 => .Fixed(c.up()?), 1 => .Fill, 2 => .Hug, _ => fail wrong("a size of no kind") } }
+
+priv fn Cursor.insets(mut c: Cursor) -> Option<ui.Insets> fails { Wrong } {
+    if !c.yes()? { return .None }
+    let left = c.up()?
+    let top = c.up()?
+    let right = c.up()?
+    .Some(ui.Insets { left, top, right, bottom: c.up()? })
+}
+
+/// Letters only: nothing that turns the direction, hides, or that whoever has the window uses for itself.
+pub fn seen(c: u32) -> bool { !(c < 32 && c != 10) && !(c >= 0x7F && c < 0xA0) && !(c >= 0x200B && c <= 0x200F) && !(c >= 0x2028 && c <= 0x202E) && !(c >= 0x2060 && c <= 0x206F) && !(c >= 0xE000 && c <= 0xF8FF) && c != 0xFEFF && c < 0xE0000 }
+
+priv fn Cursor.text(mut c: Cursor) -> str fails { Wrong } {
+    let n = c.n32()?.to_u64()
+    c.text += n
+    if c.text > TEXT { fail wrong("too much text") }
+    c.need(n)?
+    let t = try { std.text.from_utf8(c.b[c.at..c.at + n].to_vec())? } catch { _ => fail wrong("a text that is none") }
+    c.at += n
+    for k in t.chars() { if !seen(k) { fail wrong("a letter that cannot be seen") } }
+    t
+}
+
+priv fn Cursor.align(mut c: Cursor) -> ui.Align fails { Wrong } { match c.byte()? { 0 => .Start, 1 => .Center, 2 => .End, 3 => .Baseline, _ => fail wrong("a side of no kind") } }
+
+priv fn Cursor.aligned(mut c: Cursor) -> Option<ui.TextAlign> fails { Wrong } { match c.byte()? { 0 => .Some(.Left), 1 => .Some(.Center), 2 => .Some(.Right), 3 => .None, _ => fail wrong("a side of no kind") } }
+
+priv fn Cursor.style(mut c: Cursor) -> ui.Style fails { Wrong } {
+    let s = ui.Style {}
+    if c.insets()? is .Some(p) { s.pad = p }
+    s.bg = c.maybe()?; s.hover_bg = c.maybe()?; s.pressed_bg = c.maybe()?
+    s.border = c.maybe()?; s.hover_border = c.maybe()?; s.pressed_border = c.maybe()?
+    s.color = c.maybe()?; s.hover_color = c.maybe()?; s.pressed_color = c.maybe()?
+    let each = c.yes()?
+    let r = ui.CornerRadii { tl: c.up()?, tr: c.up()?, br: c.up()?, bl: c.up()? }
+    if each { s.radii = .Some(r) } else { s.radius = r.tl }
+    s.border_w = c.most(40.0)?
+    s.shadow_blur = c.most(100.0)?; s.shadow_dy = c.f()?; s.shadow_alpha = c.part()?
+    s.scale = c.most(8.0)?; s.rotation = c.f()?; s.anchor_x = c.f()?; s.anchor_y = c.f()?
+    s.opacity = c.part()?
+    s.enter_dy = c.f()?
+    s.corners = match c.byte()? { 0 => .Sharp, 1 => .Rounded, 2 => .Squircle, 3 => .Capsule, 4 => .Circle, _ => fail wrong("a corner of no kind") }
+    let n = ui.Font { face: c.byte()? }
+    if n.face > ui.FACE_TABULAR_MONO && n.face != ui.FACE_USER { fail wrong("letters that are not there") }
+    n.scale = c.most(8.0)?; n.size_pt = c.up()?; n.line_height = c.up()?; n.letter_spacing = c.f()?
+    if n.effective_pt() > 120.0 || n.effective_pt() < 6.0 { fail wrong("letters too big or too small") }
+    n.align = c.aligned()? ?? .Left
+    s.text_align = c.aligned()?
+    s.hover_opacity = c.maybe_f()?; s.pressed_opacity = c.maybe_f()?
+    let bits = c.n32()?
+    n.explicit_face = bits & 1 != 0; n.trim_line_height = bits & 2 != 0; n.tabular_digits = bits & 4 != 0
+    s.font = n
+    if bits & 8 != 0 { s.text_trim = .Cap }
+    s.squircle = bits & 16 != 0; s.inherit_hover = bits & 32 != 0; s.animate = bits & 64 != 0
+    s.fade_enter = bits & 128 != 0; s.fade_exit = bits & 256 != 0; s.clip_children = bits & 512 != 0; s.group_opacity = bits & 1024 != 0
+    s.transition = match c.byte()? { 0 => .Inherit, 1 => .Snap, 2 => { let duration = c.up()?; .Curve(motion.Spring { duration: std.f32.min(duration, 2.0), bounce: c.part()? }) }, _ => fail wrong("a movement of no kind") }
+    match c.byte()? { 0 => {}, k => { if k > 2 { fail wrong("a shade of no kind") }; let from = c.color()?; let to = c.color()?; s.gradient = .Some(ui.Gradient { from, to, vertical: k == 2, rim_alpha: c.part()? }) } }
+    s
+}
+
+/// A turn of light takes at least a fifth of a second, so that nothing flashes.
+priv fn Cursor.period(mut c: Cursor) -> u64 fails { Wrong } { let n = c.n64()?; if n < 200_000_000 { fail wrong("a light that flashes") }; n }
+
+priv fn Cursor.stroke(mut c: Cursor) -> Stroke fails { Wrong } {
+    let kind = c.byte()?.to_u32()
+    if kind > ui.engine.STROKE_ARC { fail wrong("a stroke of no kind") }
+    let caps = c.byte()?.to_u32()
+    if caps & ~(ui.CAP_ROUND | ui.CAP_DASH) != 0 { fail wrong("an end of no kind") }
+    let duty = c.byte()?.to_f32() / 255.0
+    let a = c.point()?
+    let mid = c.point()?
+    let b = c.point()?
+    let w = ui.canvas.StrokeStyle { width: c.most(200.0)? * 2.0, dash_duty: duty, caps }
+    w.s0 = c.f()?; w.s1 = c.f()?; w.tail_feather_px = c.up()?; w.dash_period = c.up()?
+    if w.dash_period > 0.0 && w.dash_period < 1.0 { fail wrong("a line of dust") }
+    w.ink = c.color()?
+    w.drift = match c.byte()? {
+        0 => .Still
+        1 => .Slide { period_ns: c.period()? }
+        // No quicker than the light.
+        2 => { let rad_per_s = c.f()?; if std.f32.abs(rad_per_s) > 30.0 { fail wrong("a turn that flashes") }; .Spin { rad_per_s } }
+        3 => .Fill { period_ns: c.period()? }
+        4 => { let period_ns = c.period()?; .Breathe { period_ns, low: c.part()? } }
+        _ => fail wrong("a movement of no kind")
+    }
+    Stroke { kind, a, mid, b, with: w, clip: c.rect()? }
+}
+
+/// Reads a sheet. `known` gives what a click does, or nothing when there is no such thing.
+pub fn read<A>(move b: Vec<u8>, known: |str| -> Option<A>) -> Sheet<A> fails { Wrong } {
+    if b.len() > MOST { fail wrong("too much") }
+    let c = Cursor { b: move b }
+    let number = c.n32()?
+    let moving = c.yes()?
+    let styles: Vec<ui.Style> = []
+    for _ in 0..c.count(STYLES, "styles")? { styles.push(c.style()?) }
+    let strokes: Vec<Stroke> = []
+    for _ in 0..c.count(STROKES, "strokes")? { strokes.push(c.stroke()?) }
+    let tris: Vec<Tri> = []
+    for _ in 0..c.count(TRIS, "triangles")? {
+        let at = [c.point()?, c.point()?, c.point()?]
+        let ink = [c.color()?, c.color()?, c.color()?]
+        let sharp = c.byte()?.to_u32()
+        if sharp & ~SHARP != 0 { fail wrong("an edge of no kind") }
+        tris.push(Tri { a: at[0], b: at[1], c: at[2], ink, sharp, clip: c.rect()? })
+    }
+    let n = c.count(NODES, "parts")?
+    let nodes: Vec<Node<A>> = []
+    let keys: Vec<u64> = []
+    let shown: (u64, u64) = (0, 0)
+    // The ends of those that are open now.
+    let open: Vec<u64> = []
+    // How much larger each of them makes what is in it.
+    let grows: Vec<f32> = [1.0]
+    for i in 0..n {
+        while !open.is_empty() && open[open.len() - 1] == i { let _ = open.pop() catch { _ => 0 }; let _ = grows.pop() catch { _ => 1.0 } }
+        let what: What = match c.byte()? {
+            0 => .Row(c.align()?), 1 => .Col(c.align()?), 2 => .Stack, 3 => .Scroll, 4 => .Text, 5 => .Button, 6 => .Space
+            7 => {
+                let s = (c.n32()?, c.n32()?)
+                let t = (c.n32()?, c.n32()?)
+                if s.0 > s.1 || s.1.to_u64() > strokes.len() || t.0 > t.1 || t.1.to_u64() > tris.len() { fail wrong("strokes that are not there") }
+                if s.1 - s.0 > CANVAS.0 || t.1 - t.0 > CANVAS.1 { fail wrong("too many strokes in one place") }
+                // The same ones, shown again and again, are many as well.
+                shown.0 += (s.1 - s.0).to_u64()
+                shown.1 += (t.1 - t.0).to_u64()
+                if shown.0 > STROKES || shown.1 > TRIS { fail wrong("too many strokes") }
+                .Canvas { strokes: s, tris: t, still: c.n32()? == 1 }
+            }
+            8 => .Picture(c.n32()?)
+            _ => fail wrong("a part of no kind")
+        }
+        let key = c.n64()?
+        keys.push(key)
+        let end = c.n32()?.to_u64()
+        let within = if open.is_empty() { n } else { open[open.len() - 1] }
+        if end <= i || end > within || (!holds(what) && end != i + 1) { fail wrong("parts that do not lie in each other") }
+        if end > i + 1 { open.push(end); if open.len() > DEPTH { fail wrong("too deep") } }
+        let w = c.size()?
+        let h = c.size()?
+        if (what is .Canvas { .. } || what is .Picture(_)) && !(w is .Fixed(_) && h is .Fixed(_)) { fail wrong("a picture without a size") }
+        let by = [c.up()?, c.up()?, c.up()?, c.up()?, c.up()?]
+        let justify: ui.Justify = match c.byte()? { 0 => .Start, 1 => .Center, 2 => .End, 3 => .SpaceBetween, 4 => .SpaceAround, 5 => .SpaceEvenly, _ => fail wrong("a side of no kind") }
+        let pad = c.insets()?
+        let style = c.n32()?
+        if style.to_u64() >= styles.len() { fail wrong("a style that is not there") }
+        let grown = grows[grows.len() - 1] * (if styles[style.to_u64()].scale > 0.0 { styles[style.to_u64()].scale } else { 1.0 })
+        if grown > 8.0 { fail wrong("a size that is too much") }
+        if end > i + 1 { grows.push(grown) }
+        let text = c.text()?
+        let act: Option<A> = if c.yes()? { let .Some(a) = known(c.text()?) else { fail wrong("a press that a look may not ask for") }; .Some(move a) } else { .None }
+        let flags = c.byte()?
+        let told: Option<(u8, str)> = if c.yes()? { let k = c.byte()?; .Some((k, c.text()?)) } else { .None }
+        nodes.push(Node { what, key, end: end.to_u32(), w, h, by, justify, snap: flags & 1 != 0, pad, style, text: move text, act: move act, told: move told, heading: flags & 2 != 0, ornament: flags & 4 != 0, pulled: flags & 8 != 0, rolled: flags & 16 != 0 })
+    }
+    if c.at != c.b.len() { fail wrong("more than it says") }
+    keys.sort()
+    for i in 1..keys.len() { if keys[i] == keys[i - 1] { fail wrong("two parts with one key") } }
+    Sheet { number, moving, nodes: move nodes, styles: move styles, strokes: move strokes, tris: move tris }
+}
+
+// ---- Into the window
+
+/// Puts the sheet where `v` is now. `pictures` are the numbers of those that it may show.
+pub fn put<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, p: P, pictures: [u32], mut v: ui.View<Msg>) {
+    let styles: Vec<ui.StyleId> = [v.style(x) for x in s.styles]
+    let i: u64 = 0
+    while i < s.nodes.len() { one(s, p, pictures, styles, i, mut v); i = s.nodes[i].end.to_u64() }
+}
+
+priv fn boxed<A>(n: Node<A>, style: ui.StyleId, align: ui.Align) -> ui.Box {
+    let b = ui.Box { style, w: n.w, h: n.h, gap: n.by[0], min_w: n.by[1], max_w: n.by[2], min_h: n.by[3], max_h: n.by[4], align, justify: n.justify, snap: n.snap }
+    if n.pad is .Some(x) { b.pad = x }
+    b
+}
+
+priv fn among(all: [u32], x: u32) -> bool { for y in all { if y == x { return true } }; false }
+
+priv fn long(s: ui.Sizing) -> f32 { if s is .Fixed { pt } { pt } else { 0.0 } }
+
+priv fn one<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, p: P, pictures: [u32], styles: Vec<ui.StyleId>, i: u64, mut v: ui.View<Msg>) {
+    let n = s.nodes[i]
+    let key = "${n.key}"
+    let style = styles[n.style.to_u64()]
+    let of = ui.Size { w: long(n.w), h: long(n.h) }
+    match n.what {
+        .Text => v.text_box(key, n.text, n.w, n.h, style)
+        .Button => if n.act is .Some(a) { v.button_box(key, n.text, n.w, n.h, style, p.act(a)) } else { v.text_box(key, n.text, n.w, n.h, style) }
+        .Space => v.spacer_styled(key, n.w, n.h, style)
+        .Picture(x) => if among(pictures, x) { v.image_styled(key, of, ui.ImageId { raw: x }, style) } else { v.spacer(key, n.w, n.h) }
+        .Canvas { strokes, tris, still } => if still { v.canvas_static_styled(key, of, style) { mut c => paint(s, strokes, tris, mut c) } } else { v.canvas_styled(key, of, style) { mut c, _ => paint(s, strokes, tris, mut c) } }
+        _ => {
+            let g = match n.what {
+                .Row(a) => v.open_row(key, boxed(n, style, a))
+                .Col(a) => v.open_col(key, boxed(n, style, a))
+                .Scroll => v.open_scroll(key, boxed(n, style, .Start))
+                _ => v.open_stack(key, boxed(n, style, .Start))
+            }
+            also(n, p, mut v)
+            let j = i + 1
+            while j < n.end.to_u64() { one(s, p, pictures, styles, j, mut v); j = s.nodes[j].end.to_u64() }
+            v.end(move g)
+        }
+    }
+    if !holds(n.what) { also(n, p, mut v) }
+    // `ui` wants this one once the part is closed.
+    if n.rolled { v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => p.roll(e) } }
+}
+
+/// What there is to a part besides how it looks.
+priv fn also<A, Msg, P: Puts<A, Msg>>(n: Node<A>, p: P, mut v: ui.View<Msg>) {
+    if n.pulled { v.on_drag { e => p.pull(n.act, e) } }
+    if !(n.what is .Button) && n.act is .Some(a) { v.on_click(p.act(a)) }
+    if n.told is .Some((k, t)) { v.describe(k, t) }
+    if n.heading { v.describe_heading() }
+    if n.ornament { v.decorative() }
+}
+
+priv fn within(mut c: ui.canvas.Ctx, r: ui.Rect) { if r.w == 0.0 && r.h == 0.0 { c.clear_clip() } else { c.set_clip(r) } }
+
+priv fn paint<A>(s: Sheet<A>, strokes: (u32, u32), tris: (u32, u32), mut c: ui.canvas.Ctx) {
+    for i in tris.0..tris.1 { let t = s.tris[i.to_u64()]; within(mut c, t.clip); c.tri(t.a, t.b, t.c, t.ink[0], t.ink[1], t.ink[2], t.sharp) }
+    for i in strokes.0..strokes.1 {
+        let x = s.strokes[i.to_u64()]
+        within(mut c, x.clip)
+        if x.kind == ui.engine.STROKE_LINE { c.line(x.a, x.b, x.with) } else if x.kind == ui.engine.STROKE_ARC { c.arc(x.a, x.b.x, x.mid.x, x.mid.y, x.with) } else { c.quad_bezier(x.a, x.mid, x.b, x.with) }
+    }
+}

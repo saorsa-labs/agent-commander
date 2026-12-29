@@ -272,7 +272,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
         let flaw = if best.is_some() { mootstone.quick.seen(said) } else { "" }
         if !flaw.is_empty() { best = .Some(Good { flaw: flaw.clone() }) }
         let faults: Vec<str> = []
-        let laid: (Vec<str>, str) = ([], "")
+        let laid: (Vec<str>, str, bool) = ([], "", false)
         if trouble.is_empty() {
             let (why, keep, what) = b.lay(a, clean, base, files)?
             trouble = why
@@ -287,7 +287,8 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             if !why.is_empty() { trouble = "It does not build:\n${mootstone.making.plain(why, 3_000)}\nThe files are as your edits left them. Put it right with edits against them." }
         }
         if trouble.is_empty() {
-            let (hard, soft) = b.look_over("$q/code/built", a.on, view)?
+            let (hard, soft, whole) = b.look_over("$q/code/built", a.on, view)?
+            laid.2 = laid.2 && !whole
             if !hard.is_empty() { trouble = "The changed program may not be shown to its owner: ${home.model.join(hard)}. The files are as your edits left them. Put it right with edits against them." }
             faults = soft
         }
@@ -298,6 +299,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             if (try std.sys.Fs.rename("$dir/next.json", "$dir/change.json")) is .Err(_) || (try std.sys.Fs.rename("$dir/next.diff", "$dir/change.diff")) is .Err(_) { fail Stuck { why: "It could not be kept. Is the disk full?" } }
             a.facts = laid.0.clone()
             a.parcel = laid.1.clone()
+            a.apart = laid.2
             a.quiet = true
             best = .Some(Good { flaw: if !faults.is_empty() { faults[0].clone() } else if flaw.is_empty() { "" } else { "Nobody has looked at its last correction yet." } })
             if !sees && faults.is_empty() { return .Some(Good { flaw: "" }) }
@@ -331,7 +333,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
 
 /// Lays these files over the code. What is wrong with them, whether they can stay as they are, and when nothing is
 /// wrong, what is to be known of them and the name of their parcel.
-fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.Files) -> (str, bool, (Vec<str>, str)) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.Files) -> (str, bool, (Vec<str>, str, bool)) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let dir = folder(b.own, a.id)
     let c = change.Change { base: base.clone(), edits: [] }
     let paths: Vec<str> = [p.clone() for p in change.LOOKS]
@@ -344,24 +346,24 @@ fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.F
         if (try { std.sys.Fs.read_text(at)? } catch { _ => "" }) != now && (try std.sys.Fs.write_atomic(at, std.bytes.of_str(now))) is .Err(_) { fail Stuck { why: "There is no place for it." } }
         if now != was { c.edits.push(change.Edit { path: path.clone(), was: std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(was).view_of())), now: .Some(now) }) }
     }
-    if c.edits.is_empty() { return ("Nothing is different after those edits.", false, ([], "")) }
+    if c.edits.is_empty() { return ("Nothing is different after those edits.", false, ([], "", false)) }
     try {
         let far = change.beyond_look(clean, c)?
         if !far.is_empty() {
             let out = "Those edits do more than change the look, so none of them was made. These lines have to stay as they are:"
             for i in 0..std.num.min(far.len(), 12) { out.push("\n${far[i].1}") }
             out.push("\nGive all your edits again, without touching such lines. If that cannot be done, answer BIGGER: and why.")
-            return (out, false, ([], ""))
+            return (out, false, ([], "", false))
         }
         let facts = change.facts(clean, c)?
-        if !facts.quiet() { return ("Those edits ask for more than a look may have, so none of them was made. Give all your edits again without that, or answer BIGGER: and why.", false, ([], "")) }
+        if !facts.quiet() { return ("Those edits ask for more than a look may have, so none of them was made. Give all your edits again without that, or answer BIGGER: and why.", false, ([], "", false)) }
         let diff = change.diff(clean, c)?
-        if diff.len() > MOST_READ { return ("That is too much for one look, so none of it was made. Change less.", false, ([], "")) }
+        if diff.len() > MOST_READ { return ("That is too much for one look, so none of it was made. Change less.", false, ([], "", false)) }
         let bytes = change.pack(c)?
         std.sys.Fs.write_atomic("$dir/next.json", bytes.view_of())?
         std.sys.Fs.write_atomic("$dir/next.diff", std.bytes.of_str(diff))?
-        ("", true, (facts.plain(), change.id(bytes.view_of())))
-    } catch { change.Trouble { why } => (why.clone(), false, ([], "")), _ => fail Stuck { why: "It could not be kept. Is the disk full?" } }
+        ("", true, (facts.plain(), change.id(bytes.view_of()), change.only_loch(clean, c)?))
+    } catch { change.Trouble { why } => (why.clone(), false, ([], "", false)), _ => fail Stuck { why: "It could not be kept. Is the disk full?" } }
 }
 
 /// What the changed program draws, gone over by itself: what may not be, and what is not beautiful and was better without
@@ -369,7 +371,7 @@ fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.F
 const BLANK: str = "!it does not draw anything"
 const STOPS: str = "!it stops while it draws"
 
-fn Bench.look_over(b: Bench, at: str, under: str, view: mootstone.quick.View) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+fn Bench.look_over(b: Bench, at: str, under: str, view: mootstone.quick.View) -> (Vec<str>, Vec<str>, bool) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let q = quick_folder(b.own)
     let was = b.faults("$q/base", view)?
     // What you took with the look beneath is not told again.
@@ -377,7 +379,7 @@ fn Bench.look_over(b: Bench, at: str, under: str, view: mootstone.quick.View) ->
     let now = b.faults(at, view)?
     // What the program without any look does as well is no reason against this one, unless it does not draw at all.
     let hard = [x[1..].clone() for x in now if x.starts_with("!") && (x == BLANK || x == STOPS || !was.contains(x))]
-    (hard, [x.clone() for x in now if !x.starts_with("!") && !was.contains(x)])
+    (hard, [x.clone() for x in now if !x.starts_with("!") && x != mootstone.looking.WHOLE && !was.contains(x)], now.contains(mootstone.looking.WHOLE))
 }
 
 fn Bench.faults(b: Bench, at: str, view: mootstone.quick.View) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
