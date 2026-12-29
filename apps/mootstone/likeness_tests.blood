@@ -1,0 +1,23 @@
+/// Tests of whether a look still makes the difference it was made for.
+namespace mootstone.likeness
+
+fn text(on: str, says: str, tall: f32, ink: f32) -> Mark { Mark { on: on.clone(), what: "text $says", more: [tall, ink, 1.0], at: [100.0, 40.0] } }
+
+test "a look does the same, only a part of it, or nothing" {
+    let names = ["Fern", "Rowan", "Isla", "Tam", "Wren"]
+    let was = Marks { all: [text("loch", n, 21.0, 5.0) for n in names] }
+    let with = Marks { all: [text("loch", n, 28.0, 5.0) for n in names] }
+    assert left(was, with, was, with) is .Same && left(was, with, was, was) is .Nothing
+    // MootStone has larger letters now, and one name more.
+    let plain = Marks { all: [text("loch", n, 23.0, 5.0) for n in ["Fern", "Rowan", "Isla", "Tam", "Wren", "Skua"]] }
+    assert left(was, with, plain, Marks { all: [text("loch", n, 30.5, 5.0) for n in ["Fern", "Rowan", "Isla", "Tam", "Wren", "Skua"]] }) is .Same
+    // Only two of them grow, and then all of them but in another colour too.
+    assert left(was, with, was, Marks { all: [text("loch", n, if n == "Fern" || n == "Tam" { 28.0 } else { 21.0 }, 5.0) for n in names] }) is .Part
+    assert left(was, with, was, Marks { all: [text("loch", n, 28.0, 9.0) for n in names] }) is .Part
+    // They become smaller.
+    assert left(was, with, was, Marks { all: [text("loch", n, 15.0, 5.0) for n in names] }) is .Nothing
+    // Something is there that was not, and something is gone.
+    let more = with.clone()
+    more.all.push(text("loch", "two are here", 12.0, 5.0))
+    assert left(was, more, was, more) is .Same && left(was, more, was, with) is .Same && left(with, more, with, with) is .Nothing
+}

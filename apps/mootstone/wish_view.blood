@@ -53,7 +53,11 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     let vp = ui.Size { w: v.vp().w, h: v.vp().h }
     let size = mootstone.shore_view.loch_size(vp.w, vp.h)
     if s.wish.over is .Some((on, _)) { light(s, mut v, on.at) }
-    if s.wish.worn is .Some(a) && (s.wish.fresh || !(s.wish.without is .No)) { let (says, does) = about(s, a); strip(s, mut v, size, says, does) } else if mootstone.changing.one(s, s.wish.fell) is .Some(a) { strip(s, mut v, size, "\"${named(a)}\" stopped.", [("again", "Try again", .Wear(a.id.clone())), ("leave", "Leave it off", .Leave)]) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) }
+    if s.wish.worn is .Some(a) && (s.wish.fresh || !(s.wish.without is .No)) { let (says, does) = about(s, a); strip(s, mut v, size, says, does) } else if mootstone.changing.one(s, s.wish.fell) is .Some(a) { strip(s, mut v, size, "\"${named(a)}\" stopped.", [("again", "Try again", .Wear(a.id.clone())), ("leave", "Leave it off", .Leave)]) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) } else if !s.alike.from.is_empty() && !s.kept.alike.told && s.wish.worn.is_some() { strip(s, mut v, size, mootstone.alike.says(s), [("ok", "Good", .Fine), ("no", "Not on this machine", .NotHere)]) } else if s.changing.now == mootstone.changing.FIT { strip(s, mut v, size, "Fitting your looks to the new MootStone. Carry on.", []) } else if !s.wish.unfit.is_empty() { strip(s, mut v, size, "Your looks wait. ${s.wish.unfit}", [("fit", "Try again", .Fit)]) } else if s.wish.untold && s.wish.open.is_none() && s.wish.id.is_empty() {
+        let does: Vec<(str, str, mootstone.wish.Press)> = []
+        if s.wish.rests.is_empty() { does.push(("ok", "Good", .Rest)) } else { does.push(("fit", if s.wish.rests.len() == 1 { "Fit it again" } else { "Fit them again" }, .Refit)); does.push(("rest", "Let it rest", .Rest)) }
+        strip(s, mut v, size, mootstone.wish.news(s), does)
+    }
     if s.wish.open is .Some(b) { light(s, mut v, b.on.at); bubble(s, mut v, b, vp) } else if !s.wish.kept.is_empty() { kept(s, mut v, vp) } else if mootstone.wish.one(s) is .Some(a) { word(s, mut v, a, vp) }
 }
 

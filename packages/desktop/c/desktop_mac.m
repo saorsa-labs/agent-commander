@@ -36,3 +36,10 @@ uint32_t desktop_seen(void) {
         return 0;
     }
 }
+
+uint32_t desktop_down(void) {
+    @autoreleasepool {
+        NSEventModifierFlags f = NSEvent.modifierFlags;
+        return ((f & NSEventModifierFlagCommand) ? 1u : 0u) | ((f & NSEventModifierFlagShift) ? 2u : 0u) | ((f & NSEventModifierFlagOption) ? 4u : 0u) | ((f & NSEventModifierFlagControl) ? 8u : 0u);
+    }
+}

@@ -1,0 +1,169 @@
+/// Tests of what becomes of the looks when another version of MootStone starts, and when it goes back.
+namespace mootstone.lasting
+
+fn put(dir: str, id: str, at: str, on: str = "") needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("$dir/bin")
+    let a = mootstone.bench.Alter { id: id.clone(), wish: "Wish $id", called: "Look $id", quick: true, at: at.clone(), on: on.clone(), stage: .Ready, rev: "r$id" }
+    let _ = try std.sys.Fs.write_atomic("$dir/alter.json", std.bytes.of_str(std.json.encode(a)))
+    let _ = try std.sys.Fs.write_atomic("$dir/${mootstone.bench.PROGRAM}", std.bytes.of_str(at))
+}
+
+fn at_of(own: str, id: str) -> str needs { std.sys.Fs } { if mootstone.bench.read(own, id) is .Some(a) { a.at.clone() } else { "" } }
+
+/// Two looks for "v1", of which the second lies on the first and is worn.
+fn home(seed: str) -> str needs { std.sys.Fs } {
+    let own = "/tmp/lasting-$seed"
+    let _ = try std.sys.Fs.make_dir_all("$own/changes/other")
+    put(mootstone.bench.folder(own, "change-1"), "change-1", "v1")
+    put(mootstone.bench.folder(own, "change-2"), "change-2", "v1", "change-1")
+    assert mootstone.wear.write(own, mootstone.wear.Worn { id: "change-2", at: "v1" })
+    own
+}
+
+/// As if the second had not come through to "v2".
+fn over(own: str) needs { std.sys.Fs } {
+    put(other(own, "change-1", "v2"), "change-1", "v2")
+    let c = Carried { from: stamp(own, mootstone.wear.read(own)), id: "change-1", rests: [Rest { id: "change-2", why: "It would not look as it did." }] }
+    let _ = try std.sys.Fs.write_atomic(for_file(own, "v2"), std.bytes.of_str(std.json.encode(c)))
+}
+
+test "a new version wears what was carried over, and the old one has everything back when it starts again" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let was = mootstone.wear.read(own)
+        assert stack(own, was) == ["change-1", "change-2"]
+        // Nobody has carried them over yet, and until then nothing is touched.
+        assert mootstone.wear.first(own, "v2") is .Carry && mootstone.wear.read(own) == was && at_of(own, "change-1") == "v1"
+        over(own)
+        assert mootstone.wear.first(own, "v2") == .On("change-1")
+        let now = mootstone.wear.read(own)
+        assert now.at == "v2" && now.rests.len() == 1 && now.untold && at_of(own, "change-1") == "v2" && at_of(own, "change-2") == "v1"
+        // The new one did not work, so the old one runs again.
+        assert mootstone.wear.first(own, "v1") == .On("change-2")
+        assert mootstone.wear.read(own).rests.is_empty() && at_of(own, "change-1") == "v1" && at_of(own, "change-2") == "v1"
+        // And once more to the new one, for good this time.
+        assert mootstone.wear.first(own, "v2") == .On("change-1")
+        sure(own)
+        assert !there(worn_file(own, "v1")) && !there(worn_file(own, "v2"))
+        mootstone.wear.told(own)
+        let now = mootstone.wear.read(own)
+        assert now.rests.len() == 1 && !now.untold && now.id == "change-1"
+        // The next version tries it once more, and only what is new is spoken of.
+        let next: fn(Vec<Rest>) -> Carried = { r => Carried { from: "", id: "change-1", rests: r.clone() } }
+        for says in [false, true] {
+            let c = next(if says { [Rest { id: "change-2", why: "x" }, Rest { id: "change-1", why: "x" }].to_vec() } else { [Rest { id: "change-2", why: "x" }].to_vec() })
+            c.from = stamp(own, now)
+            std.sys.Fs.write_atomic(for_file(own, "v3"), std.bytes.of_str(std.json.encode(c)))?
+            assert turn(own, now, "v3") is .Some(n) && n.untold == says
+        }
+    }
+}
+
+test "looks that were changed since are carried over once more" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        over(own)
+        assert mootstone.wear.write(own, mootstone.wear.Worn { id: "change-1", at: "v1" })
+        assert mootstone.wear.first(own, "v2") is .Carry
+    }
+}
+
+test "a move that was broken off is finished at the next start" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        over(own)
+        // The old one was moved away, and then the machine stopped.
+        std.sys.Fs.rename(mootstone.bench.folder(own, "change-1"), other(own, "change-1", "v1"))?
+        bring(own, "v1")
+        assert at_of(own, "change-1") == "v1"
+        std.sys.Fs.rename(mootstone.bench.folder(own, "change-1"), other(own, "change-1", "v1"))?
+        bring(own, "v2")
+        assert at_of(own, "change-1") == "v2" && at_of(own, "change-2") == "v1"
+        // Nothing for that version: what was there last stays, and is not lost.
+        std.sys.Fs.make_dir_all("${others(own)}/change-2")?
+        std.sys.Fs.rename(mootstone.bench.folder(own, "change-2"), other(own, "change-2", "v1"))?
+        bring(own, "v3")
+        assert at_of(own, "change-2") == "v1" && at_of(own, "change-1") == "v2"
+    }
+}
+
+test "one that is made once more takes the place of the one that rested" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        put(mootstone.bench.folder(own, "change-9"), "change-9", "v2")
+        assert !replace(own, "change-9", "../change-2") && at_of(own, "change-9") == "v2"
+        assert replace(own, "change-9", "change-2") && at_of(own, "change-2") == "v2" && at_of(own, "change-9") == ""
+        bring(own, "v1")
+        assert at_of(own, "change-2") == "v1"
+        mootstone.bench.drop(own, "change-2")
+        bring(own, "v2")
+        assert at_of(own, "change-2") == ""
+    }
+}
+
+test "what is said of them is short" {
+    assert words(["Dots by names"], []) == "\"Dots by names\" is resting. Shall I fit it again?"
+    assert words(["a", "b"], ["c"]) == "MootStone does \"c\" by itself now. 2 of your looks are resting. Shall I fit them again?"
+    assert words([], ["c", "d"]) == "MootStone does 2 of your looks by itself now."
+}
+
+test "a look whose place was just being taken when the machine stopped is there again" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let here = mootstone.bench.folder(own, "change-1")
+        std.sys.Fs.rename(here, "$here$OLD")?
+        assert mootstone.wear.first(own, "v1") == .On("change-2") && at_of(own, "change-1") == "v1" && !there("$here$OLD")
+        // The new one is there already, so the one before goes.
+        put("$here$OLD", "change-1", "v0")
+        mend(own)
+        assert at_of(own, "change-1") == "v1" && !there("$here$OLD")
+        // Nothing to put there: all stays as it was.
+        assert !place(own, "change-1", "$own/nothing", "v1") && at_of(own, "change-1") == "v1"
+        assert !place(own, "change-1", "$own/nothing", "v2") && at_of(own, "change-1") == "v1"
+    }
+}
+
+test "a start that was broken off before the looks were in their places finishes that" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        over(own)
+        // Written down, and then the machine stopped.
+        if turn(own, mootstone.wear.read(own), "v2") is .Some(n) { assert mootstone.wear.write(own, n) } else { assert false }
+        assert at_of(own, "change-1") == "v1"
+        assert mootstone.wear.first(own, "v2") == .On("change-1") && at_of(own, "change-1") == "v2"
+        assert mootstone.wear.read(own).rests.len() == 1
+    }
+}
+
+test "looks of another machine leave alone what rests here, and what cannot be read is kept" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = home("$seed")
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        assert mootstone.wear.write(own, mootstone.wear.Worn { id: "change-1", at: "v1", rests: [Rest { id: "change-7", why: "x" }, Rest { id: "change-2", why: "x" }] })
+        assert mootstone.wear.came(own, mootstone.bench.Came { count: 2, by: "b", top: "change-2", got: Carried { id: "change-2" } }, "v1")
+        // The second is on now, so it does not rest any more.
+        let w = mootstone.wear.read(own)
+        assert w.id == "change-2" && !w.untold && [r.id.clone() for r in w.rests] == ["change-7"]
+        // It did not start, and the one before runs on.
+        assert mootstone.wear.none(own)
+        mootstone.wear.stays(own, "change-1")
+        assert mootstone.wear.read(own).id == "change-1"
+        // One from a newer MootStone.
+        std.sys.Fs.write_atomic("${mootstone.bench.folder(own, "change-1")}/alter.json", std.bytes.of_str("{}"))?
+        put("$own/new", "change-1", "v1")
+        assert place(own, "change-1", "$own/new", "v1") && at_of(own, "change-1") == "v1" && there("${other(own, "change-1", "unknown")}/alter.json")
+    }
+}

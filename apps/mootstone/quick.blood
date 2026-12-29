@@ -38,7 +38,7 @@ fn Files.now(f: Files, path: str) -> str { if f.all.find({ x => x.0 == path }) i
 // ---- What the agent is told
 
 /// All that this app adds to your words. `thing` is what you pointed at.
-fn asked(wish: str, thing: str, files: Files, told: [(str, str)], mends: Option<Mended> = .None) -> str {
+fn asked(wish: str, thing: str, files: Files, told: [(str, str)], mends: Option<Mended> = .None, before: str = "") -> str {
     let out = "Use no tools. Answer at once. This is the main screen of MootStone, a desktop app, written in Blood, a young language. Change how it looks as its owner wishes, with as few changed lines as possible. Copy the style and the calls that you see; use no function that you do not see here. Shorthands like .Quiet need a place that expects them.
 
 The owner must see at one glance that the wish came true: what should be bigger grows by about a third or more, and what should stand out does so from across the room. If the wish is about the whole scene, as a season, the weather, a time of day, a mood, the colours at large or everything, it is meant for all of the loch, whatever the owner pointed at: the hills, both shores, the water, the islands and every house. Give what is there other colours, and lay no large flat shapes over it: their edges show, and nothing may lie over words. Otherwise it is meant for what they pointed at. If the wish names one thing, change only that one, found by its name or kind as the code finds it; the machine this app runs on is only one of the machines. Words that come from a function elsewhere can be changed where they are drawn, as in x.replace(\"old\", \"new\").
@@ -63,6 +63,7 @@ If most of the wish can come true like this, do that. Only if it needs something
         out.push("The owner wears a change of yours, called ${std.json.encode(f.name)}. It came from these words: ${std.json.encode(f.wish)}. Its lines are in the files already:\n```diff\n${f.diff}\n```\n\n")
         out.push("Now the owner says what is wrong with it: ${std.json.encode(wish.trim())}. Find what in that change does this, put it right, and leave the rest of that change as it is: what it was made for must still be seen at one glance beside MootStone without it. Give it the same name.")
     } else { out.push("The owner pointed at $thing and said: ${std.json.encode(wish.trim())}") }
+    if !before.is_empty() { out.push("\n\nThat was done once, in an older version of MootStone, and the owner liked it. These were its lines then, and they do not fit these files any more:\n```diff\n$before\n```\nMake the same again here, so that it looks as it did then.") }
     out
 }
 
@@ -227,21 +228,20 @@ struct Good {
 /// Has a look written and built. It comes on top of the look `a.on`, when that is one.
 fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quick.View, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
     if b.own.is_empty() || !good(a.id) || !(a.on.is_empty() || good(a.on)) { fail Stuck { why: "There is no place for it." } }
+    let lock = b.hold()?
+    defer x0x_base.upgrade.release_upgrade_lock(move lock)
     let dir = folder(b.own, a.id)
     if (try std.sys.Fs.make_dir_all("$dir/room")) is .Err(_) || (try std.sys.Fs.make_dir_all("$dir/bin")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
     defer { let _ = try std.sys.Fs.remove_tree("$dir/room") }
     b.now(a, tell)
     a.at = b.src.at.clone()
     let (clean, base) = b.source()?
-    let files = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
-    if !a.on.is_empty() {
-        let bytes = try { std.sys.Fs.read_regular_bounded_nofollow("${folder(b.own, a.on)}/change.json", change.MOST_RAW)? } catch { _ => fail Stuck { why: "The look that you have now could not be read." } }
-        let c = try { change.open(bytes.view_of())? } catch { x => fail Stuck { why: x.why.clone() } }
-        if !(try { change.beyond_look(clean, c)?.is_empty() } catch { _ => false }) { fail Stuck { why: "The look that you have now is for another version of MootStone." } }
-        for e in c.edits { for i in 0..files.all.len() { if files.all[i].0 == e.path { let now = e.now ?? ""; files.all[i].1 = now.clone() } } }
-    }
+    let plain = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
+    let (files, beneath) = (plain.clone(), plain.clone())
+    if !a.on.is_empty() { lie(folder(b.own, a.on), clean, mut files)? }
+    if !a.below().is_empty() { lie(folder(b.own, a.below()), clean, mut beneath)? }
     let told: Vec<(str, str)> = [(p.clone(), text_of(clean, p)) for p in mootstone.quick.TOLD]
-    let job = b.job(h, "$dir/room", mootstone.quick.asked(a.wish, thing, files, told, if a.mends { b.mended(a.on) } else { .None }), .Never)
+    let job = b.job(h, "$dir/room", mootstone.quick.asked(a.wish, thing, files, told, if a.mends { b.mended(a.on) } else { .None }, if good(a.again) { lines(b.own, a.again) } else { "" }), .Never)
     job.stays = true
     job.brisk = true
     job.most_ms = mootstone.quick.ANSWER_MS
@@ -263,10 +263,28 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
     while orders.try_recv() is .Ok(_) {}
     if end is .Err(.Stopped) && !dropped { fail Stuck { why: "" } }
     match out {
-        .Ok(.Some(g)) => { a.flaw = g.flaw.clone(); a.stage = .Ready; a.why = "" }
+        .Ok(.Some(g)) => {
+            let now = plain.clone()
+            lie(dir, clean, mut now)?
+            b.remember(dir, beneath, now, view)?
+            a.flaw = g.flaw.clone()
+            a.stage = .Ready
+            a.why = ""
+            a.rev = a.parcel.clone()
+            // It takes the place of the one that rested, and its name.
+            if !a.again.is_empty() && mootstone.lasting.replace(b.own, a.id, a.again) { a.id = a.again.clone() }
+        }
         .Ok(.None) => fail Stuck { why: if end is .Err(why) { mootstone.making.say(why, h.name) } else { "${h.name} did not answer." } }
         .Err(x) => fail Stuck { why: x.why.clone() }
     }
+}
+
+/// Lays the look in `dir` over these files, which are those of this version.
+fn lie(dir: str, clean: str, mut files: mootstone.quick.Files) needs { std.sys.Fs } fails { Stuck } {
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow("$dir/change.json", change.MOST_RAW)? } catch { _ => fail Stuck { why: "The look that you have now could not be read." } }
+    let c = try { change.open(bytes.view_of())? } catch { x => fail Stuck { why: x.why.clone() } }
+    if !(try { change.beyond_look(clean, c)?.is_empty() } catch { _ => false }) { fail Stuck { why: "The look that you have now is for another version of MootStone." } }
+    for e in c.edits { for i in 0..files.all.len() { if files.all[i].0 == e.path { let now = e.now ?? ""; files.all[i].1 = now.clone() } } }
 }
 
 /// What an agent that mends this look has to know: every line of it, and what it was made for in the beginning.
@@ -334,7 +352,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
         let laid: (Vec<str>, str, bool) = ([], "", false)
         let taken = false
         if trouble.is_empty() {
-            let (why, keep, what) = b.lay(a, clean, base, files)?
+            let (why, keep, what) = b.lay(dir, clean, base, files)?
             trouble = why
             laid = what
             // Lines that may not change are taken back. What only does not build yet is put right from where it is.
@@ -353,7 +371,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             if !why.is_empty() { trouble = "It does not build:\n${mootstone.making.plain(why, 3_000)}\nThe files are as your edits left them. Put it right with edits against them." }
         }
         if trouble.is_empty() {
-            let (hard, soft, whole) = b.look_over("$q/code/built", a.below(), view)?
+            let (hard, soft, whole) = b.look_over("$q/code/built", if a.below().is_empty() { "" } else { program(b.own, a.below()) }, view)?
             laid.2 = laid.2 && !whole
             if !hard.is_empty() { trouble = "The changed program may not be shown to its owner: ${home.model.join(hard)}. The files are as your edits left them. Put it right with edits against them." }
             faults = soft
@@ -362,7 +380,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             // It works, so it is kept, also when the next correction does not.
             let _ = try std.sys.Fs.remove(program(b.own, a.id))
             copy("$q/code/built", program(b.own, a.id))?
-            if (try std.sys.Fs.rename("$dir/next.json", "$dir/change.json")) is .Err(_) || (try std.sys.Fs.rename("$dir/next.diff", "$dir/change.diff")) is .Err(_) { fail Stuck { why: "It could not be kept. Is the disk full?" } }
+            b.settle(dir)?
             a.facts = laid.0.clone()
             a.parcel = laid.1.clone()
             a.apart = laid.2
@@ -405,8 +423,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
 
 /// Lays these files over the code. What is wrong with them, whether they can stay as they are, and when nothing is
 /// wrong, what is to be known of them and the name of their parcel.
-fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.Files) -> (str, bool, (Vec<str>, str, bool)) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
-    let dir = folder(b.own, a.id)
+fn Bench.lay(b: Bench, dir: str, clean: str, base: str, files: mootstone.quick.Files) -> (str, bool, (Vec<str>, str, bool)) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let c = change.Change { base: base.clone(), edits: [] }
     let paths: Vec<str> = [p.clone() for p in change.LOOKS]
     paths.sort()
@@ -439,26 +456,29 @@ fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.F
 }
 
 /// What the changed program draws, gone over by itself: what may not be, and what is not beautiful and was better without
-/// any look, or with the one that is worn.
+/// any look, or with the one beneath it, whose program is `under`. How both draw the home is left in `marks-was` and
+/// `marks-now`.
 const BLANK: str = "!it does not draw anything"
 const STOPS: str = "!it stops while it draws"
 
 fn Bench.look_over(b: Bench, at: str, under: str, view: mootstone.quick.View) -> (Vec<str>, Vec<str>, bool) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let q = quick_folder(b.own)
-    let was = b.faults("$q/base", view)?
+    let was = b.faults("$q/base", "marks-was", view)?
     // What you took with the look beneath is not told again. One that is being mended is not beneath: its faults still count.
-    if !under.is_empty() { for x in b.faults(program(b.own, under), view)? { was.push(x.clone()) } }
-    let now = b.faults(at, view)?
+    if !under.is_empty() { for x in b.faults(under, "marks-was", view)? { was.push(x.clone()) } }
+    let now = b.faults(at, "marks-now", view)?
     // What the program without any look does as well is no reason against this one, unless it does not draw at all.
     let hard = [x[1..].clone() for x in now if x.starts_with("!") && (x == BLANK || x == STOPS || !was.contains(x))]
     (hard, [x.clone() for x in now if !x.starts_with("!") && x != mootstone.looking.WHOLE && !was.contains(x)], now.contains(mootstone.looking.WHOLE))
 }
 
-fn Bench.faults(b: Bench, at: str, view: mootstone.quick.View) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+fn Bench.faults(b: Bench, at: str, marks: str, view: mootstone.quick.View) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let q = quick_folder(b.own)
     // The program without any look gives the same every time.
     let kept = if at == "$q/base" { "$q/faults-${view.w}x${view.h}" } else { "" }
-    if !kept.is_empty() { try { return [x.clone() for x in std.sys.Fs.read_text(kept)?.lines() if !x.is_empty()] } catch { _ => {} } }
+    let seen = "$q/temp/$marks"
+    let _ = try std.sys.Fs.remove(seen)
+    if !kept.is_empty() && mootstone.lasting.there("$kept.json") { copy("$kept.json", seen)?; try { return [x.clone() for x in std.sys.Fs.read_text(kept)?.lines() if !x.is_empty()] } catch { _ => {} } }
     let out = "$q/temp/faults"
     let _ = try std.sys.Fs.remove(out)
     let here = b.within(at)?
@@ -468,7 +488,8 @@ fn Bench.faults(b: Bench, at: str, view: mootstone.quick.View) -> Vec<str> needs
     let all = [x.clone() for x in said.lines() if !x.is_empty()]
     if !why.is_empty() || (try all.pop()) != .Ok("done") { return [STOPS] }
     let all = [mootstone.quick.plain(x, 120) for x in all]
-    if !kept.is_empty() { let _ = try std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.text.join(all, "\n"))) }
+    if (try std.sys.Fs.rename("$out.json", seen)) is .Err(_) { return [STOPS] }
+    if !kept.is_empty() { copy(seen, "$kept.json")?; let _ = try std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.text.join(all, "\n"))) }
     all
 }
 

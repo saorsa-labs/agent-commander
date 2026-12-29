@@ -19,3 +19,7 @@ uint32_t desktop_bring(uint32_t pid, const uint8_t *part, size_t len);
 //
 // Only for the thread that draws.
 uint32_t desktop_seen(void);
+
+// Which of the keys that go with others are down now, as in desktop_held, with or without a window. 0 where this
+// cannot be known. It asks for no permission.
+uint32_t desktop_down(void);

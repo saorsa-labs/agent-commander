@@ -45,6 +45,8 @@ pub enum Job {
     Change(str, mootstone.changing.Chore)
     /// Something about an app that is handed from one person to another.
     Carry(mootstone.handing.Errand)
+    /// Something about the looks on your other machines.
+    Alike(mootstone.alike.Errand)
     /// Asks for a picture for this thing.
     Face(str, Vec<(str, str)>)
     /// Deletes the file of a picture that is no longer wanted.
@@ -71,6 +73,7 @@ pub enum News {
     App(mootstone.workshop.Done)
     Change(mootstone.changing.Done)
     Carried(mootstone.handing.News)
+    Alike(mootstone.alike.News)
     /// For what, and the name of its file; that is empty when none was chosen.
     Face(str, str)
     NoFace(str)
@@ -123,7 +126,7 @@ pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) 
 /// Which of the five hands does a job. A command, a lender, an open file window or a file on its way to a friend must
 /// not hold up a message.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Carry(_) => 4, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Alike(_) | .Carry(_) => 4, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
 pub struct Around {
@@ -143,6 +146,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
     if job is .App(c) { return .App(mootstone.workshop.chore(own, c)) }
     if job is .Change(busy, c) { return .Change(mootstone.changing.chore(own, busy, c)) }
     if job is .Carry(_) { let .Carry(e) = move job else { return .Kept(0, "") }; return .Carried(mootstone.handing.work(try { .Some(home.wire.find(dir)?) } catch { _ => .None }, own, move e)) }
+    if job is .Alike(_) { let .Alike(e) = move job else { return .Kept(0, "") }; return .Alike(mootstone.alike.work(try { .Some(home.wire.find(dir)?) } catch { _ => .None }, own, move e)) }
     if job is .Forget(file) { mootstone.faces.forget(own, file); return .Kept(0, "") }
     if job is .Plan(step) {
         // The program x0x only knows the usual folder, so the step would be taken for another x0x than this one.
@@ -186,7 +190,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Plan(_) | .Open(_) => .NoPlan("")
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
-        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) | .Carry(_) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) => .Kept(0, "")
         .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
     }
 }
@@ -201,7 +205,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
-        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) | .Carry(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Tools | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
 
@@ -247,6 +251,8 @@ pub struct Kept {
     pub trusts: Vec<str> = []
     /// What you wanted to be different when nobody here could do it.
     pub wishes: Vec<str> = []
+    /// How your other machines come to the same looks.
+    pub alike: mootstone.alike.Alike = mootstone.alike.Alike {}
 }
 
 const PAST_MAX: u64 = 200
