@@ -109,11 +109,22 @@ fn put_up(own: str, id: str) -> bool needs { std.sys.Fs } {
 
 /// Copies the work, so that a change can be taken back. The disk shares what is the same, where it can.
 fn remember(own: str, id: str) needs { std.sys.Fs, std.sys.Process } {
+    // After one that failed, the work goes back to what was good, so that this is never lost under what was not.
+    if stands(before(own, id)) && read(own, id) is .Some(a) && !(a.went is .Well) {
+        let _ = try std.sys.Fs.remove_tree(folder(own, id))
+        let _ = copy(before(own, id), folder(own, id))
+        return
+    }
     let _ = try std.sys.Fs.remove_tree(before(own, id))
     if !stands(folder(own, id)) { return }
+    copy(folder(own, id), before(own, id))
+}
+
+/// Into a folder that is not there yet. It is there whole afterwards, or not at all.
+fn copy(from: str, to: str) needs { std.sys.Fs, std.sys.Process } {
     let cmd = std.sys.command("/bin/cp")
-    cmd.args = [if std.os.target() is .MacOs { "-Rpc" } else { "-Rp" }, folder(own, id), before(own, id)]
-    if !((try std.sys.Process.run_status(cmd)) is .Ok(r) && r.status is .Code(0)) { let _ = try std.sys.Fs.remove_tree(before(own, id)) }
+    cmd.args = [if std.os.target() is .MacOs { "-Rpc" } else { "-Rp" }, from.clone(), to.clone()]
+    if !((try std.sys.Process.run_status(cmd)) is .Ok(r) && r.status is .Code(0)) { let _ = try std.sys.Fs.remove_tree(to) }
 }
 
 /// Puts the work back as it was before the last change.

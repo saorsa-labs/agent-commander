@@ -291,6 +291,17 @@ test "a wish that finds nothing can become an app" {
     assert offers(s).contains("Make it an app") && !s.card_open()
     press(mut s, .Do(.Making(.Wish("a list for the picnic"))))
     assert s.topic is .Making && s.card_open()
+    // Before it is known who is here, it waits, and nobody has to press again.
+    let s = bench()
+    let all = s.tools.clone()
+    s.tools = .None
+    let long = "a list for the picnic with a place for each thing that we have to bring, and who brings it"
+    s.go_to(.Fae)
+    wish(mut s, long)
+    press(mut s, .Do(.Making(.Wish(s.wanted.clone()))))
+    assert s.topic is .Making && !s.card_open()
+    mootstone.pages.hear(mut s, .Tools(all ?? []))
+    assert s.card_open() && s.making.card is .Some(c) && c.wish == long
     let s = bench()
     s.go_to(.Fae)
     wish(mut s, "Rowen")

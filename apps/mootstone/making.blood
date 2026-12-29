@@ -25,6 +25,8 @@ pub struct Making {
     pub apps: Vec<mootstone.workshop.App> = []
     pub read: bool = false
     pub card: Option<Card> = .None
+    /// You asked before it was known who could make it.
+    pub waits: bool = false
     /// The name of the agent that you chose instead.
     pub other: str = ""
     pub now: Option<Now> = .None
@@ -158,7 +160,8 @@ pub fn name(a: mootstone.workshop.App) -> str {
     let out = ""
     for w in x0x_base.text.clean(a.wishes[0], 200).split_whitespace() {
         if out.is_empty() && IDLE.any({ x => x == w.lower() }) { continue }
-        if out.len() + w.len() > 24 { break }
+        // What comes after these only says more about it.
+        if out.len() + w.len() > 24 || !out.is_empty() && FURTHER.any({ x => x == w.lower() }) { break }
         if !out.is_empty() { out.push(" ") }
         out.push(w)
     }
@@ -166,6 +169,8 @@ pub fn name(a: mootstone.workshop.App) -> str {
     let first = std.text.next_grapheme(out, 0)
     "${out[0..first].upper()}${out[first..]}"
 }
+
+const FURTHER: [str; 7] = ["where", "that", "which", "with", "so", "to", "and"]
 
 /// Words at the beginning of a wish that name nothing.
 const IDLE: [str; 21] = ["please", "make", "build", "create", "write", "me", "a", "an", "the", "app", "small", "simple", "little", "nice", "that", "which", "to", "for", "i", "want", "need"]
@@ -201,9 +206,16 @@ pub fn wished(text: str) -> bool {
 /// Opens the pages of apps with everything that they need to know.
 pub fn enter(mut s: mootstone.shore.State) {
     s.making.dropping = false
+    s.making.waits = false
     if s.demo { return }
     if s.tools.is_none() && !s.jobs.any({ j => j is .Tools }) { s.jobs.push(.Tools) }
     if !s.making.read { s.making.read = true; s.jobs.push(.App(.Look)) }
+}
+
+/// Asks for what is in the box, or does so as soon as it is known who is here to be asked.
+pub fn soon(mut s: mootstone.shore.State) {
+    s.making.waits = s.tools.is_none()
+    if !s.making.waits && s.topic is .Making && s.making.card.is_none() && !s.draft.text.trim().is_empty() { mootstone.pages.go(mut s) }
 }
 
 /// Opens the card for what is in the box.
@@ -271,7 +283,7 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
             s.go_to(.Panel)
         }
         .About(id) => s.go_to(.Made(id))
-        .Wish(text) => { s.found = .None; s.go_to(.Making); s.draft.edit(text.clone(), .Pasted); if s.tools.is_some() { ask(mut s, text) } }
+        .Wish(text) => { s.found = .None; s.go_to(.Making); s.draft.edit(text, .Pasted); soon(mut s) }
         .Instead(id, who) => {
             let .Some(a) = app(s, id) else { return }
             s.making.other = move who
@@ -356,10 +368,10 @@ fn stage(doing: str) -> str {
     if ["test", "check", "verif", "try"].any({ w => t.contains(w) }) { "Trying it out" } else if ["build", "compil", "bin/panel"].any({ w => t.contains(w) }) { "Putting it together" } else if ["write", "edit", "creat", "replace", "updat"].any({ w => t.contains(w) }) { "Writing it" } else if ["read", "view", "fetch", "search", "list", "guide", "skill", "find", "grep", "cat ", "ls "].any({ w => t.contains(w) }) { "Reading how it is done" } else { "Thinking" }
 }
 
-/// How long it has been at it.
+/// How long it has been at it, once that is worth saying.
 fn since(ms: u64) -> str {
     let m = ms / 60_000
-    if m == 0 { "less than a minute" } else { home.words.count(m, "minute") }
+    if m == 0 { "" } else { ", ${home.words.count(m, "minute")} so far" }
 }
 
 /// Takes in what is in the folders. That was read a moment ago, so what is known of the newest one since then counts more.
@@ -401,7 +413,7 @@ pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block
         if w.stopping { out.push(.Hint("Stopping.")); return }
         if w.asks.is_empty() {
             out.push(.Say("${w.by} is ${if a.wishes.len() > 1 { "changing" } else { "making" }} it. It opens here when it is done."))
-            out.push(.Hint("${stage(w.doing)}. ${since(s.now_ms.saturating_sub(w.from))} so far; most take three to ten."))
+            out.push(.Hint("${stage(w.doing)}${since(s.now_ms.saturating_sub(w.from))}. Most take three to ten minutes."))
         } else { question(w, mut out) }
         let all: Vec<(str, mootstone.shore.Deed)> = []
         if a.ready && w.asks.is_empty() { all.push(("Use it as it is", .Making(.Open(a.id.clone())))) }

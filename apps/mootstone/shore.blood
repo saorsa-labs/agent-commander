@@ -217,6 +217,8 @@ pub struct State {
     /// What the last search found. `.None` when nothing was searched for.
     pub found: Option<Vec<(str, home.words.Topic)>> = .None
     pub searched: str = ""
+    /// All of what was looked for, of which `searched` shows the beginning.
+    pub wanted: str = ""
     pub record: Vec<Fact> = []
     /// The home is the invented one. It says so on every page.
     pub demo: bool = false
@@ -600,7 +602,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.clear()
                 s.go_to(.Making)
                 s.draft.edit(move wish, .Pasted)
-                if s.tools.is_some() { mootstone.pages.go(mut s) }
+                mootstone.making.soon(mut s)
             } else if s.talk.awake() { ask(mut s) } else { go(mut s) }
             .About(what) => ask_about(mut s, what)
             _ => mootstone.pages.go(mut s)
@@ -705,6 +707,7 @@ priv fn go(mut s: State) {
     }
     s.go_to(.Fae)
     s.searched = x0x_base.text.clean_capped(want, 60)
+    s.wanted = want.clone()
     s.found = .Some(move got)
 }
 
@@ -866,7 +869,7 @@ priv fn fae(s: State, mut out: Vec<Block>) {
     if s.found is .Some(got) {
         out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} for \"${s.searched}\":" }))
         for x in got { out.push(.Row(x.0.clone(), x.1.clone())) }
-        if got.is_empty() && mootstone.making.can() && s.home.is_some() && s.searched.trim().contains(" ") { out.push(.Press([("Make it an app", .Making(.Wish(s.searched.clone())))])) }
+        if got.is_empty() && mootstone.making.can() && s.home.is_some() && s.wanted.trim().contains(" ") { out.push(.Press([("Make it an app", .Making(.Wish(s.wanted.clone())))])) }
         return
     }
     state(s, mut out)
