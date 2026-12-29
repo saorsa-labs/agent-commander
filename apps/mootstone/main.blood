@@ -64,7 +64,8 @@ struct Options {
     /// Another folder for what this app remembers.
     memory: str = ""
     changing: str = ""
-    /// How the invented home shows the files page: see `mootstone.files.pose`.
+    /// Opens the invented home on its files page, and says how that is filled: see `mootstone.files.pose`. Without it the
+    /// page is filled all the same.
     files: Option<str> = .None
     help: bool = false
 }
@@ -886,7 +887,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 /// Fills the window with the invented home.
-priv fn pose(mut s: mootstone.shore.State, opts: Options) {
+fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
     s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.model.make(if opts.restarted { home.demo.restarted() } else { home.demo.full() }, home.demo.NOW) }, "20:41")
     s.note("20:58", "Wren stopped answering. It may still be running.")
@@ -923,7 +924,9 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     if !opts.panel.is_empty() { mootstone.panel.pose(mut s, opts.panel) }
     if !opts.making.is_empty() { mootstone.making.pose(mut s, opts.making); s.now_ms += 1000 }
     if !opts.changing.is_empty() { mootstone.changing.pose(mut s, opts.changing); s.now_ms += 1000 }
-    if opts.files is .Some(how) { mootstone.files.pose(mut s, how); if opts.open.is_empty() { s.go_to(.Files) } }
+    // Nothing is asked of x0x here, so without invented files their page would wait for ever.
+    mootstone.files.pose(mut s, opts.files ?? "")
+    if opts.files.is_some() && opts.open.is_empty() { s.go_to(.Files) }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }

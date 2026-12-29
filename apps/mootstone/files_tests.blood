@@ -194,6 +194,30 @@ test "the invented home takes nothing and shows nothing in a folder" {
     assert text(s).contains("No files yet.")
 }
 
+/// The invented home as `--demo` makes it.
+fn demo(opts: mootstone.Options) -> mootstone.shore.State {
+    let s = mootstone.shore.State {}
+    mootstone.pose(mut s, opts)
+    s
+}
+
+test "every invented home has files, and opens on the usual page" {
+    let s = demo(mootstone.Options { demo: true })
+    assert s.topic is .Fae && pill(s) == "1 file offered"
+    assert s.home is .Some(h) && h.by_agent("a-tam") is .Some(tam) && offers(s, tam)
+    does(mut s, .Open(.Files))
+    assert s.topic is .Files && !text(s).contains("Asking x0x.")
+    for name in ["Ferry times.pdf", "Harbour photos.zip", "Tide table.ods", "Mooring plan.pdf"] { assert text(s).contains(name) }
+    // Nothing of it is asked of x0x.
+    assert asked(mut s).is_empty()
+    assert push(mut s, "Take") && asked(mut s).is_empty()
+    // With `--files` it opens on the page, and `none` leaves that empty.
+    let s = demo(mootstone.Options { demo: true, files: .Some("") })
+    assert s.topic is .Files && text(s).contains("Ferry times.pdf") && asked(mut s).is_empty()
+    let s = demo(mootstone.Options { demo: true, files: .Some("none") })
+    assert s.topic is .Files && text(s).contains("No files yet.") && pill(s) == "Files" && asked(mut s).is_empty()
+}
+
 test "a size is short" {
     for (n, says) in [(0u64, "0 bytes"), (1u64, "1 byte"), (999u64, "999 bytes"), (1_000u64, "1 KB"), (999_499u64, "999 KB"), (999_500u64, "1.0 MB"), (3_450_000u64, "3.5 MB"), (999_949_999u64, "999.9 MB"), (999_950_000u64, "1.0 GB"), (1_073_741_824u64, "1.1 GB")] { assert size(n) == says }
 }
@@ -212,8 +236,14 @@ test "the system is told to show a file, and no program to open it" {
     let cmd = shower(.Linux, "/x/transfers/a.pdf", [])
     assert cmd.program == "/usr/bin/xdg-open" && cmd.args == ["/x/transfers"]
     // Explorer wants quotes around the path alone, whatever is in the name.
-    let cmd = shower(.Windows, "C:\\x\\transfers\\tide table, june.pdf", [])
-    assert std.sys.win_command_line_for(cmd) == "explorer /select,\"C:\\x\\transfers\\tide table, june.pdf\""
+    let file = "C:\\x\\transfers\\tide table, june.pdf"
+    let cmd = shower(.Windows, file, [("PATH", "C:\\x"), ("SystemRoot", "D:\\Windows")])
+    assert cmd.program == "D:\\Windows\\explorer.exe"
+    assert std.sys.win_command_line_for(cmd) == "D:\\Windows\\explorer.exe /select,\"$file\""
+    // It is never looked for by its name alone, also when nobody says where Windows is.
+    assert shower(.Windows, file, []).program == "C:\\Windows\\explorer.exe"
+    for root in ["", "Windows", "\\Windows"] { assert shower(.Windows, file, [("SystemRoot", root.clone())]).program == "C:\\Windows\\explorer.exe" }
+    assert mootstone.faces.NEEDS.any({ k => k == "SystemRoot" })
 }
 
 test "what lies in a folder is told from its path, as each system writes it" {

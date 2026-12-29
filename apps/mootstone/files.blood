@@ -317,11 +317,17 @@ fn within(flavor: std.path.PathFlavor, root: str, path: str) -> bool {
     root.len() > 1 && std.path.is_under_in(flavor, path, root)
 }
 
+/// Explorer, by its whole path. By its name alone, another program of that name could be run instead.
+fn explorer(env: Vec<(str, str)>) -> str {
+    let root = if env.find({ e => e.0 == "SystemRoot" }) is .Some(e) && std.path.parse_win_prefix(e.1).kind is .DriveAbs { e.1.clone() } else { "C:\\Windows" }
+    std.path.join_in(.Windows, root, "explorer.exe")
+}
+
 /// How the system is told to show a file in its folder. None of these opens the file.
 fn shower(os: std.os.Os, path: str, env: Vec<(str, str)>) -> std.sys.Command {
     let (program, args): (str, Vec<str>) = match os {
         .MacOs => ("/usr/bin/open", ["-R", path.clone()])
-        .Windows => ("explorer", [])
+        .Windows => (explorer(env), [])
         _ => ("/usr/bin/xdg-open", [std.path.parent(path) ?? "/"])
     }
     let cmd = x0x_base.ant.build_command(program, move args, env, 20_000_000_000, true)
