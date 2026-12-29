@@ -412,3 +412,81 @@ test "the page where looks are put back is always the window's own, and so is on
     let _ = k.button(.Log, "Stop lending it", .Go)
     assert !k.clear()
 }
+
+test "how it was is this very moment as the window draws it, and the look goes on" {
+    let s = someone(0)
+    for topic in [home.words.Topic.Fae, .Each(.People), .Making] {
+        s.topic = topic.clone()
+        s.skin = .None
+        s.wish.without = .No
+        let plain = shown(s, 1280.0, 800.0)
+        let k = covered(s, 1280.0, 800.0)
+        for i in 0..k.sheet.nodes.len() { if k.sheet.nodes[i].text == "Tam" || k.sheet.nodes[i].text == "Network" { k.sheet.nodes[i].text = "Changed" } }
+        s.skin = .Some(move k)
+        assert shown(s, 1280.0, 800.0) != plain
+        for how in [mootstone.wish.Without.Held(1), .Stays, .Asks, .Look, .Own] { s.wish.without = how; assert shown(s, 1280.0, 800.0) == plain }
+        s.wish.without = .No
+        assert shown(s, 1280.0, 800.0) != plain
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a look is taken off a hundred times of a hundred, at once and whatever it does" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let (first, own) = ("/tmp/skin-off-$seed", "/tmp/skin-own-$seed")
+        defer { let _ = try std.sys.Fs.remove(first); let _ = try std.sys.Fs.remove_tree(own) }
+        std.sys.Fs.make_dir_all("$own/changes")?
+        let s = someone(0)
+        let a = asked(s, 1, 1000.0, 700.0)
+        a.page = .Some(split(leaf(s)).0)
+        let p = painter()
+        let good = match p.answer(move a) { .Ok(b) => piece(b.view_of()), .Err(_) => { assert false; return } }
+        std.sys.Fs.write_atomic(first, good.view_of())?
+        let plain = shown(s, 1000.0, 700.0)
+        let one = mootstone.bench.Alter { id: "change-1", wish: "Green names", quick: true, stage: .Ready, apart: true }
+        // While it draws, sleeps, hangs, or has not even begun.
+        let ways = ["cat \"$$1\"; sleep 60", "cat \"$$1\"; while :; do :; done", "sleep 60", "trap '' TERM; cat \"$$1\"; sleep 60"]
+        for i in 0..100 {
+            let k = none()
+            k.start(acts(ways[i % 4], first), std.sys.Clock.now() / 1_000_000)
+            k.id = "change-1"
+            mootstone.wear.begun(own, "change-1")
+            s.wish.worn = .Some(one.clone())
+            s.wish.without = if i % 3 == 0 { .Look } else { .No }
+            if i % 4 != 2 { let _ = go_on(mut k, mut s, 6_000, true, 0); assert k.up }
+            s.wish.wear = .None
+            mootstone.wish.press(mut s, .PutBack)
+            assert std.mem.take(mut s.wish.wear) == .Some("")
+            let from = std.sys.Clock.now()
+            k.off(mut s, own)
+            let took = (std.sys.Clock.now() - from) / 1_000_000
+            if took > 100 { std.test.fail_msg("It took $took ms") }
+            assert !k.here() && s.skin.is_none() && s.wish.worn.is_none() && s.wish.without is .No && mootstone.wear.read(own).id.is_empty()
+            if i % 10 == 0 { assert shown(s, 1000.0, 700.0) == plain }
+            (move k).close("")
+        }
+    }
+}
+
+test "a button that cannot be seen is a fault, and a drawing that only does not fit is none" {
+    let s = someone(0)
+    s.topic = .Person(nth(s, 0))
+    let c = covered(s, 1280.0, 800.0)
+    assert c.fault().is_none()
+    let .Some(i) = c.sheet.nodes.find_index({ n => n.act is .Some(a) && c.says(a).is_some() }) else { assert false; return }
+    let st = c.sheet.nodes[i].style.to_u64()
+    let was = c.sheet.styles[st].clone()
+    c.sheet.styles[st].opacity = 0.2
+    assert c.fault() is .Some(why) && why.contains("cannot be seen")
+    c.sheet.styles[st] = move was
+    let said = c.sheet.nodes[i].text.clone()
+    c.sheet.nodes[i].text = "Something else"
+    assert c.fault() is .Some(why) && why.contains("does not say")
+    c.sheet.nodes[i].text = move said
+    assert c.fault().is_none()
+    // Another ground is only another ground.
+    let ground = c.sheet.nodes[c.sheet.roots()[GROUND]].style.to_u64()
+    c.sheet.styles[ground].bg = .None
+    assert c.fault() is .Some(why) && why.is_empty()
+}
