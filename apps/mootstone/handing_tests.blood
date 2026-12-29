@@ -146,7 +146,7 @@ test "an app that is offered comes only when you keep it" {
     assert hands(mut s) is .None
     hear(mut s, .Files(.Ok([moves(tag(), .Pending, .Receiving, "a-rowan", .None)])))
     assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-1"
-    hear(mut s, .Taken(id.clone(), "a-rowan", true))
+    hear(mut s, .Taken(id.clone(), "a-rowan", "t-1", true))
     hear(mut s, .Files(.Ok([moves(tag(), .Complete, .Receiving, "a-rowan", .Some("/x/y"))])))
     assert hands(mut s) is .Some(.Keep(_, who, path)) && who == "Rowan" && path == "/x/y"
     hear(mut s, .Kept(id.clone(), "a-rowan", .Ok("app-given-1")))
@@ -155,6 +155,48 @@ test "an app that is offered comes only when you keep it" {
     assert push(mut s, "Open it") && s.topic is .Panel && s.panel.id == "app-given-1"
     // It stays as it is, and goes no further.
     assert mootstone.pages.to(s) is .Nobody(_) && !can(s, s.making.apps[1])
+}
+
+test "a parcel is made beside what is on its way, and one asked for again goes again" {
+    let (s, _) = offered()?
+    let id = tag().sha256
+    gets(mut s, "a-rowan", 90, home.passing.text(.Want(id.clone())))
+    go_on(mut s)
+    assert hands(mut s) is .Some(.Offer(_)) && s.handing.busy
+    // Another one is made ready in the meantime. The first is still on its way.
+    hear(mut s, .Packed("app-2", .Err("no")))
+    go_on(mut s)
+    assert s.handing.busy && hands(mut s) is .None
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Ok("t-1")))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Sending
+    gets(mut s, "a-rowan", 91, home.passing.text(.Want(id.clone())))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Wanted && g.transfer.is_empty()
+    // Without its file it is over, and says so.
+    go_on(mut s)
+    let _ = hands(mut s)
+    hear(mut s, .Offered(id.clone(), "a-rowan", .Err(LOST)))
+    assert gift(s, id, "a-rowan", true) is .Some(g) && g.step is .Broken
+}
+
+test "one that x0x cannot take makes room for a newer one" {
+    let s = posed()
+    let id = tag().sha256
+    gets(mut s, "a-rowan", 80, home.passing.text(.Offer(tag())))
+    s.go_to(.Person("u-rowan"))
+    assert push(mut s, "Keep it")
+    let old = moves(tag(), .Pending, .Receiving, "a-rowan", .None)
+    hear(mut s, .Files(.Ok([old.clone()])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-1"
+    hear(mut s, .Taken(id.clone(), "a-rowan", "t-1", false))
+    hear(mut s, .Files(.Ok([old.clone()])))
+    assert hands(mut s) is .None
+    hear(mut s, .Files(.Ok([old.clone(), x0x_base.files.Transfer { id: "t-2", ..old.clone() }])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-2"
+    // It is tried once more, later.
+    hear(mut s, .Taken(id.clone(), "a-rowan", "t-2", false))
+    s.now_ms += LEAVE_MS + 1
+    hear(mut s, .Files(.Ok([old.clone()])))
+    assert hands(mut s) is .Some(.Take(_, _, t)) && t == "t-1"
 }
 
 test "one that is not what was offered is thrown away, and one for another computer is not offered" {

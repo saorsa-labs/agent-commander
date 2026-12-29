@@ -6,6 +6,8 @@
 namespace mootstone.handing
 
 const WRONG: str = "It is not what was offered."
+/// Why an offer cannot go: its file is gone.
+const LOST: str = "lost"
 
 /// How far one of them is. The first five are of those you gave, the others of those you were offered.
 @derive(std.Json, Copy, Eq, Show)
@@ -51,6 +53,8 @@ pub struct Handing {
     pub looked_ms: u64 = 0
     /// How much of what comes is here, by its hash.
     pub far: Vec<(str, f32)> = []
+    /// What x0x could not take, by its number, and until when it is left alone.
+    pub skipped: Vec<(str, u64)> = []
 }
 
 pub enum Errand {
@@ -70,7 +74,7 @@ pub enum News {
     Packed(str, std.Result<home.passing.Tag, str>)
     Offered(str, str, std.Result<str, str>)
     Files(std.Result<Vec<x0x_base.files.Transfer>, str>)
-    Taken(str, str, bool)
+    Taken(str, str, str, bool)
     Kept(str, str, std.Result<str, str>)
 }
 
@@ -80,6 +84,10 @@ const AGAIN_MS: u64 = 60_000
 /// A question lasts for a day in x0x, and is asked again a little before that.
 const ASK_AGAIN_MS: u64 = 79_200_000
 const MOST_ASKED: u64 = 14
+/// How often it is offered to somebody who asked, about a week. Asked once more, it begins again.
+const MOST_TRIED: u64 = 350
+/// How long one that x0x could not take is left alone. A newer one may be there by then.
+const LEAVE_MS: u64 = 600_000
 const MOST_GIFTS: u64 = 200
 
 // ---- Sharing one of yours
@@ -161,6 +169,7 @@ pub fn show(s: mootstone.shore.State, l: home.act.Line, with: str, who: str, mut
                 .Sending => "$who is getting it"
                 .Has => "$who has it"
                 .Refused => "$who did not keep it"
+                .Broken => "it is not here any more, so share it once more"
                 _ => home.letters.state(l, who)
             }
             .None => home.letters.state(l, who)
@@ -252,15 +261,15 @@ pub fn heard(mut s: mootstone.shore.State) {
         for t in s.talks {
             if t.agent != g.with { continue }
             for l in t.lines {
-                if l.mine || !l.to.is_empty() || l.came() <= g.heard_ms || newest is .Some(n) && n.0 >= l.came() { continue }
+                if l.mine || !l.to.is_empty() || l.came() <= g.heard_ms || newest is .Some(n) && n.0 > l.came() { continue }
                 if home.passing.read(l.text) is .Some(w) { if w is .Want(h) && h == g.sha256 || w is .Got(h) && h == g.sha256 || w is .No(h) && h == g.sha256 { newest = .Some((l.came(), w.clone())) } }
             }
         }
         let .Some((when, w)) = move newest else { continue }
         g.heard_ms = when
         match w {
-            // Asked once more, it goes once more.
-            .Want(_) => if !(g.step is .Sending) { g.step = .Wanted; g.tries = 0; g.due_ms = 0 }
+            // Asked once more, it goes once more, for what was on its way may be lost.
+            .Want(_) => { g.step = .Wanted; g.transfer = ""; g.tries = 0; g.due_ms = 0 }
             .Got(_) => g.step = .Has
             .No(_) => g.step = .Refused
             _ => {}
@@ -276,7 +285,7 @@ pub fn go_on(mut s: mootstone.shore.State) {
     let looks = false
     for i in 0..s.kept.gifts.len() {
         let g = s.kept.gifts[i].clone()
-        if g.step is .Wanted && s.unix_ms >= g.due_ms { s.handing.busy = true; s.jobs.push(.Carry(.Offer(g))); return }
+        if g.step is .Wanted && s.unix_ms >= g.due_ms && g.tries < MOST_TRIED { s.handing.busy = true; s.jobs.push(.Carry(.Offer(g))); return }
         if g.step is .Asked && s.unix_ms >= g.due_ms && g.tries < MOST_ASKED {
             s.kept.gifts[i].tries += 1
             s.kept.gifts[i].due_ms = s.unix_ms + ASK_AGAIN_MS
@@ -289,7 +298,8 @@ pub fn go_on(mut s: mootstone.shore.State) {
 }
 
 pub fn hear(mut s: mootstone.shore.State, move n: News) {
-    s.handing.busy = false
+    // A parcel is made beside whatever x0x is asked for.
+    if !(n is .Packed(_, _)) { s.handing.busy = false }
     match move n {
         .Packed(id, got) => {
             let .Some((_, person)) = std.mem.take(mut s.handing.packing) else { return }
@@ -308,15 +318,19 @@ pub fn hear(mut s: mootstone.shore.State, move n: News) {
             if !(s.kept.gifts[i].step is .Wanted) { return }
             match move got {
                 .Ok(id) => { s.kept.gifts[i].step = .Sending; s.kept.gifts[i].transfer = id }
-                .Err(_) => later(mut s, i)
+                .Err(why) => if why == LOST { s.kept.gifts[i].step = .Broken } else { later(mut s, i) }
             }
             s.keep = true
         }
         .Files(.Err(_)) => {}
         .Files(.Ok(all)) => files(mut s, all)
-        .Taken(sha256, with, went) => if at(s, sha256, with, false) is .Some(i) {
+        .Taken(sha256, with, id, went) => if at(s, sha256, with, false) is .Some(i) {
             // Without it the offer is looked for again.
-            if !went && s.kept.gifts[i].step is .Coming { s.kept.gifts[i].step = .Asked; s.kept.gifts[i].transfer = "" }
+            if !went && s.kept.gifts[i].step is .Coming {
+                s.kept.gifts[i].step = .Asked
+                s.kept.gifts[i].transfer = ""
+                s.handing.skipped.push((id, s.now_ms + LEAVE_MS))
+            }
         }
         .Kept(sha256, with, got) => {
             let .Some(i) = at(s, sha256, with, false) else { return }
@@ -342,6 +356,8 @@ fn later(mut s: mootstone.shore.State, i: u64) {
 
 /// What x0x says of the files on their way.
 fn files(mut s: mootstone.shore.State, all: Vec<x0x_base.files.Transfer>) {
+    let now = s.now_ms
+    s.handing.skipped.retain({ l => l.1 > now })
     for i in 0..s.kept.gifts.len() {
         let g = s.kept.gifts[i].clone()
         if g.step is .Sending {
@@ -352,7 +368,7 @@ fn files(mut s: mootstone.shore.State, all: Vec<x0x_base.files.Transfer>) {
             }
         } else if g.step is .Asked {
             // Only what was asked for, from the one who offered it.
-            let .Some(x) = all.find({ x => x.direction is .Receiving && x.status is .Pending && x.remote == g.with && x.filename == home.passing.file(g.sha256) && x.size == g.size }) else { continue }
+            let .Some(x) = all.find({ x => !s.handing.skipped.any({ l => l.0 == x.id }) && x.direction is .Receiving && x.status is .Pending && x.remote == g.with && x.filename == home.passing.file(g.sha256) && x.size == g.size }) else { continue }
             s.kept.gifts[i].step = .Coming
             s.kept.gifts[i].transfer = x.id.clone()
             s.keep = true
@@ -364,8 +380,9 @@ fn files(mut s: mootstone.shore.State, all: Vec<x0x_base.files.Transfer>) {
             s.handing.far.retain({ f => f.0 != g.sha256 })
             s.handing.far.push((g.sha256.clone(), std.f32.min(x.done.to_f32() / std.num.max(g.size, 1).to_f32(), 1.0)))
             if x.status is .Failed || x.status is .Rejected { s.kept.gifts[i].step = .Asked; s.kept.gifts[i].transfer = ""; continue }
+            if x.status is .Complete && x.output_path is .None { s.kept.gifts[i].step = .Broken; s.kept.gifts[i].transfer = ""; s.keep = true; continue }
             if x.status is .Complete && x.output_path is .Some(path) {
-                let who = if s.home is .Some(h) && h.by_agent(g.with) is .Some(p) { p.name.clone() } else { "somebody" }
+                let who = if s.home is .Some(h) && h.by_agent(g.with) is .Some(p) && !p.name.is_empty() { p.name.clone() } else { "somebody" }
                 s.handing.busy = true
                 s.jobs.push(.Carry(.Keep(g, who, path.clone())))
                 return
@@ -387,12 +404,12 @@ pub fn work(d: Option<home.wire.Door>, own: str, move e: Errand) -> News needs {
             let .Some(d) = d else { return .Offered(g.sha256, g.with, .Err("")) }
             // It has to be the very file that was offered.
             let path = parcel_file(own, g.sha256)
-            if hash(path) != g.sha256 { return .Offered(g.sha256, g.with, .Err("")) }
+            if hash(path) != g.sha256 { return .Offered(g.sha256, g.with, .Err(LOST)) }
             let real = std.sys.Fs.resolve(path) ?? path
             .Offered(g.sha256.clone(), g.with.clone(), try { .Ok(x0x_base.files.send(d.endpoint(), g.with, real, home.passing.file(g.sha256), g.size, g.sha256)?) } catch { t => .Err(t.why) })
         }
         .Look => { let .Some(d) = d else { return .Files(.Err("")) }; .Files(try { .Ok(x0x_base.files.list(d.endpoint())?) } catch { t => .Err(t.why) }) }
-        .Take(sha256, with, id) => { let .Some(d) = d else { return .Taken(sha256, with, false) }; .Taken(sha256, with, try { x0x_base.files.accept(d.endpoint(), id)?; true } catch { _ => false }) }
+        .Take(sha256, with, id) => { let .Some(d) = d else { return .Taken(sha256, with, id, false) }; .Taken(sha256, with, id.clone(), try { x0x_base.files.accept(d.endpoint(), id)?; true } catch { _ => false }) }
         .Keep(g, who, path) => {
             let got = keep(own, g, who, path)
             // x0x puts files under this name into a folder of its own, and it is not needed there any more.
@@ -432,6 +449,9 @@ fn keep(own: str, g: Gift, who: str, path: str) -> std.Result<str, str> needs { 
     if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != g.sha256 { return .Err(WRONG) }
     if g.change { return mootstone.bench.receive(own, bytes.view_of(), g.sha256, g.name, g.words, who) }
     let p = try { parcel.open(bytes.view_of())? } catch { t => return .Err(t.why) }
+    // It is called what you were told when you said yes.
+    p.name = g.name.clone()
+    p.words = g.words.clone()
     if !parcel.fits(p) { return .Err("It is for another kind of computer.") }
     mootstone.workshop.receive(own, p, g.sha256, who)
 }

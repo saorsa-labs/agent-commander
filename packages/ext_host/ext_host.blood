@@ -18,6 +18,8 @@ const HEARD_NS: u64 = 25_000_000
 const HEARD_TURNS: u64 = 12
 /// How much of the end of its error output is kept.
 const KEPT: u64 = 1_500
+/// How much can wait for it: a few fields full of text.
+const MOST_WAITING: u64 = 262_144
 /// How many lines of a view are drawn, and how many characters of one.
 const MOST_LINES: u64 = 400
 const MOST_CHARS: u64 = 2_000
@@ -121,7 +123,7 @@ pub fn Apart.end(move a: Apart, now_ms: u64) -> ext_wire.session.Stands needs { 
     if a.talk.stands is .Up {
         let into = std.bytes.Bytes.new()
         for _ in 0..HEARD_TURNS {
-            if a.talk.heard_all(now_ms) { break }
+            if a.talk.gone() || a.talk.heard_all(now_ms) { break }
             a.send()
             into.clear()
             let n = try { a.kid[0].read_stdout_within(mut into, HEARD_NS)? } catch { _ => 0 }
@@ -140,10 +142,9 @@ pub fn Apart.end(move a: Apart, now_ms: u64) -> ext_wire.session.Stands needs { 
 
 /// Never waits. What does not fit into the pipe now goes with the next turn.
 fn Apart.send(mut a: Apart) {
-    let next = a.talk.take_out()
-    // It has answered something that it cannot have read to its end, so it only guesses.
-    if !next.is_empty() && !a.rest.is_empty() { a.talk.end(.NoAnswer) }
-    a.rest.append_move(move next)
+    a.rest.append_move(a.talk.take_out())
+    // It does not read what it is told.
+    if a.rest.len() > MOST_WAITING { a.talk.end(.NoAnswer); a.rest = []; return }
     if a.kid.is_empty() || a.rest.is_empty() { a.rest = []; return }
     match try a.kid[0].write_some(a.rest) {
         .Ok(n) => a.rest = a.rest[n..].to_vec()

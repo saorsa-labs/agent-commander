@@ -15,6 +15,8 @@ pub struct Fence {
     pub keeps: str
     /// For one that is only asked about something it is given: in the home it reads its own things and nothing else.
     pub narrow: bool = false
+    /// For Antigravity, which writes a small program in its own folder anew before each command that it runs.
+    pub helper: bool = false
 }
 
 /// Paths are never put in here. They are given beside it, as parameters. The last rule that fits is the one that counts.
@@ -28,8 +30,7 @@ const RULES: str = r#"(version 1)
 (allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
 ; What an agent obeys or runs the next time, when there may be no fence.
 (deny file-write* (regex (param "LATER")) (regex (param "BESIDE")))
-; Antigravity writes this one anew before each command that it runs, with or without a fence.
-(allow file-write* (regex (param "ANEW")))
+; HELPER
 (deny file-write-unlink (literal (param "KEEPS")))
 ; NARROW
 (deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
@@ -98,6 +99,12 @@ fn only(path: str) -> str {
     out
 }
 
+/// Antigravity writes its helper program again before each use, with or without a fence.
+const HELPER: str = "(allow file-write* (regex (param \"ANEW\")))"
+
+/// Whether this command starts Antigravity, which needs `HELPER`.
+pub fn is_antigravity(run: Vec<str>) -> bool { !run.is_empty() && (run[0] == "agy" || run[0].ends_with("/agy")) }
+
 /// Where this folder really is, because the system goes by that and any of them can be a link.
 fn real(at: str) -> Option<str> needs { std.sys.Fs } { if !at.starts_with("/") { return .None }; match try std.sys.Fs.resolve(at) { .Ok(x) => .Some(x), .Err(_) => .None } }
 
@@ -125,7 +132,9 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
     ] { out.push("-D"); out.push("$name=$value") }
     out.push("-p")
     // Before what nobody may read, because the last rule counts.
-    out.push(if f.narrow { RULES.replace("; NARROW", NARROW) } else { RULES.clone() })
+    let rules = if f.narrow { RULES.replace("; NARROW", NARROW) } else { RULES.clone() }
+    // One that only reads runs nothing, so it needs no helper.
+    out.push(if f.helper && !f.narrow { rules.replace("; HELPER", HELPER) } else { rules })
     .Some(out)
 }
 

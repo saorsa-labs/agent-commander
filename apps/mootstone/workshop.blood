@@ -115,8 +115,13 @@ fn put_up(own: str, id: str) -> bool needs { std.sys.Fs } {
 fn remember(own: str, id: str) needs { std.sys.Fs, std.sys.Process } {
     // After one that failed, the work goes back to what was good, so that this is never lost under what was not.
     if stands(before(own, id)) && read(own, id) is .Some(a) && !(a.went is .Well) {
-        let _ = try std.sys.Fs.remove_tree(folder(own, id))
-        let _ = copy(before(own, id), folder(own, id))
+        let gone = "${made(own)}/$id/gone"
+        let _ = try std.sys.Fs.remove_tree(gone)
+        if (try std.sys.Fs.rename(folder(own, id), gone)).is_err() { return }
+        copy(before(own, id), folder(own, id))
+        // What did not work is still better than nothing.
+        if !stands(folder(own, id)) { let _ = try std.sys.Fs.rename(gone, folder(own, id)) }
+        let _ = try std.sys.Fs.remove_tree(gone)
         return
     }
     let _ = try std.sys.Fs.remove_tree(before(own, id))
@@ -140,7 +145,8 @@ fn take_back(own: str, id: str) needs { std.sys.Fs } {
     if (try std.sys.Fs.rename(folder(own, id), gone)).is_err() { return }
     if (try std.sys.Fs.rename(before(own, id), folder(own, id))).is_err() { let _ = try std.sys.Fs.rename(gone, folder(own, id)); return }
     let _ = try std.sys.Fs.remove_tree(gone)
-    let _ = put_up(own, id)
+    // Otherwise what is opened stays as it was, and so does what is said of it.
+    if !put_up(own, id) { return }
     if a.wishes.len() > 1 { a.wishes.truncate(a.wishes.len() - 1) }
     a.went = .Well
     a.said = "This is how it was before the last change."
@@ -170,6 +176,7 @@ pub fn receive(own: str, p: parcel.Parcel, hash: str, who: str) -> std.Result<st
     let well = try { parcel.lay(p, folder(own, id))?; put_up(own, id) } catch { _ => false }
     if !well { let _ = try std.sys.Fs.remove_tree("${made(own)}/$id"); return .Err("It could not be kept.") }
     keep(own, App { id: id.clone(), wishes: [if p.words.is_empty() { p.name.clone() } else { p.words.clone() }], went: .Well, called: p.name.clone(), from: who.clone(), parcel: hash.clone(), ready: true })
+    if read(own, id).is_none() { let _ = try std.sys.Fs.remove_tree("${made(own)}/$id"); return .Err("It could not be kept. Is the disk full?") }
     .Ok(id)
 }
 
@@ -235,7 +242,7 @@ fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Cha
         cwd: dir.clone()
         prompt: brief(a, dir, if std.sys.Fs.exists(skill) ?? false { skill } else { BLOOD }, fenced)
         reads: [blood]
-        fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone() }) } else { .None }
+        fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone(), helper: acp.fence.is_antigravity(o.run) }) } else { .None }
     }, answers, tell)
     // Only what was finished takes the place of what was there.
     let up = r.is_ok() && put_up(own, a.id)

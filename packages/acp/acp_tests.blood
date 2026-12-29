@@ -142,7 +142,7 @@ test "inside a fence nobody is asked about what stays here, and nothing else can
         for d in ["${b.other}/.agent/x", "${b.other}/.agent/antigravity-cli/bin", "${b.other}/.ssh", "${b.root}/app/made/a/work"] { std.sys.Fs.make_dir_all(d)? }
         for f in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key", "${b.other}/letter", "${b.root}/app/app.json"] { std.sys.Fs.write_atomic(f, std.bytes.of_str("before"))? }
         b.own = "${b.root}/app/made/a/work"
-        let f = acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent" }
+        let f = acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent", helper: acp.fence.is_antigravity(["/x/agy", "acp"]) }
         let h = within(b, "fence", move .Some(f), { _ => (false, false) })
         // What would reach somebody else, or does not say what it is, still is.
         assert h.asks.len() == 2 && h.asks[0].title == "Send a letter" && h.asks[1].title == "Something"
@@ -210,6 +210,7 @@ test "only what says that it stays here does" {
     let t = talking()
     for (kind, stays) in [("read", true), ("edit", true), ("execute", true), ("fetch", true), ("other", false), ("switch_mode", false), ("", false)] { assert asks(mut t, "7", "{\"toolCallId\":\"k$kind\",\"kind\":\"$kind\"}")?.stays == stays }
     assert acp.fence.can(.MacOs, ".agent") && !acp.fence.can(.MacOs, "") && !acp.fence.can(.Linux, ".agent")
+    assert acp.fence.is_antigravity(["agy", "acp"]) && !acp.fence.is_antigravity(["gemini", "--acp"]) && !acp.fence.is_antigravity([])
 }
 
 fn talking() -> acp.talk.Talk {

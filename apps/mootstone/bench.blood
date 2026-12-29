@@ -131,6 +131,8 @@ pub fn receive(own: str, bytes: [u8], hash: str, name: str, words: str, who: str
     let _ = try { change.open(bytes)? } catch { t => return .Err(t.why) }
     for a in all(own, "") { if a.parcel == hash { return .Ok(a.id.clone()) } }
     let id = "change-given-${hash[..24]}"
+    let name = x0x_base.text.clean_capped(name, 40)
+    let words = mootstone.making.plain(words, 2_000)
     let well = try { std.sys.Fs.make_dir_all(folder(own, id))?; std.sys.Fs.write_atomic("${folder(own, id)}/change.json", bytes)?; true } catch { _ => false }
     if !well { drop(own, id); return .Err("There is no place for it.") }
     keep(own, Alter { id: id.clone(), wish: if words.is_empty() { name.clone() } else { words.clone() }, called: name.clone(), stage: .Here, from: who.clone(), parcel: hash.clone() })
@@ -264,7 +266,7 @@ fn Bench.ask(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave, or
         cwd: dir.clone()
         prompt: prompt.clone()
         reads: [b.tools()]
-        fence: .Some(acp.fence.Fence { home: b.around.homes.home.clone(), own: b.own.clone(), keeps: h.keeps.clone(), narrow: leave is .Never })
+        fence: .Some(acp.fence.Fence { home: b.around.homes.home.clone(), own: b.own.clone(), keeps: h.keeps.clone(), narrow: leave is .Never, helper: acp.fence.is_antigravity(h.run) })
         leave
     }
     let r: std.Result<str, acp.talk.Why> = .Err(.WontStart)
@@ -291,13 +293,13 @@ fn Bench.source(b: Bench) -> (str, str) needs { std.sys.Fs, std.sys.Process } fa
         if (try std.sys.Fs.make_dir_all(store)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
         let part = "$at.part"
         let _ = try std.sys.Fs.remove_tree(part)
-        if !did(git(["clone", "-q", "--depth", "1", "--branch", b.src.at.clone(), b.src.url.clone(), part.clone()], store)) { let _ = try std.sys.Fs.remove_tree(part); fail Stuck { why: "The code of this version could not be fetched." } }
+        if !did(git(["clone", "-q", "--depth", "1", "--branch", b.src.at.clone(), "--", b.src.url.clone(), part.clone()], store)) { let _ = try std.sys.Fs.remove_tree(part); fail Stuck { why: "The code of this version could not be fetched." } }
         // The packages that it uses too, while the network may be used.
         let cmd = std.sys.command("${b.tools()}/v$BLOOD/blood")
         cmd.args = ["pkg", "fetch"]
         cmd.timeout_ns = FETCH_NS
         cmd.cwd = part.clone()
-        if !did(cmd) { fail Stuck { why: "What MootStone is built with could not be fetched. It needs Blood $BLOOD on this computer." } }
+        if !did(cmd) { let _ = try std.sys.Fs.remove_tree(part); fail Stuck { why: "What MootStone is built with could not be fetched. It needs Blood $BLOOD on this computer." } }
         if (try std.sys.Fs.rename(part, at)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
     }
     let cmd = git(["rev-parse", "HEAD"], at)

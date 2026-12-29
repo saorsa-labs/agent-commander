@@ -1032,7 +1032,10 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
         let marks = mootstone.shore.marks(s)
         v.row("head", ui.Box { gap: 12.0, align: if marks.is_empty() { .Baseline } else { .Center }, pad: ui.Insets { left: side, top: if wide { 10.0 } else { 6.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
             if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(who) { face(s, mut v, who, 34.0) }
-            v.text("h", home.names.cut(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(if v.vp().w < 460.0 { 23.0 } else { 29.0 }, SERIF) }))
+            // A long name is written smaller before it is cut.
+            let long = name.len() > 18
+            let size: f32 = match (v.vp().w < 460.0, long) { (true, true) => 18.0, (true, false) => 23.0, (false, true) => 22.0, (false, false) => 29.0 }
+            v.text("h", home.names.cut(name, if long { 28 } else { 20 }), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(size, SERIF) }))
             v.describe_heading()
             if !marks.is_empty() { v.text("m", marks, soft) }
             v.text_box("b", beside, .Fill, .Hug, soft)

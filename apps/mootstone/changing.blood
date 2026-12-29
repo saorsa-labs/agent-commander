@@ -103,6 +103,9 @@ pub fn ask(mut s: mootstone.shore.State, wish: str) {
 /// The card has to stand again, because another name is on it now.
 pub fn stand(mut s: mootstone.shore.State) { if std.mem.take(mut s.changing.card) is .Some(c) { c.since = s.now_ms; s.changing.card = .Some(move c) } }
 
+/// Whether every line of this one is shown.
+fn unfolded(s: mootstone.shore.State, id: str) -> bool { s.changing.lines is .Some((of, _)) && of == id }
+
 pub fn ready(s: mootstone.shore.State) -> bool { s.changing.now.is_empty() && pair(s).is_some() && s.changing.card is .Some(c) && mootstone.pages.ripe(s, c.since) }
 
 pub fn terms(s: mootstone.shore.State) -> str {
@@ -122,6 +125,7 @@ pub fn agree(mut s: mootstone.shore.State, yes: bool) {
     if s.demo { s.notice = "This home is invented, so nobody is asked."; return }
     if c.id.is_empty() {
         s.changing.last = if s.unix_ms > s.changing.last { s.unix_ms } else { s.changing.last + 1 }
+        while one(s, "change-${s.changing.last}").is_some() { s.changing.last += 1 }
         let a = mootstone.bench.Alter { id: "change-${s.changing.last}", wish: c.wish.clone(), by: first.name.clone(), reader: second.name.clone() }
         begin(mut s, a.clone())
         s.changing.tasks.push(.Make(a, first, second))
@@ -162,7 +166,7 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
             s.changing.tried = id
         }
         .GoBack => s.changing.back = true
-        .Lines(id) => if s.changing.lines.is_some() { s.changing.lines = .None } else { s.jobs.push(.Change(s.changing.now.clone(), .Lines(id))) }
+        .Lines(id) => if unfolded(s, id) { s.changing.lines = .None } else { s.jobs.push(.Change(s.changing.now.clone(), .Lines(id))) }
         .Delete => s.changing.dropping = true
         .Keep => s.changing.dropping = false
         .Really(id) => {
@@ -252,7 +256,7 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
     if a.stage is .Here || (!a.from.is_empty() && a.stage is .Failed) { all.push(("Have it read", .Changing(.Check(a.id.clone())))) }
     if a.from.is_empty() && (a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
     if gives(a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
-    if !a.facts.is_empty() { all.push((if s.changing.lines.is_some() { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
+    if !a.facts.is_empty() { all.push((if unfolded(s, a.id) { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
     all.push(("Delete", .Changing(.Delete)))
     out.push(.Press(move all))
     if s.changing.lines is .Some((of, text)) && of == id {
