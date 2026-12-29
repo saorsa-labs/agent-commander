@@ -210,7 +210,7 @@ fn Talk.named(t: Talk, mut c: Call, v: std.json.Value, file: bool, deep: u64) {
     if deep > 8 { t.place(mut c, "/"); return }
     match v {
         // One that looks like a place counts as one, whatever it is called. A comment in a program does not.
-        .Str { value } => if file || (!value.contains("\n") && !value.starts_with("// ") && !value.starts_with("/// ") && ["/", "~", "$", "../", "file:"].any({ x => value.starts_with(x) })) { t.place(mut c, value) }
+        .Str { value } => if file || (!value.contains("\n") && !value.starts_with("// ") && !value.starts_with("/// ") && (["/", "~", "$", "file:"].any({ x => value.starts_with(x) }) || value.split("/").any({ x => x == ".." }))) { t.place(mut c, value) }
         .List { .. } => for i in 0..v.len() { if v.at_view(i) is .Some(x) { t.named(mut c, x, file, deep + 1) } }
         .Object { keys, .. } => for i in 0..v.len() {
             let k: str = keys[i].clone()
@@ -223,7 +223,7 @@ fn Talk.named(t: Talk, mut c: Call, v: std.json.Value, file: bool, deep: u64) {
 }
 
 /// A place that is written in short, such as `~/x` or `file:/x`, stays as it is, and so lies in no folder.
-fn Talk.whole(t: Talk, file: str) -> str { if ["/", "~", "$"].any({ x => file.starts_with(x) }) || file.contains(":/") { file.clone() } else { "${t.cwd}/$file" } }
+fn Talk.whole(t: Talk, file: str) -> str { if ["/", "~", "$", "file:"].any({ x => file.starts_with(x) }) || file.contains(":/") { file.clone() } else { "${t.cwd}/$file" } }
 
 fn Talk.place(t: Talk, mut c: Call, file: str) {
     if file.is_empty() { return }

@@ -383,6 +383,13 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
 // ---- What came of it
 
 pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
+    // Any of it can change whom Fae would ask, while a card stands open.
+    let was = mootstone.making.asked(s)
+    heard(mut s, move news)
+    mootstone.making.steady(mut s, was)
+}
+
+fn heard(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
     match move news {
         .Came(n, o) => came(mut s, n, o)
         .Started(n, id) => { if s.slips.find_index({ x => x.n == n }) is .Some(i) { s.slips[i].stage = .Running(id.clone()); s.jobs.push(.Look(n, id)) } }
@@ -408,8 +415,8 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .Told(n, got) => mootstone.lends.told(mut s, n, move got)
         .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, s.net, s.now_ms)); s.net_why = "" } }
         .NoNet(why) => s.net_why = why
-        .Tools(all) => { let was = mootstone.making.asked(s); s.tools = .Some(all); mootstone.making.steady(mut s, was) }
-        .App(.Apps(all)) => { let was = mootstone.making.asked(s); mootstone.making.found(mut s, move all); mootstone.making.steady(mut s, was) }
+        .Tools(all) => s.tools = .Some(all)
+        .App(.Apps(all)) => mootstone.making.found(mut s, move all)
         .App(.Ready(n, how)) => if n == s.panel.n { s.panel.how = .Some(move how) }
     }
 }
