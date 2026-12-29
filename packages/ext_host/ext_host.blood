@@ -149,11 +149,16 @@ pub fn tidy(v: ext_wire.session.View) -> ext_wire.session.View {
     let lines: u64 = 0
     for n in v.nodes {
         match n {
-            .Text { value } => for line in value.split("\n") {
-                if lines >= MOST_LINES { break }
-                lines += 1
-                let text = x0x_base.text.clean(line, MOST_CHARS)
-                if !text.is_empty() { out.push(.Text { value: move text }) }
+            .Text { value } => {
+                let before = out.len()
+                for line in value.split("\n") {
+                    if lines >= MOST_LINES { break }
+                    lines += 1
+                    let text = x0x_base.text.clean(line, MOST_CHARS)
+                    if !text.is_empty() { out.push(.Text { value: move text }) }
+                }
+                // One without words still keeps the buttons before and after it apart.
+                if out.len() == before && before > 0 && out[before - 1] is .Button { .. } { out.push(.Text { value: "" }) }
             }
             .Button { action_id, label } => {
                 let text = x0x_base.text.clean_capped(label, 40)

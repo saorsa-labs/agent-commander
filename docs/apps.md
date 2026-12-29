@@ -72,7 +72,7 @@ MootStone opens `bin/panel`. It has to be that one file, ready to run.
 ## What a page can hold
 
 - A title of up to 128 bytes, and up to 256 texts and buttons. A text has up to 4,096 bytes, a label 128, and all of it together 64 KiB.
-- Buttons that follow each other stand side by side. A text between them starts a new row.
+- Buttons that follow each other stand side by side. A text between them starts a new row, also an empty one: that is how to make a board of squares.
 - The id of a button is one word of letters, digits and `.` `_` `:` `-`, and no two are the same.
 - `Page.wrong()` says why MootStone would not show a page. Test it for every state that you can think of.
 - An answer has to come within two seconds. The state is kept after every press, in `state.json`, which nothing else should write.

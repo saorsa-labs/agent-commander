@@ -180,6 +180,9 @@ test "nothing is started without a sandbox, a program or a folder" {
 test "what cannot be seen is not drawn" {
     let v = tidy(ext_wire.session.View { number: 7, title: "Pan\u{202e}el", nodes: [.Text { value: "one\n\u{200b}\ntwo\u{7}" }, .Button { action_id: "a", label: "\u{200b}" }, .Button { action_id: "b", label: "Go" }] })
     assert v == ext_wire.session.View { number: 7, title: "Panel", nodes: [.Text { value: "one" }, .Text { value: "two" }, .Button { action_id: "b", label: "Go" }] }
+    // A text without words is not drawn, but it still ends a row of buttons, once.
+    let board = tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Text { value: "" }, .Button { action_id: "a", label: "A" }, .Text { value: "" }, .Text { value: " " }, .Button { action_id: "b", label: "B" }] })
+    assert board.nodes == [.Button { action_id: "a", label: "A" }, .Text { value: "" }, .Button { action_id: "b", label: "B" }]
     let many = ""
     for _ in 0..4_000 { many.push("a\n") }
     assert tidy(ext_wire.session.View { number: 1, title: "x", nodes: [.Text { value: move many }] }).nodes.len() == MOST_LINES
