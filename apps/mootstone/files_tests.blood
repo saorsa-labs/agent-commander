@@ -198,22 +198,39 @@ test "a size is short" {
     for (n, says) in [(0u64, "0 bytes"), (1u64, "1 byte"), (999u64, "999 bytes"), (1_000u64, "1 KB"), (999_499u64, "999 KB"), (999_500u64, "1.0 MB"), (3_450_000u64, "3.5 MB"), (999_949_999u64, "999.9 MB"), (999_950_000u64, "1.0 GB"), (1_073_741_824u64, "1.1 GB")] { assert size(n) == says }
 }
 
-fn link(to: str, at: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command("/bin/ln")
-    cmd.args = ["-s", to.clone(), at.clone()]
-    let _ = std.sys.Process.run(cmd)?
+/// A link to a folder. On Windows it is a junction, which anybody may make. There, a link to a file needs an administrator.
+fn link(to: str, at: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.os.target() is .Windows { let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", "mklink /J \"${native(at)}\" \"${native(to)}\""))? } else { std.sys.Fs.symlink(to, at)? }
 }
 
-test "only a file inside x0x's folder can be shown, and no program is told to open it" {
-    let (program, args) = shower(.MacOs, "/x/transfers/a.pdf")
-    assert program == "/usr/bin/open" && args == ["-R", "/x/transfers/a.pdf"]
-    let (program, args) = shower(.Linux, "/x/transfers/a.pdf")
-    assert program == "/usr/bin/xdg-open" && args == ["/x/transfers"]
-    let (program, args) = shower(.Windows, "C:\\x\\transfers\\a.pdf")
-    assert program == "explorer" && args == ["/select,C:\\x\\transfers\\a.pdf"]
-    assert within("/x/transfers", "/x/transfers/a") && !within("/x/transfers", "/x/transfers") && !within("/x/transfers", "/x/transfers/") && !within("/x/transfers", "/x/transfers-of-mine/a") && !within("/", "/a") && !within("", "/a")
+/// The path as this system writes it.
+fn native(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+test "the system is told to show a file, and no program to open it" {
+    let cmd = shower(.MacOs, "/x/transfers/a.pdf", [])
+    assert cmd.program == "/usr/bin/open" && cmd.args == ["-R", "/x/transfers/a.pdf"]
+    let cmd = shower(.Linux, "/x/transfers/a.pdf", [])
+    assert cmd.program == "/usr/bin/xdg-open" && cmd.args == ["/x/transfers"]
+    // Explorer wants quotes around the path alone, whatever is in the name.
+    let cmd = shower(.Windows, "C:\\x\\transfers\\tide table, june.pdf", [])
+    assert std.sys.win_command_line_for(cmd) == "explorer /select,\"C:\\x\\transfers\\tide table, june.pdf\""
+}
+
+test "what lies in a folder is told from its path, as each system writes it" {
+    assert within(.Posix, "/x/transfers", "/x/transfers/a") && !within(.Posix, "/x/transfers", "/X/transfers/a")
+    for path in ["/x/transfers", "/x/transfers/", "/x/transfers-of-mine/a", "/x"] { assert !within(.Posix, "/x/transfers", path) }
+    assert !within(.Posix, "/", "/a") && !within(.Posix, "", "/a") && !within(.Windows, "", "C:\\a")
+    let root = "C:\\x\\transfers"
+    assert within(.Windows, root, "C:\\x\\transfers\\a") && within(.Windows, root, "c:\\X\\Transfers\\a")
+    for path in ["C:\\x\\transfers", "C:\\x\\transfers\\", "C:\\x\\transfers-of-mine\\a", "D:\\x\\transfers\\a", "\\\\x\\transfers\\a", "\\x\\transfers\\a"] { assert !within(.Windows, root, path) }
+    // Windows programs may write a path in a longer way, which Explorer does not take.
+    assert plain(.Windows, "\\\\?\\C:\\x\\a") == "C:\\x\\a" && plain(.Windows, "\\\\?\\UNC\\skerry\\x\\a") == "\\\\skerry\\x\\a"
+    for path in ["C:\\x\\a", "\\\\skerry\\x\\a", ""] { assert plain(.Windows, path) == path }
+    assert plain(.Posix, "\\\\?\\C:\\x") == "\\\\?\\C:\\x"
+}
+
+test "only a file inside x0x's folder can be shown" {
     provide { std.sys.Host } {
-        if std.os.target() is .Windows { return }
         let t = std.r#test.TempDir.with_prefix("files")?
         defer std.r#test.TempDir.close_quiet(move t)
         let top = std.sys.Fs.resolve(t.path())?
@@ -224,18 +241,28 @@ test "only a file inside x0x's folder can be shown, and no program is told to op
         std.sys.write_text("$there/tides.pdf", "high")?
         std.sys.write_text("$dir/api-token", "heather")?
         std.sys.write_text("$dir/transfers-of-mine/a", "heather")?
-        link("$dir/api-token", "$there/link")?
         link(dir, "$there/up")?
-        link("$there/tides.pdf", "$top/way in")?
-        assert arrived(dir, "$there/tides.pdf") == .Some("$there/tides.pdf")
+        link(there, "$top/way in")?
+        let tides = native("$there/tides.pdf")
         // Written another way it is still the same file, and the system is told its real path.
-        assert arrived(dir, "$there/more/../tides.pdf") == .Some("$there/tides.pdf") && arrived(dir, "$top/way in") == .Some("$there/tides.pdf")
-        for path in ["$there/../api-token", "$dir/api-token", "$there/link", "$there/up/api-token", "$dir/transfers-of-mine/a", "$there/gone.pdf", there.clone(), "$there/", "$there/more", "transfers/tides.pdf", "", "/", "$there/tides.pdf\0", "-R"] {
+        for path in [tides.clone(), "$there/tides.pdf", "$there/more/../tides.pdf", "$top/way in/tides.pdf", "$there/up/transfers/tides.pdf"] { assert arrived(dir, path) == .Some(tides.clone()) }
+        let bad: Vec<str> = ["$there/../api-token", "$dir/api-token", "$there/up/api-token", "$dir/transfers-of-mine/a", "$there/gone.pdf", there.clone(), "$there/", "$there/more", "$there/up", "transfers/tides.pdf", "", "/", "$there/tides.pdf\0", "-R"]
+        if std.os.target() is .Windows {
+            let long = "\\\\?\\$tides"
+            assert arrived(dir, long) == .Some(tides.clone()) && arrived("\\\\?\\${native(dir)}", tides) == .Some(tides.clone())
+            for path in ["\\\\?\\${native(dir)}\\api-token", "\\\\?\\${native(there)}\\more/../../api-token", "\\\\?\\${native(there)}\\up\\api-token"] { bad.push(path.clone()) }
+        } else {
+            std.sys.Fs.symlink("$dir/api-token", "$there/link")?
+            std.sys.Fs.symlink(tides, "$top/a link")?
+            assert arrived(dir, "$top/a link") == .Some(tides.clone())
+            bad.push("$there/link")
+        }
+        for path in bad {
             assert arrived(dir, path).is_none()
             // No program is started for it.
             assert !reveal(dir, path, [])
         }
-        assert arrived("", "$there/tides.pdf").is_none() && arrived("$top/nobody", "$there/tides.pdf").is_none()
+        assert arrived("", tides).is_none() && arrived("$top/nobody", tides).is_none()
     }
 }
 
@@ -306,8 +333,9 @@ test "x0x says when files are different, the window is woken for it, and nobody 
         std.sys.Fs.make_dir_all("/x0x")?
         std.sys.write_text("/x0x/api.port", "127.0.0.1:$port")?
         std.sys.write_text("/x0x/api-token", "pretend-key")?
-        let (a, b) = std.sys.Unix.pair_nonblocking()?
-        let (hears, knocks) = (std.os.into_raw(move a), std.os.into_raw(move b))
+        // Windows has no such pair. The app does without it there, and so does this: the news comes all the same.
+        let (hears, knocks) = mootstone.exchange.waker()
+        assert hears >= 0 || std.os.target() is .Windows
         let o = std.sync.Shared.new_mutex<Orders>(Orders {})
         let tell = std.sync.Channel.new<News>(4)
         scope {
@@ -316,11 +344,13 @@ test "x0x says when files are different, the window is woken for it, and nobody 
             // Once when x0x begins to talk to us.
             assert next(tell, 5_000) == "Status.Pending, 4 strangers"
             // The byte that wakes the window has come.
-            let woken: std.os.Fd = std.os.from_raw(hears)
-            let got = std.bytes.Bytes.new()
-            let _ = try std.sys.Net.recv_upto(woken, mut got, 64)
-            let _ = std.os.into_raw(move woken)
-            assert !got.is_empty()
+            if hears >= 0 {
+                let woken: std.os.Fd = std.os.from_raw(hears)
+                let got = std.bytes.Bytes.new()
+                let _ = try std.sys.Net.recv_upto(woken, mut got, 64)
+                let _ = std.os.into_raw(move woken)
+                assert !got.is_empty()
+            }
             // Without news it is not asked again, and a ping or other news is none.
             std.sync.Shared.with_mutex(o, { mut o => o.say = ": ping\n\nevent: message\ndata: {}\n\n" })
             assert next(tell, 1_500) == ""
@@ -348,7 +378,7 @@ test "x0x says when files are different, the window is woken for it, and nobody 
             let _ = std.tasks.Task.join(move x0x)
             assert took < 2_000
         }
-        for d in [door, hears, knocks] { std.sys.Net.close_quiet(std.os.from_raw(d)) }
+        for d in [door, hears, knocks] { if d >= 0 { std.sys.Net.close_quiet(std.os.from_raw(d)) } }
         std.sync.Channel.release(move tell)
         std.sync.Shared.release_mutex(move o)
     }

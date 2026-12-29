@@ -290,36 +290,52 @@ fn hark(dir: str, tell: std.sync.Channel<News>, knock: i32) -> bool needs { std.
 /// The file itself when it lies in x0x's folder for files that arrived, with every link followed. `.None` for whatever is
 /// not there, is no file, or lies anywhere else, however its path is written.
 pub fn arrived(dir: str, path: str) -> Option<str> needs { std.sys.Fs } {
-    if dir.is_empty() || path.contains("\0") || !std.path.is_abs_in(std.path.host_flavor(), path) { return .None }
-    let root = std.sys.Fs.resolve(std.path.join(dir, "transfers")) ?? return .None
-    let real = std.sys.Fs.resolve(path) ?? return .None
-    if !within(root, real) { return .None }
+    let flavor = std.path.host_flavor()
+    if dir.is_empty() || path.contains("\0") || !std.path.is_abs_in(flavor, path) { return .None }
+    // Made plain first: behind `\\?\` a `/../` is only a name, and it would become a way out once the `\\?\` is gone.
+    let root = std.sys.Fs.resolve(std.path.join_in(flavor, plain(flavor, dir), "transfers")) ?? return .None
+    let real = std.sys.Fs.resolve(plain(flavor, path)) ?? return .None
+    if !within(flavor, root, real) { return .None }
     let kind = try { std.sys.Fs.stat(real)?.kind } catch { _ => return .None }
     if kind is .File { .Some(real) } else { .None }
 }
 
-/// Whether `path` is below `root`. Both are whole paths without links and dots.
-fn within(root: str, path: str) -> bool {
-    if root.len() < 2 || path.len() <= root.len() + 1 || !path.starts_with(root) { return false }
-    let next = path.byte(root.len())
-    next == '/' || (std.os.target() == .Windows && next == '\\')
+/// The path without the `\\?\` that Windows programs may put before one. Explorer does not take it, and a path with it is
+/// not seen to be in the same folder as one without.
+fn plain(flavor: std.path.PathFlavor, path: str) -> str {
+    if !(flavor is .Windows) { return path.clone() }
+    match std.path.parse_win_prefix(path).kind {
+        .VerbatimDrive => path[4..].clone()
+        .VerbatimUnc => "\\\\${path[8..]}"
+        _ => path.clone()
+    }
 }
 
-/// The program of the system that shows a file in its folder, and its words. None of them opens the file.
-fn shower(os: std.os.Os, path: str) -> (str, Vec<str>) {
-    match os {
+/// Whether `path` is below `root`. Both are whole paths without links and dots. Windows does not tell capitals from small
+/// letters.
+fn within(flavor: std.path.PathFlavor, root: str, path: str) -> bool {
+    root.len() > 1 && std.path.is_under_in(flavor, path, root)
+}
+
+/// How the system is told to show a file in its folder. None of these opens the file.
+fn shower(os: std.os.Os, path: str, env: Vec<(str, str)>) -> std.sys.Command {
+    let (program, args): (str, Vec<str>) = match os {
         .MacOs => ("/usr/bin/open", ["-R", path.clone()])
-        .Windows => ("explorer", ["/select,$path"])
+        .Windows => ("explorer", [])
         _ => ("/usr/bin/xdg-open", [std.path.parent(path) ?? "/"])
     }
+    let cmd = x0x_base.ant.build_command(program, move args, env, 20_000_000_000, true)
+    // Explorer reads its words in its own way: the quotes belong around the path alone, or a space or a comma in a name
+    // leads it elsewhere. No name on Windows has a quote in it.
+    if os is .Windows { cmd.raw_win_args = .Some("/select,\"$path\"") }
+    cmd
 }
 
 /// Shows a file that arrived in its folder. False when it is not one, or when the system did not do it.
 pub fn reveal(dir: str, path: str, env: Vec<(str, str)>) -> bool needs { std.sys.Fs, std.sys.Process } {
     let .Some(real) = arrived(dir, path) else { return false }
     let os = std.os.target()
-    let (program, args) = shower(os, real)
-    let done = try std.sys.Process.run_status(x0x_base.ant.build_command(program, move args, env, 20_000_000_000, true))
+    let done = try std.sys.Process.run_status(shower(os, real, env))
     // The one of Windows ends with 1 also when all went well.
     match move done { .Ok(x) => os == .Windows || x.status is .Code(0), .Err(_) => false }
 }

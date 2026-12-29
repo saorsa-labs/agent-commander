@@ -538,9 +538,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let album = std.sync.Shared.new_mutex<mootstone.exchange.Album>(mootstone.exchange.Album {})
         defer std.sync.Shared.release_mutex(move album)
         let calls_here = !opts.demo
-        // A byte into the one end wakes the window at the other, so that a caller is seen at once. Without these it
-        // looks by itself, once a second.
-        let (hears, knocks): (i32, i32) = if (try std.sys.Unix.pair_nonblocking()) is .Ok(pair) { let (a, b) = move pair; (std.os.into_raw(move a), std.os.into_raw(move b)) } else { (-1, -1) }
+        // Wakes the window, so that a caller or a file is seen at once.
+        let (hears, knocks) = mootstone.exchange.waker()
         // Only the usual x0x is looked after. One in a folder you named is yours to run.
         let homes = x0x_base.places.homes()
         let usual = !opts.demo && opts.dir == x0x_base.places.data_dir(std.os.target(), homes.clone())
