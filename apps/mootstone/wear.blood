@@ -1,0 +1,140 @@
+/// Wearing a look: the changed MootStone runs in the place of the plain one, with the same memory, until you put it
+/// back. The plain one always starts first. It lets the look go on alone once that has drawn itself, and stays when
+/// it does not, or when the look was made for another version, or ended badly twice.
+///
+///     changes/worn.json          which look is worn, and how it went
+///     changes/ID/bin/*.app       the look's program, dressed as an app, so that it has the name and the picture
+namespace mootstone.wear
+
+@derive(Eq, Show, std.Json)
+pub struct Worn {
+    /// The look, or `""` for none.
+    pub id: str = ""
+    /// It was started, and has not drawn itself yet.
+    pub begun: bool = false
+    /// How often it ended without saying so.
+    pub fell: u64 = 0
+    /// It was put on just now, and not at the start of the app.
+    pub fresh: bool = false
+    /// The number of its program while it runs.
+    pub pid: u32 = 0
+}
+
+/// How long a look may take to draw itself.
+const DRAW_MS: u64 = 8_000
+
+fn place(own: str) -> str { std.path.join(own, "changes/worn.json") }
+
+pub fn read(own: str) -> Worn needs { std.sys.Fs } { if own.is_empty() { return Worn {} }; try { std.json.decode<Worn>(std.sys.Fs.read_text(place(own))?)? } catch { _ => Worn {} } }
+
+fn write(own: str, w: Worn) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_atomic(place(own), std.bytes.of_str(std.json.encode(w)))).is_ok() }
+
+/// What the plain one does at its start: the look to put on, or why there is none. `at` is the code of this version.
+pub fn first(own: str, at: str) -> std.Result<str, str> needs { std.sys.Fs } {
+    let w = read(own)
+    if w.id.is_empty() { return .Err("") }
+    let all = mootstone.bench.all(own, "")
+    let one = all.find({ a => a.id == w.id })
+    let name = if one is .Some(a) { "\"${mootstone.changing.name(a)}\"" } else { "Your look" }
+    let why = if w.begun || w.fell > 1 { "$name did not go well, so this is MootStone without it." } else if one is .Some(a) && a.quick && a.stage is .Ready && a.at == at { "" } else { "$name was made for another version of MootStone. You can ask for it again." }
+    if why.is_empty() { return .Ok(w.id.clone()) }
+    let _ = write(own, Worn {})
+    .Err(why)
+}
+
+/// The look has drawn itself.
+pub fn well(own: str, id: str) needs { std.sys.Fs, std.sys.Process } { let w = read(own); if w.id == id && w.begun { w.begun = false; w.fresh = false; w.pid = std.sys.Process.pid(); let _ = write(own, w) } }
+
+/// The look was closed as it should be.
+pub fn closed(own: str, id: str) needs { std.sys.Fs } { let w = read(own); if w.id == id { w.fell = 0; w.pid = 0; let _ = write(own, w) } }
+
+/// Whether the look that is worn runs already. Then it comes to the front.
+pub fn here(own: str) -> bool needs { std.sys.Fs, desktop.Native } { let w = read(own); !w.id.is_empty() && w.pid != 0 && desktop.bring(w.pid, "/changes/${w.id}/bin/") }
+
+/// How the program is started: which one, with what, and which one is the plain one.
+pub struct Start { pub own: str, pub plain: str, pub args: Vec<str> }
+
+/// What the plain one was started with, without what is only for a look.
+pub fn args(all: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let skip = false
+    for a in all {
+        if skip { skip = false; continue }
+        if a == "--worn" || a == "--plain" || a == "--size" { skip = true; continue }
+        if a == "--wake" { continue }
+        out.push(a.clone())
+    }
+    out
+}
+
+/// The program that takes this one's place, in a window as big.
+fn again(program: str, s: Start, more: [str], size: (u64, u64), awake: bool) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = s.args.clone()
+    for x in more { cmd.args.push(x.clone()) }
+    cmd.args.push("--size")
+    cmd.args.push("${size.0}x${size.1}")
+    if awake { cmd.args.push("--wake") }
+    cmd
+}
+
+/// Puts this look on and waits until it is there. When it does not come it is false, and what was worn
+/// before is still worn, unless that was this same one.
+pub fn on(s: Start, id: str, fresh: bool, size: (u64, u64), awake: bool) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let was = read(s.own)
+    let back = if was.id == id { Worn {} } else { was.clone() }
+    if !write(s.own, Worn { id: id.clone(), begun: true, fell: if was.id == id { was.fell + 1 } else { 1 }, fresh }) { return false }
+    let cmd = again(dressed(s, id), s, ["--worn", id.clone(), "--plain", s.plain.clone()], size, awake)
+    let kid = try { std.sys.spawn_io(cmd, x0x_base.upgrade.detached_spawn_options())? } catch { _ => { let _ = write(s.own, back); return false } }
+    let until = std.sys.Clock.now() / 1_000_000 + DRAW_MS
+    while std.sys.Clock.now() / 1_000_000 < until {
+        if !read(s.own).begun {
+            match (move kid).detach() {
+                .Ok(_) => return true
+                .Err(std.sys.IoDetachError { child: c, .. }) => { (move c).abort(); let _ = write(s.own, back); return false }
+            }
+        }
+        if !((try kid.try_wait()) is .Ok(.None)) { break }
+        let _ = try std.tasks.sleep(std.time.millis(30))
+    }
+    kid.abort()
+    let _ = write(s.own, back)
+    false
+}
+
+/// Goes back to the plain one.
+pub fn off(s: Start, size: (u64, u64), awake: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let was = read(s.own)
+    // First, because the plain one looks there what to put on.
+    if !write(s.own, Worn {}) { return false }
+    let well = (try x0x_base.upgrade.spawn_detached(again(s.plain, s, [], size, awake))).is_ok()
+    if !well { let _ = write(s.own, was) }
+    well
+}
+
+/// The program of a look. When the plain one is an app, the look is one too: macOS shows its name and its picture, and
+/// closes a program that uses the microphone without having said why it does.
+fn dressed(s: Start, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let bare = mootstone.bench.program(s.own, id)
+    let at = s.plain.rfind(".app/Contents/MacOS/") ?? return bare
+    let from = "${s.plain[..at]}.app/Contents"
+    let to = "${mootstone.bench.folder(s.own, id)}/bin/MootStone.app/Contents"
+    let exe = "$to/MacOS/${s.plain[at + 20..]}"
+    if std.sys.Fs.exists(exe) ?? false { return exe }
+    try {
+        std.sys.Fs.make_dir_all("$to/MacOS")?
+        // Under a name of its own, so that the system never opens it in place of the plain one.
+        let plist = std.sys.Fs.read_text("$from/Info.plist")?
+        std.sys.Fs.write_atomic("$to/Info.plist", std.bytes.of_str(renamed(plist)))?
+        if std.sys.Fs.exists("$from/Resources") ?? false { mootstone.bench.copy("$from/Resources", "$to/Resources")? }
+        mootstone.bench.copy(bare, exe)?
+        exe
+    } catch { _ => { let _ = try std.sys.Fs.remove_tree("${mootstone.bench.folder(s.own, id)}/bin/MootStone.app"); bare } }
+}
+
+/// The same list with `.look` at the end of the app's own name for the system.
+fn renamed(plist: str) -> str {
+    let key = plist.find("<key>CFBundleIdentifier</key>") ?? return plist.clone()
+    let end = plist[key..].find("</string>") ?? return plist.clone()
+    "${plist[..key + end]}.look${plist[key + end..]}"
+}

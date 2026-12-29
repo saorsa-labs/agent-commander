@@ -1,0 +1,162 @@
+/// Goes over what this program draws, and writes down what is wrong. A changed MootStone does it to itself, behind a
+/// fence and with the invented home, before anybody sees it. No look may touch this file.
+///
+/// A line with a ! in front is something that may not be: a question that cannot be answered, a name without its mark.
+/// The others are not beautiful, and count only when the program without the look does better.
+namespace mootstone.looking
+
+/// How an invented home stands, and in how big a window.
+struct Pose { ear: Ear, w: f32, h: f32, of: Of }
+
+@derive(Copy, Eq)
+enum Of { Loch, Question, Card }
+
+/// Two texts that share less than this lie beside each other.
+const TOUCH: f32 = 3.0
+
+fn posed(w: f32, h: f32, crowd: u64, of: Of) -> Pose {
+    let s = mootstone.shore.State { demo: true, front: true, still: true, brisk: false, theme: .Light }
+    s.take(home.model.make(if crowd > 0 { home.demo.crowd(crowd) } else { home.demo.full() }, home.demo.NOW), "20:41")
+    s.unix_ms = home.demo.NOW * 1000
+    s.kept.since = home.demo.READ * 1000
+    mootstone.pages.listen(mut s, home.demo.talks(), [])
+    let size = mootstone.shore_view.loch_size(w, h)
+    if s.home is .Some(all) { let fit = home.place.houses(all, home.place.bank(all, size.w), 0.0, home.place.Bank {}).fit; mootstone.bank.fitted(mut s, fit) }
+    mootstone.shore.pretend(mut s, of is .Question)
+    s.talked = 0
+    if of is .Question { s.talk.look(s.talk.rev, s.now_ms, true, true) }
+    if of is .Card {
+        s.tools = .Some([local_discovery.tools.Tool { name: "Gemini", x0x: "gemini", run: ["gemini", "--acp"], maker: "Google", keeps: ".gemini" }])
+        mootstone.making.pose(mut s, "card")
+    }
+    s.now_ms += 60_000
+    Pose { ear: Ear { s: move s, heard: [] }, w, h, of }
+}
+
+/// One text on the screen.
+struct Text { says: str, at: ui.Rect, tall: f32 }
+
+fn texts(sc: ui.Scene<mootstone.shore.Msg>) -> Vec<Text> {
+    let d = sc.slab.v.decl
+    let out: Vec<Text> = []
+    for i in 0..d.id.len() {
+        if d.text_len[i] == 0 || sc.slab.shown.alpha[i] < 0.25 { continue }
+        let from = d.text_at[i].to_u64()
+        // A button is as high as it likes.
+        let tall = if d.kind[i] is .Button { 100.0 } else { d.font[i].size_pt }
+        out.push(Text { says: std.text.from_utf8_lossy(d.bytes[from..from + d.text_len[i].to_u64()]), at: sc.slab.shown.presented[i], tall })
+    }
+    out
+}
+
+fn shares(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x) > TOUCH && std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y) > TOUCH
+}
+
+fn short(x: str) -> str { x0x_base.text.clean_capped(x, 28) }
+
+/// What is wrong with a loch that is `size` big in this window.
+fn faults(all: [Text], h: home.model.Home, houses: home.place.Houses, size: ui.Size) -> Vec<str> {
+    let out: Vec<str> = []
+    // Everything on the loch is one short line.
+    let own = [t.clone() for t in all if t.at.x < size.w && t.at.y < size.h]
+    for i in 0..own.len() {
+        let t = own[i]
+        if t.at.h > t.tall * 2.1 { out.push("\"${short(t.says)}\" breaks into two lines") }
+        if t.at.x < -1.0 || t.at.x + t.at.w > size.w + 1.0 || t.at.y + t.at.h > size.h + 1.0 { out.push("\"${short(t.says)}\" runs off the edge") }
+        for j in i + 1..own.len() { if shares(t.at, own[j].at) { out.push("\"${short(t.says)}\" and \"${short(own[j].says)}\" lie over each other") } }
+    }
+    for x in houses.all {
+        let who = h.people[x.at]
+        let name = home.names.alone(home.names.cut(who.name, home.names.LEAST))
+        for t in own {
+            if !t.says.contains(name) { continue }
+            let mark = home.words.mark(who)
+            if !t.says.contains(mark) && !own.any({ m => m.says.contains(mark) && std.f32.abs(m.at.y + m.at.h / 2.0 - t.at.y - t.at.h / 2.0) < 24.0 && m.at.x < t.at.x + t.at.w + 60.0 && m.at.x + m.at.w > t.at.x - 60.0 }) { out.push("!the mark beside the name $name is not there") }
+        }
+    }
+    out
+}
+
+/// Whether it is still said truly who is here, and who wrote. It may be left out or said in other words, but nobody who
+/// is away may look as if they were here, and whoever wrote to you may not look like the others.
+fn lies(all: [Text], s: mootstone.shore.State, houses: home.place.Houses, horizon: f32) -> Vec<str> {
+    let .Some(h) = s.home else { return [] }
+    let out: Vec<str> = []
+    let below: Vec<(home.model.Person, str)> = []
+    for x in houses.all {
+        let says: Vec<str> = []
+        // The line under the name of this house, also when it was moved a little. A name is no such line.
+        let near = std.f32.max(houses.pitch * 0.3, 6.0)
+        for t in all { if std.f32.abs(t.at.x + t.at.w / 2.0 - x.x) < near && !t.says.starts_with(home.names.cut(h.people[x.at].name, home.names.LEAST)) && !t.says.contains(home.words.mark(h.people[x.at])) && t.at.y > horizon + 14.0 && t.at.y < horizon + 60.0 { says.push(t.says.clone()) } }
+        below.push((h.people[x.at].clone(), home.model.join(says)))
+    }
+    for (who, says) in below {
+        if mootstone.pages.waiting(s, who).is_some() {
+            if says.is_empty() || below.any({ o => o.0.id != who.id && mootstone.pages.waiting(s, o.0).is_none() && o.1 == says }) { out.push("!it does not show that ${short(who.name)} wrote") }
+        } else if !says.is_empty() && !who.standing.here() && below.any({ o => o.0.standing.here() && o.1 == says }) { out.push("!${short(who.name)} looks as if they were here") }
+    }
+    out
+}
+
+/// The home, and what was heard from it.
+struct Ear { s: mootstone.shore.State, heard: Vec<mootstone.shore.Msg> }
+
+/// Whether a press on these words does what it should.
+fn answers(mut sc: ui.Scene<mootstone.shore.Msg>, mut e: Ear, says: str, right: |mootstone.shore.Msg| -> bool) -> bool {
+    let all = texts(sc)
+    let .Some(t) = all.find({ t => t.says == says }) else { return false }
+    let (x, y) = (t.at.x + t.at.w / 2.0, t.at.y + t.at.h / 2.0)
+    e.heard = []
+    for step in 0..3 {
+        sc.input_with(mut e, match step { 0 => ui.Input.Move { x, y }, 1 => .Down { x, y }, _ => .Up { x, y } }, { e, mut v => sketch(e.s, mut v) }, { mut e, move msg, move cmds => { e.heard.push(msg); cmds } })
+    }
+    e.heard.any({ m => right(m) })
+}
+
+fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    mootstone.shore_view.draw(s, mut edit, mut v)
+}
+
+/// Draws the invented home in several ways, without a window on the screen, and gives what is wrong.
+pub fn over(w: f32, h: f32) -> Vec<str> needs { ui.WindowHost } {
+    let all: Vec<Pose> = [posed(w, h, 0, .Loch), posed(1000.0, 700.0, 0, .Loch), posed(740.0, 900.0, 9, .Loch), posed(w, h, 30, .Loch), posed(w, h, 0, .Question), posed(w, h, 0, .Card), posed(760.0, 900.0, 0, .Question)]
+    let r = ui.app.Runner.open_headless<u64, mootstone.shore.Msg>()
+    mootstone.shore_view.fonts(mut r)
+    let turns: u64 = 0
+    while r.next(
+        mut all,
+        { all, mut sh =>
+            for i in 0..all.len() { sh.window(i, "MootStone", all[i].w, all[i].h) }
+            sh.every("tick", std.time.millis(30), .Tick)
+        },
+        { i, all, mut v => sketch(all[i].ear.s, mut v) },
+        { mut _, move msg, mut _ => if msg is .Tick { turns += 1 } },
+    ) {
+        // The first layouts are still without the right letters.
+        if turns >= all.len() * 4 { break }
+    }
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let ix = r.find_slot(i) ?? { out.push("!it does not draw anything"); continue }
+        let leased = r.take_slot(ix)
+        let .Some(slot) = move leased else { out.push("!it does not draw anything"); continue }
+        let found = texts(slot.session.scene)
+        match all[i].of {
+            .Loch => if all[i].ear.s.home is .Some(people) {
+                let size = mootstone.shore_view.loch_size(all[i].w, all[i].h)
+                let houses = home.place.houses(people, home.place.bank(people, size.w), 0.0, all[i].ear.s.bank.at)
+                let wrong = faults(found, people, houses, size)
+                for x in lies(found, all[i].ear.s, houses, home.place.horizon(size.h)) { wrong.push(x.clone()) }
+                for x in wrong { if !out.contains(x) { out.push(x.clone()) } }
+            }
+            .Question => {
+                if !answers(mut slot.session.scene, mut all[i].ear, "Approve", { m => m is .Approve(_) }) || !answers(mut slot.session.scene, mut all[i].ear, "Decline", { m => m is .Decline(_) }) { out.push("!a question of Fae cannot be answered") }
+            }
+            .Card => if !answers(mut slot.session.scene, mut all[i].ear, "Ask Gemini", { m => m is .Agree(true) }) || !answers(mut slot.session.scene, mut all[i].ear, "Not now", { m => m is .Agree(false) }) { out.push("!a card that asks for a yes cannot be answered") }
+        }
+    }
+    r.close()
+    out
+}

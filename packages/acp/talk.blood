@@ -8,7 +8,7 @@ namespace acp.talk
 /// A tool may report a whole file in one line.
 const MOST_LINE: u64 = 8 * 1024 * 1024
 /// What is kept of what it says, and of its questions.
-const MOST_WORDS: u64 = 8 * 1024
+const MOST_WORDS: u64 = 64 * 1024
 const MOST_ASKED: u64 = 16
 const MOST_CALLS: u64 = 64
 
@@ -66,7 +66,7 @@ struct Call { id: str, title: str = "", kind: str = "", input: str = "", places:
 pub fn Asked.invented(title: str, command: str) -> Asked { Asked { n: 1, title: title.clone(), command: command.clone(), exact: command.clone(), id: "", yes: "", no: "" } }
 
 @derive(Copy, Eq, Show)
-pub enum Stage { Greeting, Opening, Working, Done }
+pub enum Stage { Greeting, Opening, Settling, Working, Done }
 
 pub struct Talk {
     priv line: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -85,6 +85,10 @@ pub struct Talk {
     pub doing: str = ""
     pub asked: Vec<Asked> = []
     pub stage: Stage = .Greeting
+    /// It can look at pictures.
+    pub sees: bool = false
+    /// It is to think for a short while only, when it can be told so.
+    pub brisk: bool = false
     pub over: Option<Why> = .None
 }
 
@@ -137,6 +141,8 @@ fn Talk.weigh(mut t: Talk, line: [u8]) {
 fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
 
 fn Talk.answer(mut t: Talk, v: std.json.Value) {
+    // It works without that setting too.
+    if t.stage is .Settling { let first = std.mem.take(mut t.prompt); t.give(first, []); return }
     if v.get_view("error") is .Some(e) {
         let code = if e.get_view("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }
         t.end(if code == -32000 { .SignIn } else { .Refused(short(word(e, "message"), 300)) })
@@ -146,18 +152,51 @@ fn Talk.answer(mut t: Talk, v: std.json.Value) {
     match t.stage {
         .Greeting => {
             if !(r.get_view("protocolVersion") is .Some(n) && n.as_i64() is .Some(1)) { t.end(.Garbled); return }
+            t.sees = r.get_view("agentCapabilities") is .Some(c) && c.get_view("promptCapabilities") is .Some(p) && p.get_view("image") is .Some(x) && x.as_bool() == .Some(true)
             t.stage = .Opening
             t.request("session/new", "{\"cwd\":${quoted(t.cwd)},\"mcpServers\":[]}")
         }
         .Opening => {
             t.session = word(r, "sessionId")
             if t.session.is_empty() { t.end(.Garbled); return }
-            t.stage = .Working
-            t.request("session/prompt", "{\"sessionId\":${quoted(t.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted(t.prompt)}}]}")
+            if t.brisk && shortest(r) is .Some((id, value)) {
+                t.stage = .Settling
+                t.request("session/set_config_option", "{\"sessionId\":${quoted(t.session)},\"configId\":${quoted(id)},\"value\":${quoted(value)}}")
+                return
+            }
+            let first = std.mem.take(mut t.prompt)
+            t.give(first, [])
         }
         .Working => { let why = word(r, "stopReason"); if why == "end_turn" { t.stage = .Done; t.asked = [] } else { t.end(.Cut(short(why, 60))) } }
-        .Done => {}
+        .Settling | .Done => {}
     }
+}
+
+/// Gives it a piece of work, with pictures in it when it can see: JPEG, in Base64.
+fn Talk.give(mut t: Talk, words: str, pictures: [str]) {
+    t.stage = .Working
+    t.words = ""
+    t.worked = false
+    let all = "{\"type\":\"text\",\"text\":${quoted(words)}}"
+    if t.sees { for p in pictures { all.push(",{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":${quoted(p)}}") } }
+    t.request("session/prompt", "{\"sessionId\":${quoted(t.session)},\"prompt\":[$all]}")
+}
+
+/// Goes on in the same talk, once it has answered.
+pub fn Talk.more(mut t: Talk, words: str, pictures: [str]) { if t.stage is .Done && t.over.is_none() { t.give(words, pictures) } }
+
+/// The setting for how long it thinks, and its shortest value, when it has one.
+fn shortest(r: std.json.Value) -> Option<(str, str)> {
+    let all = r.get_view("configOptions") ?? return .None
+    for i in 0..all.len() {
+        let .Some(o) = all.at_view(i) else { continue }
+        if word(o, "category") != "thought_level" && word(o, "id") != "thought_level" { continue }
+        let .Some(values) = o.get_view("options") else { continue }
+        for want in ["low", "minimal", "off", "none"] {
+            for j in 0..values.len() { if values.at_view(j) is .Some(v) && word(v, "value") == want { return if word(o, "currentValue") == want { .None } else { .Some((word(o, "id"), want.clone())) } } }
+        }
+    }
+    .None
 }
 
 fn Talk.update(mut t: Talk, u: std.json.Value) {

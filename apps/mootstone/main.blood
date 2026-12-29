@@ -68,6 +68,15 @@ struct Options {
     /// Another folder for what this app remembers.
     memory: str = ""
     changing: str = ""
+    /// Go over what this program draws, write that here, and leave.
+    look_over: str = ""
+    /// The look that this program is, and the plain MootStone that it stands in for.
+    worn: str = ""
+    plain: str = ""
+    /// Fae was awake in the window before this one.
+    wake: bool = false
+    /// The invented home shows how a look is asked for: see `mootstone.wish.pose`.
+    wish: str = ""
     help: bool = false
 }
 
@@ -100,6 +109,11 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--source" => { out.source = next; i += 1 }
             "--memory" => { out.memory = next; i += 1 }
             "--changing" => { out.changing = next; i += 1 }
+            "--worn" => { out.worn = next; i += 1 }
+            "--plain" => { out.plain = next; i += 1 }
+            "--wake" => out.wake = true
+            "--wish" => { out.wish = next; i += 1 }
+            "--look-over" => { out.look_over = next; i += 1 }
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -312,36 +326,41 @@ priv fn water(size: ui.Size, scale: f32, dark: bool) -> loch.Scene {
 }
 
 /// Where this app is installed, or why it cannot take a new version there.
-priv fn settle(own: str) -> std.Result<upkeep.renewal.Home, str> needs { std.sys.Fs, std.sys.Process } {
+priv fn settle(own: str, plain: str) -> std.Result<upkeep.renewal.Home, str> needs { std.sys.Fs, std.sys.Process } {
     let .Some(now) = upkeep.version.parse(mootstone.about.VERSION) else { return .Err("This copy does not know its own version.") }
-    let me = try { std.sys.Process.self_path()? } catch { _ => return .Err("MootStone cannot tell where it is installed.") }
+    let me = itself(plain)
+    if me.is_empty() { return .Err("MootStone cannot tell where it is installed.") }
     try { .Ok(upkeep.renewal.at(if own.is_empty() { "" } else { std.path.join(own, "update") }, me, now, std.os.target())?) } catch { e => .Err(e.why.clone()) }
 }
 
+/// The program of the plain MootStone, which is this one unless it is a look. `""` when nobody knows.
+priv fn itself(plain: str) -> str needs { std.sys.Process } { if !plain.is_empty() { return plain.clone() }; try { std.sys.Process.self_path()? } catch { _ => "" } }
+
 /// The Fae that was asked for, or the first one in the usual places (FAE_BIN -> PATH/Apps -> beside).
-priv fn find_fae(wanted: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs } {
+priv fn find_fae(wanted: str, plain: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs } {
     if !wanted.is_empty() { return fae_client.find.first([wanted.clone()]) }
-    let beside = try { std.path.parent(std.sys.Env.arg0_bytes().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "")? } catch { _ => "" }
+    let me = if plain.is_empty() { std.sys.Env.arg0_bytes().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "" } else { plain.clone() }
+    let beside = try { std.path.parent(me)? } catch { _ => "" }
     let fae_bin = std.sys.Env.var("FAE_BIN") ?? ""
     let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
     fae_client.find.first(fae_client.find.places_for(std.os.target(), fae_bin, beside, std.sys.Env.var("PATH") ?? "", home))
 }
 
 /// The program that lends models: the one that was asked for, or the one beside this app.
-priv fn lender(wanted: str) -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn lender(wanted: str, plain: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if !wanted.is_empty() { return wanted.clone() }
-    home.lend.beside(beside())
+    home.lend.beside(beside(plain))
 }
 
-/// The folder that this app was started from.
-priv fn beside() -> str needs { std.sys.Process } {
-    try { std.path.parent(std.sys.Process.self_path()?)? } catch { _ => "" }
+/// The folder that this app was started from. A look has nothing beside it.
+priv fn beside(plain: str) -> str needs { std.sys.Process } {
+    try { std.path.parent(itself(plain))? } catch { _ => "" }
 }
 
 /// Finds Fae without running her, and says whether she can be woken from here. Returns her path.
 priv fn meet_fae(mut s: mootstone.shore.State, opts: Options) -> str needs { std.sys.Env, std.sys.Fs } {
     let homes = x0x_base.places.homes()
-    let found = find_fae(opts.fae)
+    let found = find_fae(opts.fae, opts.plain)
     s.talk.life = match found { .None => .Absent, .Other(_) => .Other, .Here(_) => .Asleep }
     let local_appdata = std.sys.Env.var("LOCALAPPDATA") ?? ""
     s.fae_folder = fae_client.find.folder_with_local(std.os.target(), homes.home, homes.xdg_data, local_appdata)
@@ -438,24 +457,51 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let opts = options()
     if opts.help { let _ = try std.sys.Stdio.write_out(HELP); return 0 }
     let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real(false) } {
+    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, desktop.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real(false) } {
         if opts.classic { return classic() }
+        if !opts.look_over.is_empty() {
+            let all = mootstone.looking.over(opts.wide, opts.tall)
+            all.push("done")
+            let text = ""
+            for x in all { text.push("$x\n") }
+            return if (try std.sys.Fs.write_atomic(opts.look_over, std.bytes.of_str(text))) is .Ok(_) { 0 } else { 1 }
+        }
         let s = mootstone.shore.State { words: opts.words }
         s.now_ms = now_ms()
-        let own = if opts.demo { "" } else if !opts.memory.is_empty() { opts.memory.clone() } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
+        let trial = opts.demo && !opts.memory.is_empty() && opts.picture.is_empty()
+        let own = if opts.demo && !trial { "" } else if !opts.memory.is_empty() { opts.memory.clone() } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
+        // The look that is worn runs already, so that one comes to the front and no second one is started.
+        if opts.worn.is_empty() && opts.picture.is_empty() && mootstone.wear.here(own) { return 0 }
         s.kept = mootstone.desk.load(own)
         let args: Vec<str> = []
         while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
         let place: Option<upkeep.renewal.Home> = .None
         if !opts.demo {
             // A version that lies ready is put in place now, before there is a window.
-            match settle(own) {
+            match settle(own, opts.plain) {
                 .Err(why) => s.fresh = .Fixed(why)
-                .Ok(h) => {
+                // Only the plain one puts a new version in place, and it always starts first.
+                .Ok(h) => if !opts.worn.is_empty() { place = .Some(move h) } else {
                     let first = upkeep.renewal.mend(h, args, unix_now())
                     if first == .Open("") { first = upkeep.renewal.begin(h, args, unix_now()) }
                     match first { .Leave => return 0, .Open(why) => if !why.is_empty() { s.note(time_of_day(), why) } }
                     place = .Some(move h)
+                }
+            }
+        }
+        let code = code_of(opts.source)
+        let start = mootstone.wear.Start { own: own.clone(), plain: itself(opts.plain), args: mootstone.wear.args(args) }
+        let size0 = (opts.wide.to_u64(), opts.tall.to_u64())
+        if !own.is_empty() && opts.picture.is_empty() {
+            if !opts.worn.is_empty() {
+                // All of them, because there may be one beneath it to go back to.
+                s.changing.all = mootstone.bench.all(own, "")
+                s.wish.worn = mootstone.changing.one(s, opts.worn)
+                s.wish.fresh = mootstone.wear.read(own).fresh
+            } else {
+                match mootstone.wear.first(own, if code is .Some(c) { c.at.clone() } else { "" }) {
+                    .Ok(id) => if mootstone.wear.on(start, id, false, size0, opts.wake) { return 0 } else { s.note(time_of_day(), "Your look did not start, so this is MootStone without it.") }
+                    .Err(why) => if !why.is_empty() { s.note(time_of_day(), why) }
                 }
             }
         }
@@ -465,9 +511,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
         s.utc_secs = from_utc()
         s.repaint = true
         if opts.demo { pose(mut s, opts) }
+        if opts.picture.is_empty() { s.wish.hint = !s.kept.pointed }
+        // Then who is really here is asked, and nobody else of this home is real.
+        if trial { s.trial = true; s.tools = .None }
         let fae_path = if opts.demo { "" } else { meet_fae(mut s, opts) }
         let voice = fae_client.voice.Voice.nobody()
-        let place_of_mind = if opts.demo { mind.Place {} } else if opts.mind.is_empty() { mind.find(beside(), own, s.fae_folder) } else { mind.Place { runner: if opts.runner.is_empty() { std.path.join(beside(), mind.RUNNER) } else { opts.runner.clone() }, model: opts.mind.clone() } }
+        let place_of_mind = if opts.demo { mind.Place {} } else if opts.mind.is_empty() { mind.find(beside(opts.plain), own, s.fae_folder) } else { mind.Place { runner: if opts.runner.is_empty() { std.path.join(beside(opts.plain), mind.RUNNER) } else { opts.runner.clone() }, model: opts.mind.clone() } }
         let thinks = mind.Mind.none()
         // The folder of the model that it was started with. A newer one can come while it runs.
         let runs = ""
@@ -522,8 +571,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move ends)
         let changed = std.sync.Channel.new<mootstone.bench.Told>(64)
         defer std.sync.Channel.release(move changed)
-        let code = code_of(opts.source)
-        if !opts.demo { s.changing.source = code.clone() }
+        if !opts.demo || trial { s.changing.source = code.clone() }
         // The changed one, while it is open beside this one.
         let beside_it: Vec<std.sys.IoChild> = []
         // Which of the programs apart runs, by its number.
@@ -549,7 +597,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let path = std.sys.Env.var("PATH") ?? ""
         let screen: Vec<(str, str)> = [("PATH", path.clone())]
         for k in mootstone.faces.NEEDS { if std.sys.Env.var(k) is .Some(x) { screen.push((k.clone(), x)) } }
-        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend) } else { "" }, screen }
+        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend, opts.plain) } else { "" }, screen }
         let by_itself = !s.kept.by_hand
         // You asked for no more looking, and the worker has not said yet that it heard.
         let unheard = false
@@ -564,20 +612,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
             // How many readings in a row found no x0x.
             let gone: u64 = 0
             let well = false
+            // Another MootStone has taken the place of this one.
+            let left = false
             let hand0 = fork { hand(opts.dir, own, around, desk0, news) }
             let hand1 = fork { hand(opts.dir, own, around, desk1, news) }
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
             let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
             let maker = fork { if !opts.demo { mootstone.workshop.run(own, around, orders_made, replies, works, made) } }
-            let changer = fork { if !opts.demo && code is .Some(src) { mootstone.bench.run(own, around, src, to_change, ends, changed) } }
+            let changer = fork { if (!opts.demo || trial) && code is .Some(src) { mootstone.bench.run(own, around, src, to_change, ends, changed) } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
             let looked: u64 = 0
             let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest) } }
             let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
             // A picture is painted without a window on the screen.
             let r = if opts.picture.is_empty() { ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, mootstone.shore.Msg>() }
-            r.font(mootstone.shore_view.SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" })
+            mootstone.shore_view.fonts(mut r)
             let painted: Option<loch.Scene> = .None
             let slots: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
             let wanted: Option<loch.Scene> = .None
@@ -601,7 +651,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     sh.every("tick", std.time.millis(if s.brisk { 120 } else { 1000 }), .Tick)
                     if hears >= 0 { sh.fd(hears, .Woken) }
                 },
-                { _, s, mut v => mootstone.shore_view.draw(s, mut edit, mut v) },
+                { _, s, mut v => { mootstone.shore_view.draw(s, mut edit, mut v); mootstone.wish_view.draw(s, mut v) } },
                 { mut s, move msg, mut cmds =>
                     s.now_ms = now_ms()
                     if !opts.demo { s.unix_ms = unix_now() * 1000; s.clock = time_of_day() }
@@ -646,7 +696,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         while gifts.try_recv() is .Ok(got) {
                             if got is .Here {
                                 let had = place_of_mind.fetched.clone()
-                                place_of_mind = mind.find(beside(), own, s.fae_folder)
+                                place_of_mind = mind.find(beside(opts.plain), own, s.fae_folder)
                                 // Not when it was the one she has. Another one gets a fair start.
                                 if place_of_mind.fetched != had { anew = place_of_mind.here(); thinks.rest() }
                             }
@@ -678,6 +728,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if mootstone.phone.turn(mut s, orders, shown) { r.invalidate(ui.app.MAIN) }
                 if !opts.demo { show(mut s, album, mut slots, mut r) }
                 s.front = win.focused || !opts.picture.is_empty()
+                if opts.picture.is_empty() && mootstone.wish.feel(mut s, if win.focused { desktop.held() } else { .None }, ui.Size { w: win.w, h: win.h }) { r.invalidate(ui.app.MAIN) }
                 if !opts.demo {
                     if runs_apart != s.panel.n { runs_apart = s.panel.n; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
                     if std.mem.take(mut s.panel.how) is .Some(how) { let _ = apart.end(now_ms()); apart = match move how { .Ok(cmd) => ext_host.start(cmd, now_ms()), .Err(why) => ext_host.never(why) }; r.invalidate(ui.app.MAIN) }
@@ -709,7 +760,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if running && thinks.stands is .Gone && !runs.is_empty() {
                     // It is tried twice. Then a new version makes way for the one before it.
                     if thinks.given_up() && mind.store.bad(mind.models(own), runs) {
-                        place_of_mind = mind.find(beside(), own, s.fae_folder)
+                        place_of_mind = mind.find(beside(opts.plain), own, s.fae_folder)
                         thinks.rest()
                         mootstone.gift.back(mut s)
                     }
@@ -763,7 +814,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     s.jobs.push(.Face(s.choosing.clone(), env))
                 }
                 for j in move std.mem.take(mut s.jobs) {
-                    if opts.demo { continue }
+                    if opts.demo && !(trial && (j is .Tools || j is .Change(_, _))) { continue }
                     let which = j.hand()
                     // A desk that is full takes it a moment later. Nothing you pressed is dropped.
                     let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), _ => desk0.try_send(move j) }
@@ -799,9 +850,18 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 // It has drawn itself and heard its clock, so this version works.
                 if !well && ticks > 0 && !pending {
                     well = true
-                    if place is .Some(h) && upkeep.renewal.well(h, unix_now()) { s.note(time_of_day(), "MootStone is now version ${mootstone.about.VERSION}.") }
+                    if !opts.worn.is_empty() { mootstone.wear.well(own, opts.worn) }
+                    if opts.wake { s.wake = s.talk.life is .Asleep }
+                    if opts.worn.is_empty() && place is .Some(h) && upkeep.renewal.well(h, unix_now()) { s.note(time_of_day(), "MootStone is now version ${mootstone.about.VERSION}.") }
                 }
                 if s.renew && mootstone.about.quiet(s) { break }
+                if std.mem.take(mut s.wish.wear) is .Some(id) {
+                    if s.keep { s.keep = false; mootstone.desk.save(own, s.kept) }
+                    let now = (win.w.to_u64(), win.h.to_u64())
+                    let awake = s.talk.awake()
+                    if if id.is_empty() { mootstone.wear.off(start, now, awake) } else { mootstone.wear.on(start, id, true, now, awake) } { left = true; break }
+                    s.notice = "That did not start, so MootStone stays as it is."
+                }
                 let seen = drawn(mut r, rev, if follow > 0 { way } else { .Stay })
                 if follow > 0 { follow -= 1; r.wake_now() }
                 s.talk.look(rev, now_ms(), s.front && s.topic is .Fae && !pending, seen.end)
@@ -835,7 +895,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     painted = .Some(want)
                     r.invalidate_all()
                 }
-                s.brisk = s.wake || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -845,6 +905,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             if calls_here { let _ = orders.send(.Do(.Quit)) }
             // The window goes away before the rest is done, which can take a while when Fae is still sending.
             r.close()
+            if !left && !opts.worn.is_empty() { mootstone.wear.closed(own, opts.worn) }
             // macOS takes a closed window off the screen only when it is asked for events again.
             if opts.picture.is_empty() { ui.WindowHost.wait(1) }
             let _ = apart.end(now_ms())
@@ -877,7 +938,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let _ = voice.end(s.talk.approving())
         thinks.end()
         if unheard && place is .Some(h) { upkeep.renewal.drop(h) }
-        if s.renew && place is .Some(h) { upkeep.renewal.renew(h, args, unix_now()) }
+        if s.renew && place is .Some(h) { upkeep.renewal.renew(h, start.args, unix_now()) }
         0
     }
 }
@@ -922,6 +983,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     if !opts.panel.is_empty() { mootstone.panel.pose(mut s, opts.panel) }
     if !opts.making.is_empty() { mootstone.making.pose(mut s, opts.making); s.now_ms += 1000 }
     if !opts.changing.is_empty() { mootstone.changing.pose(mut s, opts.changing); s.now_ms += 1000 }
+    if !opts.wish.is_empty() { mootstone.wish.pose(mut s, opts.wish, ui.Size { w: opts.wide, h: opts.tall }) }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }
@@ -940,7 +1002,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
 priv fn classic() -> u8 needs { std.sys.Host, ui.WindowHost } {
     let s = mootstone.model.demo()
     mootstone.model.apply_discovery(mut s, local_discovery.scanner.scan_now())
-    mootstone.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), find_fae("").path())
+    mootstone.model.apply_daemon_snapshot(mut s, live_runtime.probe.inspect_daemon_now(), find_fae("", "").path())
     let r = ui.app.Runner.open<ui.app.Main, mootstone.model.Msg>()
     defer r.close()
     while r.next(

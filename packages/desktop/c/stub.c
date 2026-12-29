@@ -1,0 +1,12 @@
+// For systems where this is not done yet.
+#include "desktop.h"
+
+int32_t desktop_held(float *out, size_t len) {
+    (void)out, (void)len;
+    return -1;
+}
+
+uint32_t desktop_bring(uint32_t pid, const uint8_t *part, size_t len) {
+    (void)pid, (void)part, (void)len;
+    return 0;
+}

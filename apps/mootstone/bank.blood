@@ -29,6 +29,9 @@ pub struct Walk {
     moved: u64 = 0
 }
 
+/// The bank where it last came to rest.
+pub fn resting(s: mootstone.shore.State) -> home.place.Bank { home.place.Bank { order: s.bank.at.order.clone(), sorted: s.bank.at.sorted, first: s.bank.rest } }
+
 pub fn Walk.moving(w: Walk) -> bool { w.at.first != w.rest }
 /// The bank goes on beyond what can be seen of it.
 pub fn mootstone.shore.State.crowded(s: mootstone.shore.State) -> bool { s.home is .Some(h) && h.people.len() > s.bank.fit }
@@ -72,6 +75,14 @@ pub fn fitted(mut s: mootstone.shore.State, fit: u64) {
 /// Lines everybody up anew, and goes back to the first of them.
 pub fn line_up(mut s: mootstone.shore.State) {
     let .Some(h) = s.home else { return }
+    s.bank.at.sorted = s.kept.by_name
+    if s.kept.by_name {
+        let names: Vec<(str, str)> = [(p.name.lower(), p.id.clone()) for p in h.people]
+        names.sort()
+        s.bank.at.order = [x.1.clone() for x in names]
+        stop(mut s, 0.0)
+        return
+    }
     let all: Vec<(bool, u64, (bool, u64), u64)> = []
     for i in 0..h.people.len() {
         let p = h.people[i]

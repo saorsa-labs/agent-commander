@@ -1,0 +1,428 @@
+/// The quick way to change how MootStone looks: in about as long as it takes to say it. One agent answers with a few
+/// changed lines, they are built in a folder that is kept warm, the changed MootStone draws the invented home, and the
+/// agent looks at the picture. It corrects itself at most twice.
+///
+/// Nobody else reads such a change first, so it may only be a look: `change.beyond_look` goes over its lines, and
+/// `mootstone.looking` over what the changed program draws. Until you try it, it runs only behind a fence.
+///
+///     changes/quick/for        which code the folder holds
+///     changes/quick/code       that code, with the last look laid over it
+///     changes/quick/temp       what the compiler keeps, and pictures
+///     changes/quick/base       the program without any look
+namespace mootstone.quick
+
+/// How big the picture is that the agent looks at, and what is in it.
+@derive(Eq, Show)
+pub struct View { pub w: u64, pub h: u64, pub dark: bool, pub crowd: u64 }
+
+/// What the agent may change. It gets these whole.
+const SHOWN: [str; 2] = ["apps/mootstone/shore_view.blood", "apps/mootstone/folk.blood"]
+/// What it only reads, to know what there is to draw.
+const TOLD: [str; 2] = ["packages/home/model.blood", "packages/home/place.blood"]
+const MOST_FIXES: u64 = 2
+/// How long one answer may take.
+const ANSWER_MS: u64 = 240_000
+/// How long you wait for a second opinion on one that is there and has nothing wrong that is known.
+const GLANCE_NS: u64 = 20_000_000_000
+/// How long the changed program may take to draw the invented home.
+const DRAW_NS: u64 = 40_000_000_000
+
+/// The text of every file that a look may change, by its path.
+struct Files { all: Vec<(str, str)> }
+
+fn Files.now(f: Files, path: str) -> str { if f.all.find({ x => x.0 == path }) is .Some(x) { x.1.clone() } else { "" } }
+
+// ---- What the agent is told
+
+/// All that this app adds to your words. `thing` is what you pointed at.
+fn asked(wish: str, thing: str, files: Files, told: [(str, str)]) -> str {
+    let out = "Use no tools. Answer at once. This is the main screen of MootStone, a desktop app, written in Blood, a young language. Change how it looks as its owner wishes, with as few changed lines as possible. Copy the style and the calls that you see; use no function that you do not see here. Shorthands like .Quiet need a place that expects them.
+
+The owner must see at one glance that the wish came true: what should be bigger grows by about a third or more, and what should stand out does so from across the room. If the wish names one thing, change only that one, found by its name or kind as the code finds it; the machine this app runs on is only one of the machines. Words that come from a function elsewhere can be changed where they are drawn, as in x.replace(\"old\", \"new\").
+
+The first line of your answer is NAME: and what the change is called, in two to four plain words. After it come only edits in this form, each OLD copied exactly, occurring only once in all the files that may change:
+<<<<
+OLD lines
+====
+NEW lines
+>>>>
+
+Only how things look may change: sizes, colours, places, order, words that this app says itself, what is drawn or left out. Leave as they are, letter by letter: what a click or a key does, everything that asks its owner something, warnings, the marks for whom you can trust (home.words.mark) and the lines with them, and who wrote. Where one of these shares a line with something else, the something else may change. What the app knows, such as who is here, may be said in other words or left out, but never said wrongly. Invent nothing. Every name stays whole and readable at every size of the window.
+
+A program checks every line that you add, change or take away. Such a line may hold none of these words: ${change.kept_out()} -- so write loops and choices without return, break and continue. A new variable needs a name that occurs nowhere else in the file. Never move or change a line that holds such a word, nor the if, for or match around it.
+
+If most of the wish can come true like this, do that. Only if it needs something new to keep, to send, to fetch or to ask, or cannot be done within these rules, answer only with BIGGER: and why, in one short plain sentence for its owner.
+
+"
+    for (path, text) in told { out.push("$path, only to read:\n```blood\n$text```\n\n") }
+    for path in SHOWN { out.push("$path, which may change:\n```blood\n${files.now(path)}```\n\n") }
+    out.push("The owner pointed at $thing and said: ${std.json.encode(wish.trim())}")
+    out
+}
+
+fn look_at(faults: [str], pictures: u64) -> str {
+    let all = if faults.is_empty() { "" } else { " A check of it found: ${home.model.join([x.clone() for x in faults])}." }
+    "It is built. ${if pictures == 0 { "There is no picture of it." } else if pictures == 1 { "This picture of an invented home is after your change." } else { "The first picture of an invented home is before, the second after your change." }}$all Look as a careful designer who shows nothing unfinished: is the wish met, does any name or word break, overlap or run out of its place, is anything out of line or hard to read that was not so before? If all is well answer only FINE. Otherwise answer first with one line, SEEN: and what is still wrong, as one short plain sentence for the owner, and then with edits against the files as they are now that put it right, in the same form."
+}
+
+// ---- What it answers
+
+@derive(Eq, Show)
+enum Heard {
+    /// Its edits fit and are laid over the files. What it called them.
+    Edits(str)
+    Bigger(str)
+    Fine
+    /// Its edits do not fit, and what it should be told.
+    Misfit(str)
+}
+
+/// Reads an answer, and lays its edits over the files when all of them fit.
+fn hear(said: str, mut f: Files) -> Heard {
+    let first = said.trim().lines()
+    let name = ""
+    for x in first {
+        let x = x.replace("*", "")
+        let x = x.trim()
+        if x.starts_with("BIGGER:") { let why = plain(x[7..].clone(), 160); return .Bigger(if why.is_empty() { "It needs more than drawing." } else { why }) }
+        if x == "FINE" || x == "FINE." { return .Fine }
+        if name.is_empty() && x.starts_with("NAME:") { name = plain(x[5..].clone(), 40) }
+        if x == "<<<<" { break }
+    }
+    let edits = parted(said)
+    if edits.is_empty() { return .Misfit("There was no edit in that answer in the form that was asked for.") }
+    let next = f.clone()
+    for (old, new) in edits {
+        let at: Option<u64> = .None
+        let times: u64 = 0
+        for i in 0..next.all.len() {
+            if !SHOWN.any({ x => x == next.all[i].0 }) { continue }
+            let n = next.all[i].1.split(old).len() - 1
+            if n > 0 { at = .Some(i) }
+            times += n
+        }
+        let .Some(i) = at else { return .Misfit("This OLD is not in the files, letter by letter:\n$old") }
+        if times != 1 { return .Misfit("This OLD occurs $times times in the files:\n$old") }
+        next.all[i].1 = next.all[i].1.replace(old, new)
+    }
+    f.all = next.all.clone()
+    .Edits(name)
+}
+
+/// The edits in an answer: what is there, and what is to be there.
+fn parted(said: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    // 0 outside, 1 in the old lines, 2 in the new ones.
+    let part: u64 = 0
+    let (old, new): (Vec<str>, Vec<str>) = ([], [])
+    for line in said.lines() {
+        match line.trim() {
+            "<<<<" => { part = 1; old = []; new = [] }
+            "====" if part == 1 => part = 2
+            ">>>>" if part == 2 => {
+                part = 0
+                let a = std.text.join(old, "\n")
+                if !a.trim().is_empty() { out.push((a, std.text.join(new, "\n"))) }
+            }
+            _ => if part == 1 { old.push(line.clone()) } else if part == 2 { new.push(line.clone()) }
+        }
+    }
+    out
+}
+
+fn plain(x: str, most: u64) -> str { x0x_base.text.clean_capped(x.trim(), most) }
+
+/// What it saw, when it says so.
+fn seen(said: str) -> str {
+    for x in said.lines() { let x = x.replace("*", ""); let x = x.trim(); if x.starts_with("SEEN:") { return plain(x[5..].clone(), 160) } }
+    ""
+}
+
+// ---- The work
+
+namespace mootstone.bench
+
+/// The folder that is kept warm.
+fn quick_folder(own: str) -> str { "${top(own)}/quick" }
+
+/// What comes from the one who writes it.
+enum Reply {
+    /// What it said, and whether it can see pictures.
+    Word(str, bool)
+    /// It is still there, but takes too long.
+    Slow
+    /// It is not there any more. The talk with it says why.
+    Gone
+}
+
+/// Makes everything ready for a look, so that the first one does not wait for it.
+fn Bench.warm(b: Bench, clean: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let q = quick_folder(b.own)
+    let held = try { std.sys.Fs.read_text("$q/for")? } catch { _ => "" }
+    if held == clean && (std.sys.Fs.exists("$q/base") ?? false) { return }
+    let _ = try std.sys.Fs.remove_tree(q)
+    if (try std.sys.Fs.make_dir_all("$q/temp/cache/blood/v1")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
+    copy("${b.around.homes.home}/.cache/blood/v1/pkgs", "$q/temp/cache/blood/v1/pkgs")?
+    copy(clean, "$q/code")?
+    let why = b.shut_in("$q/code", "$q/temp", ["${b.tools()}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 600_000_000_000)?
+    if !why.is_empty() { fail Stuck { why: "MootStone could not be built here: ${mootstone.making.plain(why, 300)}" } }
+    if (try std.sys.Fs.rename("$q/code/built", "$q/base")) is .Err(_) || (try std.sys.Fs.write_atomic("$q/for", std.bytes.of_str(clean))) is .Err(_) { fail Stuck { why: "There is no place for it." } }
+}
+
+/// Runs something where there is no network and none of your files. `""` when it went well, or what it said.
+fn Bench.shut_in(b: Bench, code: str, temp: str, run: Vec<str>, most_ns: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let .Some(words) = acp.fence.shut(b.around.homes.home, b.tools(), code, temp) else { fail Stuck { why: "It could not be built apart from your files, so it was not built." } }
+    let args = words[1..].to_vec()
+    for x in run { args.push(x.clone()) }
+    let cmd = std.sys.Command { program: words[0].clone(), args: move args, cwd: code.clone(), env: .Some(["HOME=$temp", "TMPDIR=$temp", "XDG_CACHE_HOME=$temp/cache", "PATH=/usr/bin:/bin"]), stdout: .Capture, stderr: .Capture, timeout_ns: most_ns }
+    let got = try { std.sys.Process.run_status(cmd)? } catch { _ => return "It did not come to an end." }
+    if got.status is .Code(0) { "" } else { let said = got.stderr.trim(); if said.is_empty() { "It stopped." } else { said.replace(b.around.homes.home, "~") } }
+}
+
+fn text_of(clean: str, path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("$clean/$path")? } catch { _ => "" } }
+
+/// A look that works, and what is still wrong with it.
+struct Good {
+    flaw: str
+    /// The one who wrote it takes too long to look at it, and is not waited for.
+    alone: bool = false
+}
+
+/// Has a look written and built. It comes on top of the look `a.on`, when that is one.
+fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quick.View, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    if b.own.is_empty() || !good(a.id) || !(a.on.is_empty() || good(a.on)) { fail Stuck { why: "There is no place for it." } }
+    let dir = folder(b.own, a.id)
+    if (try std.sys.Fs.make_dir_all("$dir/room")) is .Err(_) || (try std.sys.Fs.make_dir_all("$dir/bin")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
+    defer { let _ = try std.sys.Fs.remove_tree("$dir/room") }
+    b.now(a, tell)
+    a.at = b.src.at.clone()
+    let (clean, base) = b.source()?
+    let files = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
+    if !a.on.is_empty() {
+        let bytes = try { std.sys.Fs.read_regular_bounded_nofollow("${folder(b.own, a.on)}/change.json", change.MOST_RAW)? } catch { _ => fail Stuck { why: "The look that you have now could not be read." } }
+        let c = try { change.open(bytes.view_of())? } catch { x => fail Stuck { why: x.why.clone() } }
+        if !(try { change.beyond_look(clean, c)?.is_empty() } catch { _ => false }) { fail Stuck { why: "The look that you have now is for another version of MootStone." } }
+        for e in c.edits { for i in 0..files.all.len() { if files.all[i].0 == e.path { let now = e.now ?? ""; files.all[i].1 = now.clone() } } }
+    }
+    let told: Vec<(str, str)> = [(p.clone(), text_of(clean, p)) for p in mootstone.quick.TOLD]
+    let job = b.job(h, "$dir/room", mootstone.quick.asked(a.wish, thing, files, told), .Never)
+    job.stays = true
+    job.brisk = true
+    job.most_ms = mootstone.quick.ANSWER_MS
+    let says = std.sync.Channel.new<acp.work.Said>(8)
+    defer std.sync.Channel.release(move says)
+    let end: std.Result<str, acp.talk.Why> = .Err(.WontStart)
+    let out: std.Result<Option<Good>, Stuck> = .Ok(.None)
+    // It ends because this no longer waits for it, and not because you stopped it.
+    let dropped = false
+    scope {
+        let writer = fork { let r = acp.work.work(job, orders, says); std.sync.Channel.close(says); r }
+        // While it writes, the place where it is built is made ready.
+        out = try { b.turns(mut a, view, clean, base, files, orders, says, tell)? }
+        dropped = out is .Err(_) || (out is .Ok(.Some(g)) && g.alone)
+        let _ = orders.send(if dropped { .Stop } else { .Enough })
+        end = match writer.join() { .Ok(r) => r, .Err(_) => .Err(.WontStart) }
+    }
+    // What was still said to it is not for the next one.
+    while orders.try_recv() is .Ok(_) {}
+    if end is .Err(.Stopped) && !dropped { fail Stuck { why: "" } }
+    match out {
+        .Ok(.Some(g)) => { a.flaw = g.flaw.clone(); a.stage = .Ready; a.why = "" }
+        .Ok(.None) => fail Stuck { why: if end is .Err(why) { mootstone.making.say(why, h.name) } else { "${h.name} did not answer." } }
+        .Err(x) => fail Stuck { why: x.why.clone() }
+    }
+}
+
+/// The next answer of the one who writes it, unless it takes longer than that.
+fn answer(says: std.sync.Channel<acp.work.Said>, tell: std.sync.Channel<Told>, most_ns: u64) -> Reply needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + most_ns
+    loop {
+        match says.recv_timeout(until.saturating_sub(std.sys.Clock.now())) {
+            .Ok(.Word(x, sees)) => return .Word(x.clone(), sees)
+            .Ok(.Doing(x)) => { let _ = tell.try_send(.Doing(x)) }
+            .Ok(_) => {}
+            .Err(.Timeout) => return .Slow
+            .Err(_) => return .Gone
+        }
+    }
+}
+
+/// Nothing when no answer comes any more and none was good.
+fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, base: str, first: mootstone.quick.Files, orders: std.sync.Channel<acp.work.Order>, says: std.sync.Channel<acp.work.Said>, tell: std.sync.Channel<Told>) -> Option<Good> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let dir = folder(b.own, a.id)
+    let q = quick_folder(b.own)
+    b.warm(clean)?
+    let files = first.clone()
+    let best: Option<Good> = .None
+    // Whether the last question was to look at it, and not to put it right.
+    let looks = false
+    let fixes: u64 = 0
+    let .Word(said, sees) = answer(says, tell, mootstone.quick.ANSWER_MS * 2_000_000) else { return .None }
+    loop {
+        let before = files.clone()
+        // What it is told when this answer is of no use.
+        let trouble = ""
+        match mootstone.quick.hear(said, mut files) {
+            .Bigger(why) => { if best is .Some(_) { return .Some(Good { flaw: why }) }; a.bigger = true; fail Stuck { why } }
+            .Fine => if best is .Some(g) { return .Some(Good { flaw: if looks { "" } else { g.flaw.clone() } }) } else { trouble = "Answer with NAME: and edits, in the form that was asked for." }
+            .Misfit(why) => trouble = "$why\nNone of those edits was made. Give all of them again."
+            .Edits(name) => if a.called.is_empty() { a.called = name }
+        }
+        // It has seen what is wrong with the last one. That stays so when the correction comes to nothing.
+        let flaw = if best.is_some() { mootstone.quick.seen(said) } else { "" }
+        if !flaw.is_empty() { best = .Some(Good { flaw: flaw.clone() }) }
+        let faults: Vec<str> = []
+        let laid: (Vec<str>, str) = ([], "")
+        if trouble.is_empty() {
+            let (why, keep, what) = b.lay(a, clean, base, files)?
+            trouble = why
+            laid = what
+            // Lines that may not change are taken back. What only does not build yet is put right from where it is.
+            if !keep { files = before.clone() }
+        }
+        if trouble.is_empty() {
+            a.stage = .Building
+            b.now(a, tell)
+            let why = b.shut_in("$q/code", "$q/temp", ["${b.tools()}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 300_000_000_000)?
+            if !why.is_empty() { trouble = "It does not build:\n${mootstone.making.plain(why, 3_000)}\nThe files are as your edits left them. Put it right with edits against them." }
+        }
+        if trouble.is_empty() {
+            let (hard, soft) = b.look_over("$q/code/built", a.on, view)?
+            if !hard.is_empty() { trouble = "The changed program may not be shown to its owner: ${home.model.join(hard)}. The files are as your edits left them. Put it right with edits against them." }
+            faults = soft
+        }
+        if trouble.is_empty() {
+            // It works, so it is kept, also when the next correction does not.
+            let _ = try std.sys.Fs.remove(program(b.own, a.id))
+            copy("$q/code/built", program(b.own, a.id))?
+            if (try std.sys.Fs.rename("$dir/next.json", "$dir/change.json")) is .Err(_) || (try std.sys.Fs.rename("$dir/next.diff", "$dir/change.diff")) is .Err(_) { fail Stuck { why: "It could not be kept. Is the disk full?" } }
+            a.facts = laid.0.clone()
+            a.parcel = laid.1.clone()
+            a.quiet = true
+            best = .Some(Good { flaw: if !faults.is_empty() { faults[0].clone() } else if flaw.is_empty() { "" } else { "Nobody has looked at its last correction yet." } })
+            if !sees && faults.is_empty() { return .Some(Good { flaw: "" }) }
+        }
+        if fixes == mootstone.quick.MOST_FIXES {
+            // Nobody has looked at its last correction, so what was wrong before is still said, and you decide.
+            if best is .Some(g) { return .Some(g.clone()) }
+            fail Stuck { why: "It did not come out right after ${mootstone.quick.MOST_FIXES + 1} tries." }
+        }
+        fixes += 1
+        a.stage = .Reading
+        b.now(a, tell)
+        let shots: Vec<str> = []
+        if trouble.is_empty() && sees {
+            let under = if a.on.is_empty() { "$q/base" } else { program(b.own, a.on) }
+            if b.shot(under, view) is .Some(x) { shots.push(x) }
+            if b.shot("$q/code/built", view) is .Some(x) { shots.push(x) } else { shots = [] }
+        }
+        // Nobody can look, and nothing is known to be wrong.
+        if trouble.is_empty() && shots.is_empty() && faults.is_empty() { if best is .Some(g) { return .Some(g.clone()) } }
+        let most = if trouble.is_empty() && faults.is_empty() { mootstone.quick.GLANCE_NS } else { mootstone.quick.ANSWER_MS * 2_000_000 }
+        looks = trouble.is_empty()
+        let _ = orders.send(.More { text: if trouble.is_empty() { mootstone.quick.look_at(faults, shots.len()) } else { trouble }, pictures: shots })
+        said = match answer(says, tell, most) {
+            .Word(x, _) => x
+            .Slow => return if best is .Some(g) { .Some(Good { alone: true, ..g.clone() }) } else { .None }
+            .Gone => return if best is .Some(g) { .Some(g.clone()) } else { .None }
+        }
+    }
+}
+
+/// Lays these files over the code. What is wrong with them, whether they can stay as they are, and when nothing is
+/// wrong, what is to be known of them and the name of their parcel.
+fn Bench.lay(b: Bench, a: Alter, clean: str, base: str, files: mootstone.quick.Files) -> (str, bool, (Vec<str>, str)) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let dir = folder(b.own, a.id)
+    let c = change.Change { base: base.clone(), edits: [] }
+    let paths: Vec<str> = [p.clone() for p in change.LOOKS]
+    paths.sort()
+    for path in paths {
+        let was = try { std.sys.Fs.read_text("$clean/$path")? } catch { _ => fail Stuck { why: "The code of this version could not be read." } }
+        let now = files.now(path)
+        let at = "${quick_folder(b.own)}/code/$path"
+        // A file that stays the same is not written, so that nothing is built twice.
+        if (try { std.sys.Fs.read_text(at)? } catch { _ => "" }) != now && (try std.sys.Fs.write_atomic(at, std.bytes.of_str(now))) is .Err(_) { fail Stuck { why: "There is no place for it." } }
+        if now != was { c.edits.push(change.Edit { path: path.clone(), was: std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(was).view_of())), now: .Some(now) }) }
+    }
+    if c.edits.is_empty() { return ("Nothing is different after those edits.", false, ([], "")) }
+    try {
+        let far = change.beyond_look(clean, c)?
+        if !far.is_empty() {
+            let out = "Those edits do more than change the look, so none of them was made. These lines have to stay as they are:"
+            for i in 0..std.num.min(far.len(), 12) { out.push("\n${far[i].1}") }
+            out.push("\nGive all your edits again, without touching such lines. If that cannot be done, answer BIGGER: and why.")
+            return (out, false, ([], ""))
+        }
+        let facts = change.facts(clean, c)?
+        if !facts.quiet() { return ("Those edits ask for more than a look may have, so none of them was made. Give all your edits again without that, or answer BIGGER: and why.", false, ([], "")) }
+        let diff = change.diff(clean, c)?
+        if diff.len() > MOST_READ { return ("That is too much for one look, so none of it was made. Change less.", false, ([], "")) }
+        let bytes = change.pack(c)?
+        std.sys.Fs.write_atomic("$dir/next.json", bytes.view_of())?
+        std.sys.Fs.write_atomic("$dir/next.diff", std.bytes.of_str(diff))?
+        ("", true, (facts.plain(), change.id(bytes.view_of())))
+    } catch { change.Trouble { why } => (why.clone(), false, ([], "")), _ => fail Stuck { why: "It could not be kept. Is the disk full?" } }
+}
+
+/// What the changed program draws, gone over by itself: what may not be, and what is not beautiful and was better without
+/// any look, or with the one that is worn.
+const BLANK: str = "!it does not draw anything"
+const STOPS: str = "!it stops while it draws"
+
+fn Bench.look_over(b: Bench, at: str, under: str, view: mootstone.quick.View) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let q = quick_folder(b.own)
+    let was = b.faults("$q/base", view)?
+    // What you took with the look beneath is not told again.
+    if !under.is_empty() { for x in b.faults(program(b.own, under), view)? { was.push(x.clone()) } }
+    let now = b.faults(at, view)?
+    // What the program without any look does as well is no reason against this one, unless it does not draw at all.
+    let hard = [x[1..].clone() for x in now if x.starts_with("!") && (x == BLANK || x == STOPS || !was.contains(x))]
+    (hard, [x.clone() for x in now if !x.starts_with("!") && !was.contains(x)])
+}
+
+fn Bench.faults(b: Bench, at: str, view: mootstone.quick.View) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let q = quick_folder(b.own)
+    // The program without any look gives the same every time.
+    let kept = if at == "$q/base" { "$q/faults-${view.w}x${view.h}" } else { "" }
+    if !kept.is_empty() { try { return [x.clone() for x in std.sys.Fs.read_text(kept)?.lines() if !x.is_empty()] } catch { _ => {} } }
+    let out = "$q/temp/faults"
+    let _ = try std.sys.Fs.remove(out)
+    let here = b.within(at)?
+    let why = b.shut_in("$q/code", "$q/temp", [here, "--look-over", out.clone(), "--size", "${view.w}x${view.h}"], mootstone.quick.DRAW_NS)?
+    let said = try { std.sys.Fs.read_text(out)? } catch { _ => return [BLANK] }
+    // The last line says that it came to the end.
+    let all = [x.clone() for x in said.lines() if !x.is_empty()]
+    if !why.is_empty() || (try all.pop()) != .Ok("done") { return [STOPS] }
+    let all = [mootstone.quick.plain(x, 120) for x in all]
+    if !kept.is_empty() { let _ = try std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.text.join(all, "\n"))) }
+    all
+}
+
+/// A program where the fence lets it be read.
+fn Bench.within(b: Bench, at: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Stuck } {
+    let q = quick_folder(b.own)
+    if at.starts_with("$q/code/") { return at.clone() }
+    let here = "$q/temp/other"
+    let _ = try std.sys.Fs.remove(here)
+    copy(at, here)?
+    here
+}
+
+/// A picture of the invented home as this program draws it, in Base64.
+fn Bench.shot(b: Bench, at: str, view: mootstone.quick.View) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let q = quick_folder(b.own)
+    let kept = if at == "$q/base" { "$q/shot-${view.w}x${view.h}-${view.dark}-${view.crowd}" } else { "" }
+    if !kept.is_empty() { try { return .Some(std.sys.Fs.read_text(kept)?) } catch { _ => {} } }
+    let (png, jpg) = ("$q/temp/look.png", "$q/temp/look.jpg")
+    for x in [png.clone(), jpg.clone()] { let _ = try std.sys.Fs.remove(x) }
+    try {
+        let args: Vec<str> = [b.within(at)?, "--demo", "--size", "${view.w}x${view.h}", "--picture", png.clone()]
+        if view.dark { args.push("--dark") }
+        if view.crowd > 0 { args.push("--crowd"); args.push("${view.crowd}") }
+        if !b.shut_in("$q/code", "$q/temp", args, mootstone.quick.DRAW_NS)?.is_empty() { return .None }
+        if !b.shut_in("$q/code", "$q/temp", ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", "1400", png.clone(), "--out", jpg.clone()], mootstone.quick.DRAW_NS)?.is_empty() { return .None }
+        let said = std.enc.base64_str(std.sys.Fs.read_regular_bounded_nofollow(jpg, 4_194_304)?.view_of(), .Standard)
+        if !kept.is_empty() { let _ = try std.sys.Fs.write_atomic(kept, std.bytes.of_str(said)) }
+        .Some(said)
+    } catch { _ => .None }
+}

@@ -1,0 +1,42 @@
+/// Tests of what counts as wrong in a picture. The real drawing is gone over by `--look-over`.
+namespace mootstone.looking
+
+fn text(says: str, x: f32, y: f32) -> Text { Text { says: says.clone(), at: ui.Rect { x, y, w: 60.0, h: 20.0 }, tall: 16.0 } }
+
+test "a name without its mark may not be, and what lies over each other is told" {
+    let h = home.model.make(home.demo.full(), home.demo.NOW)
+    let houses = home.place.houses(h, 1000.0, 0.0, home.place.Bank {})
+    let who = h.people[houses.all[0].at]
+    let name = home.names.alone(home.names.cut(who.name, home.names.LEAST))
+    let size = ui.Size { w: 700.0, h: 800.0 }
+    let mark = text(home.words.mark(who), 65.0, 100.0)
+    assert faults([text(name, 0.0, 100.0)], h, houses, size).any({ x => x.starts_with("!the mark") })
+    assert faults([text(name, 0.0, 100.0), text(home.words.mark(who), 65.0, 100.0)], h, houses, size).is_empty()
+    let all = faults([text(name, 0.0, 100.0), mark, text("Harbour", 20.0, 105.0), text("Lantern", 660.0, 300.0), Text { says: "Field notes", at: ui.Rect { x: 200.0, y: 200.0, w: 60.0, h: 40.0 }, tall: 16.0 }], h, houses, size)
+    assert all.any({ x => x.contains("over each other") }) && all.any({ x => x.contains("Lantern") && x.contains("edge") }) && all.any({ x => x.contains("Field notes") && x.contains("two lines") }) && !all.any({ x => x.starts_with("!") })
+}
+
+test "nobody looks as if they were here, and whoever wrote can be told apart" {
+    let s = mootstone.shore.State { demo: true, unix_ms: home.demo.NOW * 1000 }
+    s.take(home.model.make(home.demo.full(), home.demo.NOW), "20:41")
+    s.kept.since = home.demo.READ * 1000
+    mootstone.pages.listen(mut s, home.demo.talks(), [])
+    let .Some(h) = s.home else { return }
+    let houses = home.place.houses(h, 1000.0, 0.0, home.place.Bank {})
+    assert told(s, houses, "here now", "last here", "wrote to you").is_empty()
+    assert told(s, houses, "online", "", "a letter").is_empty()
+    assert told(s, houses, "here now", "here now", "wrote to you").any({ x => x.contains("as if they were here") })
+    assert told(s, houses, "here now", "last here", "here now").any({ x => x.contains("wrote") })
+}
+
+/// What is wrong when this stands under the houses, by what is known of who lives there.
+fn told(s: mootstone.shore.State, houses: home.place.Houses, here: str, away: str, wrote: str) -> Vec<str> {
+    let .Some(h) = s.home else { return [] }
+    let all: Vec<Text> = []
+    for x in houses.all {
+        let who = h.people[x.at]
+        let says = if mootstone.pages.waiting(s, who).is_some() { wrote } else if who.standing.here() { here } else { away }
+        if !says.is_empty() { all.push(text(says, x.x - 30.0, 130.0)) }
+    }
+    lies(all, s, houses, 104.0)
+}

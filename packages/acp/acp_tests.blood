@@ -11,7 +11,16 @@ done_() { say "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"$1\"}}
 yes_or_no() { case "$got" in *'"optionId":"once"'*) echo yes;; *'"optionId":"no"'*) echo no;; *) echo other;; esac; }
 [ "$1" = mute ] && exec sleep 30
 echo "Welcome to the pretend agent"
-read -r a; say '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r a
+[ "$1" = stay ] && {
+  say '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}}'; read -r b
+  say '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[{"id":"t","category":"thought_level","currentValue":"high","options":[{"value":"high"},{"value":"low"}]}]}}'; read -r c
+  say '{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"no"}}'; read -r d
+  case "$c$d" in *'"configId":"t","value":"low"'*session/prompt*) words one;; *) words wrong;; esac
+  say '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'; read -r e
+  case "$e" in *'"text":"again"'*'"mimeType":"image/jpeg","data":"QUJD"'*) words two;; *) words "wrong $e";; esac
+  say '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'; sleep 5; }
+say '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 read -r b
 [ "$1" = signin ] && { say '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'; sleep 5; }
 say '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
@@ -79,7 +88,7 @@ fn alive(pid: u32) -> bool needs { std.sys.Process } { (try std.sys.Process.kill
 fn through(b: Bench, mode: str, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } { within(b, mode, move .None, how) }
 
 fn within(b: Bench, mode: str, move fence: Option<acp.fence.Fence>, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"], fence, leave: b.leave }
+    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"], fence, leave: b.leave, stays: mode == "stay", brisk: mode == "stay" }
     let orders = std.sync.Channel.new<acp.work.Order>(8)
     defer std.sync.Channel.release(move orders)
     let tell = std.sync.Channel.new<acp.work.Said>(64)
@@ -92,6 +101,7 @@ fn within(b: Bench, mode: str, move fence: Option<acp.fence.Fence>, how: |acp.ta
         loop {
             match try tell.recv() {
                 .Ok(.Doing(x)) => { if mode == "linger" { let _ = orders.send(.Stop) }; h.doing.push(x) }
+                .Ok(.Word(x, sees)) => { h.doing.push("$x $sees"); let _ = orders.send(if h.doing.len() == 1 { .More { text: "again", pictures: ["QUJD"] } } else { .Enough }) }
                 .Ok(.Asks(all)) => for a in all {
                     if h.asks.any({ x => x.n == a.n }) { continue }
                     h.asks.push(a.clone())
@@ -116,6 +126,16 @@ test "it works, and asks only for what is not its own" {
         assert h.asks.len() == 2 && h.asks[0].command == "blood test" && h.asks[0].title == "Test it" && h.asks[1].command == "blood test && other"
         assert h.over == .Some(.Ok("It counts. yes yes yes no"))
         assert h.doing == ["Write the app"]
+    }
+}
+
+test "one that stays answers again, about a picture, and thinks for a short while" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let h = through(b, "stay", { _ => (false, false) })
+        assert h.doing == ["one true", "two true"] && h.over == .Some(.Ok("two"))
     }
 }
 
@@ -289,7 +309,7 @@ test "what cannot be read is passed over or ends it" {
 
 test "only starting has to be quick, and what is done is done" {
     let min: u64 = 60_000
-    for x in [acp.talk.Stage.Greeting, .Opening] { assert !acp.work.late(x, min) && acp.work.late(x, 3 * min) }
-    assert !acp.work.late(.Working, 59 * min) && acp.work.late(.Working, 61 * min)
-    assert !acp.work.late(.Done, 7 * min) && !acp.work.late(.Done, 61 * min)
+    for x in [acp.talk.Stage.Greeting, .Opening] { assert !acp.work.late(x, min, 60 * min) && acp.work.late(x, 3 * min, 60 * min) }
+    assert !acp.work.late(.Working, 59 * min, 60 * min) && acp.work.late(.Working, 61 * min, 60 * min)
+    assert !acp.work.late(.Done, 7 * min, 60 * min) && !acp.work.late(.Done, 61 * min, 60 * min)
 }

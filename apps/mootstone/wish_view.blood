@@ -1,0 +1,206 @@
+/// Pointing at what should look different: the light around it, the bubble that asks, and what becomes of it. It lies
+/// over whatever is drawn, and no look may touch it.
+namespace mootstone.wish_view
+
+/// How wide the bubble is, and how far it stays from the edges.
+const WIDE: f32 = 372.0
+const EDGE: f32 = 14.0
+
+struct Inks { words: ui.StyleId, line: ui.StyleId, soft: ui.StyleId, warn: ui.StyleId, chip: ui.StyleId, on: ui.StyleId, press: ui.StyleId, held: ui.StyleId, link: ui.StyleId, field: ui.StyleId, plate: ui.StyleId }
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn inks(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, empty: bool) -> Inks {
+    let p = s.palette()
+    let chip = ui.Style { pad: ui.Insets.xy(12.0, 6.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.surface)), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }
+    Inks {
+        words: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(17.0, ui.FACE_USER) })
+        line: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(15.0, ui.FACE_USER) })
+        soft: v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        warn: v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        chip: v.style(chip)
+        on: v.style(ui.Style { bg: .Some(ink(p.btn_bg)), border: .Some(ink(p.btn_bg)), color: .Some(ink(p.btn_ink)), ..chip })
+        press: v.style(ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), border: .Some(ink(p.btn_bg)), color: .Some(ink(p.btn_ink)), ..chip })
+        held: v.style(ui.Style { bg: .Some(ink(p.bg_alt)), hover_border: .Some(ink(p.line_ui)), color: .Some(ink(p.muted)), ..chip })
+        link: v.style(ui.Style { color: .Some(ink(p.accent)), hover_color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), bg: .Some(ui.Color.clear()) })
+        field: v.style(ui.Style { color: .Some(ink(if empty { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(17.0, ui.FACE_USER) })
+        plate: v.style(ui.Style { bg: .Some(ink(p.bg_alt)), radius: 12.0, pad: ui.Insets.xy(12.0, 4.0) })
+    }
+}
+
+/// Over everything, with `x` and `y` as its corner. It rises a little when it comes.
+fn over(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, x: f32, y: f32, w: ui.Sizing, round: f32, body: |mut ui.View<mootstone.shore.Msg>| -> ()) {
+    let p = s.palette()
+    let dark = s.dark()
+    let ground = v.style(ui.Style { overlay: true, blocks_input: false })
+    let face = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(p.line)), radius: round, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if dark { 0.5 } else { 0.16 }, fade_enter: !s.still, enter_dy: if s.still { 0.0 } else { 6.0 } })
+    v.col(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y }, style: ground }) { mut v =>
+        v.col("face", ui.Box { w, style: face }) { mut v => body(mut v) }
+    }
+}
+
+/// Where something `tall` high stands best for what is at `r`: under it, over it, or beside its middle.
+fn beside(r: ui.Rect, tall: f32, vp: ui.Size) -> (f32, f32) {
+    let x = std.f32.clamp(r.x + r.w / 2.0 - WIDE / 2.0, EDGE, std.f32.max(vp.w - WIDE - EDGE, EDGE))
+    let below = r.y + r.h + 10.0
+    let y = if below + tall < vp.h - EDGE { below } else if r.y - 10.0 - tall > EDGE { r.y - 10.0 - tall } else { std.f32.max(r.y + r.h / 2.0 - tall / 2.0, EDGE) }
+    (x, y)
+}
+
+pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    // It belongs to what was drawn just before, which is the whole window.
+    v.on_input { move e => mootstone.wish.pressed(e) }
+    let vp = ui.Size { w: v.vp().w, h: v.vp().h }
+    let size = mootstone.shore_view.loch_size(vp.w, vp.h)
+    if s.wish.over is .Some((on, _)) { light(s, mut v, on.at) }
+    if s.wish.worn is .Some(a) && s.wish.fresh { strip(s, mut v, a, size) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) }
+    if s.wish.open is .Some(b) { light(s, mut v, b.on.at); bubble(s, mut v, b, vp) } else if !s.wish.kept.is_empty() { kept(s, mut v, vp) } else if mootstone.wish.one(s) is .Some(a) { word(s, mut v, a, vp) }
+}
+
+/// The light around what is meant.
+fn light(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, r: ui.Rect) {
+    let p = s.palette()
+    let ground = v.style(ui.Style { overlay: true, blocks_input: false })
+    let ring = v.style(ui.Style { border_w: 2.0, border: .Some(ink(p.heather)), radius: 18.0, fade_enter: !s.still })
+    v.col("light", ui.Box { w: .Hug, pad: ui.Insets { left: std.f32.max(r.x, 2.0), top: std.f32.max(r.y, 2.0) }, style: ground }) { mut v =>
+        v.col("ring", ui.Box { w: .Fixed(std.f32.max(r.w - 4.0, 8.0)), h: .Fixed(std.f32.max(r.h - 4.0, 8.0)), style: ring }) { mut v => {} }
+    }
+}
+
+/// Where you write what should be different.
+pub fn field_id() -> ui.Id { ui.key("bubble").child("face").child("in").child("line").child("wish") }
+
+fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+    let k = inks(s, mut v, false)
+    let wide = std.f32.min(376.0, size.w - 2.0 * EDGE)
+    over(s, mut v, "hint", (size.w - wide) / 2.0, 58.0, .Fixed(wide), 16.0) { mut v =>
+        v.row("in", ui.Box { justify: .Center, pad: ui.Insets.xy(10.0, 7.0) }) { mut v => v.text_box("t", mootstone.wish.how(), .Hug, .Hug, k.soft) }
+    }
+}
+
+/// At the top while a look is new, so that nobody forgets what they are looking at, or how to go back.
+fn strip(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, a: mootstone.bench.Alter, size: ui.Size) {
+    let k = inks(s, mut v, false)
+    let name = x0x_base.text.clean_capped(mootstone.changing.name(a), 34)
+    let wide = std.f32.min(196.0 + 7.4 * std.text.char_count(name).to_f32(), size.w - 2.0 * EDGE)
+    over(s, mut v, "strip", std.f32.max((size.w - wide) / 2.0, EDGE), 54.0, .Fixed(wide), 18.0) { mut v =>
+        v.row("in", ui.Box { gap: 12.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(16.0, 7.0) }) { mut v =>
+            v.text("t", "Trying: $name", k.soft)
+            v.button_box("back", "Put it back", .Hug, .Fixed(24.0), k.link, .Do(.Wish(.PutBack)))
+        }
+    }
+}
+
+fn bubble(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, b: mootstone.wish.Bubble, vp: ui.Size) {
+    let k = inks(s, mut v, b.text.is_empty())
+    let what = b.on.what
+    let (x, y) = beside(b.on.at, 196.0, vp)
+    over(s, mut v, "bubble", x, y, .Fixed(wide(vp)), 20.0) { mut v =>
+        v.col("in", ui.Box { gap: 12.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Baseline }) { mut v =>
+                v.text_box("h", if b.turn is .Asks(_) { "May I give this to ${x0x_base.text.clean_capped(b.asks, 30)}?" } else { "What should be different?" }, .Fill, .Hug, k.words)
+                v.describe_heading()
+                v.button_box("x", "Close", .Hug, .Hug, k.link, .Do(.Wish(.Close)))
+            }
+            match b.turn {
+                .Asks(_) => {
+                    v.text_box("w", "\"${b.text}\"", .Fill, .Hug, k.words)
+                    v.text_box("t", terms(s, b), .Fill, .Hug, k.soft)
+                    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        let ready = mootstone.wish.ready(s)
+                        v.button_box("yes", "Yes, always for looks", .Hug, .Fixed(34.0), if ready { k.press } else { k.held }, .Do(.Wish(.Yes)))
+                        if !ready { v.describe(ui.DISABLED, "") }
+                        v.on_input { move e => mootstone.shore_view.once(e) }
+                        if mootstone.wish.others(s) { v.button_box("other", "Somebody else", .Hug, .Fixed(34.0), k.chip, .Do(.Wish(.Other))) }
+                    }
+                }
+                _ => {
+                    if !mootstone.wish.can(s) { v.text_box("no", "On this computer MootStone cannot be changed in your own words yet.", .Fill, .Hug, k.soft) } else {
+                        v.row("line", ui.Box { gap: 8.0, align: .Center, style: k.plate }) { mut v =>
+                            v.field("wish", "In your own words", b.text, ui.FieldSpec { h: .Fixed(34.0), style: k.field }) { move t => .Do(.Wish(.Typed(move t))) }
+                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Do(.Wish(.Say)))
+                            if !b.text.trim().is_empty() { v.button_box("say", "Change it", .Hug, .Hug, k.link, .Do(.Wish(.Say))) }
+                        }
+                    }
+                    if !s.wish.trouble.is_empty() { v.text_box("trouble", s.wish.trouble, .Fill, .Hug, k.warn) } else if b.turn is .Said { v.text_box("said", "Looking for who can do it.", .Fill, .Hug, k.soft) }
+                    by_itself(s, mut v, k, what)
+                }
+            }
+        }
+    }
+}
+
+/// What needs nobody, and what is on.
+fn by_itself(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, k: Inks, what: mootstone.wish.Thing) {
+    let all: Vec<(str, bool, mootstone.wish.Press)> = []
+    if mootstone.wish.has_ready(what) { all.push(("Larger names", s.kept.larger, .Larger)); all.push(("Order: A to Z", s.kept.by_name, .ByName)) }
+    if !all.is_empty() { v.row("ready", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..all.len() {
+            v.col_at("c", i, ui.Box { w: .Hug }) { mut v =>
+                v.button_box("b", all[i].0, .Hug, .Fixed(30.0), if all[i].1 { k.on } else { k.chip }, .Do(.Wish(all[i].2.clone())))
+                if all[i].1 { v.describe(ui.SELECTED, "") }
+            }
+        }
+    } }
+    // A look of yours can be taken off here, however long you have had it.
+    if s.wish.worn is .Some(a) { v.button_box("back", "Take off: ${x0x_base.text.clean_capped(mootstone.changing.name(a), 30)}", .Hug, .Fixed(30.0), k.chip, .Do(.Wish(.PutBack))) }
+}
+
+fn terms(s: mootstone.shore.State, b: mootstone.wish.Bubble) -> str {
+    let company = x0x_base.text.clean_capped(mootstone.wish.maker(s, b.asks), 30)
+    "What you typed, MootStone's code and pictures of an invented home go to $company. MootStone adds none of your messages, names or files."
+}
+
+/// Where you asked for it.
+fn asked_at(s: mootstone.shore.State, vp: ui.Size) -> ui.Rect { if s.wish.on is .Some(on) { on.at } else { ui.Rect { x: 0.0, y: 0.0, w: vp.w, h: vp.h } } }
+
+fn wide(vp: ui.Size) -> f32 { std.f32.min(WIDE, vp.w - 2.0 * EDGE) }
+
+/// Your words, where you said them, with Fae beside them until it is done.
+fn word(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, a: mootstone.bench.Alter, vp: ui.Size) {
+    let k = inks(s, mut v, false)
+    let r = asked_at(s, vp)
+    let going = mootstone.wish.works(s)
+    // While it goes on it is only one low line, so that it hides as little as can be.
+    let (x, y) = beside(r, if going { 52.0 } else { 120.0 }, vp)
+    over(s, mut v, "word", x, y, .Fixed(wide(vp)), 20.0) { mut v =>
+        v.row("in", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, if going { 5.0 } else { 10.0 }) }) { mut v =>
+            if !s.art.lit.is_none() { v.image("fae", ui.Size { w: 40.0, h: 40.0 }, s.art.lit) }
+            if going {
+                let long = s.now_ms.saturating_sub(s.changing.from)
+                v.col("w", ui.Box {}) { mut v =>
+                    v.text("t", x0x_base.text.clean_capped(a.wish, 30), k.line)
+                    v.text_box("l", if s.changing.stopping { "Stopping." } else if long < mootstone.wish.LONG_MS { step(a) } else { waits(s, long) }, .Fill, .Hug, k.soft)
+                }
+                if !s.changing.stopping { v.button_box("stop", "Stop", .Hug, .Hug, k.link, .Do(.Wish(.Stop))) }
+            } else {
+                let (says, can) = mootstone.wish.end(a)
+                v.col("w", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text_box("t", x0x_base.text.clean_capped(says, 320), .Fill, .Hug, k.words)
+                    if !s.wish.trouble.is_empty() { v.text_box("trouble", s.wish.trouble, .Fill, .Hug, k.warn) }
+                    v.row("can", ui.Box { gap: 8.0 }) { mut v => for i in 0..can.len() { v.col_at("c", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", can[i].0, .Hug, .Fixed(30.0), if i == 0 { k.press } else { k.chip }, .Do(.Wish(can[i].1.clone()))) } } }
+                }
+            }
+        }
+    }
+}
+
+fn step(a: mootstone.bench.Alter) -> str { match a.stage { .Writing => "On it.", .Building => "Putting it together.", _ => "Looking at it." } }
+
+/// After a while: how long it was before, and that nobody has to wait here.
+fn waits(s: mootstone.shore.State, long: u64) -> str {
+    let usual = mootstone.wish.usual(s)
+    if usual == 0 { "It takes a moment. Carry on." } else if long > usual * 1_500 { "Longer than before. Carry on." } else { "Usually ${mootstone.wish.about(usual)} here." }
+}
+
+fn kept(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, vp: ui.Size) {
+    let k = inks(s, mut v, false)
+    let r = asked_at(s, vp)
+    let (x, y) = beside(r, 80.0, vp)
+    over(s, mut v, "kept", x, y, .Fixed(wide(vp)), 20.0) { mut v =>
+        v.row("in", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.text_box("t", "No agent on this computer can do that yet. I have kept your wish for when one can.", .Fill, .Hug, k.words)
+            v.button_box("ok", "Close", .Hug, .Hug, k.link, .Do(.Wish(.Close)))
+        }
+    }
+}
