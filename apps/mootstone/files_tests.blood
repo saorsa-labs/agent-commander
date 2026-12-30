@@ -1,0 +1,462 @@
+/// Tests of the page about files: what is shown and to be answered, what is only counted, and what may be shown in its
+/// folder. The last one listens to a pretend x0x on this computer.
+namespace mootstone.files
+
+const ID: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+const HEX: str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+
+fn posed() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    s.jobs = []
+    s
+}
+
+fn does(mut s: mootstone.shore.State, move m: mootstone.shore.Msg) {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, move m, mut cmds)
+}
+
+/// Rowan offers the tide table.
+fn tides() -> x0x_base.files.Transfer { invented(home.demo.NOW * 1000, "t-1", "a-rowan", "tides.pdf", 2_000_000, 3) }
+
+/// x0x lists these, asked at `at`.
+fn lists(mut s: mootstone.shore.State, at: u64, all: Vec<x0x_base.files.Transfer>) { hear(mut s, .Seen(Seen { at, all: all.clone() })) }
+
+fn page(s: mootstone.shore.State) -> Vec<mootstone.shore.Block> { mootstone.shore.page(s) }
+
+/// Everything that is drawn on the page.
+fn text(s: mootstone.shore.State) -> str {
+    let out = ""
+    for b in page(s) { out.push("$b\n") }
+    out
+}
+
+fn push(mut s: mootstone.shore.State, name: str) -> bool {
+    for b in page(s) { if b is .Press(all) { for x in all { if x.0 == name { does(mut s, .Do(x.1.clone())); return true } } } }
+    false
+}
+
+/// What x0x is asked about files. It is taken off the list.
+fn asked(mut s: mootstone.shore.State) -> Vec<Errand> {
+    let out: Vec<Errand> = []
+    for j in move std.mem.take(mut s.jobs) { match move j { .Files(e) => out.push(move e), other => s.jobs.push(move other) } }
+    out
+}
+
+fn rowan(s: mootstone.shore.State) -> home.model.Person fails { std.NotFound } { if s.home is .Some(h) && h.by_agent("a-rowan") is .Some(p) { return p }; fail std.NotFound {} }
+
+test "an offer appears on the page, at the house of who sent it, and on the button" {
+    let s = posed()
+    assert pill(s) == "Files" && !offers(s, rowan(s)?)
+    does(mut s, .Open(.Files))
+    // Opening the page is a reason to ask, and nothing else happens by itself.
+    assert asked(mut s) == [.Look] && s.jobs.is_empty()
+    assert text(s).contains("Asking x0x.")
+    lists(mut s, 1, [tides()])
+    assert s.jobs.is_empty()
+    assert text(s).contains("Rowan") && text(s).contains("tides.pdf") && text(s).contains("2.0 MB")
+    assert pill(s) == "1 file offered" && offers(s, rowan(s)?)
+    // There is room for them on the far bank, also when there is not for everybody.
+    assert s.home is .Some(h) && h.wrote.contains(rowan(s)?.id)
+    s.go_to(.Person(rowan(s)?.id))
+    assert page(s).any({ b => b == .Row("Rowan offers you a file", .Files) })
+    does(mut s, .Back)
+    assert s.topic is .Fae
+    // Once it is answered there is no smoke.
+    lists(mut s, 2, [x0x_base.files.Transfer { status: .InProgress, ..tides() }])
+    assert !offers(s, rowan(s)?) && pill(s) == "Files" && s.home is .Some(h) && !h.wrote.contains(rowan(s)?.id)
+}
+
+test "a file comes only after a press, once, and its way is shown up to its end" {
+    let s = posed()
+    s.go_to(.Files)
+    let _ = asked(mut s)
+    lists(mut s, 1, [tides()])
+    assert push(mut s, "Take")
+    assert asked(mut s) == [.Take("t-1")]
+    // Until x0x answers there is nothing more to press.
+    assert text(s).contains("Taking it.") && !push(mut s, "Take") && !push(mut s, "Turn down")
+    press(mut s, .Take("t-1"))
+    press(mut s, .No("t-1"))
+    assert asked(mut s).is_empty()
+    // They are away: it says so, and can be tried again.
+    hear(mut s, .Answered("t-1", "They did not answer.", .Some(Seen { at: 2, all: [tides()] })))
+    assert text(s).contains("They did not answer.") && push(mut s, "Take")
+    assert asked(mut s) == [.Take("t-1")] && !text(s).contains("They did not answer.")
+    let coming = x0x_base.files.Transfer { status: .InProgress, done: 500_000, ..tides() }
+    hear(mut s, .Answered("t-1", "", .Some(Seen { at: 3, all: [coming] })))
+    assert page(s).any({ b => b is .Bar(x) && x > 0.24 && x < 0.26 }) && text(s).contains("500 KB of 2.0 MB")
+    assert !push(mut s, "Take")
+    let path = "/x0x/transfers/t-1_tides.pdf"
+    lists(mut s, 4, [x0x_base.files.Transfer { status: .Complete, done: 2_000_000, output_path: .Some(path.clone()), ..tides() }])
+    assert text(s).contains("Received") && !page(s).any({ b => b is .Bar(_) })
+    // The path is not drawn, and nothing was shown or opened yet.
+    assert !text(s).contains(path) && s.jobs.is_empty()
+    assert push(mut s, folder(std.os.target()))
+    assert s.jobs.len() == 1 && s.jobs[0] is .Reveal(x) && x == path
+    hear(mut s, .NotShown)
+    assert s.notice.contains("could not be shown")
+}
+
+test "one that you turn down goes, and one that failed says so quietly" {
+    let s = posed()
+    s.go_to(.Files)
+    let _ = asked(mut s)
+    lists(mut s, 1, [tides()])
+    assert push(mut s, "Turn down")
+    assert asked(mut s) == [.No("t-1")] && text(s).contains("Turning it down.")
+    hear(mut s, .Answered("t-1", "", .Some(Seen { at: 2, all: [x0x_base.files.Transfer { status: .Rejected, ..tides() }] })))
+    assert !text(s).contains("tides.pdf") && s.files.busy.is_empty() && !offers(s, rowan(s)?)
+    lists(mut s, 3, [x0x_base.files.Transfer { status: .Failed, ..tides() }])
+    assert text(s).contains("did not arrive") && !push(mut s, "Take") && !push(mut s, folder(std.os.target()))
+    press(mut s, .Take("t-1"))
+    press(mut s, .Show("t-1"))
+    press(mut s, .Take("t-9"))
+    assert s.jobs.is_empty()
+}
+
+test "a stranger is counted, and neither named nor answered" {
+    let s = posed()
+    s.go_to(.Files)
+    let _ = asked(mut s)
+    let theirs = x0x_base.files.Transfer { id: "t-2", remote: "a-stranger", filename: "for you.pdf", ..tides() }
+    lists(mut s, 1, [theirs.clone()])
+    assert text(s).contains("1 file was offered by somebody you do not know. It is only counted here.")
+    assert !text(s).contains("for you") && !text(s).contains("stranger") && pill(s) == "Files"
+    press(mut s, .Take("t-2"))
+    press(mut s, .No("t-2"))
+    assert s.jobs.is_empty()
+    // Those that x0x keeps apart count too, and stay counted when only the list came.
+    hear(mut s, .Seen(Seen { at: 2, all: [theirs.clone()], strangers: .Some(2) }))
+    lists(mut s, 3, [theirs.clone()])
+    assert text(s).contains("3 files were offered by somebody you do not know. They are only counted here.")
+    // Nor is one of theirs that arrived, whoever took it.
+    lists(mut s, 4, [x0x_base.files.Transfer { status: .Complete, output_path: .Some("/x0x/transfers/a"), ..theirs }])
+    press(mut s, .Show("t-2"))
+    assert s.jobs.is_empty() && !text(s).contains("for you")
+}
+
+test "an app on its way to or from a friend is neither shown nor answered here" {
+    let s = posed()
+    s.go_to(.Files)
+    let _ = asked(mut s)
+    let hash = "ab${"0".repeat(62)}"
+    let gift = mootstone.handing.Gift { sha256: hash.clone(), with: "a-rowan", mine: false, name: "Boats", size: 900, step: .Asked }
+    let app = x0x_base.files.Transfer { filename: home.passing.file(hash), size: 900, ..tides() }
+    // Before anything of it was agreed it is a file like any other.
+    lists(mut s, 1, [app.clone()])
+    assert offers(s, rowan(s)?)
+    s.kept.gifts = [gift.clone()]
+    for t in [app.clone(), x0x_base.files.Transfer { direction: .Sending, ..app.clone() }, x0x_base.files.Transfer { status: .Complete, output_path: .Some("/x0x/transfers/a"), ..app.clone() }] {
+        lists(mut s, 1, [t.clone()])
+        assert handed(s, t) && !offers(s, rowan(s)?) && pill(s) == "Files" && !text(s).contains("mootstone-")
+        press(mut s, .Take("t-1"))
+        press(mut s, .No("t-1"))
+        press(mut s, .Show("t-1"))
+        assert s.jobs.is_empty()
+    }
+    // By its number, whatever it is called.
+    s.kept.gifts[0].transfer = "t-1"
+    assert handed(s, tides())
+    // Another file of the same friend is one of theirs, and so is such a name from somebody else.
+    assert !handed(s, x0x_base.files.Transfer { id: "t-3", ..tides() }) && !handed(s, x0x_base.files.Transfer { id: "t-3", remote: "a-isla", ..app })
+    for name in ["mootstone-.app.json", "mootstone-00000000000000zz.app.json", "my mootstone-ab00000000000000.app.json", "mootstone-éééééééé.app.json", ""] { assert !passing(name) }
+}
+
+test "an older list does not come over a newer one, and the order stays" {
+    let s = posed()
+    s.go_to(.Files)
+    let later = x0x_base.files.Transfer { id: "t-0", filename: "later.pdf", at_ms: tides().at_ms + 5, ..tides() }
+    lists(mut s, 5, [tides(), later.clone()])
+    assert s.files.all[0].id == "t-0"
+    lists(mut s, 6, [later, tides()])
+    assert s.files.all[0].id == "t-0" && s.files.all.len() == 2
+    lists(mut s, 4, [])
+    assert s.files.all.len() == 2
+    // x0x is gone: it says so, and what was read stays.
+    hear(mut s, .NoList("x0x does not answer."))
+    assert text(s).contains("The files could not be read. x0x does not answer.") && text(s).contains("later.pdf")
+    lists(mut s, 7, [])
+    assert text(s).contains("No files yet.")
+}
+
+test "the invented home takes nothing and shows nothing in a folder" {
+    let s = posed()
+    s.demo = true
+    pose(mut s, "")
+    does(mut s, .Open(.Files))
+    for name in ["Take", "Turn down", folder(std.os.target())] {
+        assert push(mut s, name) && s.notice.contains("invented") && s.jobs.is_empty() && s.files.busy.is_empty()
+    }
+    assert !text(s).contains("never shown") && text(s).contains("Mooring plan.pdf")
+    pose(mut s, "none")
+    assert text(s).contains("No files yet.")
+}
+
+/// The invented home as `--demo` makes it.
+fn demo(opts: mootstone.Options) -> mootstone.shore.State {
+    let s = mootstone.shore.State {}
+    mootstone.pose(mut s, opts)
+    s
+}
+
+test "every invented home has files, and opens on the usual page" {
+    let s = demo(mootstone.Options { demo: true })
+    assert s.topic is .Fae && pill(s) == "1 file offered"
+    assert s.home is .Some(h) && h.by_agent("a-tam") is .Some(tam) && offers(s, tam)
+    does(mut s, .Open(.Files))
+    assert s.topic is .Files && !text(s).contains("Asking x0x.")
+    for name in ["Ferry times.pdf", "Harbour photos.zip", "Tide table.ods", "Mooring plan.pdf"] { assert text(s).contains(name) }
+    // Nothing of it is asked of x0x.
+    assert asked(mut s).is_empty()
+    assert push(mut s, "Take") && asked(mut s).is_empty()
+    // With `--files` it opens on the page, and `none` leaves that empty.
+    let s = demo(mootstone.Options { demo: true, files: .Some("") })
+    assert s.topic is .Files && text(s).contains("Ferry times.pdf") && asked(mut s).is_empty()
+    let s = demo(mootstone.Options { demo: true, files: .Some("none") })
+    assert s.topic is .Files && text(s).contains("No files yet.") && pill(s) == "Files" && asked(mut s).is_empty()
+}
+
+test "a size is short" {
+    for (n, says) in [(0u64, "0 bytes"), (1u64, "1 byte"), (999u64, "999 bytes"), (1_000u64, "1 KB"), (999_499u64, "999 KB"), (999_500u64, "1.0 MB"), (3_450_000u64, "3.5 MB"), (999_949_999u64, "999.9 MB"), (999_950_000u64, "1.0 GB"), (1_073_741_824u64, "1.1 GB")] { assert size(n) == says }
+}
+
+/// A link to a folder. On Windows it is a junction, which anybody may make. There, a link to a file needs an administrator.
+fn link(to: str, at: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.os.target() is .Windows { let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", "mklink /J \"${native(at)}\" \"${native(to)}\""))? } else { std.sys.Fs.symlink(to, at)? }
+}
+
+/// The path as this system writes it.
+fn native(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+test "the system is told to show a file, and no program to open it" {
+    let cmd = shower(.MacOs, "/x/transfers/a.pdf", [])
+    assert cmd.program == "/usr/bin/open" && cmd.args == ["-R", "/x/transfers/a.pdf"]
+    let cmd = shower(.Linux, "/x/transfers/a.pdf", [])
+    assert cmd.program == "/usr/bin/xdg-open" && cmd.args == ["/x/transfers"]
+    // Explorer wants quotes around the path alone, whatever is in the name.
+    let file = "C:\\x\\transfers\\tide table, june.pdf"
+    let cmd = shower(.Windows, file, [("PATH", "C:\\x"), ("SystemRoot", "D:\\Windows")])
+    assert cmd.program == "D:\\Windows\\explorer.exe"
+    assert std.sys.win_command_line_for(cmd) == "D:\\Windows\\explorer.exe /select,\"$file\""
+    // It is never looked for by its name alone, also when nobody says where Windows is.
+    assert shower(.Windows, file, []).program == "C:\\Windows\\explorer.exe"
+    for root in ["", "Windows", "\\Windows"] { assert shower(.Windows, file, [("SystemRoot", root.clone())]).program == "C:\\Windows\\explorer.exe" }
+    assert NEEDS.any({ k => k == "SystemRoot" })
+}
+
+fn ended(code: u8, late: bool) -> std.sys.Output { std.sys.Output { status: .Code(code), stdout: "", stderr: "", timed_out: late } }
+
+test "a file was shown only when the system says so in time" {
+    for os in [std.os.Os.MacOs, std.os.Os.Linux] { assert showed(os, ended(0, false)) && !showed(os, ended(1, false)) }
+    assert showed(.Windows, ended(0, false)) && showed(.Windows, ended(1, false)) && !showed(.Windows, ended(2, false)) && !showed(.Windows, ended(255, false))
+    for os in [std.os.Os.MacOs, std.os.Os.Linux, std.os.Os.Windows] { assert !showed(os, ended(0, true)) && !showed(os, ended(1, true)) }
+}
+
+test "the window finds the newest list, and nobody waits for it" {
+    let slot = std.sync.Shared.new_mutex<Option<Seen>>(.None)
+    assert fetch(slot).is_none()
+    leave(slot, Seen { at: 1, all: [], strangers: .Some(4) })
+    // Far more than any window that is busy would fetch. How many strangers there are was not asked again.
+    for i in 2..100 { leave(slot, Seen { at: i, all: [], strangers: .None }) }
+    assert fetch(slot) is .Some(x) && x.at == 99 && x.strangers == .Some(4)
+    assert fetch(slot).is_none()
+    leave(slot, Seen { at: 100, all: [], strangers: .Some(4) })
+    leave(slot, Seen { at: 101, all: [], strangers: .Some(0) })
+    assert fetch(slot) is .Some(x) && x.at == 101 && x.strangers == .Some(0)
+    std.sync.Shared.release_mutex(move slot)
+}
+
+test "what lies in a folder is told from its path, as each system writes it" {
+    assert within(.Posix, "/x/transfers", "/x/transfers/a") && !within(.Posix, "/x/transfers", "/X/transfers/a")
+    for path in ["/x/transfers", "/x/transfers/", "/x/transfers-of-mine/a", "/x"] { assert !within(.Posix, "/x/transfers", path) }
+    assert !within(.Posix, "/", "/a") && !within(.Posix, "", "/a") && !within(.Windows, "", "C:\\a")
+    let root = "C:\\x\\transfers"
+    assert within(.Windows, root, "C:\\x\\transfers\\a") && within(.Windows, root, "c:\\X\\Transfers\\a")
+    for path in ["C:\\x\\transfers", "C:\\x\\transfers\\", "C:\\x\\transfers-of-mine\\a", "D:\\x\\transfers\\a", "\\\\x\\transfers\\a", "\\x\\transfers\\a"] { assert !within(.Windows, root, path) }
+    // Windows programs may write a path in a longer way, which Explorer does not take.
+    assert plain(.Windows, "\\\\?\\C:\\x\\a") == "C:\\x\\a" && plain(.Windows, "\\\\?\\UNC\\skerry\\x\\a") == "\\\\skerry\\x\\a"
+    for path in ["C:\\x\\a", "\\\\skerry\\x\\a", ""] { assert plain(.Windows, path) == path }
+    assert plain(.Posix, "\\\\?\\C:\\x") == "\\\\?\\C:\\x"
+}
+
+test "only a file inside x0x's folder can be shown" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = std.sys.Fs.resolve(t.path())?
+        let dir = "$top/x0x"
+        let there = "$dir/transfers"
+        std.sys.Fs.make_dir_all("$there/more")?
+        std.sys.Fs.make_dir_all("$dir/transfers-of-mine")?
+        std.sys.write_text("$there/tides.pdf", "high")?
+        std.sys.write_text("$dir/api-token", "heather")?
+        std.sys.write_text("$dir/transfers-of-mine/a", "heather")?
+        link(dir, "$there/up")?
+        link(there, "$top/way in")?
+        let tides = native("$there/tides.pdf")
+        // Written another way it is still the same file, and the system is told its real path.
+        for path in [tides.clone(), "$there/tides.pdf", "$there/more/../tides.pdf", "$top/way in/tides.pdf", "$there/up/transfers/tides.pdf"] { assert arrived(dir, path) == .Some(tides.clone()) }
+        let bad: Vec<str> = ["$there/../api-token", "$dir/api-token", "$there/up/api-token", "$dir/transfers-of-mine/a", "$there/gone.pdf", there.clone(), "$there/", "$there/more", "$there/up", "transfers/tides.pdf", "", "/", "$there/tides.pdf\0", "-R"]
+        if std.os.target() is .Windows {
+            let long = "\\\\?\\$tides"
+            assert arrived(dir, long) == .Some(tides.clone()) && arrived("\\\\?\\${native(dir)}", tides) == .Some(tides.clone())
+            for path in ["\\\\?\\${native(dir)}\\api-token", "\\\\?\\${native(there)}\\more/../../api-token", "\\\\?\\${native(there)}\\up\\api-token"] { bad.push(path.clone()) }
+        } else {
+            std.sys.Fs.symlink("$dir/api-token", "$there/link")?
+            std.sys.Fs.symlink(tides, "$top/a link")?
+            assert arrived(dir, "$top/a link") == .Some(tides.clone())
+            bad.push("$there/link")
+        }
+        for path in bad {
+            assert arrived(dir, path).is_none()
+            // No program is started for it.
+            assert !reveal(dir, path, [])
+        }
+        assert arrived("", tides).is_none() && arrived("$top/nobody", tides).is_none()
+    }
+}
+
+// ---- Listening
+
+/// What a test tells the pretend x0x, and what it saw.
+struct Orders { stop: bool = false, say: str = "", drop: bool = false, broken: bool = false, status: str = "Pending", saw: Vec<str> = [], open: u64 = 0 }
+
+struct Line { fd: i32, rx: std.bytes.Bytes = std.bytes.Bytes.new(), tx: std.bytes.Bytes = std.bytes.Bytes.new(), done: bool = false, stream: bool = false }
+
+fn answered(body: str, status: u64) -> str { "HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body" }
+
+/// One piece of an answer without an end. Shorter than 256, so that two digits say how long it is.
+fn chunk(text: str) -> str { let d = "0123456789abcdef"; let n = text.len(); "${d[n / 16..n / 16 + 1]}${d[n % 16..n % 16 + 1]}\r\n$text\r\n" }
+
+fn serve(door: i32, orders: std.sync.Shared<std.sync.Mutex<Orders>>) needs { std.sys.Net, std.tasks.Tasks } {
+    let lines: Vec<Line> = []
+    let t = http.SocketTransport { listener: 0 }
+    while !std.sync.Shared.with_mutex(orders, { mut o => o.stop }) {
+        let at: std.os.Fd = std.os.from_raw(door)
+        if (try std.sys.Net.accept_nonblocking(at)) is .Ok(fd) { lines.push(Line { fd: std.os.into_raw(move fd) }) }
+        let _ = std.os.into_raw(move at)
+        std.sync.Shared.with_mutex(orders, { mut o =>
+            for i in 0..lines.len() {
+                if !lines[i].done && t.read(lines[i].fd, mut lines[i].rx) is .Ended | .Failed { lines[i].done = true; lines[i].tx.clear() }
+                let head = lines[i].rx.to_str() ?? ""
+                if !lines[i].done && !lines[i].stream && head.contains("\r\n\r\n") {
+                    let path = head.split(" ")[1].clone()
+                    let key = head.lower().contains("authorization: bearer pretend-key")
+                    o.saw.push("$path${if key { " key" } else { "" }}")
+                    lines[i].rx.clear()
+                    if path == "/events" { lines[i].stream = true; lines[i].tx.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n") } else {
+                        let row = "{\"transfer_id\":\"$ID\",\"direction\":\"Receiving\",\"remote_agent_id\":\"$HEX\",\"filename\":\"a\",\"total_size\":9,\"bytes_transferred\":0,\"status\":\"${o.status}\",\"error\":null,\"output_path\":null}"
+                        lines[i].tx.push_str(match path {
+                            "/health" => answered("{\"ok\":true,\"status\":\"healthy\",\"version\":\"0.72.0\"}", 200)
+                            "/files/transfers" => if o.broken { answered("{}", 500) } else { answered("{\"ok\":true,\"transfers\":[$row]}", 200) }
+                            "/files/requests" => answered("{\"ok\":true,\"count\":4,\"requests\":[]}", 200)
+                            _ => answered("{}", 404)
+                        })
+                        lines[i].done = true
+                    }
+                }
+                if lines[i].stream && !o.say.is_empty() { lines[i].tx.push_str(chunk(o.say)); o.say = "" }
+                if lines[i].stream && o.drop { lines[i].done = true; o.drop = false }
+            }
+        })
+        for i in 0..lines.len() {
+            if !lines[i].tx.is_empty() { if t.write(lines[i].fd, lines[i].tx, 0) is .Moved { n } { lines[i].tx.consume(n) } }
+            if lines[i].done && lines[i].tx.is_empty() { t.close(lines[i].fd); lines[i].fd = -1 }
+        }
+        lines.retain({ l => l.fd >= 0 })
+        let open = lines.filter({ l => l.stream }).len()
+        std.sync.Shared.with_mutex(orders, { mut o => o.open = open })
+        let _: Option<()> = try std.tasks.sleep(std.time.millis(1))
+    }
+    for l in lines { t.close(l.fd) }
+}
+
+/// The next list: how its file stands and how many strangers there are when that was asked, or `""` when none comes in time.
+fn next(slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, wait: u64) -> str needs { std.sys.Clock, std.tasks.Tasks } {
+    let until = ms() + wait
+    loop {
+        if fetch(slot) is .Some(x) { return "${x.all[0].status}${if x.strangers is .Some(n) { ", $n strangers" } else { "" }}" }
+        if ms() >= until { return "" }
+        let _ = try std.tasks.sleep(std.time.millis(2))
+    }
+}
+
+/// x0x says a word, and the list is asked for once because of it.
+fn hears_of(o: std.sync.Shared<std.sync.Mutex<Orders>>, status: str, word: str) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let before = reads(o)
+    std.sync.Shared.with_mutex(o, { mut o => o.status = status.clone(); o.say = "event: $word\ndata: {}\n\n" })
+    let until = ms() + 5_000
+    while reads(o) == before && ms() < until { let _ = try std.tasks.sleep(std.time.millis(2)) }
+    reads(o) == before + 1
+}
+
+/// How often the list was asked for.
+fn reads(o: std.sync.Shared<std.sync.Mutex<Orders>>) -> u64 { std.sync.Shared.with_mutex(o, { mut o => o.saw.filter({ p => p.starts_with("/files/transfers") }).len() }) }
+
+test "x0x says when files are different, the window is woken for it, and nobody asks in between" {
+    provide { std.sys.MemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        let port = std.sys.Net.local_port(fd) ?? 0
+        let door = std.os.into_raw(move fd)
+        std.sys.Fs.make_dir_all("/x0x")?
+        std.sys.write_text("/x0x/api.port", "127.0.0.1:$port")?
+        std.sys.write_text("/x0x/api-token", "pretend-key")?
+        // Windows has no such pair. The app does without it there, and so does this: the news comes all the same.
+        let (hears, knocks) = mootstone.exchange.waker()
+        assert hears >= 0 || std.os.target() is .Windows
+        let o = std.sync.Shared.new_mutex<Orders>(Orders {})
+        let slot = std.sync.Shared.new_mutex<Option<Seen>>(.None)
+        scope {
+            let x0x = fork { serve(door, o) }
+            let harker = fork { provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { watch("/x0x", slot, knocks) } }
+            // Once when x0x begins to talk to us.
+            assert next(slot, 5_000) == "Status.Pending, 4 strangers"
+            // The byte that wakes the window has come.
+            if hears >= 0 {
+                let woken: std.os.Fd = std.os.from_raw(hears)
+                let got = std.bytes.Bytes.new()
+                let _ = try std.sys.Net.recv_upto(woken, mut got, 64)
+                let _ = std.os.into_raw(move woken)
+                assert !got.is_empty()
+            }
+            // Without news it is not asked again, and a ping or other news is none.
+            std.sync.Shared.with_mutex(o, { mut o => o.say = ": ping\n\nevent: message\ndata: {}\n\n" })
+            assert next(slot, 1_500) == ""
+            assert std.sync.Shared.with_mutex(o, { mut o => o.saw.clone() }) == ["/health", "/events key", "/files/transfers key", "/files/requests key"]
+            // The stream is still open, and what x0x says on it is heard while it goes on.
+            std.sync.Shared.with_mutex(o, { mut o => o.status = "InProgress"; o.say = "event: file:accepted\ndata: {}\n\n" })
+            assert next(slot, 2_000) == "Status.InProgress, 4 strangers"
+            std.sync.Shared.with_mutex(o, { mut o => o.say = "event: file:progress\ndata: {}\n\n" })
+            assert next(slot, 2_000) == "Status.InProgress"
+            assert std.sync.Shared.with_mutex(o, { mut o => o.saw.filter({ p => p.starts_with("/events") }).len() }) == 1
+            // x0x stops and starts again: it is listened to again, and the list is read then.
+            std.sync.Shared.with_mutex(o, { mut o => o.status = "Complete"; o.drop = true })
+            assert next(slot, 5_000) == "Status.Complete, 4 strangers"
+            // A list that did not come is asked for again, so that no news is lost.
+            std.sync.Shared.with_mutex(o, { mut o => o.broken = true; o.say = "event: file:failed\ndata: {}\n\n" })
+            assert next(slot, 300) == ""
+            std.sync.Shared.with_mutex(o, { mut o => o.broken = false; o.status = "Failed" })
+            assert next(slot, 8_000) == "Status.Failed, 4 strangers"
+            // A window that fetches nothing holds nobody up: every word is still heard, and only the newest list is kept.
+            for i in 0..12 { assert hears_of(o, if i == 11 { "Complete" } else { "InProgress" }, "file:progress") }
+            // The last one may still be on its way, and then the one before it lies there. No others do.
+            let got = next(slot, 5_000)
+            assert got == "Status.Complete" || (got == "Status.InProgress" && next(slot, 5_000) == "Status.Complete")
+            assert hears_of(o, "Complete", "file:complete")
+            // Closing the window ends it at once, although x0x says nothing and the last list was never fetched.
+            let went = ms()
+            std.tasks.Task.cancel(move harker)
+            while std.sync.Shared.with_mutex(o, { mut o => o.open > 0 }) && ms() < went + 10_000 { let _ = try std.tasks.sleep(std.time.millis(5)) }
+            let took = ms() - went
+            std.sync.Shared.with_mutex(o, { mut o => o.stop = true })
+            let _ = std.tasks.Task.join(move x0x)
+            assert took < 2_000
+        }
+        for d in [door, hears, knocks] { if d >= 0 { std.sys.Net.close_quiet(std.os.from_raw(d)) } }
+        std.sync.Shared.release_mutex(move slot)
+        std.sync.Shared.release_mutex(move o)
+    }
+}
