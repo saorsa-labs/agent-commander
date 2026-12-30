@@ -242,8 +242,8 @@ priv fn boat(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, hull: u32, k: Paint) 
 priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool) {
     v.canvas_static("boats", ui.Size { w, h: horizon + 96.0 }) { mut c =>
         let k = paint(dark)
-        boat(mut c, w * 0.17, horizon + 87.0, 25.0, k.wall, k)
-        boat(mut c, w * 0.87, horizon + 78.0, 20.0, k.heather, k)
+        boat(mut c, w * 0.17, horizon + 84.0, 18.0, k.wall, k)
+        boat(mut c, w * 0.87, horizon + 78.0, 15.0, k.heather, k)
     }
 }
 
@@ -376,29 +376,34 @@ priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
     }
 }
 
-/// A share is a stone: sandstone is yours, loch green is theirs. The small figure says whether it is a machine or an
-/// agent.
-priv fn stone(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, x: home.model.Share, machine: bool, open: bool) {
-    let (w, h) = (home.place.STONE_W, home.place.STONE_H)
-    let k = ink(if x.theirs { 0xF9F7F3 } else { 0x213034 })
-    let r = h * 0.54
-    let look = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: ink(if x.theirs { 0x3F7B7C } else { 0xFBF7EF }), to: ink(if x.theirs { 0x1D4F52 } else { 0xDACDB8 }), vertical: true })
-        shadow_blur: 13.0, shadow_dy: 8.0, shadow_alpha: 0.32
-        radii: .Some(ui.CornerRadii { tl: r, tr: r * 0.9, br: r * 0.78, bl: r * 0.95 }), border_w: if open { 2.0 } else { 0.0 }, border: .Some(ink(s.palette().heather))
-    })
-    v.row("s", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 7.0, align: .Center, pad: ui.Insets { left: 14.0, right: 8.0 }, style: look }) { mut v =>
-        let f: f32 = if machine { 0.46 } else { 0.62 }
-        let of = if machine { ui.Size { w: mootstone.folk.COMPUTER_W * f, h: mootstone.folk.COMPUTER_H * f } } else { ui.Size { w: mootstone.folk.ROBOT_W * f, h: mootstone.folk.ROBOT_H * f } }
-        v.canvas_static("g", of) { mut c =>
-            let pen = mootstone.folk.Pen { f, dark: x.theirs }
-            if machine { mootstone.folk.computer(mut c, pen, mootstone.folk.form(x.name, false), false) } else { mootstone.folk.robot(mut c, pen, x.id, false) }
+/// A share is a rowing boat with a machine or an agent in it. Its paint says whose it is: green like the far bank is
+/// theirs, wood and sand like yours is yours. When it ends soon it says so.
+priv fn share(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, x: home.model.Share, machine: bool, open: bool, bold: ui.StyleId, small: ui.StyleId, told: ui.StyleId) {
+    let pen = mootstone.folk.Pen { dark: s.dark() }
+    let soon = x.days <= 2
+    let size = ui.Size { w: mootstone.folk.SKIFF_W, h: mootstone.folk.SKIFF_H }
+    v.stack("boat", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        v.canvas_static("back", size) { mut c =>
+            mootstone.folk.skiff_back(mut c, pen, x.theirs, if soon { .Some(ink(s.palette().heather)) } else { .None })
+            if open {
+                let st = ui.canvas.StrokeStyle { width: 2.0, ink: ink(s.palette().heather), caps: ui.CAP_ROUND }
+                c.quad_bezier(pt(1.5, 34.0), pt(36.0, 50.0), pt(70.5, 34.0), st)
+            }
         }
-        v.col("f", ui.Box { justify: .Center }) { mut v =>
-            v.text("n", home.words.share_name(x, 13), v.style(ui.Style { color: .Some(k), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }))
-            v.text("u", lasts(x), v.style(ui.Style { color: .Some(k), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }))
+        // The cargo stands with its feet at `foot`, below the near edge, and a little towards the stern.
+        let (cw, ch, f, foot) = if machine { (mootstone.folk.COMPUTER_W, mootstone.folk.COMPUTER_H, 0.6f32, 28.5f32) } else { (mootstone.folk.ROBOT_W, mootstone.folk.ROBOT_H, 0.62f32, 31.0f32) }
+        let of = ui.Size { w: cw * f, h: ch * f }
+        let astern: f32 = if x.theirs { 2.0 } else { -2.0 }
+        v.col("on", ui.Box { pad: at((size.w - of.w) / 2.0 + astern, foot - of.h) }) { mut v =>
+            v.canvas_static("g", of) { mut c =>
+                let pen = mootstone.folk.Pen { f, aboard: true, ..pen }
+                if machine { mootstone.folk.computer(mut c, pen, .Desktop, false) } else { mootstone.folk.robot(mut c, pen, x.id, false) }
+            }
         }
+        v.canvas_static("front", size) { mut c => mootstone.folk.skiff_front(mut c, pen, x.theirs) }
     }
+    v.text("n", home.words.share_name(x, 13), bold)
+    v.text("w", lasts(x), if soon { told } else { small })
 }
 
 priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool) {
@@ -631,8 +636,8 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         let spot = where.shares[i]
         let x = h.shares[spot.at]
         let topic = home.words.Topic.Share(x.id.clone())
-        seen(s, h, mut v, "share", i, spot.x, spot.y, home.place.STONE_W, calm, 0.0, topic, home.words.share_line(h, x)) { mut v =>
-            stone(s, mut v, x, of_machine(h, x), s.topic == topic)
+        seen(s, h, mut v, "share", i, spot.x, spot.y, home.place.SHARE_W, calm, 0.0, topic, home.words.share_line(h, x)) { mut v =>
+            share(s, mut v, x, of_machine(h, x), s.topic == topic, bold, small, told)
         }
     }
     for i in 0..where.machines.len() { machine(s, h, mut v, i, where, bold, small) }
@@ -668,10 +673,10 @@ priv fn there(where: home.place.Places, size: ui.Size, n: u64, i: u64) -> (f32, 
 
 priv fn letters(text: str) -> u64 { let n: u64 = 0; for _ in text.chars() { n += 1 }; n }
 
-/// What it allows and for how long, in one short line.
-priv fn lasts(x: home.model.Share) -> str {
-    let all = "${x.may}, ${home.words.count(x.days, "day")}"
-    if all.len() <= 16 { all } else { x0x_base.text.clean_capped("${x.may}, ${x.days}d", 21) }
+/// What it allows and for how long, in one short line. The days are never cut off.
+fn lasts(x: home.model.Share) -> str {
+    let days = " · ${x.days}d"
+    "${x0x_base.text.clean_capped(x.may.replace(" and ", ", "), std.num.max(19 - letters(days), 8))}$days"
 }
 
 /// Whether a share is of a machine, and not of an agent that runs on one.

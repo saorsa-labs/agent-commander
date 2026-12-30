@@ -2,7 +2,7 @@ namespace home.place
 
 
 fn inside(p: Places, w: f32) -> bool {
-    p.shares.all({ s => s.x - STONE_W / 2.0 >= 0.0 && s.x + STONE_W / 2.0 <= w && s.y > p.horizon && s.y + STONE_H < p.shore })
+    p.shares.all({ s => s.x - SHARE_W / 2.0 >= 0.0 && s.x + SHARE_W / 2.0 <= w && s.y > p.horizon && s.y + SHARE_H < p.shore })
 }
 
 fn apart(p: Places) -> bool {
@@ -10,17 +10,17 @@ fn apart(p: Places) -> bool {
         for j in 0..i {
             let a = p.shares[i]
             let b = p.shares[j]
-            if std.f32.abs(a.x - b.x) < STONE_W && std.f32.abs(a.y - b.y) < STONE_H { return false }
+            if std.f32.abs(a.x - b.x) < SHARE_W && std.f32.abs(a.y - b.y) < SHARE_H { return false }
         }
         for s in p.spaces {
             let a = p.shares[i]
-            if std.f32.abs(a.x - s.x) < (STONE_W + ISLE_W) / 2.0 && a.y < s.y + ISLE_H && s.y < a.y + STONE_H { return false }
+            if std.f32.abs(a.x - s.x) < (SHARE_W + ISLE_W) / 2.0 && a.y < s.y + ISLE_H && s.y < a.y + SHARE_H { return false }
         }
     }
     true
 }
 
-test "stones stay on the water and apart, at every window size" {
+test "shares stay on the water and apart, at every window size" {
     let h = home.demo.make()
     for i in 0..9 {
         let from = h.shares[i % 4].clone()
@@ -99,13 +99,13 @@ test "names, machines and what stands on them never overlap" {
             let p = place(h, w, t)
             for i in 1..p.houses.all.len() { assert p.houses.all[i].x - p.houses.all[i - 1].x >= p.houses.pitch - 0.5 && p.houses.pitch >= 100.0 }
             for m in p.machines { assert m.x + 55.0 <= yours_x(w) - 48.0 }
-            // Your Fae is over your house, and no stone is behind her.
+            // Your Fae is over your house, and no share is behind her.
             assert yours_x(w) + 48.0 <= w && fae_y(t) > p.horizon
-            for s in p.shares { assert std.f32.abs(s.x - yours_x(w)) >= STONE_W / 2.0 + 48.0 || s.y + STONE_H <= fae_y(t) }
+            for s in p.shares { assert std.f32.abs(s.x - yours_x(w)) >= SHARE_W / 2.0 + 48.0 || s.y + SHARE_H <= fae_y(t) }
             for i in 1..p.machines.len() { assert p.machines[i].x - p.machines[i - 1].x >= std.f32.max(110.0, p.seats.to_f32() * CREW_W) }
             for m in p.machines {
                 let top = m.y - p.tall(h.machines[m.at].agents.len())
-                for s in p.shares { assert std.f32.abs(s.x - m.x) >= STONE_W / 2.0 + 55.0 || s.y + STONE_H <= top }
+                for s in p.shares { assert std.f32.abs(s.x - m.x) >= SHARE_W / 2.0 + 55.0 || s.y + SHARE_H <= top }
             }
         }
     }
@@ -121,7 +121,7 @@ test "the Fae have an island of their own, clear of everything else, when there 
             let .Some((x, y)) = p.moot else { assert p.spaces.any({ s => !h.spaces[s.at].faes.is_empty() }) || t < 800.0; continue }
             assert y > p.horizon && y + MOOT_H <= p.shore && x - MOOT_ISLE_W / 2.0 >= 0.0
             assert !p.spaces.any({ s => !h.spaces[s.at].faes.is_empty() })
-            for s in p.shares { assert std.f32.abs(s.x - x) >= (STONE_W + MOOT_ISLE_W) / 2.0 || s.y >= y + MOOT_H || s.y + STONE_H <= y }
+            for s in p.shares { assert std.f32.abs(s.x - x) >= (SHARE_W + MOOT_ISLE_W) / 2.0 || s.y >= y + MOOT_H || s.y + SHARE_H <= y }
             for s in p.spaces { assert std.f32.abs(s.x - x) >= (ISLE_W + MOOT_ISLE_W) / 2.0 || s.y >= y + MOOT_H || s.y + ISLE_H <= y }
             for n in 1..7 { for i in 0..n { assert std.f32.abs(perch(n, i).0) <= 92.0 && perch(n, i).1 <= 44.0 } }
         }
@@ -143,5 +143,15 @@ test "the mooring post stands on the bank only when there are unlinked agents, c
         let .Some((x, y)) = p.post else { assert false; return }
         assert x + POST_W / 2.0 <= w && y == p.horizon - 37.0
         for s in p.houses.all { assert s.x + 66.0 <= x - POST_W / 2.0 + 12.0 }
+    }
+}
+
+test "a share lies near the house of its person when there is water for it" {
+    let h = home.demo.full()
+    let h = home.model.make(h, home.demo.NOW)
+    let p = place(h, 977.0, 1000.0)
+    assert p.shares.len() == 4
+    for s in p.shares {
+        if p.houses.all.find({ x => h.people[x.at].id == h.shares[s.at].person }) is .Some(who) { assert std.f32.abs(s.x - who.x) <= 48.0 }
     }
 }

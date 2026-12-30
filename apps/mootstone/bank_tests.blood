@@ -123,3 +123,12 @@ test "a house that is pulled past the end stays in the hand" {
     put(mut sc, mut s, .Up { x: -202.0, y })
     assert !s.bank.held() && s.bank.rest > from
 }
+
+test "a boat always says for how long, whatever it is lent for" {
+    let h = home.model.make(home.demo.full(), home.demo.NOW)
+    for (may, says) in [("commands", "commands · 25d"), ("message and call", "message, call · 25d")] {
+        assert mootstone.shore_view.lasts(home.model.Share { may: may.clone(), days: 25, ..h.shares[0].clone() }) == says
+    }
+    let long = mootstone.shore_view.lasts(home.model.Share { may: "something else entirely", days: 365, ..h.shares[0].clone() })
+    assert long.ends_with(" · 365d") && std.text.char_count(long) <= 19
+}
