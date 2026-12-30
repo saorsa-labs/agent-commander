@@ -41,9 +41,6 @@ int main(void) {
     wchar_t *line = malloc(size * sizeof *line);
     if (!line) return 1;
     swprintf(line, size, L"clang%ls%ls", all, more);
-    const wchar_t *note = _wgetenv(L"CC_WINDOWS_LOG");
-    FILE *f = links && note ? _wfopen(note, L"a, ccs=UTF-8") : NULL;
-    if (f) { fwprintf(f, L"%ls\n", line); fclose(f); }
 
     STARTUPINFOW start;
     PROCESS_INFORMATION it;
