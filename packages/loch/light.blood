@@ -1,0 +1,219 @@
+/// What the light over the loch does to it: where the sun and the moon stand, and the colours of that hour.
+///
+/// There are two of every hour, because the inks of the app are dark or light whatever the time is. In the light one a
+/// night is a clear one in June, in which it never gets quite dark, and dark letters can be read on it. In the dark one
+/// a day is overcast and deep, for pale letters. `Air.over` and `Air.under` see to it that this is always so.
+namespace loch
+
+/// Where the sun and the moon stand. Heights are in degrees, and places a share of the width.
+@derive(Copy, Eq, Show)
+pub struct Light {
+    pub sun: f32
+    pub sun_x: f32
+    /// It is on its way down.
+    pub late: f32 = 0.0
+    /// Below 0 it has set.
+    pub moon: f32 = -90.0
+    pub moon_x: f32 = 0.5
+    /// How much of it is lit, and which side: the angle from the right, up.
+    pub lit: f32 = 1.0
+    pub side: f32 = 0.0
+    /// How much of the sun and of the moon can be seen. They are gone where they are behind us.
+    pub sun_seen: f32 = 1.0
+    pub moon_seen: f32 = 1.0
+}
+
+/// What things that stand on the loch take from its light.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Cast {
+    /// Where on the water the light lies, as a share of the width, and how strong it is.
+    pub x: f32 = SUN_X
+    pub glow: f32 = 1.0
+    /// What every colour is multiplied by.
+    pub r: f32 = 1.0
+    pub g: f32 = 1.0
+    pub b: f32 = 1.0
+}
+
+pub fn Cast.on(c: Cast, rgb: u32) -> u32 {
+    let part: fn(u32, f32) -> u32 = { v, by => std.f32.clamp((v & 255u32).to_f32() * by + 0.5, 0.0, 255.0).to_u32() }
+    (part(rgb >> 16u32, c.r) << 16u32) | (part(rgb >> 8u32, c.g) << 8u32) | part(rgb, c.b)
+}
+
+/// The sun or the moon as it is drawn.
+@derive(Copy)
+struct Disc { x: f32, y: f32, r: f32, ink: Rgb, seen: f32, lit: f32 = 1.0, cos: f32 = 1.0, sin: f32 = 0.0, moon: bool = false }
+
+/// Every colour of one hour.
+@derive(Copy)
+struct Air {
+    high: Rgb, low: Rgb, cloud: Rgb
+    /// The light around the sun or the moon, and where that is.
+    glow: Rgb, glow_x: f32, glow_y: f32
+    sun: Disc, moon: Disc, stars: f32
+    far: Rgb, near: Rgb, rock: Rgb, haze: Rgb
+    /// Warm light on the upper edges of the hills, on the side of the sun.
+    rim: Rgb
+    deep: Rgb, shallow: Rgb, mist: Rgb, shoal: Rgb, foam: Rgb
+    /// The path of light on the water.
+    path: Rgb, path_x: f32
+    sand: Rgb, low_sand: Rgb, stone: Rgb, grass: Rgb, weed: Rgb
+    /// The darkest that anything may be where dark letters stand, and the lightest where pale ones do: at the top, and on
+    /// the water and the sand. Hills are never under letters.
+    over: (f32, f32), under: (f32, f32)
+}
+
+/// How it is without a `Light`: at dawn, or in moonlight.
+priv fn usual(s: Scene) -> Air {
+    let d = s.dark
+    let hy = s.horizon
+    let (x, y) = (s.w * SUN_X, hy * 0.40)
+    let disc = Disc { x, y, r: hy * 0.10, ink: rgb(1.0, 0.985, 0.955).mix(rgb(0.93, 0.94, 0.90), d), seen: 0.9 + 0.1 * d }
+    Air {
+        high: rgb(0.945, 0.925, 0.888).mix(rgb(0.055, 0.087, 0.098), d), low: rgb(0.965, 0.902, 0.858).mix(rgb(0.20, 0.29, 0.31), d)
+        cloud: rgb(0.035, 0.02, 0.012).mix(rgb(0.05, 0.06, 0.062), d)
+        glow: rgb(0.05, 0.03, 0.012).mix(rgb(0.12, 0.15, 0.15), d), glow_x: x, glow_y: y
+        sun: disc, moon: Disc { seen: 0.0, ..disc }, stars: d
+        far: rgb(0.80, 0.845, 0.835).mix(rgb(0.19, 0.275, 0.295), d), near: rgb(0.30, 0.475, 0.47).mix(rgb(0.062, 0.098, 0.108), d)
+        rock: rgb(0.80, 0.765, 0.735).mix(rgb(0.25, 0.32, 0.33), d), haze: rgb(0.945, 0.905, 0.87).mix(rgb(0.25, 0.34, 0.355), d), rim: rgb(0.0, 0.0, 0.0)
+        deep: rgb(0.69, 0.81, 0.80).mix(rgb(0.075, 0.125, 0.138), d), shallow: rgb(0.80, 0.875, 0.855).mix(rgb(0.125, 0.195, 0.21), d)
+        mist: rgb(0.945, 0.92, 0.89).mix(rgb(0.27, 0.36, 0.375), d), shoal: rgb(0.87, 0.86, 0.80).mix(rgb(0.21, 0.27, 0.275), d)
+        foam: rgb(0.17, 0.17, 0.17).mix(rgb(0.22, 0.25, 0.25), d), path: rgb(0.55, 0.48, 0.40).mix(rgb(0.62, 0.70, 0.68), d), path_x: x
+        sand: rgb(0.925, 0.888, 0.825).mix(rgb(0.175, 0.225, 0.232), d), low_sand: rgb(0.957, 0.935, 0.895).mix(rgb(0.135, 0.18, 0.19), d)
+        stone: rgb(0.80, 0.785, 0.725).mix(rgb(0.225, 0.275, 0.275), d), grass: rgb(0.56, 0.66, 0.585).mix(rgb(0.12, 0.17, 0.17), d), weed: rgb(0.52, 0.545, 0.475).mix(rgb(0.10, 0.135, 0.135), d)
+        over: (-1.0, -1.0), under: (9.0, 9.0)
+    }
+}
+
+/// An hour, by how high the sun is. What is in `land`, `water` and `sand` multiplies what is there without it.
+@derive(Copy)
+struct Hour { at: f32, high: Rgb, low: Rgb, glow: Rgb, land: Rgb, water: Rgb, sand: Rgb, path: Rgb }
+
+priv fn of(at: f32, high: Rgb, low: Rgb, glow: Rgb, land: Rgb, water: Rgb, sand: Rgb, path: Rgb) -> Hour { Hour { at, high, low, glow, land, water, sand, path } }
+
+/// The hours with dark letters, from the middle of a summer night to the middle of the day.
+priv fn clear() -> [Hour; 7] {
+    [
+        of(-16.0, rgb(0.715, 0.775, 0.835), rgb(0.815, 0.855, 0.875), rgb(0.0, 0.0, 0.0), rgb(0.72, 0.81, 0.93), rgb(0.93, 0.955, 1.01), rgb(0.895, 0.915, 0.955), rgb(0.0, 0.0, 0.0))
+        of(-8.0, rgb(0.755, 0.800, 0.860), rgb(0.915, 0.850, 0.850), rgb(0.08, 0.02, -0.01), rgb(0.78, 0.83, 0.93), rgb(0.96, 0.96, 1.01), rgb(0.92, 0.925, 0.96), rgb(0.0, 0.0, 0.0))
+        of(-2.5, rgb(0.840, 0.850, 0.885), rgb(0.985, 0.835, 0.775), rgb(0.10, -0.005, -0.075), rgb(0.89, 0.88, 0.94), rgb(1.01, 0.97, 0.985), rgb(0.96, 0.945, 0.955), rgb(0.18, 0.10, 0.04))
+        of(3.0, rgb(0.915, 0.890, 0.868), rgb(0.990, 0.838, 0.705), rgb(0.08, 0.03, -0.07), rgb(1.02, 0.95, 0.89), rgb(1.05, 0.985, 0.95), rgb(1.015, 0.98, 0.93), rgb(0.66, 0.46, 0.22))
+        of(10.0, rgb(0.940, 0.925, 0.890), rgb(0.985, 0.915, 0.840), rgb(0.07, 0.04, 0.0), rgb(1.03, 1.0, 0.95), rgb(1.02, 1.0, 0.985), rgb(1.01, 0.995, 0.97), rgb(0.60, 0.50, 0.36))
+        of(22.0, rgb(0.880, 0.918, 0.922), rgb(0.955, 0.935, 0.905), rgb(0.05, 0.04, 0.02), rgb(1.0, 1.02, 1.0), rgb(1.0, 1.0, 1.0), rgb(1.0, 1.0, 1.0), rgb(0.55, 0.50, 0.44))
+        of(45.0, rgb(0.800, 0.885, 0.918), rgb(0.935, 0.950, 0.940), rgb(0.05, 0.045, 0.03), rgb(0.98, 1.03, 1.02), rgb(0.97, 1.0, 1.025), rgb(1.0, 1.0, 0.995), rgb(0.50, 0.49, 0.46))
+    ]
+}
+
+/// The same with pale letters.
+priv fn deep() -> [Hour; 7] {
+    [
+        of(-16.0, rgb(0.048, 0.078, 0.094), rgb(0.155, 0.225, 0.250), rgb(0.0, 0.0, 0.0), rgb(0.84, 0.86, 0.90), rgb(0.82, 0.85, 0.90), rgb(0.86, 0.89, 0.93), rgb(0.0, 0.0, 0.0))
+        of(-8.0, rgb(0.068, 0.102, 0.132), rgb(0.265, 0.270, 0.305), rgb(0.10, 0.04, 0.02), rgb(0.98, 0.94, 0.98), rgb(1.0, 0.96, 1.02), rgb(0.96, 0.95, 0.98), rgb(0.0, 0.0, 0.0))
+        of(-2.5, rgb(0.100, 0.132, 0.162), rgb(0.420, 0.300, 0.268), rgb(0.16, 0.06, 0.0), rgb(1.20, 1.04, 1.02), rgb(1.16, 1.06, 1.07), rgb(1.10, 1.02, 1.02), rgb(0.20, 0.10, 0.04))
+        of(3.0, rgb(0.140, 0.172, 0.190), rgb(0.480, 0.340, 0.245), rgb(0.18, 0.09, 0.01), rgb(1.42, 1.18, 1.05), rgb(1.30, 1.18, 1.15), rgb(1.17, 1.09, 1.05), rgb(0.62, 0.40, 0.20))
+        of(10.0, rgb(0.155, 0.202, 0.222), rgb(0.390, 0.365, 0.325), rgb(0.12, 0.08, 0.04), rgb(1.45, 1.28, 1.20), rgb(1.40, 1.31, 1.28), rgb(1.28, 1.18, 1.12), rgb(0.50, 0.40, 0.28))
+        of(22.0, rgb(0.170, 0.228, 0.250), rgb(0.335, 0.375, 0.375), rgb(0.08, 0.075, 0.06), rgb(1.45, 1.36, 1.32), rgb(1.55, 1.45, 1.42), rgb(1.30, 1.24, 1.20), rgb(0.40, 0.38, 0.33))
+        of(45.0, rgb(0.185, 0.250, 0.275), rgb(0.320, 0.390, 0.400), rgb(0.07, 0.07, 0.06), rgb(1.45, 1.42, 1.40), rgb(1.60, 1.52, 1.50), rgb(1.32, 1.28, 1.25), rgb(0.36, 0.37, 0.35))
+    ]
+}
+
+priv fn hour(dark: bool, sun: f32) -> Hour {
+    let all = if dark { deep() } else { clear() }
+    if sun <= all[0].at { return all[0] }
+    for i in 1..all.len() {
+        let (a, b) = (all[i - 1], all[i])
+        if sun < b.at {
+            let t = (sun - a.at) / (b.at - a.at)
+            return of(sun, a.high.mix(b.high, t), a.low.mix(b.low, t), a.glow.mix(b.glow, t), a.land.mix(b.land, t), a.water.mix(b.water, t), a.sand.mix(b.sand, t), a.path.mix(b.path, t))
+        }
+    }
+    all[all.len() - 1]
+}
+
+@inline
+fn Rgb.times(a: Rgb, t: f32) -> Rgb { Rgb { r: a.r * t, g: a.g * t, b: a.b * t } }
+
+@inline
+fn Rgb.by(a: Rgb, b: Rgb) -> Rgb { Rgb { r: a.r * b.r, g: a.g * b.g, b: a.b * b.b } }
+
+/// How bright it looks, about.
+@inline
+fn Rgb.bright(a: Rgb) -> f32 { a.r * 0.2126 + a.g * 0.7152 + a.b * 0.0722 }
+
+/// Where something stands that is `up` degrees high. It comes up from behind the hills, keeps below the buttons at the
+/// top, and climbs slower the higher it is.
+priv fn Scene.height(s: Scene, up: f32, r: f32) -> f32 {
+    let top = std.f32.max(s.horizon * 0.37, 48.0 + r)
+    let sets = std.f32.max(s.horizon * 0.64, top + r)
+    // What has set is soon behind the hills.
+    if up < 0.0 { return sets - std.f32.max(s.horizon - sets, 0.0) * std.f32.max(up / 2.5, -1.0) }
+    sets - (sets - top) * std.f32.pow(std.f32.min(up / 50.0, 1.0), 0.62)
+}
+
+/// The same where the crag is: what is high up goes over it and rolls down its back, and only what is low sets behind it.
+priv fn Scene.over_crag(s: Scene, x: f32, up: f32, y: f32, r: f32) -> f32 {
+    std.f32.lerp(y, std.f32.min(y, s.horizon * (1.0 - s.crag(x)) - r * 0.4), step(2.0, 8.0, up))
+}
+
+/// How much moonlight there is, 0 to 1.
+priv fn moonlight(l: Light) -> f32 { step(-1.0, 14.0, l.moon) * step(-4.0, -11.0, l.sun) * std.f32.sqrt(std.f32.clamp(l.lit, 0.0, 1.0)) * l.moon_seen }
+
+/// In the dark one the moon lights up everything, as it does without an hour. How much, 0 to 1.
+priv fn lifted(l: Light, dark: bool) -> f32 { if dark { moonlight(l) * step(-6.0, -13.0, l.sun) } else { 0.0 } }
+
+fn air(s: Scene) -> Air {
+    let a = usual(s)
+    let .Some(l) = s.light else { return a }
+    let dark = s.dark > 0.5
+    let h = hour(dark, l.sun)
+    // A morning is a little cooler and more rose than an evening.
+    let warm = std.f32.clamp((h.low.r - h.low.b) * 1.6, 0.0, 0.3)
+    let low = h.low.add(rgb(-0.02, -0.02, 0.17), warm * (1.0 - l.late))
+    let shines = moonlight(l)
+    let white = rgb(1.0, 1.0, 1.0)
+    let by = lifted(l, dark)
+    let (land, sea, sand) = (h.land.mix(white, by), h.water.mix(white, by), h.sand.mix(white, by))
+    let r = s.horizon * 0.10
+    let (sun_x, moon_x) = (s.w * l.sun_x, s.w * l.moon_x)
+    let (sun_y, moon_y) = (s.over_crag(sun_x, l.sun, s.height(l.sun, r), r), s.over_crag(moon_x, l.moon, s.height(l.moon, r * 0.94), r))
+    let fall = step(if dark { 16.0 } else { 26.0 }, 1.0, l.sun)
+    let night = step(2.0, -5.0, l.sun)
+    let day = rgb(1.0, 0.988, 0.955).mix(rgb(0.83, 0.85, 0.82), s.dark)
+    let sun = Disc { x: sun_x, y: sun_y, r, ink: day.mix(rgb(0.985, 0.735, 0.500).mix(rgb(0.93, 0.66, 0.44), s.dark), fall), seen: l.sun_seen * (if dark { 0.62 + 0.30 * fall } else { 0.92 }) * step(-3.5, -2.0, l.sun) }
+    // It is the moon of the night: by day it would only be a pale patch among the clouds. It comes out as the sun goes down.
+    let moon = Disc { x: moon_x, y: moon_y, r: r * 0.94, ink: rgb(1.0, 0.995, 0.965).mix(rgb(0.93, 0.94, 0.90), s.dark), seen: l.moon_seen * step(-3.5, -2.0, l.moon) * step(0.01, 0.05, l.lit) * night, lit: l.lit, cos: std.f32.cos(l.side), sin: std.f32.sin(l.side), moon: true }
+    // The light is where the sun is, or went down, until the moon takes over.
+    let at_moon = shines > 0.02
+    let silver = rgb(0.10, 0.09, 0.06).mix(rgb(0.12, 0.15, 0.15), s.dark)
+    let turned = std.f32.min(shines * 5.0, 1.0) * step(-5.0, -9.0, l.sun)
+    let ember = h.glow.times(l.sun_seen * (1.0 - turned))
+    let sky = Air {
+        high: h.high.add(rgb(0.007, 0.009, 0.004), by), low: low.add(rgb(0.045, 0.065, 0.06), by), cloud: if dark { a.cloud } else { a.cloud.mix(rgb(0.03, 0.03, 0.03), step(8.0, 25.0, l.sun)) }
+        glow: ember, glow_x: sun_x, glow_y: std.f32.min(sun_y, s.horizon), sun, moon, stars: step(-7.0, -14.0, l.sun) * (1.0 - 0.45 * shines) * (if dark { 1.0 } else { 0.9 })
+        far: a.far.by(land).mix(low, 0.18), near: a.near.by(land), rock: a.rock.by(land), haze: a.haze.by(land).mix(low, 0.45)
+        rim: rgb(0.30, 0.15, 0.03).mix(rgb(0.34, 0.16, 0.05), s.dark).times(step(16.0, 5.0, l.sun) * step(-5.0, 0.0, l.sun) * l.sun_seen)
+        deep: a.deep.by(sea), shallow: a.shallow.by(sea), mist: a.mist.by(sea).mix(low, 0.30), shoal: a.shoal.by(sand), foam: a.foam.by(sand)
+        path: h.path.times(l.sun_seen * (1.0 - std.f32.min(shines * 50.0, 1.0))), path_x: sun_x
+        sand: a.sand.by(sand), low_sand: a.low_sand.by(sand), stone: a.stone.by(land), grass: a.grass.by(land), weed: a.weed.by(land)
+        over: if dark { (-1.0, -1.0) } else { (0.735, 0.712) }, under: if dark { (0.315, 0.440) } else { (9.0, 9.0) }
+    }
+    if at_moon { sky.path = rgb(0.32, 0.32, 0.29).mix(rgb(0.62, 0.70, 0.68), s.dark).times(shines - 0.02); sky.path_x = moon_x }
+    // Only one of the two is around its disc. They change places when neither is.
+    if turned >= 1.0 { sky.glow = silver.times((shines - 0.2) * 1.25 * step(-9.0, -13.0, l.sun)); sky.glow_x = moon_x; sky.glow_y = moon_y }
+    sky
+}
+
+/// What stands on the loch takes this from the light over it.
+pub fn Scene.cast(s: Scene) -> Cast {
+    let .Some(l) = s.light else { return Cast {} }
+    let h = hour(s.dark > 0.5, l.sun)
+    let shines = moonlight(l)
+    // A little more than half of it, because they have to stand out from the hills and the water.
+    let part: fn(f32) -> f32 = { v => 1.0 + (v - 1.0) * 0.6 }
+    let sun = step(-1.0, 4.0, l.sun) * l.sun_seen
+    let land = h.land.mix(rgb(1.0, 1.0, 1.0), lifted(l, s.dark > 0.5))
+    Cast { x: if shines > 0.02 { l.moon_x } else { l.sun_x }, glow: std.f32.max(sun * (if s.dark > 0.5 { 0.6 } else { 1.0 }), shines), r: part(land.r), g: part(land.g), b: part(land.b) }
+}
+
+/// How far down the middle of the sun is, in points.
+pub fn sun_at(s: Scene) -> f32 { air(s).sun.y }

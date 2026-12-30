@@ -28,3 +28,11 @@ uint32_t desktop_bring(uint32_t pid, const uint8_t *part, size_t len) {
         return 1;
     }
 }
+
+uint32_t desktop_seen(void) {
+    if (!NSThread.isMainThread) return 1;
+    @autoreleasepool {
+        for (NSWindow *window in NSApp.windows) if (window.occlusionState & NSWindowOcclusionStateVisible) return 1;
+        return 0;
+    }
+}

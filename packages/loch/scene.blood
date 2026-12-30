@@ -14,10 +14,12 @@ pub struct Scene {
     /// The far waterline and the near one, from the top.
     pub horizon: f32
     pub shore: f32
+    /// The hour. Without one it is always dawn, or moonlight.
+    pub light: Option<Light> = .None
 }
 
-/// Where the sun or moon stands, as a share of the width.
-pub const SUN_X: f32 = 0.42
+/// Where the sun or moon stands without a `Light`, as a share of the width.
+const SUN_X: f32 = 0.42
 
 const RIDGES: u64 = 5
 
@@ -35,19 +37,19 @@ pub fn Scene.px_h(s: Scene) -> u64 { std.f32.max(s.h * s.scale, 1.0).to_u64() }
 struct Rgb { r: f32, g: f32, b: f32 }
 
 @inline
-priv fn rgb(r: f32, g: f32, b: f32) -> Rgb { Rgb { r, g, b } }
+fn rgb(r: f32, g: f32, b: f32) -> Rgb { Rgb { r, g, b } }
 
 @inline
-priv fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
 
 @inline
-priv fn Rgb.add(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + b.r * t, g: a.g + b.g * t, b: a.b + b.b * t } }
+fn Rgb.add(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + b.r * t, g: a.g + b.g * t, b: a.b + b.b * t } }
 
 @inline
-priv fn Rgb.lift(a: Rgb, t: f32) -> Rgb { Rgb { r: a.r + t, g: a.g + t, b: a.b + t } }
+fn Rgb.lift(a: Rgb, t: f32) -> Rgb { Rgb { r: a.r + t, g: a.g + t, b: a.b + t } }
 
 @inline
-priv fn step(a: f32, b: f32, x: f32) -> f32 {
+fn step(a: f32, b: f32, x: f32) -> f32 {
     let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0)
     t * t * (3.0 - 2.0 * t)
 }
@@ -96,7 +98,7 @@ priv fn crowns(x: f32) -> f32 {
 }
 
 /// How high the crag is at `x`, as a share of the horizon.
-priv fn Scene.crag(s: Scene, x: f32) -> f32 {
+fn Scene.crag(s: Scene, x: f32) -> f32 {
     let u = x / s.w
     // Over a low loch it is lower, so that it stays below the controls.
     let tall = std.f32.clamp((s.horizon - 48.0) / (s.horizon * 0.61), 0.0, 1.0)
@@ -138,128 +140,157 @@ priv fn lines(s: Scene) -> Lines {
     out
 }
 
-/// The sky at a point. `disc` hides the sun in a reflection.
-priv fn sky(s: Scene, x: f32, y: f32, disc: f32) -> Rgb {
-    let d = s.dark
+/// The sky at a point. Without `discs` the sun and the moon are left out, as in a reflection.
+priv fn sky(s: Scene, a: Air, x: f32, y: f32, discs: bool) -> Rgb {
     let hy = s.horizon
     let v = std.f32.clamp(y / hy, 0.0, 1.0)
-    let c = rgb(0.945, 0.925, 0.888).mix(rgb(0.965, 0.902, 0.858), step(0.1, 0.85, v)).mix(rgb(0.055, 0.087, 0.098).mix(rgb(0.20, 0.29, 0.31), v), d)
+    let c = a.high.mix(a.low, std.f32.lerp(step(0.1, 0.85, v), v, s.dark))
     let cloud = noise(x * 0.006, y * 0.035) * noise(x * 0.013, y * 0.06 + 9.0)
-    c = c.add(rgb(0.035, 0.02, 0.012).mix(rgb(0.05, 0.06, 0.062), d), step(0.2, 0.6, cloud))
-    let dx = x - s.w * SUN_X
-    let dy = y - hy * 0.40
-    let r = std.f32.hypot(dx, dy)
-    c = c.add(rgb(0.05, 0.03, 0.012).mix(rgb(0.12, 0.15, 0.15), d), std.f32.exp(-r / (hy * 0.62)))
-    c = c.mix(rgb(1.0, 0.985, 0.955).mix(rgb(0.93, 0.94, 0.90), d), step(hy * 0.105, hy * 0.095, r) * (0.9 + 0.1 * d) * disc)
-    if disc * d > 0.4 {
+    c = c.add(a.cloud, step(0.2, 0.6, cloud))
+    c = c.add(a.glow, std.f32.exp(-std.f32.hypot(x - a.glow_x, y - a.glow_y) / (hy * 0.62)))
+    if !discs { return c }
+    let hidden: f32 = 0.0
+    for of in [a.moon, a.sun] {
+        if of.seen <= 0.0 { continue }
+        let (dx, dy) = (x - of.x, y - of.y)
+        let d = std.f32.hypot(dx, dy)
+        if d > of.r * 1.05 { continue }
+        let inside = step(of.r * 1.05, of.r * 0.95, d)
+        if !of.moon { c = c.mix(of.ink, inside * of.seen); continue }
+        // How far it is to the lit side, and where on that line the light ends.
+        let to = (dx * of.cos - dy * of.sin) / of.r
+        let side = (dx * of.sin + dy * of.cos) / of.r
+        let ends = (1.0 - 2.0 * of.lit) * std.f32.sqrt(std.f32.max(1.0 - side * side, 0.0))
+        // Its grey plains, always where they are.
+        let ink = of.ink.lift(-0.07 * (0.5 + 0.5 * s.dark) * step(0.45, 0.70, noise(dx * 2.6 / of.r + 4.3, dy * 2.6 / of.r + 1.7)))
+        // The rest of it is only just there.
+        c = c.lift(0.022 * inside * s.dark * of.seen).mix(ink, inside * of.seen * step(ends - 0.09, ends + 0.09, to))
+        hidden = inside
+    }
+    if a.stars > 0.0 {
         let gx = std.f32.floor(x / 9.0)
         let gy = std.f32.floor(y / 9.0)
         let k = hash(gx.to_i32(), gy.to_i32())
         if k > 0.965 {
             let ox = x / 9.0 - gx - 0.5 + (hash(gx.to_i32() + 3, gy.to_i32()) - 0.5) * 0.6
             let oy = y / 9.0 - gy - 0.5 + (hash(gx.to_i32() + 8, gy.to_i32()) - 0.5) * 0.6
-            c = c.lift(step(0.16, 0.02, std.f32.hypot(ox, oy)) * (1.0 - v) * d * 0.6)
+            c = c.lift(step(0.16, 0.02, std.f32.hypot(ox, oy)) * (1.0 - v) * a.stars * 0.6 * (1.0 - hidden))
         }
     }
     c
 }
 
-/// Sky and hills at a point. `disc` hides the sun in a reflection.
-priv fn land(s: Scene, l: Lines, x: f32, y: f32, disc: f32) -> Rgb {
-    let d = s.dark
+/// Sky and hills at a point, with or without the sun and the moon.
+priv fn land(s: Scene, a: Air, l: Lines, x: f32, y: f32, discs: bool) -> Rgb {
     let hy = s.horizon
     let col = std.f32.clamp(x * s.scale, 0.0, (l.edge.len() - 1).to_f32()).to_u64()
     // What a nearer ridge hides is not painted.
     let from = RIDGES - 1
     while from > 0 && y <= l.ridges[col * RIDGES + from] + 0.7 { from -= 1 }
     // The black is never seen: here the ridge `from` is painted all over it.
-    let c = if y > l.ridges[col * RIDGES + from] + 0.7 { rgb(0.0, 0.0, 0.0) } else { sky(s, x, y, disc) }
+    let c = if y > l.ridges[col * RIDGES + from] + 0.7 { rgb(0.0, 0.0, 0.0) } else { sky(s, a, x, y, discs) }
     for i in from..RIDGES {
         let e = l.ridges[col * RIDGES + i]
         if y > e - 0.7 {
             let k = i.to_f32() / 4.0
-            let far = rgb(0.80, 0.845, 0.835).mix(rgb(0.19, 0.275, 0.295), d)
-            let near = rgb(0.30, 0.475, 0.47).mix(rgb(0.062, 0.098, 0.108), d)
-            let q = far.mix(near, std.f32.pow(k, 1.15))
+            let q = a.far.mix(a.near, std.f32.pow(k, 1.15))
             let grain = 1.0 + 0.07 * (noise(x * 0.05 + i.to_f32() * 5.0, y * 0.12) - 0.5)
-            q = rgb(q.r * grain, q.g * grain, q.b * grain)
+            q = q.times(grain)
             if i == CRAG {
                 // Bare rock near the top, in slabs that slant away from the sun.
                 let along = x * 0.9 + y * 0.45
                 let across = y * 0.9 - x * 0.45
                 let slab = noise(along * 0.028, across * 0.13) * 0.6 + noise(along * 0.09, across * 0.36) * 0.4
-                q = q.mix(rgb(0.80, 0.765, 0.735).mix(rgb(0.25, 0.32, 0.33), d), step(0.22, 0.80, slab) * std.f32.min(s.crag(x) * 1.7, 0.85) * step(hy * 0.40, 0.0, y - e))
+                q = q.mix(a.rock, step(0.22, 0.80, slab) * std.f32.min(s.crag(x) * 1.7, 0.85) * step(hy * 0.40, 0.0, y - e))
             }
-            q = q.mix(rgb(0.945, 0.905, 0.87).mix(rgb(0.25, 0.34, 0.355), d), step(if i > CRAG { hy * (0.55 + 0.08 * i.to_f32()) } else { e }, hy + 4.0, y) * (0.62 - 0.42 * k))
+            q = q.mix(a.haze, step(if i > CRAG { hy * (0.55 + 0.08 * i.to_f32()) } else { e }, hy + 4.0, y) * (0.62 - 0.42 * k))
+            if a.rim.r > 0.0 {
+                // The low sun catches the edge, most of all right under it.
+                let off = (x - a.glow_x) / (s.w * 0.42)
+                q = q.add(a.rim, std.f32.exp(-(y - e) / (2.0 + 9.0 * (1.0 - k))) * std.f32.exp(-off * off))
+            }
             c = c.mix(q, step(e - 0.7, e + 0.7, y))
         }
     }
     c
 }
 
-priv fn water(s: Scene, l: Lines, x: f32, y: f32, edge: f32) -> Rgb {
+priv fn water(s: Scene, a: Air, l: Lines, x: f32, y: f32, edge: f32) -> Rgb {
     let d = s.dark
     let hy = s.horizon
     let far = std.f32.max((y - hy) / (s.shore - hy), 0.0)
     let z = 1.0 / (far * 1.25 + 0.09)
     let wx = (x - s.w * 0.5) * z * 0.0062
     let wy = z * 2.4
-    let a = noise(wx * 1.4, wy * 5.5)
+    let o = noise(wx * 1.4, wy * 5.5)
     let b = noise(wx * 3.1, wy * 11.0)
     let e = noise(wx * 7.0, wy * 23.0)
-    let swell = (a - 0.5) * 0.55 + (b - 0.5) * 0.32 + (e - 0.5) * 0.18
+    let swell = (o - 0.5) * 0.55 + (b - 0.5) * 0.32 + (e - 0.5) * 0.18
     let near = std.f32.min(far, 1.0)
     let qx = x + swell * 26.0 * (1.1 + far)
     let qy = std.f32.clamp(hy - (y - hy) * 0.62 - swell * 46.0 * (0.12 + far), 2.0, hy - 1.0)
-    let deep = rgb(0.69, 0.81, 0.80).mix(rgb(0.075, 0.125, 0.138), d)
-    let shallow = rgb(0.80, 0.875, 0.855).mix(rgb(0.125, 0.195, 0.21), d)
-    let c = deep.mix(shallow, step(0.1, 1.0, far)).mix(land(s, l, qx, qy, 0.0), std.f32.lerp(0.46 + 0.16 * d, 0.30, near))
+    let c = a.deep.mix(a.shallow, step(0.1, 1.0, far)).mix(land(s, a, l, qx, qy, false), std.f32.lerp(0.46 + 0.16 * d, 0.30, near))
     c = c.lift(swell * 0.10 * (1.0 - 0.35 * d))
-    let across = (x - s.w * SUN_X + swell * 30.0) / (18.0 + 95.0 * far)
+    let across = (x - a.path_x + swell * 30.0) / (18.0 + 95.0 * far)
     let path = std.f32.exp(-across * across)
     let glint = step(0.10, 0.34, swell + 0.10 * (1.0 - near))
-    c = c.add(rgb(0.55, 0.48, 0.40).mix(rgb(0.62, 0.70, 0.68), d), path * (glint * 0.55 + 0.07))
+    c = c.add(a.path, path * (glint * 0.55 + 0.07))
     // Mist on the water below the far bank. The names lie on it.
-    c = c.mix(rgb(0.945, 0.92, 0.89).mix(rgb(0.27, 0.36, 0.375), d), std.f32.exp(-(y - hy) / (18.0 - 5.0 * d)) * 0.7)
-    c = c.mix(rgb(0.87, 0.86, 0.80).mix(rgb(0.21, 0.27, 0.275), d), step(-58.0, -2.0, y - edge) * 0.62)
+    c = c.mix(a.mist, std.f32.exp(-(y - hy) / (18.0 - 5.0 * d)) * 0.7)
+    c = c.mix(a.shoal, step(-58.0, -2.0, y - edge) * 0.62)
     c
 }
 
-priv fn sand(s: Scene, x: f32, y: f32, edge: f32) -> Rgb {
+priv fn sand(s: Scene, a: Air, x: f32, y: f32, edge: f32) -> Rgb {
     let d = s.dark
     let g = noise(x * 0.9, y * 0.9) * 0.5 + noise(x * 2.3, y * 2.3) * 0.5
-    let c = rgb(0.925, 0.888, 0.825).mix(rgb(0.175, 0.225, 0.232), d).lift((g - 0.5) * 0.045 + (noise(x * 0.012, y * 0.06) - 0.5) * 0.035)
+    let c = a.sand.lift((g - 0.5) * 0.045 + (noise(x * 0.012, y * 0.06) - 0.5) * 0.035)
     let wet = rgb(0.90, 0.895, 0.88).mix(rgb(0.76, 0.80, 0.82), d)
-    c = rgb(c.r * wet.r, c.g * wet.g, c.b * wet.b).mix(c, step(2.0, 26.0, y - edge + 6.0))
-    c.mix(rgb(0.957, 0.935, 0.895).mix(rgb(0.135, 0.18, 0.19), d), step(s.shore + 20.0, std.f32.max(s.h, s.shore + 21.0), y) * 0.8)
+    c = c.by(wet).mix(c, step(2.0, 26.0, y - edge + 6.0))
+    c.mix(a.low_sand, step(s.shore + 20.0, std.f32.max(s.h, s.shore + 21.0), y) * 0.8)
 }
 
 /// The far bank at the waterline: grass, pale stones, and seaweed where the tide has been.
-priv fn stones(s: Scene, x: f32, y: f32, bank: f32) -> Rgb {
-    let d = s.dark
+priv fn stones(a: Air, x: f32, y: f32, bank: f32) -> Rgb {
     let g = noise(x * 0.16, y * 0.55)
     let up = bank - y + 5.0 * (g - 0.5)
-    let stone = rgb(0.80, 0.785, 0.725).mix(rgb(0.225, 0.275, 0.275), d)
-    let c = stone.mix(rgb(0.56, 0.66, 0.585).mix(rgb(0.12, 0.17, 0.17), d), step(4.0, 6.5, up))
-    c.mix(rgb(0.52, 0.545, 0.475).mix(rgb(0.10, 0.135, 0.135), d), step(3.0, 0.8, up))
+    let c = a.stone.mix(a.grass, step(4.0, 6.5, up))
+    c.mix(a.weed, step(3.0, 0.8, up))
 }
 
-priv fn pixel(s: Scene, l: Lines, x: f32, y: f32, col: u64) -> Rgb {
-    if y < s.horizon - BANK_H - 1.0 { return land(s, l, x, y, 1.0) }
+/// The same, lighter or darker where letters may stand and could not be read.
+priv fn readable(s: Scene, a: Air, c: Rgb, y: f32) -> Rgb {
+    let top = y < s.horizon
+    let (over, under) = if top { (a.over.0, a.under.0) } else { (a.over.1, a.under.1) }
+    let b = c.bright()
+    // It nears the limit slowly, so that no edge can be seen where it begins.
+    if b < over + SOFT && over > 0.0 { let to = if b < over - SOFT { over } else { let t = b - over + SOFT; over + t * t / (4.0 * SOFT) }; return c.lift(to - b) }
+    if b > under - SOFT { let to = if b > under + SOFT { under } else { let t = under + SOFT - b; under - t * t / (4.0 * SOFT) }; return c.times(to / b) }
+    c
+}
+
+const SOFT: f32 = 0.05
+
+/// So far down there are buttons and the name of the app.
+const HEAD: f32 = 46.0
+
+priv fn pixel(s: Scene, a: Air, l: Lines, x: f32, y: f32, col: u64) -> Rgb {
+    if y < s.horizon - BANK_H - 1.0 { let c = land(s, a, l, x, y, true); return if y < HEAD + 12.0 { readable(s, a, c, y).mix(c, step(HEAD, HEAD + 12.0, y)) } else { c } }
     let edge = l.edge[col]
     let bank = l.bank[col]
     if y < bank + 0.6 {
         let top = s.horizon - BANK_H + 7.0 * noise(x * 0.021, 14.5)
-        let c = if y < s.horizon { land(s, l, x, y, 1.0) } else { water(s, l, x, y, edge) }
-        return c.mix(stones(s, x, y, bank), step(top - 0.8, top + 0.8, y) * step(bank + 0.6, bank - 0.6, y))
+        let c = if y < s.horizon { land(s, a, l, x, y, true) } else { readable(s, a, water(s, a, l, x, y, edge), y) }
+        return c.mix(stones(a, x, y, bank), step(top - 0.8, top + 0.8, y) * step(bank + 0.6, bank - 0.6, y))
     }
     let past = y - edge
-    let c = if past < -0.8 { water(s, l, x, y, edge) } else if past > 1.2 { sand(s, x, y, edge) } else {
-        water(s, l, x, y, edge).mix(sand(s, x, y, edge), step(-0.8, 1.2, past))
+    let c = if past < -0.8 { water(s, a, l, x, y, edge) } else if past > 1.2 { sand(s, a, x, y, edge) } else {
+        water(s, a, l, x, y, edge).mix(sand(s, a, x, y, edge), step(-0.8, 1.2, past))
     }
+    c = readable(s, a, c, y)
     if past < -30.0 || past > 12.0 { return c }
     let foam = (past + 1.5) / 1.9
-    c = c.add(rgb(0.17, 0.17, 0.17).mix(rgb(0.22, 0.25, 0.25), s.dark), std.f32.exp(-foam * foam) * (0.55 + 0.45 * noise(x * 0.09, 2.5)))
+    c = c.add(a.foam, std.f32.exp(-foam * foam) * (0.55 + 0.45 * noise(x * 0.09, 2.5)))
     let second = (past + 15.0 + 5.0 * std.f32.sin(x * 0.013)) / 2.6
     c.add(rgb(0.08, 0.08, 0.08).mix(rgb(0.07, 0.08, 0.08), s.dark), std.f32.exp(-second * second) * noise(x * 0.05, 4.5))
 }
@@ -271,19 +302,20 @@ priv fn byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() 
 pub fn paint(s: Scene) -> Vec<u8> needs { std.tasks.Tasks } {
     let w = s.px_w()
     let l = lines(s)
+    let a = air(s)
     let out = Vec.filled<u8>(w * s.px_h() * 4, 255)
     let band: u64 = 16
-    std.tasks.par_for_chunks_mut(mut out, w * 4 * band) { n, mut rows => paint_rows(s, l, n * band, w, mut rows) }
+    std.tasks.par_for_chunks_mut(mut out, w * 4 * band) { n, mut rows => paint_rows(s, a, l, n * band, w, mut rows) }
     out
 }
 
-priv fn paint_rows(s: Scene, l: Lines, first: u64, w: u64, mut rows: [u8]) {
+priv fn paint_rows(s: Scene, a: Air, l: Lines, first: u64, w: u64, mut rows: [u8]) {
     for row in 0..rows.len() / (w * 4) {
         let py = first + row
         let y = (py.to_f32() + 0.5) / s.scale
         for px in 0..w {
             // A little grain keeps the long gradients from showing bands.
-            let c = pixel(s, l, (px.to_f32() + 0.5) / s.scale, y, px).lift((hash(px.to_i32(), py.to_i32()) - 0.5) * 0.011)
+            let c = pixel(s, a, l, (px.to_f32() + 0.5) / s.scale, y, px).lift((hash(px.to_i32(), py.to_i32()) - 0.5) * 0.011)
             let at = (row * w + px) * 4
             rows[at] = byte(c.r)
             rows[at + 1] = byte(c.g)

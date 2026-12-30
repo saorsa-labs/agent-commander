@@ -58,6 +58,7 @@ blood build apps/mootstone -o build/mootstone
 - **Fae** stands by your boat. Press her to talk. A person who shared their Fae with you has her above their house, with her light on: press the house to write to the person, or their Fae to write to her.
 - **Smoke** from a chimney means that this person wrote to you and you have not read it yet, or offers you a file.
 - **Files**, a button on Fae's page, shows what people sent you over x0x: what they offer, with *Take* and *Turn down*, what is on its way, and what arrived, with a button that shows it in its folder. Nothing comes before you take it, and nothing is opened. Files from strangers are counted, never drawn. x0x forgets its list when it starts again; the files stay in its `transfers` folder.
+- **The light** is that of the hour: the sun goes from east to west as it does where you are, and at night the moon comes out as it really is. MootStone works this out from the clock and the time zone of your computer, so it can be some minutes from when you see it. It asks nobody, and tells nobody. On Windows, and with a zone that names no town, the sun is always up from six to six.
 - **The page** beside the loch is about whatever you pressed. The bar on top of it shows everything, or only people, agents, machines or spaces. *In words* shows the loch as lists.
 
 *Yours* shows every machine and agent of yours, also those that nobody else can reach. *Network* shows who this machine is connected with, and how far away they are.
@@ -193,7 +194,8 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 - `packages/fae_io_v1`, `fae_membrane`, `fae_gate`, `fae_inference`, `fae_butler`, `fae_ext_v1`, `fae_x0x`, `fae_x0x_http`, `fae_inference_sidecar`, `fae_hex` — Blood-native Fae core, zero-cap security kernel (`caps: []`), closed 6-route loopback `x0xd` HTTP client (`caps: [.Net]`), `llama-server` / future `llama.blood` sidecar boundary, `fae_ext_v1` self-rewriting extension staging/rollback contract, and `anomalyco/hex` STT hotkey contract (`Option`/`Alt` global, `Control+Option`/`Ctrl+Alt` direct to Fae as `Via::Speech`).
 - `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them (`wire`, `model`, `words`), messages and commands (`act`, `letters`), sharing (`deed`) and the network (`net`). No drawing.
 - `packages/calls`, `packages/voice_box` and `packages/picture_box` — the calls: what x0x is asked and what follows from it, the microphone, speaker and Opus, and H.264 made and shown by macOS itself. In the app, `exchange.blood` carries a call out, `eyes.blood` its pictures, `phone.blood` says what a press does, and `phone_view.blood` draws it.
-- `packages/loch` — paints the loch, in daylight and at night.
+- `packages/loch` — paints the loch at any hour, in light and in dark. What is written on it can be read at all of them, and `hours_tests.blood` in the app holds it to that.
+- `packages/almanac` — where the sun and the moon stand, from the clock and the time zone alone.
 - `packages/x0x_base` — Full zero-stub port of `x0x_base` (`is_loopback`, `clean_capped`, daemon/identity/WoT/DM/stores/sandbox/bootstrap/upgrade).
 - `packages/harness_registry` — All 10 built-in `x0x 0.67.1` adapters, `foreign-wake` defaults, exact argv planner, label & custom TOML profile validators.
 - `packages/moot_core` — Provider- & hardware-agnostic endpoint/role registry, fail-closed forbid-before-permit policy/approval engine, and Stage-gate lock invariants.

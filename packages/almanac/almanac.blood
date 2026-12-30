@@ -1,0 +1,190 @@
+/// Where the sun and the moon stand, worked out from the clock and from where this computer's time zone is. It asks for
+/// no permission to know the place, and asks nobody. A zone can be wide, so the sun may rise and set half an hour from when
+/// it does where you are, and in a few places an hour.
+///
+/// The sun is right to a hundredth of a degree and the moon to about a third, without the bending of the light by the
+/// air, which lifts both by half a degree where they rise.
+namespace almanac
+
+/// A place on earth, in degrees: north and east count up.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub north: f64
+    pub east: f64
+    /// Nobody knows how far north it is. The sun is then up from six to six, all year.
+    pub guessed: bool = false
+}
+
+/// How something in the sky is seen by somebody who looks towards where the sun stands at noon.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    /// How high it is, in degrees. Below 0 it has set.
+    pub up: f64
+    /// From -1 on the left to 1 on the right: it rises at the one end and sets at the other when its day is a long one,
+    /// and keeps to the middle when it is short.
+    pub along: f64
+    /// How much of it is before us, 0 to 1. In a summer without a night the sun goes behind us at midnight.
+    pub before: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Sky {
+    pub sun: Spot
+    pub moon: Spot
+    /// How much of the moon is lit, 0 to 1.
+    pub lit: f64
+    /// Which side of it: the angle from the right, up, in radians.
+    pub side: f64
+    /// We look to the north, so all of it goes from the right to the left.
+    pub turned: bool
+}
+
+const TURN: f64 = 6.283185307179586
+
+priv fn rad(deg: f64) -> f64 { deg * TURN / 360.0 }
+priv fn deg(rad: f64) -> f64 { rad * 360.0 / TURN }
+/// The sine of so many degrees, which may be many turns.
+priv fn sine(d: f64) -> f64 { std.f64.sin(rad(d - 360.0 * std.f64.floor(d / 360.0))) }
+/// The same angle, from -180 to 180.
+priv fn round(d: f64) -> f64 { d - 360.0 * std.f64.floor((d + 180.0) / 360.0) }
+
+/// A direction in the sky among the stars: along the equator, and north of it, in degrees.
+@derive(Copy)
+struct Star { ra: f64, dec: f64 }
+
+/// From along the sun's path, and north of it.
+priv fn star(long: f64, lat: f64, days: f64) -> Star {
+    let (sl, cl) = std.f64.sin_cos(rad(round(long)))
+    let (sb, cb) = std.f64.sin_cos(rad(lat))
+    let (se, ce) = std.f64.sin_cos(rad(23.439 - 0.00000036 * days))
+    Star { ra: deg(std.f64.atan2(ce * cb * sl - se * sb, cb * cl)), dec: deg(std.f64.asin(std.f64.clamp(se * cb * sl + ce * sb, -1.0, 1.0))) }
+}
+
+// Both from the pages on low precision in the Astronomical Almanac.
+priv fn sun(days: f64) -> Star {
+    let g = 357.529 + 0.98560028 * days
+    star(280.459 + 0.98564736 * days + 1.915 * sine(g) + 0.020 * sine(2.0 * g), 0.0, days)
+}
+
+priv fn moon(days: f64) -> Star {
+    let t = days / 36_525.0
+    let long = 218.32 + 481_267.881 * t + 6.29 * sine(135.0 + 477_198.87 * t) - 1.27 * sine(259.3 - 413_335.36 * t) + 0.66 * sine(235.7 + 890_534.22 * t)
+        + 0.21 * sine(269.9 + 954_397.74 * t) - 0.19 * sine(357.5 + 35_999.05 * t) - 0.11 * sine(186.5 + 966_404.03 * t)
+    let lat = 5.13 * sine(93.3 + 483_202.02 * t) + 0.28 * sine(228.2 + 960_400.89 * t) - 0.28 * sine(318.3 + 6_003.15 * t) - 0.17 * sine(217.6 - 407_332.21 * t)
+    star(long, lat, days)
+}
+
+/// The same as an arrow from here: to the east, to the north, and up.
+@derive(Copy)
+struct Arrow { e: f64, n: f64, u: f64 }
+
+priv fn Arrow.dot(a: Arrow, b: Arrow) -> f64 { a.e * b.e + a.n * b.n + a.u * b.u }
+
+/// How far past its highest point it is, in degrees.
+priv fn past(s: Star, p: Place, days: f64) -> f64 { round(280.46061837 + 360.98564736629 * days + p.east - s.ra) }
+
+priv fn arrow(s: Star, p: Place, days: f64) -> Arrow {
+    let (sh, ch) = std.f64.sin_cos(rad(past(s, p, days)))
+    let (sd, cd) = std.f64.sin_cos(rad(s.dec))
+    let (sp, cp) = std.f64.sin_cos(rad(p.north))
+    Arrow { e: -cd * sh, n: sd * cp - cd * ch * sp, u: sd * sp + cd * ch * cp }
+}
+
+priv fn up(a: Arrow) -> f64 { deg(std.f64.asin(std.f64.clamp(a.u, -1.0, 1.0))) }
+
+priv fn spot(s: Star, p: Place, days: f64, up: f64, way: f64) -> Spot {
+    let h = past(s, p, days)
+    // How far past its highest point it sets.
+    let c = -std.f64.sin(rad(p.north)) * std.f64.sin(rad(s.dec)) / std.f64.max(std.f64.cos(rad(p.north)) * std.f64.cos(rad(s.dec)), 0.000001)
+    let sets = deg(std.f64.acos(std.f64.clamp(c, -1.0, 1.0)))
+    Spot { up, along: way * std.f64.clamp(h / std.f64.max(sets, 90.0), -1.0, 1.0), before: std.f64.clamp((172.0 - std.f64.abs(h)) / 10.0, 0.0, 1.0) }
+}
+
+/// The sky over `p` at `unix`, in seconds since 1970.
+pub fn at(p: Place, unix: i64) -> Sky {
+    let days = unix.to_f64() / 86_400.0 - 10_957.5
+    let (s, m) = (sun(days), moon(days))
+    let real = arrow(s, p, days)
+    let s = if p.guessed { Star { ra: s.ra, dec: 0.0 } } else { s }
+    let (to_s, to_m) = (arrow(s, p, days), arrow(m, p, days))
+    // Where the sun is north at noon we look north, and there it goes from the right to the left.
+    // It is settled at noon for a day: then the sun is in the middle either way, and the moon is not looked at.
+    let noon = std.f64.floor(days + p.east / 360.0) - p.east / 360.0
+    let way: f64 = if p.guessed || p.north >= sun(noon).dec { 1.0 } else { -1.0 }
+    let high = up(to_m)
+    // The moon is near enough to stand lower from here than from the middle of the earth.
+    let high = high - 0.95 * std.f64.cos(rad(high))
+    // Its lit side is the one towards the sun. Up and right are as somebody sees them who looks at the moon.
+    let top = Arrow { e: -to_m.u * to_m.e, n: -to_m.u * to_m.n, u: 1.0 - to_m.u * to_m.u }
+    let right = Arrow { e: to_m.n, n: -to_m.e, u: 0.0 }
+    Sky { sun: spot(s, p, days, up(to_s), way), moon: spot(m, p, days, high, way), lit: (1.0 - real.dot(to_m)) / 2.0, side: std.f64.atan2(real.dot(top), real.dot(right)), turned: way < 0.0 }
+}
+
+// ---- Where this computer is
+
+/// The zone that a path such as `/usr/share/zoneinfo/Europe/London` names.
+pub fn zone(path: str) -> str {
+    let at = path.find("zoneinfo/") ?? return ""
+    let name = path[at + 9..].clone()
+    // Some systems keep the same zones twice more in there.
+    for x in ["posix/", "right/"] { if name.starts_with(x) { return name[x.len()..].clone() } }
+    name
+}
+
+/// Where a zone's own town is. `table` is the system's `zone.tab`, and `others` its `tzdata.zi`, which knows older names.
+pub fn find(name: str, table: str, others: str) -> Option<Place> {
+    if name.is_empty() { return .None }
+    if row(name, table) is .Some(p) { return .Some(p) }
+    for x in others.lines() {
+        if !x.starts_with("L ") { continue }
+        let parts = x.split(" ")
+        if parts.len() == 3 && parts[2] == name { return row(parts[1], table) }
+    }
+    .None
+}
+
+priv fn row(name: str, table: str) -> Option<Place> {
+    for x in table.lines() {
+        if x.starts_with("#") { continue }
+        let parts = x.split("\t")
+        if parts.len() >= 3 && parts[2] == name { return both(parts[1]) }
+    }
+    .None
+}
+
+/// `+5130-00007` or `+513030-0000731`.
+priv fn both(at: str) -> Option<Place> {
+    if at.len() < 2 { return .None }
+    let cut = (at[1..].find("+") ?? at[1..].find("-") ?? return .None) + 1
+    let north = one(at[..cut].clone(), 2) ?? return .None
+    let east = one(at[cut..].clone(), 3) ?? return .None
+    .Some(Place { north, east })
+}
+
+/// `+DDMM` or `+DDMMSS`, with `whole` digits for the degrees.
+priv fn one(x: str, whole: u64) -> Option<f64> {
+    if x.len() != whole + 3 && x.len() != whole + 5 { return .None }
+    let n: fn(str) -> Option<f64> = { t => try { .Some(std.num.parse_u64(t)?.to_f64()) } catch { _ => .None } }
+    let d = n(x[1..whole + 1].clone()) ?? return .None
+    let m = n(x[whole + 1..whole + 3].clone()) ?? return .None
+    let s = if x.len() == whole + 5 { n(x[whole + 3..].clone()) ?? return .None } else { 0.0 }
+    let all = d + m / 60.0 + s / 3600.0
+    .Some(if x.starts_with("-") { -all } else { all })
+}
+
+/// When there is no table: the middle of the zone, by how far its clock is from UTC in seconds.
+pub fn guess(ahead: i64) -> Place { Place { north: 40.0, east: ahead.to_f64() / 240.0, guessed: true } }
+
+const TABLES: str = "/usr/share/zoneinfo"
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "" } }
+
+/// Where this computer's time zone is. It is read from the system and told to nobody.
+pub fn here(ahead: i64) -> Place needs { std.sys.Fs } {
+    let name = zone(try { std.sys.Fs.resolve("/etc/localtime")? } catch { _ => "" })
+    if name.is_empty() { return guess(ahead) }
+    let table = read("$TABLES/zone.tab")
+    if table.is_empty() { table = read("$TABLES/zone1970.tab") }
+    // The other list is a large one, and seldom needed.
+    row(name, table) ?? find(name, table, read("$TABLES/tzdata.zi")) ?? guess(ahead)
+}
