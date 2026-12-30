@@ -58,7 +58,7 @@ pub enum Unfit {
 
 /// Unpacks a version beside the program at `live`: its parts where they belong, and its program at `staged`, from
 /// where it can change places. `room` is used in between, and gone afterwards.
-pub fn unpack(live: str, v: upkeep.version.Version, os: std.os.Os, archive: [u8], room: str, staged: str) needs { std.sys.Fs } fails { Unfit } {
+pub fn unpack(live: str, v: upkeep.version.Version, os: std.os.Os, archive: [u8], room: str, staged: str) needs { std.sys.Fs, std.sys.Clock } fails { Unfit } {
     defer { let _ = try std.sys.Fs.remove_tree(room) }
     try { let _ = x0x_base.archive.extract_archive_unwrap_root_bytes(if os is .Windows { .Zip } else { .TarGz }, archive, room)? } catch { x0x_base.archive.ArchiveError.IoError => fail Unfit.Disk, _ => fail Unfit.Strange }
     let (new, its) = (std.path.join(room, program(os)), std.path.join(room, parts(v)))
@@ -69,8 +69,8 @@ pub fn unpack(live: str, v: upkeep.version.Version, os: std.os.Os, archive: [u8]
     try {
         std.sys.Fs.remove_tree(to)?
         // In one step, so that nobody ever finds half of them.
-        std.sys.Fs.rename(its, to)?
-        std.sys.Fs.rename(new, staged)?
+        x0x_base.upgrade.rename_with_retry(its, to, os)?
+        x0x_base.upgrade.rename_with_retry(new, staged, os)?
     } catch { _ => fail Unfit.Disk }
     let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))
 }

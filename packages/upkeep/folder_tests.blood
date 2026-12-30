@@ -17,7 +17,8 @@ fn packed_with(os: std.os.Os, files: Vec<(str, str)>) -> Vec<u8> {
     if os is .Windows { x0x_base.archive.build_zip(items) } else { x0x_base.archive.build_ustar_gzip(items) }
 }
 
-fn target_of(os: std.os.Os) -> str { upkeep.offer.target(os, x0x_base.bootstrap.current_arch()) }
+/// As on a PC, whatever this test runs on.
+fn target_of(os: std.os.Os) -> str { upkeep.offer.target(os, .Some(.X64)) }
 
 fn offer_of(version: str, os: std.os.Os, file: [u8]) -> upkeep.offer.Offer { upkeep.offer.Offer { target: target_of(os), ..offered(version, file) } }
 
@@ -31,7 +32,7 @@ fn unpacked(os: std.os.Os) -> Home needs { std.sys.Fs, std.sys.Process } fails {
     std.sys.Fs.make_dir_all("/home/update")?
     std.sys.write_text(live(os), "program 0.1.0-pre.4")?
     std.sys.write_text("$ROOT/parts-0.1.0-pre.4/mootstone-ear", "ear 0.1.0-pre.4")?
-    at("/home/update", live(os), v("0.1.0-pre.4"), os, [public(1), public(2)])?
+    Home { target: target_of(os), ..at("/home/update", live(os), v("0.1.0-pre.4"), os, [public(1), public(2)])? }
 }
 
 fn runs(os: std.os.Os) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(live(os)) ?? "" }
@@ -40,11 +41,7 @@ fn hears(version: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$ROOT
 
 fn count(dir: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.list(dir) ?? []).len() }
 
-/// The systems whose packages this processor could run.
-fn systems() -> Vec<std.os.Os> {
-    let all: Vec<std.os.Os> = [.Linux, .Windows]
-    all.filter({ os => !target_of(os).is_empty() })
-}
+fn systems() -> Vec<std.os.Os> { [.Linux, .Windows] }
 
 test "a signature counts for one archive, and only from one of our keys" {
     let text = std.bytes.of_str(upkeep.folder.sworn("a.zip", "00"))
@@ -193,5 +190,30 @@ test "without keys, or outside of its folder, a copy does not replace itself and
         assert (try at("/home/update", "$ROOT/other", now, .Linux, [public(1)])).is_err()
         // None are set until the owner of the project has made them.
         for k in upkeep.folder.keys() { assert k.len() == 64 && std.enc.is_lower_hex(k) }
+    }
+}
+
+test "on Windows a version that could not come into place may be tried again, and one that failed may not" {
+    provide { std.sys.MemFs, Signs } {
+        let h = unpacked(.Windows)?
+        let j = x0x_base.upgrade.UpgradeJournal { status: "rolled_back", seq: v("0.1.0-pre.5").seq(), previous_seq: h.now.seq(), live_path: h.unit.live_path.clone(), previous_path: "${h.unit.live_path}.previous", staged_path: x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, 5, "a"), sha256_hex: std.enc.hex_32(std.crypto.sha256([])), started_at: 1, deadline: 2, bad_seq: .Some(v("0.1.0-pre.5").seq()), bad_seqs: [v("0.1.0-pre.5").seq()] }
+        x0x_base.upgrade.write_journal_atomic(journal(h), j)?
+        assert !barred(h, v("0.1.0-pre.5")).is_empty()
+        unblame(h, .Some(j.clone()))
+        assert !barred(h, v("0.1.0-pre.5")).is_empty()
+        x0x_base.upgrade.write_journal_atomic(journal(h), j)?
+        unblame(h, .None)
+        assert barred(h, v("0.1.0-pre.5")).is_empty() && mend(h, [], 3) == .Open("")
+    }
+}
+
+test "what a cut power left behind is cleared away" {
+    provide { std.sys.MemFs, Signs } {
+        let h = unpacked(.Windows)?
+        std.sys.write_text("${live(.Windows)}.stale-restore-1", "x")?
+        std.sys.Fs.make_dir_all(shelf(h))?
+        std.sys.write_text(std.path.join(shelf(h), "old.zip"), "x")?
+        tidy(h)
+        assert count(ROOT) == 2 && count(shelf(h)) == 0
     }
 }

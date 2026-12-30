@@ -4,7 +4,7 @@ minute. It downloads nothing, and its key is made for this run only.
 
     python3 scripts/try-update.py
 """
-import os, pathlib, platform, shutil, subprocess, sys, tempfile, time
+import os, pathlib, platform, shutil, signal, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
@@ -46,8 +46,8 @@ def main():
     before = PROBE.read_text()
     try:
         programs = {}
-        for version, broken in (("0.0.1", False), ("0.0.2", False), ("0.0.3", True)):
-            PROBE.write_text(f'namespace renewal_probe.version\npub const VERSION: str = "{version}"\npub const BROKEN: bool = {str(broken).lower()}\n')
+        for version, fault in (("0.0.1", ""), ("0.0.2", ""), ("0.0.3", "breaks"), ("0.0.4", "hangs")):
+            PROBE.write_text(f'namespace renewal_probe.version\npub const VERSION: str = "{version}"\npub const FAULT: str = "{fault}"\n')
             programs[version] = work / f"probe-{version}{EXE}"
             run(blood, "build", "fixtures/renewal-probe", "-o", programs[version], cwd=ROOT, stdout=subprocess.DEVNULL)
             if WINDOWS:
@@ -63,18 +63,18 @@ def main():
     live = folder(work / "a home with spaces", "0.0.1", programs["0.0.1"])
     app = live / f"mootstone{EXE}"
 
-    def log():
-        at = room / "log"
+    def log(at=room):
+        at = work / at / "log"
         return at.read_text().splitlines() if at.exists() else []
 
     def start(*more, code=0):
         got = subprocess.run([str(app), str(room), key, *map(str, more)], timeout=120).returncode
         assert got == code, (got, log())
 
-    def until(line, times=1):
+    def until(line, times=1, at=room):
         end = time.time() + 100
-        while log().count(line) < times:
-            assert time.time() < end, ("never: " + line, log())
+        while log(at).count(line) < times:
+            assert time.time() < end, ("never: " + line, log(at))
             time.sleep(0.2)
 
     def lies():
@@ -98,13 +98,16 @@ def main():
     start(two, "0.0.2")
     assert lies() == beside("0.0.1"), lies()
     # Another window of the old one is open meanwhile, and its program runs from the file that is replaced.
-    other = subprocess.Popen([str(app), str(work / "elsewhere"), key]) if not WINDOWS else None
+    other = subprocess.Popen([str(app), str(work / "elsewhere"), key, "wait"])
+    until("0.0.1 is well", at="elsewhere")
     start()
     until("0.0.2 is new and well")
     until("0.0.2 tidied")
-    if other:
-        other.wait()
+    assert other.poll() is None
+    assert (live / "parts-0.0.1/helper").exists()
+    other.wait(timeout=60)
     assert app.read_bytes() == programs["0.0.2"].read_bytes()
+    start()
     start()
     assert lies() == beside("0.0.2"), lies()
     assert (live / "parts-0.0.2/helper").read_text() == "0.0.2"
@@ -119,6 +122,30 @@ def main():
     assert app.read_bytes() == programs["0.0.2"].read_bytes()
     start()
     assert lies() == beside("0.0.2"), (lies(), log())
+
+    # The power fails after one that hangs has come into place, and the next start is much later.
+    start(packed(work, "0.0.4", programs["0.0.4"]), "0.0.4")
+    starter = subprocess.Popen([str(app), str(room), key])
+    end = time.time() + 60
+    while not (hangs := [l for l in log() if l.startswith("0.0.4 hangs ")]):
+        assert time.time() < end, log()
+        time.sleep(0.1)
+    starter.kill()
+    os.kill(int(hangs[0].split()[-1]), signal.SIGTERM)
+    starter.wait()
+    time.sleep(1)
+    assert app.read_bytes() == programs["0.0.4"].read_bytes()
+    count = log().count("0.0.2 is well")
+    (room / "later").write_text("200")
+    start()
+    until("0.0.2 is well", count + 1)
+    time.sleep(3)
+    start()
+    assert lies() == beside("0.0.2"), (lies(), log())
+
+    if WINDOWS:
+        start("look", sys.executable)
+        assert log()[-1] == "0.0.2 console 0 path false root false", log()[-1]
     print("\n".join(log()))
     print("ok: it replaced itself, and went back when the new one broke")
     shutil.rmtree(work, ignore_errors=True)

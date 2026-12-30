@@ -40,6 +40,8 @@ pub struct Home {
     pub os: std.os.Os = .MacOs
     /// Whose signatures count on Windows and Linux.
     pub keys: Vec<str> = []
+    /// The packages that fit this machine, as `upkeep.offer.target` calls them.
+    pub target: str = ""
     /// How the program looked on the disk when this one started, on Windows and Linux.
     pub stamp: str = ""
 }
@@ -74,7 +76,7 @@ pub fn at(dir: str, self_path: str, now: upkeep.version.Version, os: std.os.Os, 
     let whole = if os is .MacOs { unit.kind is .MacAppBundle } else { (std.path.file_name(unit.live_path) ?? "").lower() == upkeep.folder.program(os) && upkeep.folder.is_kind(std.path.join(unit.parent_dir, upkeep.folder.parts(now)), .Dir) }
     if !whole { fail Failed { why: if os is .MacOs { "This copy runs outside of an app, so it does not replace itself." } else { "This copy is not in the folder it came in, so it does not replace itself." } } }
     try { x0x_base.upgrade.check_parent_writable(unit.parent_dir)? } catch { _ => fail Failed { why: "Your account may not change the folder that MootStone is in. Ask whoever looks after this machine, or move it to a folder of your own." } }
-    Home { dir: dir.clone(), unit: move unit, now, os, keys: keys.clone(), stamp: if os is .MacOs { "" } else { stamp(self_path) } }
+    Home { dir: dir.clone(), unit: move unit, now, os, keys: keys.clone(), target: upkeep.offer.target(os, x0x_base.bootstrap.current_arch()), stamp: if os is .MacOs { "" } else { stamp(self_path) } }
 }
 
 fn stamp(path: str) -> str needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => "${st.len} ${st.modified}", .Err(_) => "" } }
@@ -175,9 +177,8 @@ fn store(h: Home, o: upkeep.offer.Offer, signature: Vec<u8>, archive: [u8]) -> R
 /// Which version `archive` is, when it is ours, made for this machine and may be put in place.
 fn vouch(h: Home, r: Ready, name: str, archive: [u8], signature: [u8]) -> upkeep.version.Version needs { std.sys.Fs } fails { Failed } {
     let v = fits(h, r)?
-    let target = upkeep.offer.target(h.os, x0x_base.bootstrap.current_arch())
     // The name says which version it is, and is signed with it: an older MootStone under a newer name goes no further.
-    if target.is_empty() || name != upkeep.offer.named(v, target) { fail Failed { why: "What was offered as MootStone ${r.version} is something else, so it was thrown away." } }
+    if h.target.is_empty() || name != upkeep.offer.named(v, h.target) { fail Failed { why: "What was offered as MootStone ${r.version} is something else, so it was thrown away." } }
     if !upkeep.folder.ours(h.keys, name, std.enc.hex_32(std.crypto.sha256(archive)), signature) { fail Failed { why: "The new version does not carry the signature of MootStone, so it was thrown away." } }
     let no = barred(h, v)
     if !no.is_empty() { fail Failed { why: no } }
@@ -267,7 +268,7 @@ pub fn begin(h: Home, args: Vec<str>, unix: u64) -> Begun needs { std.sys.Fs, st
     let newer = if ready is .Some(r) { if upkeep.version.parse(r.version) is .Some(v) { upkeep.version.follows(h.now, v) } else { false } } else { false }
     // It is taken off the list first, so that it is tried once, whatever happens.
     m.ready = .None
-    if ready is .Some(r) && newer { m.gave_up = r.version.clone(); m.why = "It did not start properly, so the one before it stayed." }
+    if ready is .Some(r) && newer { m.gave_up = r.version.clone(); m.why = "It could not be put in place or did not start properly, so the one before it stayed." }
     if ready.is_some() { keep(h.dir, m) }
     let got: std.Result<upkeep.version.Version, Failed> = if ready is .Some(r) && newer { try swap(h, r, unix) } else { .Err(Failed { why: "" }) }
     if got is .Err(e) && ready.is_some() {
@@ -312,7 +313,7 @@ fn exchange(h: Home, r: Ready, unix: u64) -> upkeep.version.Version needs { std.
     let staged = x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, v.seq(), "program")
     try { upkeep.folder.unpack(h.unit.live_path, v, h.os, archive.view_of(), x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, v.seq(), "room"), staged)? } catch {
         upkeep.folder.Unfit.Strange => fail Failed { why: "What it holds is not MootStone ${r.version}, so it was thrown away." }
-        upkeep.folder.Unfit.Disk => fail Failed { why: "It could not be unpacked. Is the disk full?", luck: true }
+        upkeep.folder.Unfit.Disk => fail Failed { why: "It could not be unpacked. Is the disk full, or does another program have one of its files open?", luck: true }
     }
     change(h, staged, v, r.sha256, unix)?
     let _ = try std.sys.Fs.remove_tree(shelf(h))
@@ -320,10 +321,22 @@ fn exchange(h: Home, r: Ready, unix: u64) -> upkeep.version.Version needs { std.
 }
 
 fn change(h: Home, staged: str, v: upkeep.version.Version, sha256: str, unix: u64) needs { std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let before = try x0x_base.upgrade.read_journal(journal(h))
     try {
         let _ = x0x_base.upgrade.swap_staged_for_restart(staged, v.seq(), h.now.seq(), sha256, unix + YEAR, h.unit.live_path, journal(h), unix, h.os)?
     // On Windows something may only look at the file for a moment, such as what looks for viruses.
-    } catch { _ => fail Failed { why: "The system did not let MootStone change its own folder.", luck: h.os is .Windows } }
+    } catch { _ => { if h.os is .Windows { unblame(h, if before is .Ok(.Some(j)) { .Some(j.clone()) } else { .None }) }; fail Failed { why: "The system did not let MootStone change its own folder.", luck: h.os is .Windows } } }
+}
+
+/// A version that never came into place did not fail, so it may be tried again.
+fn unblame(h: Home, before: Option<x0x_base.upgrade.UpgradeJournal>) needs { std.sys.Fs } {
+    if (try x0x_base.upgrade.read_journal(journal(h))) is .Ok(.Some(j)) && j.status == "rolled_back" {
+        let now = j.clone()
+        now.status = "aborted"
+        now.bad_seq = if before is .Some(b) { b.bad_seq } else { .None }
+        now.bad_seqs = if before is .Some(b) { b.bad_seqs.clone() } else { [] }
+        let _ = try x0x_base.upgrade.write_journal_atomic(journal(h), now)
+    }
 }
 
 /// The first picture is drawn, so this version works. Returns whether it was new.
@@ -356,7 +369,9 @@ pub fn tidy(h: Home) needs { std.sys.Fs, std.sys.Process } {
     let mine = !(h.os is .MacOs) && stamp(h.unit.live_path) == h.stamp
     if settled && mine && !(std.sys.Fs.exists(before) ?? true) { upkeep.folder.sweep(h.unit.live_path, h.now) }
     if settled && applied { let _ = try std.sys.Fs.remove_tree(before) }
-    if memo(h.dir).ready.is_none() { x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path) }
+    // Windows cannot delete a program that runs, so it was only moved aside.
+    if settled && mine { x0x_base.upgrade.cleanup_stale_files(h.unit.live_path) }
+    if memo(h.dir).ready.is_none() { forget(h) }
     x0x_base.upgrade.release_upgrade_lock(move lock)
 }
 
