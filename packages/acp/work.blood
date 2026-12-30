@@ -5,7 +5,14 @@ namespace acp.work
 /// Which program, and where it works. `path` is the PATH that it gets; everything else it inherits, as when its owner
 /// starts it. What only reads in the folders of `reads` is not asked about. With a fence, nothing that stays on
 /// this computer is asked about, and it does not start when the fence does not hold.
-pub struct Job { pub run: Vec<str>, pub path: str, pub cwd: str, pub prompt: str, pub reads: Vec<str> = [], pub fence: Option<acp.fence.Fence> = .None, pub leave: Leave = .Owner }
+pub struct Job { pub run: Vec<str>, pub path: str, pub cwd: str, pub prompt: str, pub reads: Vec<str> = [], pub fence: Option<acp.fence.Fence> = .None, pub leave: Leave = .Owner,
+    /// It answers each piece of work with `Said.Word`, and waits for `Order.More` until it is told that it is enough.
+    pub stays: bool = false,
+    /// It is to answer fast.
+    pub brisk: bool = false,
+    /// How long one piece of work may take.
+    pub most_ms: u64 = MOST_MS
+}
 
 /// Who gives leave for what is not allowed by itself.
 @derive(Copy, Eq, Show)
@@ -22,6 +29,9 @@ pub enum Order {
     /// The question's number, the answer, and whether the same command may run again without asking, until this ends.
     Answer { n: u64, yes: bool, again: bool }
     Stop
+    /// Another piece of work for one that stays, and pictures to look at.
+    More { text: str, pictures: Vec<str> }
+    Enough
 }
 
 pub enum Said {
@@ -29,6 +39,8 @@ pub enum Said {
     Doing(str)
     /// What waits for an answer, the oldest first. Sent whenever that changes.
     Asks(Vec<acp.talk.Asked>)
+    /// Its answer, and whether it can look at pictures. Only from one that stays.
+    Word(str, bool)
 }
 
 const MOST_TAIL: u64 = 400
@@ -38,7 +50,7 @@ const MOST_MS: u64 = 60 * 60 * 1000
 const START_MS: u64 = 120_000
 
 /// Whether it took too long. One that is done never did, however long that was.
-pub fn late(stage: acp.talk.Stage, worked: u64) -> bool { match stage { .Greeting | .Opening => worked > START_MS, .Working => worked > MOST_MS, .Done => false } }
+pub fn late(stage: acp.talk.Stage, worked: u64, most: u64) -> bool { match stage { .Greeting | .Opening | .Settling => worked > START_MS, .Working => worked > most, .Done => false } }
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
@@ -110,6 +122,8 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
     let reads: Vec<str> = [folder.clone()]
     for r in job.reads { if (try std.sys.Fs.resolve(r)) is .Ok(real) { reads.push(real) } }
     let t = acp.talk.Talk.new(folder, job.prompt)
+    t.brisk = job.brisk
+    let (enough, answered) = (false, false)
     // Commands that may run again without asking.
     let again: Vec<str> = []
     let out = std.bytes.Bytes.new()
@@ -122,6 +136,8 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
         while orders.try_recv() is .Ok(o) {
             match o {
                 .Stop => t.stop()
+                .More { text, pictures } => { t.more(text, pictures); answered = false; worked = 0 }
+                .Enough => enough = true
                 .Answer { n, yes, again: more } => {
                     if yes && more { for a in t.asked { if a.n == n && !a.command.is_empty() { again.push(a.exact.clone()) } } }
                     let _ = t.settle(n, yes)
@@ -137,7 +153,8 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
                 .Err(e) => if !(e.kind is .WouldBlock) { t.end(.Ended("")) }
             }
         }
-        if t.over.is_some() || t.stage is .Done { break }
+        if t.over.is_some() || (t.stage is .Done && (!job.stays || enough)) { break }
+        if t.stage is .Done && !answered { answered = true; let _ = tell.send(.Word(t.words.clone(), t.sees)) }
         into.clear()
         match try kid.read_stdout_within(mut into, 100_000_000) {
             .Ok(0) => t.end(.Ended(""))
@@ -155,9 +172,9 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
         if now != shown { shown = move now; let _ = tell.send(.Asks(t.asked.clone())) }
         if t.doing != doing { doing = t.doing.clone(); let _ = tell.try_send(.Doing(doing.clone())) }
         let at = now_ms()
-        if t.asked.is_empty() { worked += at - last }
+        if t.asked.is_empty() && !(t.stage is .Done) { worked += at - last }
         last = at
-        if late(t.stage, worked) { t.end(.TooLong) }
+        if late(t.stage, worked, job.most_ms) { t.end(.TooLong) }
     }
     if t.over is .Some(.Ended(_)) { hear_more(mut kid, mut tail); t.over = .Some(.Ended(std.text.from_utf8_lossy(tail.view_of()))) }
     kid.abort()

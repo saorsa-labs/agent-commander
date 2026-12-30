@@ -93,6 +93,8 @@ pub enum Deed {
     /// Something about a change to this app.
     Changing(mootstone.changing.Press)
     Handing(mootstone.handing.Press)
+    /// Something about how this app looks.
+    Wish(mootstone.wish.Press)
     /// Something about a file that somebody sent you.
     Files(mootstone.files.Press)
     /// Something about models that are lent.
@@ -235,6 +237,9 @@ pub struct State {
     pub making: mootstone.making.Making = mootstone.making.Making {}
     pub changing: mootstone.changing.Changing = mootstone.changing.Changing {}
     pub handing: mootstone.handing.Handing = mootstone.handing.Handing {}
+    pub wish: mootstone.wish.Wish = mootstone.wish.Wish {}
+    /// The home is invented, but what is said about MootStone itself is meant.
+    pub trial: bool = false
     pub files: mootstone.files.Files = mootstone.files.Files {}
     /// She has never been awake here, so her folder will be made.
     pub fae_new: bool = false
@@ -587,7 +592,7 @@ pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Tick => mootstone.bank.settle(mut s)
+        .Tick => { mootstone.bank.settle(mut s); mootstone.wish.look(mut s) }
         .Walk(x) => mootstone.bank.step(mut s, x)
         .Open(topic) => { mootstone.bank.release(mut s); if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None } }
         .Pick(topic) => { s.clear(); s.go_to(move topic); s.found = .None }
@@ -645,7 +650,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Phone(p) => mootstone.phone.press(mut s, move p)
         .Woken => {}
         .Back => {
-            if s.phone.menu { s.phone.menu = false } else if s.phone.large { s.phone.large = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+            if s.wish.open.is_some() || !s.wish.kept.is_empty() { mootstone.wish.press(mut s, .Close) } else if s.phone.menu { s.phone.menu = false } else if s.phone.large { s.phone.large = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
                 let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Changed(_) { .Changing } else if s.topic is .Making || s.topic is .Changing || s.topic is .Files { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
@@ -653,6 +658,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Quit => cmds.quit()
     }
+    // Whoever opened the bubble writes in it.
+    if s.wish.write { s.wish.write = false; cmds.focus(mootstone.wish_view.field_id()) }
 }
 
 /// An invented talk with Fae, for the invented home.

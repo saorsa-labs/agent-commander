@@ -49,6 +49,17 @@ pub struct Alter {
     pub from: str = ""
     /// The hash of the change as a file.
     pub parcel: str = ""
+    /// It is a look: made the quick way, and worn instead of tried beside this one.
+    pub quick: bool = false
+    /// The look that it came on top of, or `""`.
+    pub on: str = ""
+    /// What is still wrong with it, for those who want to see it anyway.
+    pub flaw: str = ""
+    /// It asks for more than a look.
+    pub bigger: bool = false
+    /// Which code it is for, and how long it took.
+    pub at: str = ""
+    pub secs: u64 = 0
 }
 
 /// Where the code of this version is.
@@ -63,6 +74,8 @@ pub enum Task {
     Make(Alter, Hand, Hand)
     /// Has one that is here read and built.
     Check(Alter, Hand)
+    /// Has a look made: by whom, of what, and how it is looked at.
+    Look(Alter, Hand, str, mootstone.quick.View)
 }
 
 pub enum Told {
@@ -185,8 +198,10 @@ pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync
     let b = Bench { own: own.clone(), around: around.clone(), src: src.clone() }
     loop {
         let t = try { tasks.recv()? } catch { _ => return }
-        let a = match t { .Make(a, _, _) => a.clone(), .Check(a, _) => a.clone() }
+        let a = match t { .Make(a, _, _) | .Check(a, _) | .Look(a, _, _, _) => a.clone() }
+        let from = std.sys.Clock.now()
         try { b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
+        a.secs = (std.sys.Clock.now() - from) / 1_000_000_000
         keep(own, a)
         let _ = tell.send(.Over(a))
     }
@@ -198,6 +213,7 @@ pub struct Stuck { pub why: str }
 struct Bench { own: str, around: mootstone.desk.Around, src: Source }
 
 fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    if t is .Look(_, h, thing, view) { b.quick(mut a, h, thing, view, orders, tell)?; return }
     if b.own.is_empty() || !good(a.id) { fail Stuck { why: "There is no place for it." } }
     let _ = try std.sys.Fs.create_dir_mode(b.own, 0o700)
     let dir = folder(b.own, a.id)
@@ -230,7 +246,7 @@ fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.O
     if diff.len() > MOST_READ { a.stage = .Refused; fail Stuck { why: "It is too long for anybody to read it well, so it was not built." } }
     a.stage = .Reading
     b.now(a, tell)
-    let reader = match t { .Make(_, _, r) => r, .Check(_, r) => r }
+    let reader = match t { .Make(_, _, r) | .Check(_, r) => r, .Look(_, _, _, _) => return }
     let room = "$dir/room"
     let _ = try std.sys.Fs.remove_tree(room)
     if (try std.sys.Fs.make_dir_all(room)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
@@ -257,10 +273,8 @@ fn Bench.tools(b: Bench) -> str { "${b.around.homes.home}/.blood/toolchains" }
 
 fn Bench.skill(b: Bench) -> str { "${b.tools()}/v$BLOOD/share/skill/SKILL.md" }
 
-fn Bench.ask(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
-    let says = std.sync.Channel.new<acp.work.Said>(8)
-    defer std.sync.Channel.release(move says)
-    let job = acp.work.Job {
+fn Bench.job(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave) -> acp.work.Job needs { std.sys.Fs } {
+    acp.work.Job {
         run: h.run.clone()
         path: local_discovery.tools.path(std.os.target(), b.around.path, b.around.homes.home, b.around.homes.appdata)
         cwd: dir.clone()
@@ -269,6 +283,12 @@ fn Bench.ask(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave, or
         fence: .Some(acp.fence.Fence { home: b.around.homes.home.clone(), own: b.own.clone(), keeps: h.keeps.clone(), narrow: leave is .Never, helper: acp.fence.is_antigravity(h.run) })
         leave
     }
+}
+
+fn Bench.ask(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let says = std.sync.Channel.new<acp.work.Said>(8)
+    defer std.sync.Channel.release(move says)
+    let job = b.job(h, dir, prompt, leave)
     let r: std.Result<str, acp.talk.Why> = .Err(.WontStart)
     scope {
         let relay = fork { pass_on(says, tell) }

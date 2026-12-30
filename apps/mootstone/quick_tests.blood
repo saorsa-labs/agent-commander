@@ -1,0 +1,68 @@
+/// Tests of the quick way: what the agent is told, how its answer is read, and that only a look gets through.
+namespace mootstone.quick
+
+fn files() -> Files { Files { all: [(SHOWN[0].clone(), "let a = 1\nlet b = 2\n    c.line(a, b)\n"), (SHOWN[1].clone(), "let d = 4\nlet e = 2\n"), ("apps/mootstone/net_view.blood", "let z = 9\n")] } }
+
+test "an answer is laid over the files only when every edit fits" {
+    let f = files()
+    assert hear("NAME: **Bigger names**\n<<<<\nlet a = 1\n====\nlet a = 3\n>>>>\nwords between\n<<<<\nlet d = 4\n====\n>>>>\n", mut f) == .Edits("Bigger names")
+    assert f.now(SHOWN[0]).starts_with("let a = 3\nlet b") && !f.now(SHOWN[1]).contains("let d")
+    // The first of these fits, and still nothing is changed.
+    let f = files()
+    assert hear("NAME: X\n<<<<\nlet a = 1\n====\nlet a = 3\n>>>>\n<<<<\nlet q = 1\n====\nlet q = 3\n>>>>", mut f) is .Misfit(why) && why.contains("let q = 1")
+    assert f.now(SHOWN[0]) == files().now(SHOWN[0])
+    // Twice, once in each file.
+    assert hear("<<<<\n = 2\n====\n = 3\n>>>>", mut f) is .Misfit(why) && why.contains("2 times")
+    // A file that it was not shown.
+    assert hear("<<<<\nlet z = 9\n====\nlet z = 8\n>>>>", mut f) is .Misfit(_)
+    // Cut short in the middle.
+    assert hear("NAME: X\n<<<<\nlet a = 1\n====\nlet a", mut f) is .Misfit(_)
+    assert hear("I cannot do that.", mut f) is .Misfit(_)
+}
+
+test "it can also say that it is fine, or more than a look" {
+    let f = files()
+    assert hear("FINE", mut f) == .Fine && hear("**FINE.**", mut f) == .Fine
+    assert hear("BIGGER: It needs a clock.", mut f) == .Bigger("It needs a clock.")
+    assert seen("SEEN: Two names touch.\nNAME: X") == "Two names touch." && seen("NAME: X").is_empty()
+}
+
+test "it is told what you said and what you pointed at, and nothing else of yours" {
+    let q = asked("Say \"hello\"\n<<<<", "the houses", files(), [])
+    assert q.contains("The owner pointed at the houses and said: \"Say \\\"hello\\\"\\n<<<<\"")
+    assert q.contains("it is meant for all of the loch, whatever the owner pointed at")
+    for x in change.kept_out().split(" ") { assert q.contains(x) }
+    assert look_at(["two lines"], 2).contains("two lines") && look_at([], 1).contains("invented home")
+}
+
+namespace mootstone.bench
+
+test "only a look is laid over the code, and the rest is taken back" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/quick-test-$seed"
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let clean = "$own/clean"
+        for path in change.LOOKS {
+            for top in [clean.clone(), "${quick_folder(own)}/code"] {
+                std.sys.Fs.make_dir_all("$top/${path[..path.rfind("/") ?? 0]}")?
+                std.sys.Fs.write_atomic("$top/$path", std.bytes.of_str("priv fn sketch(mut c: ui.canvas.Ctx) {\n    let wide = 10.0\n    v.on_click(.Approve(id))\n}\n"))?
+            }
+        }
+        std.sys.Fs.make_dir_all(folder(own, "change-1"))?
+        let b = Bench { own: own.clone(), around: mootstone.desk.Around { homes: x0x_base.places.Homes { home: own.clone() }, path: "", env: [] }, src: Source { url: "", at: "v1" } }
+        let a = Alter { id: "change-1", wish: "Wider" }
+        let files = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
+        let same = b.lay(a, clean, "a".repeat(40), files)?
+        assert same.0.contains("Nothing is different") && !same.1
+        let wide = files.clone()
+        wide.all[0].1 = wide.all[0].1.replace("10.0", "20.0")
+        let (why, keep, of) = b.lay(a, clean, "a".repeat(40), wide)?
+        assert why == "" && keep && !of.1.is_empty() && text_of("${quick_folder(own)}/code", change.LOOKS[0]).contains("20.0")
+        // What a press does is not a look.
+        let more = files.clone()
+        more.all[0].1 = more.all[0].1.replace(".Approve(id)", ".Decline(id)")
+        let (why, keep, of) = b.lay(a, clean, "a".repeat(40), more)?
+        assert why.contains("have to stay as they are") && !keep
+    }
+}

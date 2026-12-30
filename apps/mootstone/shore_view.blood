@@ -26,6 +26,9 @@ fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
 fn at(x: f32, y: f32) -> ui.Insets { ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0) } }
 
+/// The letters for names and headings.
+pub fn fonts<W>(mut r: ui.app.Runner<W, mootstone.shore.Msg>) needs { ui.WindowHost } { r.font(SERIF, if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" }) }
+
 /// The loch's size in a window of `w` by `h`.
 pub fn loch_size(w: f32, h: f32) -> ui.Size {
     if w >= WIDE { ui.Size { w: std.f32.floor(w * 0.574), h } } else { ui.Size { w, h: std.f32.floor(h * 0.54) } }
@@ -486,7 +489,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
     let told = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let .Some(h) = s.home else { mine(s, mut v, size, bold, 0.0); return }
-    let where = home.place.place_at(h, size.w, size.h, home.place.Bank { order: s.bank.at.order.clone(), first: s.bank.rest })
+    let where = home.place.place_at(h, size.w, size.h, mootstone.bank.resting(s))
     let bank = home.place.bank(h, size.w)
     let row = along(s, h, mut v, bank, where.horizon)
     // On a very low loch they would lie on the sand.
@@ -526,7 +529,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         }
     }
     let f = row.scale
-    let big: f32 = if f == 1.0 { 21.0 } else if f > 0.8 { 18.5 } else { 16.5 }
+    let big: f32 = (if f == 1.0 { 21.0 } else if f > 0.8 { 18.5 } else { 16.5 }) + (if s.kept.larger { 5.0 } else { 0.0 })
     let head = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(big, SERIF) })
     // Not 0 when the bank goes on beyond its ends.
     let pitch = if row.left + row.right > 0 { row.pitch } else { 0.0 }
@@ -562,7 +565,10 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
                     v.text("n", bare, if fits >= big { head } else { v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(std.f32.max(fits, 12.5), SERIF) }) })
                     v.text("m", tail, small)
                 }
-                v.text("w", if !call.is_empty() { call } else if letter { "wrote to you" } else if file { "offers you a file" } else { let now = home.words.person_state(who); if f == 1.0 { now } else { now.replace("last here ", "") } }, if letter || file || !call.is_empty() { told } else { small })
+                if !call.is_empty() || letter || file { v.text("w", if !call.is_empty() { call } else if letter { "wrote to you" } else { "offers you a file" }, told) } else {
+                    let now = home.words.person_state(who)
+                    v.text("w", if f == 1.0 { now } else { now.replace("last here ", "") }, small)
+                }
             }
             // Their Fae is always there once they have shared her. Otherwise she is only hinted at, on their own page.
             let known = mootstone.pages.their_fae(h, who.id).is_some()
@@ -678,7 +684,7 @@ priv fn of_machine(h: home.model.Home, x: home.model.Share) -> bool {
 /// The houses as they stand now. They follow the hand, and glide when nobody holds them.
 priv fn along(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, bank: f32, y: f32) -> home.place.Houses {
     let first = ease(s, mut v, "bank", s.bank.at.first, if s.bank.held() || s.bank.moving() { 0.04 } else { 0.45 })
-    home.place.houses(h, bank, y, home.place.Bank { order: s.bank.at.order.clone(), first, held: s.bank.held() })
+    home.place.houses(h, bank, y, home.place.Bank { order: s.bank.at.order.clone(), sorted: s.bank.at.sorted, first, held: s.bank.held() })
 }
 
 priv fn ease(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, to: f32, secs: f32) -> f32 {
@@ -1115,7 +1121,7 @@ priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
     let p = s.palette()
     let ground = v.style(ui.Style { bg: .Some(ink(p.code_bg)), clip_children: true })
     let short = size.h < SHORT
-    let more: u64 = if s.home is .Some(h) && !s.words && s.sight is .Loch { home.place.place_at(h, size.w, size.h, home.place.Bank { order: s.bank.at.order.clone(), first: s.bank.rest }).more } else { 0 }
+    let more: u64 = if s.home is .Some(h) && !s.words && s.sight is .Loch { home.place.place_at(h, size.w, size.h, mootstone.bank.resting(s)).more } else { 0 }
     v.stack("loch", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
         match s.sight {
             .Loch => if s.words { sheet(s, mut v, size) } else { shore(s, mut v, size) }
