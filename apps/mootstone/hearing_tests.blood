@@ -318,6 +318,8 @@ test "a letter to a person is never sent by it" {
 }
 
 test "a wish for an app goes where apps are made, and still needs your yes there" {
+    // Elsewhere it is a wish like any other, and goes to her.
+    if !mootstone.making.can() { return }
     let s = ready()
     // Whoever could make it is still being looked for.
     s.front = false
@@ -384,13 +386,15 @@ test "while she is busy your window says that it goes to her later" {
     hear(mut s, .Twice)
     assert !go_on(mut s, 20) && s.notice == SOON
     // A wish goes to where apps are made once she is awake, and nothing is left to wait for.
-    let t = ready()
-    t.talk.life = .Asleep
-    say_it(mut t, "Make me an app that counts sheep")
-    hear(mut t, .Twice)
-    assert !go_on(mut t, 20)
-    wake(mut t)
-    assert go_on(mut t, 20) && t.topic is .Making && t.notice.is_empty()
+    if mootstone.making.can() {
+        let t = ready()
+        t.talk.life = .Asleep
+        say_it(mut t, "Make me an app that counts sheep")
+        hear(mut t, .Twice)
+        assert !go_on(mut t, 20)
+        wake(mut t)
+        assert go_on(mut t, 20) && t.topic is .Making && t.notice.is_empty()
+    }
     s.draft.edit("What", .Typed { inserted: 0 })
     assert !go_on(mut s, 20) && s.notice.is_empty()
     hear(mut s, .Twice)
