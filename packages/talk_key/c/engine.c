@@ -259,7 +259,9 @@ float talk_key_level(void) {
 
 size_t talk_key_why(uint8_t *text, size_t room) { return say(atomic_load(&box.why), text, room); }
 
+#ifndef __linux__
 uint32_t talk_key_possible(void) { return 1; }
+#endif
 
 // The pretend device: whoever calls talk_key_pretend_turn is its audio thread.
 

@@ -130,10 +130,24 @@ enum { LEFT_MS = 5600, STEP_MS = 400, STEPS_MOST_MS = 1600 };
 
 // How long the pieces are, so that this computer needs less than half of its time for them. 0 when it is too slow for any.
 static int piece_ms(struct transcribe_session *session, const float *silence, const struct transcribe_run_params *run) {
+#ifdef __APPLE__
+    // Every Mac that this runs on is fast enough.
+    (void)session, (void)silence, (void)run;
+    return STEP_MS;
+#endif
     for (int ms = STEP_MS; ms <= STEPS_MOST_MS; ms *= 2) {
+        int len = (LEFT_MS + 2 * ms) * (RATE / 1000);
+        // A length takes longer the first time, when room is made for it.
         int64_t from = now_ns();
-        transcribe_run(session, silence, (LEFT_MS + 2 * ms) * (RATE / 1000), run);
-        if (now_ns() - from < (int64_t)ms * 500000) return ms;
+        transcribe_run(session, silence, len, run);
+        if (now_ns() - from >= (int64_t)ms * 500000 && now_ns() - from < STEPS_MOST_MS * INT64_C(1000000)) {
+            from = now_ns();
+            transcribe_run(session, silence, len, run);
+        }
+        int64_t took = now_ns() - from;
+        if (took < (int64_t)ms * 500000) return ms;
+        // The longer ones take longer.
+        if (took >= STEPS_MOST_MS * INT64_C(500000)) break;
     }
     return 0;
 }
@@ -214,7 +228,7 @@ int main(int count, char **args) {
             last = strdup("");
         }
         if (end) {
-            // All of it at once is heard better than piece by piece, and takes some hundredths of a second.
+            // All of it at once is heard better than piece by piece, and takes less than half a second on most computers.
             transcribe_stream_reset(session);
             status = fed ? transcribe_run(session, mine, (int)fed, &run) : TRANSCRIBE_OK;
             if (!atomic_load(&dropped)) {

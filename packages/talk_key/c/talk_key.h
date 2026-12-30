@@ -21,11 +21,11 @@ enum {
 void talk_key_keys(uint64_t *both, size_t len);
 
 // How the keys are called here. Never waits.
-enum { KEYS_UNKNOWN, KEYS_READY, KEYS_REFUSED };
+enum { KEYS_UNKNOWN, KEYS_READY, KEYS_REFUSED, KEYS_NAME_ROOM = 256 };
 // KEYS_READY: `hold` is what to hold, such as "Command and Option", and `send` what sends, or empty where both are pressed twice.
 // KEYS_REFUSED: `hold` says why. KEYS_UNKNOWN: the desktop is still asking the person, or was not asked yet.
-// Both end with a zero. There has to be room for 256 in each.
-uint32_t talk_key_names(uint8_t *hold, uint8_t *send);
+// Both end with a zero, and nothing is written where there is less room than KEYS_NAME_ROOM.
+uint32_t talk_key_names(uint8_t *hold, size_t hold_room, uint8_t *send, size_t send_room);
 
 // The microphone, from a worker. Only talk_key_why and talk_key_level never wait for anything.
 

@@ -21,7 +21,7 @@ build shorts -fsanitize=thread -DLONGEST_MS=3000 &
     -framework AppKit -framework CoreText -framework ImageIO -framework QuartzCore -o "$OUT/mark" &
 wait
 for ONE in device_mac.m mark_mac.m sheet_mac.m; do /usr/bin/clang -std=c11 -fobjc-arc -Wall -Wextra -Werror -c "$ONE" -o "$OUT/$ONE.o"; done
-for ONE in engine.c keys_mac.c stub.c mix.c mark_none.c notice_none.c; do /usr/bin/clang -std=c11 -Wall -Wextra -Werror -c "$ONE" -o "$OUT/$ONE.o"; done
+for ONE in engine.c keys_mac.c mix.c mark_none.c notice_none.c; do /usr/bin/clang -std=c11 -Wall -Wextra -Werror -c "$ONE" -o "$OUT/$ONE.o"; done
 
 # All that the app is made of shares one set of names, so whatever others can see has ours in front. What the compiler
 # makes for blocks and protocols may be there twice.

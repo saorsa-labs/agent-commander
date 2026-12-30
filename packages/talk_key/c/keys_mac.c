@@ -26,7 +26,8 @@ void talk_key_keys(uint64_t *both, size_t len) {
         both[1] += CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, pressed[i]);
 }
 
-uint32_t talk_key_names(uint8_t *hold, uint8_t *send) {
+uint32_t talk_key_names(uint8_t *hold, size_t hold_room, uint8_t *send, size_t send_room) {
+    if (hold_room < KEYS_NAME_ROOM || send_room < KEYS_NAME_ROOM) return KEYS_UNKNOWN;
     static const char KEYS[] = "Command and Option";
     memcpy(hold, KEYS, sizeof KEYS);
     send[0] = 0;

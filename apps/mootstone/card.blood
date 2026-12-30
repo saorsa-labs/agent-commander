@@ -421,8 +421,8 @@ pub fn Over.show(mut o: Over, now: Option<mootstone.hearing.Mark>, dark: bool, s
     if o.mark is .None { o.way = if std.os.target() is .MacOs { .Mark } else if o.windowless || talk_key.only_notices() { .Notice } else { .Window } }
     if o.way is .Window {
         if std.mem.take(mut o.card) is .Some(c) { c.change(m, dark, still, now_ms); o.card = .Some(move c) } else { o.card = open(m, dark, still, now_ms) }
-        // It is not tried again: the notices are there for all desktops that have none of this.
-        if o.card is .None { o.windowless = true; o.way = .Notice }
+        // On Linux it is not tried again, because the notices are there. Windows has none, so there the next one is tried.
+        if o.card is .None { o.windowless = std.os.target() is .Linux; o.way = .Notice }
     }
     if o.way is .Mark { talk_key.show(m.look, m.title, m.words, m.hint, dark) }
     if o.way is .Notice && notice(m, o.mark) is .Some(says) { talk_key.notice(says.0, says.1) }

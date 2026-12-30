@@ -1,4 +1,4 @@
-// The Mac and Windows need no notices: there is always a card over the other apps.
+// The Mac and Windows have no notices from here: a card stands over the other apps.
 #include "talk_key.h"
 
 uint32_t talk_key_only_notices(void) { return 0; }

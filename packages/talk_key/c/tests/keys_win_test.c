@@ -145,7 +145,7 @@ static void what_counts(void) {
 
 static void names(void) {
     uint8_t hold[256], send[256];
-    CHECK(talk_key_names(hold, send) == KEYS_READY && !strcmp((char *)hold, "Ctrl and left Alt") && !*send);
+    CHECK(talk_key_names(hold, sizeof hold, send, sizeof send) == KEYS_READY && !strcmp((char *)hold, "Ctrl and left Alt") && !*send);
 }
 
 static void what_is_held(void) {
