@@ -27,8 +27,9 @@ priv fn step(mut sc: ui.Scene<mootstone.shore.Msg>, mut at: u64, frames: u64, s:
 /// The middle of the first text that has this in it, or -1.
 priv fn middle(v: mootstone.looking.Seen, says: str) -> f32 { if v.texts.find({ t => t.says.contains(says) }) is .Some(t) { t.at.x + t.at.w / 2.0 } else { -1.0 } }
 
-priv fn told(done: u64, status: x0x_base.files.Status) -> mootstone.flights.News {
-    .One(x0x_base.files.Transfer { id: "0f8fad5b-d9cb-469f-a165-708672891001", direction: .Receiving, remote: "a-isla", filename: "tides.pdf", size: 10_000_000, done, status, error: .None, output_path: .None })
+priv fn told(mut s: mootstone.shore.State, done: u64, status: x0x_base.files.Status) {
+    s.files.all = [x0x_base.files.Transfer { id: "0f8fad5b-d9cb-469f-a165-708672891001", direction: .Receiving, remote: "a-isla", filename: "tides.pdf", size: 10_000_000, done, status, error: .None, output_path: .None }]
+    mootstone.flights.hear(mut s)
 }
 
 test "every way goes from the house to yours, and is long enough to be seen" {
@@ -55,11 +56,11 @@ test "a plane glides to where x0x says and never beyond, and lands only when x0x
     let (w, h) = (1280.0f32, 800.0f32)
     let sc = ui.Scene.open<mootstone.shore.Msg>(2048, w, h)
     let at: u64 = 0
-    mootstone.flights.hear(mut s, told(1_000_000, .InProgress))
+    told(mut s, 1_000_000, .InProgress)
     s.now_ms += 1_000
     let first = middle(step(mut sc, mut at, 3, s, w, h), "1 of 10 MB")
     assert first > 0.0
-    mootstone.flights.hear(mut s, told(5_000_000, .InProgress))
+    told(mut s, 5_000_000, .InProgress)
     let last = first
     let mid = false
     for _ in 0..90 {
@@ -71,16 +72,16 @@ test "a plane glides to where x0x says and never beyond, and lands only when x0x
     // It has come to rest, and does not go on by itself.
     assert mid && middle(step(mut sc, mut at, 60, s, w, h), "5 of 10 MB") - last < 0.5
     let quiet = family(0)
-    mootstone.flights.hear(mut quiet, told(5_000_000, .InProgress))
+    told(mut quiet, 5_000_000, .InProgress)
     quiet.now_ms += 1_000
     let real = middle(step(mut ui.Scene.open<mootstone.shore.Msg>(2048, w, h), mut at, 1, quiet, w, h), "5 of 10 MB")
     assert std.f32.abs(real - last) < 0.5 && last <= real + 0.01
     // All of it has come, and still it flies.
-    mootstone.flights.hear(mut s, told(10_000_000, .InProgress))
+    told(mut s, 10_000_000, .InProgress)
     let over = middle(step(mut sc, mut at, 120, s, w, h), "10 of 10 MB")
     assert over > last
     // Now it comes down, and says nothing on its way.
-    mootstone.flights.hear(mut s, told(10_000_000, .Complete))
+    told(mut s, 10_000_000, .Complete)
     let down = step(mut sc, mut at, 20, s, w, h)
     assert middle(down, "10 of 10 MB") < 0.0 && down.presses.any({ p => p.says.contains("is here") })
 }

@@ -91,10 +91,13 @@ struct Options {
     wake: bool = false
     /// The invented home shows how a look is asked for: see `mootstone.wish.pose`.
     wish: str = ""
+    /// Opens the invented home on its files page, and says how that is filled: see `mootstone.files.pose`. Without it the
+    /// page is filled all the same.
+    files: Option<str> = .None
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --flying, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --boats N, --making HOW, --call HOW, --flying, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --flying, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --boats N, --making HOW, --files HOW, --call HOW, --flying, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -134,6 +137,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--fit" => out.fit = true
             "--look" => { out.look = next; i += 1 }
             "--through" => { out.look = next.clone(); out.through = next; i += 1 }
+            // How is only said when it is not the usual.
+            "--files" => if next.is_empty() || next.starts_with("--") { out.files = .Some("") } else { out.files = .Some(next.clone()); i += 1 }
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -286,7 +291,7 @@ priv fn watch(dir: str, own: str, feed: std.sync.Channel<Reading>, quest: std.sy
 }
 
 /// Does what it is asked, one thing after another, until it is cancelled.
-priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+priv fn hand(dir: str, own: str, around: mootstone.desk.Around, jobs: std.sync.Channel<mootstone.desk.Job>, news: std.sync.Channel<mootstone.desk.News>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, http.Client } {
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
         // Looks at a running command are a moment apart.
@@ -644,6 +649,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move desk3)
         let desk4 = std.sync.Channel.new<mootstone.desk.Job>(8)
         defer std.sync.Channel.release(move desk4)
+        let desk5 = std.sync.Channel.new<mootstone.desk.Job>(8)
+        defer std.sync.Channel.release(move desk5)
+        // The newest list of files that x0x told of by itself. Whoever puts it there never waits for the window.
+        let tidings = std.sync.Shared.new_mutex<Option<mootstone.files.Seen>>(.None)
+        defer std.sync.Shared.release_mutex(move tidings)
         let tend = std.sync.Channel.new<upkeep.x0x.Ask>(8)
         defer std.sync.Channel.release(move tend)
         let stands = std.sync.Channel.new<upkeep.x0x.Standing>(16)
@@ -693,12 +703,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let album = std.sync.Shared.new_mutex<mootstone.exchange.Album>(mootstone.exchange.Album {})
         defer std.sync.Shared.release_mutex(move album)
         // As many as come. One that says that a file has ended must not be lost.
-        let skies = std.sync.Channel.new<mootstone.flights.News>(0)
-        defer std.sync.Channel.release(move skies)
         let calls_here = !opts.demo
-        // A byte into the one end wakes the window at the other, so that a caller is seen at once. Without these it
-        // looks by itself, once a second.
-        let (hears, knocks): (i32, i32) = if (try std.sys.Unix.pair_nonblocking()) is .Ok(pair) { let (a, b) = move pair; (std.os.into_raw(move a), std.os.into_raw(move b)) } else { (-1, -1) }
+        // Wakes the window, so that a caller or a file is seen at once.
+        let (hears, knocks) = mootstone.exchange.waker()
         // Only the usual x0x is looked after. One in a folder you named is yours to run.
         let homes = x0x_base.places.homes()
         let usual = !opts.demo && opts.dir == x0x_base.places.data_dir(std.os.target(), homes.clone())
@@ -707,7 +714,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let path = std.sys.Env.var("PATH") ?? ""
         let screen: Vec<(str, str)> = [("PATH", path.clone())]
         for k in mootstone.faces.NEEDS { if std.sys.Env.var(k) is .Some(x) { screen.push((k.clone(), x)) } }
-        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend, opts.plain) } else { "" }, screen, plain: start.plain.clone() }
+        let folder = screen.clone()
+        if std.os.target() == .Windows { for k in mootstone.files.NEEDS { if std.sys.Env.var(k) is .Some(x) { folder.push((k.clone(), x)) } } }
+        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend, opts.plain) } else { "" }, screen, folder, plain: start.plain.clone() }
         let by_itself = !s.kept.by_hand
         // You asked for no more looking, and the worker has not said yet that it heard.
         let unheard = false
@@ -729,13 +738,17 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand2 = fork { hand(opts.dir, own, around, desk2, news) }
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
             let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
+            let hand5 = fork { hand(opts.dir, own, around, desk5, news) }
+            let harker = fork { if !opts.demo {
+                // The client above waits for the end of an answer. What x0x tells of files has none.
+                provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { mootstone.files.watch(opts.dir, tidings, knocks) }
+            } }
             let maker = fork { if !opts.demo { mootstone.workshop.run(own, around, orders_made, replies, works, made) } }
             let changer = fork { if (!opts.demo || trial) && code is .Some(src) { mootstone.bench.run(own, around, src, to_change, ends, changed) } }
             // The light of the next hour is painted beside the window, so that it never waits for that.
             let painter = fork { loop { let .Ok(of) = try hours.recv() else { break }; if lochs.send((of, loch.paint(of))) is .Err(_) { break } } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
             let looked: u64 = 0
-            let flyer = fork { if !opts.demo { mootstone.flights.run(opts.dir, skies, knocks) } }
             let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest, soon) } }
             let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
             // A picture is painted without a window on the screen.
@@ -873,7 +886,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if win.focused && !front { mootstone.pages.again(mut s); if s.topic is .Fae { mootstone.bank.refresh(mut s) } }
                 front = win.focused
                 if mootstone.phone.turn(mut s, orders, shown) { r.invalidate(ui.app.MAIN) }
-                if mootstone.flights.turn(mut s, skies) { r.invalidate(ui.app.MAIN) }
+                if mootstone.flights.turn(mut s) { r.invalidate(ui.app.MAIN) }
+                if mootstone.files.fetch(tidings) is .Some(x) { mootstone.files.hear(mut s, .Seen(move x)); r.invalidate(ui.app.MAIN) }
                 if !opts.demo { show(mut s, album, mut slots, mut r) }
                 s.front = win.focused || !opts.picture.is_empty()
                 if opts.picture.is_empty() && mootstone.wish.feel(mut s, if win.focused { desktop.held() } else { .None }, ui.Size { w: win.w, h: win.h }) { r.invalidate(ui.app.MAIN) }
@@ -972,7 +986,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     if opts.demo && !(trial && (j is .Tools || j is .Change(_, _))) { continue }
                     let which = j.hand()
                     // A desk that is full takes it a moment later. Nothing you pressed is dropped.
-                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), _ => desk0.try_send(move j) }
+                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), 5 => desk5.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
                 for o in move std.mem.take(mut s.making.orders) { let _ = orders_made.send(move o) }
@@ -1066,7 +1080,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     lay(mut s, want, loch.paint(want), mut r)
                     painted = .Some(want)
                 }
-                s.brisk = s.wake || opts.pace > 0 || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || mootstone.flights.lively(s) || !opts.picture.is_empty() || (!later && painted != .Some(want)) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || opts.pace > 0 || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || mootstone.flights.lively(s) || !opts.picture.is_empty() || (!later && painted != .Some(want)) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || !s.files.busy.is_empty() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE && skin.done() {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -1098,7 +1112,6 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move maker)
             std.tasks.Task.cancel(move changer)
             std.tasks.Task.cancel(move reader)
-            std.tasks.Task.cancel(move flyer)
             std.tasks.Task.cancel(move seeker)
             std.tasks.Task.cancel(move tender)
             std.tasks.Task.cancel(move looker)
@@ -1108,6 +1121,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move hand2)
             std.tasks.Task.cancel(move hand3)
             std.tasks.Task.cancel(move hand4)
+            std.tasks.Task.cancel(move hand5)
+            std.tasks.Task.cancel(move harker)
         }
         // The window has closed. An approval pressed just before may still wait here, and an approved message may
         // still be on its way.
@@ -1121,7 +1136,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 /// Fills the window with the invented home.
-priv fn pose(mut s: mootstone.shore.State, opts: Options) {
+fn pose(mut s: mootstone.shore.State, opts: Options) {
     s.demo = true
     s.take(if opts.gather { if opts.picture.is_empty() { home.demo.apart() } else { home.demo.gathered() } } else { home.model.make(if opts.restarted { home.demo.restarted() } else if opts.crowd > 0 { home.demo.crowd(opts.crowd) } else { home.demo.full() }, home.demo.NOW) }, "20:41")
     s.bank.at.first = opts.along
@@ -1161,6 +1176,9 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     if !opts.making.is_empty() { mootstone.making.pose(mut s, opts.making); s.now_ms += 1000 }
     if !opts.changing.is_empty() { mootstone.changing.pose(mut s, opts.changing); s.now_ms += 1000 }
     if !opts.wish.is_empty() { mootstone.wish.pose(mut s, opts.wish, ui.Size { w: opts.wide, h: opts.tall }) }
+    // Nothing is asked of x0x here, so without invented files their page would wait for ever.
+    mootstone.files.pose(mut s, opts.files ?? "")
+    if opts.files.is_some() && opts.open.is_empty() { s.go_to(.Files) }
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }

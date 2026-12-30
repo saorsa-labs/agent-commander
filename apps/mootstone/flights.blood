@@ -45,7 +45,8 @@ pub struct Raven {
     pub held: f32 = 0.0
 }
 
-struct File { id: str, agent: str, away: bool, name: str, done: u64, size: u64, status: x0x_base.files.Status, seen_ms: u64, heard_ms: u64, over_ms: u64 = 0 }
+/// `flew_ms` is when it was taken, or 0.
+struct File { id: str, agent: str, away: bool, name: str, done: u64, size: u64, status: x0x_base.files.Status, seen_ms: u64, heard_ms: u64, flew_ms: u64 = 0, over_ms: u64 = 0 }
 struct Bird { who: str, n: u64, at_ms: u64, held: f32 = 0.0 }
 /// A file that did not come through, for the page of the one on the other side.
 struct Note { agent: str, name: str, away: bool, refused: bool, why: str, at_ms: u64 }
@@ -61,17 +62,10 @@ pub struct Flights {
     n: u64 = 0
 }
 
-/// What the one who listens to x0x tells the window.
-pub enum News {
-    One(x0x_base.files.Transfer)
-    /// All that are on their way, and those that have ended since the last time.
-    All(Vec<x0x_base.files.Transfer>)
-}
-
 /// The most planes in the air, and the most that stand beside houses.
 pub const MOST: u64 = 3
 const MOST_PARKED: u64 = 8
-/// The most that are kept in mind. Anybody can offer something.
+/// The most that are kept in mind.
 const MOST_KEPT: u64 = 200
 const MOST_NOTES: u64 = 20
 /// What is over sooner than this would only flash.
@@ -88,157 +82,74 @@ const OFF_MS: u64 = 100
 const BIRD_MS: u64 = 1_900
 const REST_MS: u64 = 60_000
 
-// ---- What x0x says
-
 fn over(x: x0x_base.files.Status) -> bool { x is .Complete | .Failed | .Rejected }
-
-@derive(std.Json)
-struct Frame { r#type: str, data: Option<Event> }
-@derive(std.Json)
-struct Event { transfer_id: Option<str>, direction: Option<str>, remote_agent_id: Option<str>, sender: Option<str>, filename: Option<str>, size: Option<u64>, total_size: Option<u64>, bytes_transferred: Option<u64>, error: Option<str> }
-
-enum Heard {
-    One(x0x_base.files.Transfer)
-    /// Some of it was lost, so the list has to be read again.
-    Lost
-    Other
-}
-
-/// One line of x0x's news.
-fn event(text: str) -> Heard {
-    let f = std.json.decode<Frame>(text) ?? return .Other
-    if f.r#type == "resync" { return .Lost }
-    let offer = f.r#type == "file:offer"
-    let status: x0x_base.files.Status = match f.r#type {
-        "file:offer" => .Pending
-        "file:accepted" | "file:progress" => .InProgress
-        "file:complete" => .Complete
-        "file:failed" => .Failed
-        "file:rejected" => .Rejected
-        _ => return .Other
-    }
-    let e = f.data ?? return .Other
-    let id = e.transfer_id ?? return .Other
-    let agent = (if offer { e.sender } else { e.remote_agent_id }) ?? return .Other
-    if !x0x_base.files.is_transfer_id(id) || !x0x_base.dm.is_64_lower_hex(agent) { return .Other }
-    let direction: x0x_base.files.Direction = if offer { .Receiving } else { match e.direction ?? "" { "Sending" => .Sending, "Receiving" => .Receiving, _ => return .Other } }
-    let size = (if offer { e.size } else { e.total_size }) ?? 0
-    let error: Option<str> = if e.error is .Some(why) { .Some(x0x_base.text.clean_capped(why, 200)) } else { .None }
-    .One(x0x_base.files.Transfer { id, direction, remote: agent, filename: x0x_base.text.clean_capped(e.filename ?? "", 120), size, done: e.bytes_transferred ?? 0, status, error, output_path: .None })
-}
-
-/// How often the list is read while something is under way, in case that some of the news was dropped.
-const SLOW_MS: u64 = 5_000
-
-/// Listens to x0x until it is cancelled. It only ever reads.
-pub fn run(dir: str, tell: std.sync.Channel<News>, knock: i32) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    loop {
-        let .Some(e) = mootstone.exchange.door(dir) else { if mootstone.exchange.rest(3_000) { return }; continue }
-        let l = match try calls.line.news(e) { .Ok(l) => l, .Err(_) => { if mootstone.exchange.rest(3_000) { return }; continue } }
-        // After the news, so that nothing falls between the two.
-        let (behind, read) = (true, 0u64)
-        let under: Vec<str> = []
-        loop {
-            let now = mootstone.exchange.ms()
-            if behind || (!under.is_empty() && now >= read + SLOW_MS) {
-                read = now
-                if (try x0x_base.files.list(e)) is .Ok(all) {
-                    behind = false
-                    // x0x keeps all that ever ended. Only what was under way before is news.
-                    let some = [x.clone() for x in all if !over(x.status) || under.contains(x.id)]
-                    under = [x.id.clone() for x in some if !over(x.status)]
-                    let _ = tell.send(.All(move some))
-                    mootstone.exchange.wake(knock)
-                }
-            }
-            let wait: u64 = if behind { 1_000 } else if under.is_empty() { 20_000 } else { SLOW_MS }
-            match l.next(std.sys.Clock.now() + wait * 1_000_000) {
-                .Text(t) => match event(t) {
-                    .One(x) => {
-                        if over(x.status) { under.retain({ u => u != x.id }) } else if !under.contains(x.id) { under.push(x.id.clone()) }
-                        let _ = tell.send(.One(move x))
-                        mootstone.exchange.wake(knock)
-                    }
-                    .Lost => behind = true
-                    .Other => {}
-                }
-                .Closed(_) => break
-                .Nothing | .Frame(_) => {}
-            }
-            if std.tasks.scope_cancelled() { break }
-        }
-        l.close()
-        if mootstone.exchange.rest(300) { return }
-    }
-}
 
 // ---- What the window keeps of it
 
-/// Takes what was heard, and forgets what has gone. True when it has to be drawn again.
-pub fn turn(mut s: mootstone.shore.State, news: std.sync.Channel<News>) -> bool {
-    let some = false
-    while news.try_recv() is .Ok(got) { some = true; hear(mut s, move got) }
-    rested(mut s) || some
-}
+/// Forgets what has gone. True when it has to be drawn again.
+pub fn turn(mut s: mootstone.shore.State) -> bool { rested(mut s) }
 
-pub fn hear(mut s: mootstone.shore.State, move got: News) {
-    match move got {
-        .One(t) => one(mut s, t, true)
-        .All(all) => {
-            for t in all { one(mut s, t, false) }
-            // x0x forgets them all when it starts again.
-            let now = s.now_ms
-            for i in 0..s.flights.files.len() {
-                if s.flights.files[i].over_ms > 0 || all.any({ t => t.id == s.flights.files[i].id }) { continue }
-                let f = s.flights.files[i].clone()
-                s.flights.files[i].status = .Failed
-                s.flights.files[i].over_ms = if f.status is .Pending { 1 } else { std.num.max(now, 1) }
-                if f.status is .Pending { continue }
-                note(mut s, f.agent, f.name, f.away, false, "")
-            }
-        }
+/// `mootstone.files` has a new list from x0x.
+pub fn hear(mut s: mootstone.shore.State) {
+    let all = s.files.all.clone()
+    for t in all { one(mut s, t) }
+    // x0x forgets them all when it starts again.
+    let now = s.now_ms
+    for i in 0..s.flights.files.len() {
+        if s.flights.files[i].over_ms > 0 || all.any({ t => t.id == s.flights.files[i].id }) { continue }
+        let f = s.flights.files[i].clone()
+        s.flights.files[i].status = .Failed
+        s.flights.files[i].over_ms = if f.status is .Pending { 1 } else { std.num.max(now, 1) }
+        if f.status is .Pending { continue }
+        note(mut s, f.agent, f.name, f.away, false, "")
     }
 }
 
 fn note(mut s: mootstone.shore.State, agent: str, name: str, away: bool, refused: bool, why: str) {
+    if stranger(s, agent) { return }
     if s.flights.notes.len() >= MOST_NOTES { let _ = s.flights.notes.try_remove(0) }
     s.flights.notes.push(Note { agent: agent.clone(), name: name.clone(), away, refused, why: why.clone(), at_ms: s.now_ms })
 }
 
-/// What x0x says of one file. `told` when it says it now, and not in a list.
-fn one(mut s: mootstone.shore.State, t: x0x_base.files.Transfer, told: bool) {
+/// Whether this is nobody who has a page here. Your own machines are none either.
+fn stranger(s: mootstone.shore.State, agent: str) -> bool { s.home is .Some(h) && whose(h, agent).is_empty() }
+
+/// What x0x says of one file. It keeps all that ever ended, so only what was under way before is news then.
+fn one(mut s: mootstone.shore.State, t: x0x_base.files.Transfer) {
     let now = std.num.max(s.now_ms, 1)
     let away = t.direction is .Sending
     let at = s.flights.files.find_index({ f => f.id == t.id })
     if at is .Some(i) && s.flights.files[i].over_ms > 0 { return }
     let name = if at is .Some(i) { s.flights.files[i].name.clone() } else { x0x_base.text.clean_capped(t.filename, 48) }
-    if over(t.status) && (told || at.is_some()) {
+    if over(t.status) && at.is_some() {
         // Another one of the same name came through after all.
         if t.status is .Complete { s.flights.notes.retain({ n => n.agent != t.remote || n.name != name || n.away != away }) } else if away || t.status is .Failed { note(mut s, t.remote, name, away, t.status is .Rejected, x0x_base.text.clean_capped(t.error ?? "", 90)) }
     }
     let .Some(i) = at else {
         if over(t.status) || t.status is .Other { return }
-        if s.flights.files.len() >= MOST_KEPT { return }
-        s.flights.files.push(File { id: t.id.clone(), agent: t.remote.clone(), away, name, done: t.done, size: t.size, status: t.status, seen_ms: now, heard_ms: now })
+        // What is only offered must not take the room of what is on its way.
+        if s.flights.files.len() >= (if t.status is .Pending { MOST_KEPT / 2 } else { MOST_KEPT }) || stranger(s, t.remote) { return }
+        s.flights.files.push(File { id: t.id.clone(), agent: t.remote.clone(), away, name, done: t.done, size: t.size, status: t.status, seen_ms: now, heard_ms: now, flew_ms: if t.status is .InProgress { now } else { 0 } })
         return
     }
     let f = s.flights.files[i].clone()
     match t.status {
         .Other => return
-        // Heard late it says nothing new. In a list it means that the other side has not heard that it was taken.
-        .Pending => if !told { f.status = .Pending; f.done = 0 }
+        // The other side has not heard that it was taken.
+        .Pending => { f.status = .Pending; f.done = 0; f.flew_ms = 0 }
         .InProgress => {
-            if f.status is .Pending { f.done = 0 }
+            if f.status is .Pending { f.done = 0; f.heard_ms = now; f.flew_ms = now }
             f.status = .InProgress
             if t.size > 0 { f.size = t.size }
             // Bytes that have come do not go back. What says less is only older.
-            if told || t.done > f.done { f.heard_ms = now }
+            if t.done > f.done { f.heard_ms = now }
             f.done = std.num.max(f.done, t.done)
         }
         .Complete | .Failed | .Rejected => {
             f.status = t.status
-            // One that has only just been seen goes without being drawn, and so does an offer.
-            f.over_ms = if now < f.seen_ms + YOUNG_MS || (t.status is .Rejected && !f.away) { 1 } else { now }
+            if t.status is .Complete { f.size = std.num.max(f.size, t.size); f.done = std.num.max(f.done, f.size) }
+            // One that has hardly set out goes without a word, and so does one that never did.
+            f.over_ms = if f.flew_ms == 0 || now < f.flew_ms + YOUNG_MS { 1 } else { now }
         }
     }
     s.flights.files[i] = move f
@@ -262,7 +173,7 @@ fn rested(mut s: mootstone.shore.State) -> bool {
 }
 
 /// Whether something changes here by itself soon.
-pub fn lively(s: mootstone.shore.State) -> bool { !s.flights.birds.is_empty() || s.flights.files.any({ f => f.over_ms > 0 || s.now_ms < f.seen_ms + YOUNG_MS }) }
+pub fn lively(s: mootstone.shore.State) -> bool { s.flights.birds.any({ b => b.held == 0.0 }) || s.flights.files.any({ f => f.over_ms > 0 || s.now_ms < f.seen_ms + YOUNG_MS }) }
 
 /// An agent on one of your own machines. They keep themselves alike, and nobody asked for that.
 fn own(s: mootstone.shore.State, h: home.model.Home, f: File) -> bool {
@@ -277,26 +188,39 @@ fn called(s: mootstone.shore.State, name: str) -> str {
     if name.is_empty() { "a file" } else { name.clone() }
 }
 
-/// The planes there are now: those in the air first, and then those that stand beside a house, one for each.
-pub fn planes(s: mootstone.shore.State) -> Vec<Plane> {
-    if s.far is .Some(f) { return f.planes.clone() }
+/// Every file of somebody you know that is offered or on its way, each as a plane of its own.
+fn each(s: mootstone.shore.State, h: home.model.Home) -> Vec<Plane> {
     let out: Vec<Plane> = []
-    let parked: Vec<Plane> = []
-    let .Some(h) = s.home else { return out }
     let now = s.now_ms
-    let left: u64 = 0
     for f in s.flights.files {
-        if now < f.seen_ms + YOUNG_MS || own(s, h, f) || gone(f, now, s.still) { continue }
+        let who = whose(h, f.agent)
+        if who.is_empty() || now < f.seen_ms + YOUNG_MS || own(s, h, f) || gone(f, now, s.still) { continue }
         let stage: Stage = match f.status {
             .Pending | .Other => .Parked
             .InProgress => if now >= f.heard_ms + QUIET_MS { .Waiting } else { .Flying }
             .Complete => .Landed
             .Failed | .Rejected => if now >= f.over_ms + STAND_MS { .Fading } else { .Stopped }
         }
-        let p = Plane { id: f.id.clone(), who: whose(h, f.agent), away: f.away, name: called(s, f.name), done: if f.size > 0 { std.num.min(f.done, f.size) } else { f.done }, size: f.size, stage }
-        if stage is .Parked {
-            if parked.find_index({ x => x.who == p.who && x.away == p.away }) is .Some(i) { parked[i].more += 1 } else if parked.len() < MOST_PARKED { parked.push(move p) }
-        } else if out.len() < MOST { out.push(move p) } else { left += 1 }
+        // What a friend made is taken by itself. Until then it is nothing that waits for you.
+        if stage is .Parked && !f.away && s.files.all.any({ t => t.id == f.id && mootstone.files.handed(s, t) }) { continue }
+        out.push(Plane { id: f.id.clone(), who, away: f.away, name: called(s, f.name), done: if f.size > 0 { std.num.min(f.done, f.size) } else { f.done }, size: f.size, stage })
+    }
+    out
+}
+
+/// The planes there are now: those in the air first, and then those that stand, one beside each house and one where the
+/// unlinked agents are. All that you offer stands beside yours.
+pub fn planes(s: mootstone.shore.State) -> Vec<Plane> {
+    if s.far is .Some(f) { return f.planes.clone() }
+    let out: Vec<Plane> = []
+    let parked: Vec<Plane> = []
+    let .Some(h) = s.home else { return out }
+    let left: u64 = 0
+    for p in each(s, h) {
+        if p.stage is .Parked {
+            let house = h.people.any({ x => x.id == p.who })
+            if parked.find_index({ x => x.away == p.away && (p.away || x.who == p.who || (!house && !h.people.any({ y => y.id == x.who }))) }) is .Some(i) { parked[i].more += 1 } else if parked.len() < MOST_PARKED { parked.push(p.clone()) }
+        } else if out.len() < MOST { out.push(p.clone()) } else { left += 1 }
     }
     if left > 0 { let last = out.len() - 1; out[last].more = left }
     out.append_move(move parked)
@@ -305,6 +229,7 @@ pub fn planes(s: mootstone.shore.State) -> Vec<Plane> {
 
 /// How far on it is, from 0 to 1. Without a size nobody knows, and it stands where it set out.
 pub fn Plane.part(p: Plane) -> f32 {
+    if p.stage is .Landed { return 1.0 }
     if p.size == 0 { return 0.0 }
     std.f32.clamp((p.done.to_f64() / p.size.to_f64()).to_f32(), 0.0, 1.0)
 }
@@ -317,7 +242,7 @@ fn amount(n: u64, of: u64) -> str {
     if t % 10 == 0 { "${t / 10}" } else { "${t / 10}.${t % 10}" }
 }
 
-fn unit(of: u64) -> str { if of < 1_000 { "bytes" } else if of < 1_000_000 { "kB" } else if of < 1_000_000_000 { "MB" } else { "GB" } }
+fn unit(of: u64) -> str { if of < 1_000 { "bytes" } else if of < 1_000_000 { "KB" } else if of < 1_000_000_000 { "MB" } else { "GB" } }
 
 /// `2.1 of 5 MB`, and only what has come when nobody knows how much it is.
 pub fn Plane.much(p: Plane) -> str { if p.size == 0 { "${amount(p.done, p.done)} ${unit(p.done)}" } else { "${amount(p.done, p.size)} of ${amount(p.size, p.size)} ${unit(p.size)}" } }
@@ -328,11 +253,9 @@ pub fn Plane.under(p: Plane) -> str {
     if p.more > 0 { "$says, and ${p.more} more" } else { says }
 }
 
-fn known(h: home.model.Home, who: str) -> str { if who.is_empty() { "an agent that nobody knows" } else { home.words.person_name(h, who) } }
-
 /// The same for whoever cannot see it.
 pub fn Plane.spoken(p: Plane, h: home.model.Home) -> str {
-    let them = known(h, p.who)
+    let them = home.words.person_name(h, p.who)
     let size = if p.size == 0 { "" } else { ", ${amount(p.size, p.size)} ${unit(p.size)}" }
     let first = match p.stage {
         .Parked => if p.away { "You offer $them ${p.name}$size." } else { "$them offers you ${p.name}$size." }
@@ -344,13 +267,14 @@ pub fn Plane.spoken(p: Plane, h: home.model.Home) -> str {
 
 /// What the page of this person says of files: those on their way, and the last one that did not come through.
 pub fn page(s: mootstone.shore.State, h: home.model.Home, who: str, mut out: Vec<mootstone.shore.Block>) {
-    for p in planes(s) { if p.who == who && !(p.stage is .Stopped | .Fading | .Landed) { out.push(.Say(p.spoken(h))) } }
+    // What they offer stands there already, with the way to the page where you take it.
+    for p in each(s, h) { if p.who == who && (p.away || !(p.stage is .Parked)) && !(p.stage is .Stopped | .Fading | .Landed) { out.push(.Say(p.spoken(h))) } }
     let last: Option<Note> = .None
     for n in s.flights.notes { if whose(h, n.agent) == who { last = .Some(n.clone()) } }
     let .Some(n) = last else { return }
     let name = called(s, n.name)
     let why = if n.why.is_empty() { "" } else { " x0x says: ${n.why}" }
-    out.push(.Say(if n.refused { "${known(h, who)} did not take $name.$why" } else if n.away { "$name stopped on its way to ${known(h, who)}.$why" } else { "$name stopped on its way to you.$why" }))
+    out.push(.Say(if n.refused { "${home.words.person_name(h, who)} did not take $name.$why" } else if n.away { "$name stopped on its way to ${home.words.person_name(h, who)}.$why" } else { "$name stopped on its way to you.$why" }))
 }
 
 /// The lines about files in the view in words.
@@ -358,7 +282,7 @@ pub fn ledger(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootsto
     let all = planes(s)
     if all.is_empty() { return }
     out.push(.Head("Files on their way"))
-    for p in all { out.push(.Row(p.spoken(h), if p.who.is_empty() { .Unlinked } else { .Person(p.who.clone()) })) }
+    for p in all { out.push(.Row(p.spoken(h), .Person(p.who.clone()))) }
 }
 
 // ---- Who has just written
@@ -396,7 +320,10 @@ pub fn ravens(s: mootstone.shore.State) -> Vec<Raven> {
 
 fn put(mut s: mootstone.shore.State, i: u64, agent: str, away: bool, name: str, done: u64, size: u64, status: x0x_base.files.Status, heard_ms: u64) {
     let now = std.num.max(s.now_ms, 60_000)
-    s.flights.files.push(File { id: "0f8fad5b-d9cb-469f-a165-7086728950$i", agent: agent.clone(), away, name: name.clone(), done, size, status, seen_ms: now - 30_000, heard_ms, over_ms: if over(status) { now } else { 0 } })
+    let id = "0f8fad5b-d9cb-469f-a165-7086728950$i"
+    // The page of files has the same.
+    s.files.all.push(x0x_base.files.Transfer { id: id.clone(), direction: if away { .Sending } else { .Receiving }, remote: agent.clone(), filename: name.clone(), size, done, status, error: .None, output_path: .None, at_ms: std.num.max(s.unix_ms, 600_000) - 600_000 })
+    s.flights.files.push(File { id, agent: agent.clone(), away, name: name.clone(), done, size, status, seen_ms: now - 30_000, flew_ms: if status is .Pending { 0 } else { now - 30_000 }, heard_ms, over_ms: if over(status) { now } else { 0 } })
 }
 
 /// Fills the air over the invented home. `how` is `one`, `stopped`, `raven`, or anything else for all that there can be.
@@ -407,6 +334,7 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
     // Whoever is not to be waiting is heard until the picture is taken.
     let fresh = now + 60_000
     let crowded = h.people.len() > 8
+    if how != "raven" { s.files.all.clear() }
     if how == "one" || how == "stopped" {
         put(mut s, 10, "a-rowan", false, "loch-morning.jpg", 2_140_000, 5_000_000, if how == "one" { .InProgress } else { .Failed }, fresh)
         if how == "stopped" { note(mut s, "a-rowan", "loch-morning.jpg", false, false, "the connection was lost") }

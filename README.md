@@ -58,6 +58,9 @@ blood build apps/mootstone -o build/mootstone
 - **Fae** stands by your boat. Press her to talk. A person who shared their Fae with you has her above their house, with her light on: press the house to write to the person, or their Fae to write to her.
 - **Smoke** from a chimney means that this person wrote to you and you have not read it yet.
 - **The light** is that of the hour: the sun goes from east to west as it does where you are, and at night the moon comes out as it really is. MootStone works this out from the clock and the time zone of your computer, so it can be some minutes from when you see it. It asks nobody, and tells nobody. On Windows, and with a zone that names no town, the sun is always up from six to six.
+- **Files**, a button on Fae's page, shows what people sent you over x0x: what they offer, with *Take* and *Turn down*, what is on its way, and what arrived, with a button that shows it in its folder. Nothing comes before you take it, and nothing is opened. Files from strangers are counted, never drawn. x0x forgets its list when it starts again; the files stay in its `transfers` folder.
+- **A small plane** is a file on its way. It stands beside the house of whoever offers you one, and a press takes you to *Files*. Taken, it flies to your house, and is as far as the bytes are that x0x says have come. It lands when x0x says that all of it is there. What you send flies the other way.
+- **A raven** flies to you when a friend has just written.
 - **The page** beside the loch is about whatever you pressed. The bar on top of it shows everything, or only people, agents, machines or spaces. *In words* shows the loch as lists.
 
 *Yours* shows every machine and agent of yours, also those that nobody else can reach. *Network* shows who this machine is connected with, and how far away they are.

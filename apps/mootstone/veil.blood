@@ -78,7 +78,7 @@ fn turned(t: home.words.Topic, id: |str| -> Option<str>) -> Option<home.words.To
     .Some(match t {
         .Machine(x) => .Machine(id(x)?), .Agent(x) => .Agent(id(x)?), .Person(x) => .Person(id(x)?), .Share(x) => .Share(id(x)?), .Space(x) => .Space(id(x)?), .FaeOf(x) => .FaeOf(id(x)?)
         .Made(x) => .Made(id(x)?), .Changed(x) => .Changed(id(x)?)
-        .Fae => .Fae, .You => .You, .Each(k) => .Each(k), .Together => .Together, .Unlinked => .Unlinked, .Can => .Can, .Models => .Models, .App => .App, .Panel => .Panel, .Making => .Making, .Changing => .Changing
+        .Fae => .Fae, .You => .You, .Each(k) => .Each(k), .Together => .Together, .Unlinked => .Unlinked, .Can => .Can, .Models => .Models, .App => .App, .Panel => .Panel, .Making => .Making, .Changing => .Changing, .Files => .Files
     })
 }
 
@@ -355,11 +355,13 @@ pub fn Judge.over(mut j: Judge, mut c: mootstone.skin.Cover, said: Vec<(u64, Sai
         let whole = st.rotation == 0.0 && (st.scale == 0.0 || st.scale == 1.0) && st.font.letter_spacing > -0.8 && l.at.h > pt * 0.9
         if pt < 9.0 || !whole || (st.color ?? ui.Color.clear()).a < 0.6 { return .Err("What people go by can hardly be seen.") }
     }
+    // What stands beneath a plane is no name, even when somebody is called like the beginning of it.
+    let under = [x.under() for x in mootstone.flights.planes(s)]
     for p in v.presses {
         let .Open(.Person(id)) = p.does else { continue }
         // A plane from somebody farther along the bank has no name beside it in MootStone's own drawing either.
         let first = if h.who(id) is .Some(who) { begins(who.name) } else { "" }
-        if own.presses.any({ o => o.does == p.does }) && !own.texts.any({ t => does(own, t) == .Some(p.does.clone()) && t.says.contains(first) }) { continue }
+        if own.presses.any({ o => o.does == p.does }) && !own.texts.any({ t => does(own, t) == .Some(p.does.clone()) && t.says.contains(first) && !under.contains(t.says) }) { continue }
         // The piece of an id is no name yet. It takes the beginning of what this person is called.
         let least = if h.who(id) is .Some(x) { std.num.min(letters(home.names.alone(x.name)), ENOUGH) } else { 1 }
         let .Some(name) = all.find({ l => l.does == .Some(p.does.clone()) && l.alpha > 0.2 && l.said.names.any({ x => x.id == id && x.from == 0 && x.n >= least }) }) else { return .Err("A house has no name.") }

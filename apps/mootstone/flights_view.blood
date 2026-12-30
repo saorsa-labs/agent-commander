@@ -113,7 +113,7 @@ fn plane(mut c: ui.canvas.Ctx, m: Frame, k: Tones, flies: bool, still: bool) {
 }
 
 fn far_side(s: mootstone.shore.State, h: home.model.Home, p: mootstone.flights.Plane) -> (home.words.Topic, f32) {
-    let t: home.words.Topic = if p.who.is_empty() { .Unlinked } else { .Person(p.who.clone()) }
+    let t: home.words.Topic = .Person(p.who.clone())
     let light: f32 = if mootstone.shore_view.near(s, h, t) { 1.0 } else { 0.32 }
     (t, light)
 }
@@ -127,7 +127,8 @@ fn stands(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone
     let (w, tall) = (W * f, H * f)
     v.col_at("parked", mootstone.shore_view.own_key(p.id), ui.Box { w: .Hug, pad: mootstone.shore_view.at(x - w / 2.0, y - 19.4 * f) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(w), style: v.style(ui.Style { opacity: light }) }) { mut v =>
-            v.on_click(.Open(topic.clone()))
+            // Where you can take it.
+            v.on_click(.Open(if p.away { topic.clone() } else { .Files }))
             v.describe(0u8, p.spoken(h))
             v.canvas_static("c", ui.Size { w, h: tall }) { mut c =>
                 c.line(ui.canvas.Pt.new(w * 0.22, 19.4 * f), ui.canvas.Pt.new(w * 0.84, 19.4 * f), ui.canvas.StrokeStyle { width: 2.4 * f, ink: ui.Color.from_rgb(0x213034, if s.dark() { 0.3 } else { 0.16 }), caps: ui.CAP_ROUND })
@@ -150,7 +151,7 @@ pub fn draw(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootsto
         let (x, _, there) = lives(s, h, size, where, row, bank, p.who)
         let f = PARKED * (if there { row.scale } else { 0.8 })
         // Between this house and what grows beside the next one. Farther along the bank there is only the number of them.
-        if there { stands(s, h, mut v, p, x + 31.0 * row.scale + W * f * 0.56, where.horizon + 4.0, f) } else if p.who.is_empty() || !h.people.any({ q => q.id == p.who }) { stands(s, h, mut v, p, x - (if where.post.is_some() { 46.0 } else { 0.0 }), where.horizon + 4.0, f) }
+        if there { stands(s, h, mut v, p, x + 31.0 * row.scale + W * f * 0.56, where.horizon + 4.0, f) } else if !h.people.any({ q => q.id == p.who }) { stands(s, h, mut v, p, x - (if where.post.is_some() { 46.0 } else { 0.0 }), where.horizon + 4.0, f) }
     }
     // A low sky has room for one, and that says how many others there are.
     let many = std.num.min(flying.len(), l.rows)
@@ -208,7 +209,7 @@ fn fly(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.sh
             }
             if down == 0.0 {
                 let st = v.style(ui.Style { color: .Some(ink(s.palette().ink)), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
-                if !low { v.col("w", ui.Box { w: .Fixed(wide), align: .Center, pad: ui.Insets { top: 18.5 } }) { mut v => v.text("w", words, st) } } else { v.row("w", ui.Box { w: .Fixed(if after { wide } else { x - left - W / 2.0 - 4.0 }), h: .Fixed(H), align: .Center, justify: if after { .Start } else { .End }, pad: ui.Insets { left: if after { W + 4.0 } else { 0.0 } } }) { mut v => v.text("w", words, st) } }
+                if !low { v.col("w", ui.Box { w: .Fixed(wide), align: .Center, pad: ui.Insets { top: 18.5 } }) { mut v => v.text("w", words, st) } } else { v.row("w", ui.Box { w: .Fixed(if after { wide } else { std.f32.max(x - left - W / 2.0 - 4.0, 0.0) }), h: .Fixed(H), align: .Center, justify: if after { .Start } else { .End }, pad: ui.Insets { left: if after { W + 4.0 } else { 0.0 } } }) { mut v => v.text("w", words, st) } }
             }
         }
     }

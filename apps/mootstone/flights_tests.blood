@@ -21,65 +21,59 @@ priv fn t(n: u64, agent: str, done: u64, size: u64, status: x0x_base.files.Statu
 
 priv fn family(s: mootstone.shore.State) -> home.model.Home { if s.home is .Some(h) { h.clone() } else { home.model.make(home.demo.full(), home.demo.NOW) } }
 
+/// x0x has this list now.
+priv fn lists(mut s: mootstone.shore.State, move all: Vec<x0x_base.files.Transfer>) { s.files.all = move all; hear(mut s) }
+
+/// And this one is different in it, or new.
+priv fn told(mut s: mootstone.shore.State, move x: x0x_base.files.Transfer) { s.files.all.retain({ y => y.id != x.id }); s.files.all.push(move x); hear(mut s) }
+
 /// So much later, and what is there then.
 priv fn after(mut s: mootstone.shore.State, ms: u64) -> Vec<Plane> { s.now_ms += ms; s.unix_ms += ms; let _ = rested(mut s); planes(s) }
 
-priv fn frame(kind: str, data: str) -> str { "{\"type\":\"$kind\",\"data\":{\"transfer_id\":\"${id(1)}\",$data}}" }
-
-test "what x0x tells of a file is read as it writes it, and nothing else is" {
-    let who = far_agent("a")
-    let row = "\"direction\":\"Receiving\",\"remote_agent_id\":\"$who\",\"filename\":\"ti\\u202edes.pdf\",\"total_size\":5000000"
-    assert event(frame("file:progress", "$row,\"status\":\"InProgress\",\"bytes_transferred\":2100000,\"later\":{\"a\":1}")) is .One(x) && x.done == 2_100_000 && x.size == 5_000_000 && x.status == .InProgress && x.filename == "tides.pdf" && x.remote == who && x.direction == .Receiving
-    assert event(frame("file:offer", "\"filename\":\"a.txt\",\"size\":12,\"sender\":\"$who\"")) is .One(o) && o.status == .Pending && o.size == 12 && o.direction == .Receiving && o.remote == who
-    assert event(frame("file:failed", "$row,\"bytes_transferred\":7,\"error\":\"gone\"")) is .One(f) && f.status == .Failed && f.error == .Some("gone")
-    assert event(frame("file:complete", "$row,\"bytes_transferred\":5000000,\"sha256\":\"x\",\"path\":\"/x\"")) is .One(c) && c.status == .Complete && c.output_path.is_none()
-    assert event(frame("file:rejected", "$row,\"bytes_transferred\":0")) is .One(r) && r.status == .Rejected
-    assert event("{\"type\":\"resync\",\"stream\":\"broadcast\"}") is .Lost
-    for bad in ["", "no", "{}", "{\"type\":\"file:progress\"}", "{\"type\":\"file:progress\",\"data\":{}}", "{\"type\":\"direct:message\",\"data\":{}}", frame("file:declined", row), frame("file:progress", "\"direction\":\"Sideways\",\"remote_agent_id\":\"$who\""), frame("file:progress", "\"direction\":\"Sending\",\"remote_agent_id\":\"../x\""), frame("file:progress", "$row,\"bytes_transferred\":-3"), frame("file:progress", "$row,\"bytes_transferred\":99999999999999999999999"), frame("file:progress", row).replace(id(1), "../../health")] { assert event(bad) is .Other }
-}
-
 test "a plane stands where the bytes are, from the news and from the list" {
     let s = there()
-    hear(mut s, .One(t(1, "a-rowan", 0, 5_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 0, 5_000_000, .InProgress))
     // Nothing flashes for what may be over in a moment.
     assert planes(s).is_empty() && lively(s)
     let p = after(mut s, 1_000)
     assert p.len() == 1 && p[0].who == ROWAN && !p[0].away && p[0].stage == .Flying && p[0].part() == 0.0
-    hear(mut s, .One(t(1, "a-rowan", 2_100_000, 5_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 2_100_000, 5_000_000, .InProgress))
     assert std.f32.abs(planes(s)[0].part() - 0.42) < 0.001 && planes(s)[0].under() == "2.1 of 5 MB"
     // The news of the next was dropped, and the list has it.
-    hear(mut s, .All([t(1, "a-rowan", 3_000_000, 5_000_000, .InProgress)]))
+    lists(mut s, [t(1, "a-rowan", 3_000_000, 5_000_000, .InProgress)])
     assert planes(s)[0].under() == "3 of 5 MB"
     // What is older says nothing new.
-    hear(mut s, .One(t(1, "a-rowan", 2_500_000, 5_000_000, .InProgress)))
-    hear(mut s, .All([t(1, "a-rowan", 2_500_000, 5_000_000, .InProgress)]))
+    told(mut s, t(1, "a-rowan", 2_500_000, 5_000_000, .InProgress))
+    lists(mut s, [t(1, "a-rowan", 2_500_000, 5_000_000, .InProgress)])
     assert planes(s)[0].done == 3_000_000
     // All the bytes are there, and x0x has not said that it is done.
-    hear(mut s, .One(t(1, "a-rowan", 5_000_000, 5_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 5_000_000, 5_000_000, .InProgress))
     assert planes(s)[0].part() == 1.0 && planes(s)[0].stage == .Flying
-    hear(mut s, .One(t(1, "a-rowan", 5_000_000, 5_000_000, .Complete)))
+    // x0x says that it is there, and need not have told of the last bytes.
+    told(mut s, t(1, "a-rowan", 4_900_000, 5_000_000, .Complete))
+    assert planes(s)[0].much() == "5 of 5 MB"
     assert planes(s)[0].stage == .Landed
     assert after(mut s, LAND_MS).is_empty() && s.flights.files.is_empty()
     // x0x keeps it in its list, and it does not fly again.
-    hear(mut s, .All([t(1, "a-rowan", 5_000_000, 5_000_000, .Complete)]))
+    lists(mut s, [t(1, "a-rowan", 5_000_000, 5_000_000, .Complete)])
     assert after(mut s, 5_000).is_empty()
 }
 
 test "without a word a plane waits where it is, and a list that says the same is no word" {
     let s = there()
-    hear(mut s, .One(t(1, "a-rowan", 1_000_000, 4_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 1_000_000, 4_000_000, .InProgress))
     assert after(mut s, 9_999)[0].stage == .Flying
-    hear(mut s, .All([t(1, "a-rowan", 1_000_000, 4_000_000, .InProgress)]))
+    lists(mut s, [t(1, "a-rowan", 1_000_000, 4_000_000, .InProgress)])
     let p = after(mut s, 1)
     assert p[0].stage == .Waiting && p[0].under() == "waiting" && p[0].part() == 0.25
-    hear(mut s, .All([t(1, "a-rowan", 1_500_000, 4_000_000, .InProgress)]))
+    lists(mut s, [t(1, "a-rowan", 1_500_000, 4_000_000, .InProgress)])
     assert planes(s)[0].stage == .Flying
 }
 
 test "wrong numbers never take a plane beyond its way" {
     let s = there()
     let most: u64 = 18_446_744_073_709_551_615
-    for (n, done, size) in [(1u64, 7u64, 0u64), (2, 9_000_000, 5_000_000), (3, most, most)] { hear(mut s, .One(t(n, "a-rowan", done, size, .InProgress))) }
+    for (n, done, size) in [(1u64, 7u64, 0u64), (2, 9_000_000, 5_000_000), (3, most, most)] { told(mut s, t(n, "a-rowan", done, size, .InProgress)) }
     let p = after(mut s, 1_000)
     assert p[0].part() == 0.0 && p[0].under() == "7 bytes"
     assert p[1].part() == 1.0 && p[1].under() == "5 of 5 MB"
@@ -87,7 +81,7 @@ test "wrong numbers never take a plane beyond its way" {
     for x in p { assert x.part() >= 0.0 && x.part() <= 1.0 && !x.spoken(family(s)).is_empty() }
     assert Plane { size: 0, done: 1_250_000, ..p[0].clone() }.much() == "1.2 MB"
     assert Plane { size: 5_000_000, done: 0, ..p[0].clone() }.much() == "0 of 5 MB"
-    assert Plane { size: 840_000, done: 520_999, ..p[0].clone() }.much() == "520 of 840 kB"
+    assert Plane { size: 840_000, done: 520_999, ..p[0].clone() }.much() == "520 of 840 KB"
     // It never says that all has come before it has.
     assert Plane { size: 5_000_000, done: 4_999_999, ..p[0].clone() }.much() == "4.9 of 5 MB"
 }
@@ -95,8 +89,8 @@ test "wrong numbers never take a plane beyond its way" {
 test "a name from outside is cleaned, and is not on the loch but in what is spoken" {
     let s = there()
     let bad = "a\u{202e}b\n\u{200b}${"long".repeat(40)}"
-    hear(mut s, .One(x0x_base.files.Transfer { filename: bad, ..t(1, "a-rowan", 1, 2, .InProgress) }))
-    hear(mut s, .One(x0x_base.files.Transfer { filename: "", ..t(2, "a-tam", 1, 2, .InProgress) }))
+    told(mut s, x0x_base.files.Transfer { filename: bad, ..t(1, "a-rowan", 1, 2, .InProgress) })
+    told(mut s, x0x_base.files.Transfer { filename: "", ..t(2, "a-tam", 1, 2, .InProgress) })
     let p = after(mut s, 1_000)
     let said = p[0].spoken(family(s))
     assert !said.contains("\u{202e}") && !said.contains("\n") && !said.contains("\u{200b}") && p[0].name.len() < 60
@@ -106,9 +100,9 @@ test "a name from outside is cleaned, and is not on the loch but in what is spok
 
 test "one that fails stays where it was, says so, fades, and the page of the friend says why" {
     let s = there()
-    hear(mut s, .One(t(1, "a-rowan", 2_000_000, 5_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 2_000_000, 5_000_000, .InProgress))
     let _ = after(mut s, 2_000)
-    hear(mut s, .One(x0x_base.files.Transfer { error: .Some("the line\u{202e} broke"), ..t(1, "a-rowan", 2_000_000, 5_000_000, .Failed) }))
+    told(mut s, x0x_base.files.Transfer { error: .Some("the line\u{202e} broke"), ..t(1, "a-rowan", 2_000_000, 5_000_000, .Failed) })
     let p = planes(s)
     assert p[0].stage == .Stopped && p[0].under() == "stopped" && p[0].part() == 0.4
     assert after(mut s, STAND_MS)[0].stage == .Fading && planes(s)[0].part() == 0.4
@@ -122,8 +116,8 @@ test "one that fails stays where it was, says so, fades, and the page of the fri
     for q in h.everyone() { if q.id != ROWAN { page(s, h, q.id, mut none) } }
     assert none.is_empty()
     // The same file came through after all.
-    hear(mut s, .One(t(2, "a-rowan", 0, 5_000_000, .InProgress)))
-    hear(mut s, .One(t(2, "a-rowan", 5_000_000, 5_000_000, .Complete)))
+    told(mut s, t(2, "a-rowan", 0, 5_000_000, .InProgress))
+    told(mut s, t(2, "a-rowan", 5_000_000, 5_000_000, .Complete))
     says = []
     page(s, h, ROWAN, mut says)
     assert says.is_empty()
@@ -131,78 +125,112 @@ test "one that fails stays where it was, says so, fades, and the page of the fri
 
 test "what is over within a second, or was over before, is not drawn" {
     let s = there()
-    hear(mut s, .All([t(1, "a-rowan", 5, 5, .Complete), t(2, "a-rowan", 1, 5, .Failed)]))
-    hear(mut s, .One(t(3, "a-rowan", 0, 5, .InProgress)))
+    lists(mut s, [t(1, "a-rowan", 5, 5, .Complete), t(2, "a-rowan", 1, 5, .Failed)])
+    told(mut s, t(3, "a-rowan", 0, 5, .InProgress))
     s.now_ms += 900
-    hear(mut s, .One(t(3, "a-rowan", 5, 5, .Complete)))
-    hear(mut s, .One(t(4, "a-rowan", 5, 5, .Complete)))
+    told(mut s, t(3, "a-rowan", 5, 5, .Complete))
+    told(mut s, t(4, "a-rowan", 5, 5, .Complete))
     assert planes(s).is_empty() && after(mut s, 500).is_empty() && s.flights.files.is_empty() && s.flights.notes.is_empty()
 }
 
 test "an offer stands beside the house until it is taken, and is no plane in the air" {
     let s = there()
-    hear(mut s, .One(t(1, "a-rowan", 0, 5_000_000, .Pending)))
-    hear(mut s, .One(t(2, "a-rowan", 0, 5_000_000, .Pending)))
+    told(mut s, t(1, "a-rowan", 0, 5_000_000, .Pending))
+    told(mut s, t(2, "a-rowan", 0, 5_000_000, .Pending))
     let p = after(mut s, 60_000)
     assert p.len() == 1 && p[0].stage == .Parked && p[0].more == 1
     assert p[0].spoken(family(s)) == "Rowan · 9f21 offers you tides.pdf, 5 MB. And 1 more."
-    hear(mut s, .One(t(1, "a-rowan", 0, 5_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 0, 5_000_000, .InProgress))
     assert planes(s)[0].stage == .Flying && planes(s)[1].stage == .Parked
-    // Its offer is heard late, and does not take it back. A list does: the other side has not heard that it was taken.
-    hear(mut s, .One(t(1, "a-rowan", 0, 5_000_000, .Pending)))
-    assert planes(s)[0].stage == .Flying
-    hear(mut s, .All([t(1, "a-rowan", 0, 5_000_000, .Pending), t(2, "a-rowan", 0, 5_000_000, .Pending)]))
+    // The other side has not heard that it was taken.
+    lists(mut s, [t(1, "a-rowan", 0, 5_000_000, .Pending), t(2, "a-rowan", 0, 5_000_000, .Pending)])
     assert planes(s).len() == 1 && planes(s)[0].stage == .Parked
     // You said no, or x0x has started again and forgot it. That is nothing to tell.
-    hear(mut s, .One(t(1, "a-rowan", 0, 5_000_000, .Rejected)))
-    hear(mut s, .All([]))
+    told(mut s, t(1, "a-rowan", 0, 5_000_000, .Rejected))
+    lists(mut s, [])
     assert after(mut s, 1).is_empty() && s.flights.notes.is_empty()
+}
+
+test "all that you offer is one plane beside your house, and strangers take no room" {
+    let s = there()
+    let mine = x0x_base.files.Transfer { direction: .Sending, ..t(1, "a-rowan", 0, 5, .Pending) }
+    lists(mut s, [mine.clone(), x0x_base.files.Transfer { id: id(2), remote: "a-tam", ..mine }])
+    let p = after(mut s, 2_000)
+    assert p.len() == 1 && p[0].away && p[0].more == 1
+    let many = [t(n, far_agent("d"), 0, 5, .Pending) for n in 10..MOST_KEPT + 50]
+    many.push(t(1, "a-rowan", 0, 5_000_000, .InProgress))
+    let s = there()
+    lists(mut s, move many)
+    assert s.flights.files.len() == 1 && after(mut s, 2_000).len() == 1
 }
 
 test "what x0x has forgotten has stopped, and somebody who says no is named on their page" {
     let s = there()
-    hear(mut s, .One(t(1, "a-rowan", 1, 5, .InProgress)))
+    told(mut s, t(1, "a-rowan", 1, 5, .InProgress))
     let _ = after(mut s, 2_000)
-    hear(mut s, .All([]))
+    lists(mut s, [])
     assert planes(s)[0].stage == .Stopped && s.flights.notes.len() == 1
     let mine = x0x_base.files.Transfer { direction: .Sending, ..t(2, "a-tam", 0, 5_000, .Pending) }
-    hear(mut s, .One(mine.clone()))
-    assert after(mut s, 5_000)[0].spoken(family(s)) == "You offer Tam tides.pdf, 5 kB."
-    hear(mut s, .One(x0x_base.files.Transfer { status: .Rejected, error: .Some("rejected by user"), ..mine }))
+    told(mut s, mine.clone())
+    assert after(mut s, 5_000)[0].spoken(family(s)) == "You offer Tam tides.pdf, 5 KB."
+    let tam = planes(s)[0].who.clone()
+    told(mut s, x0x_base.files.Transfer { status: .Rejected, error: .Some("rejected by user"), ..mine })
+    // It never set out, so nothing stops in the air.
+    assert planes(s).is_empty()
     let says: Vec<mootstone.shore.Block> = []
-    page(s, family(s), planes(s)[0].who, mut says)
+    page(s, family(s), tam, mut says)
     assert says == [.Say("Tam did not take tides.pdf. x0x says: rejected by user")]
 }
 
 test "three planes at most, and the last one says how many more" {
     let s = there()
-    for n in 0..MOST_KEPT + 50 { hear(mut s, .One(t(n, if n % 2 == 0 { "a-rowan" } else { "a-tam" }, n, 5_000_000, .InProgress))) }
+    for n in 0..MOST_KEPT + 50 { told(mut s, t(n, if n % 2 == 0 { "a-rowan" } else { "a-tam" }, n, 5_000_000, .InProgress)) }
     assert s.flights.files.len() == MOST_KEPT
     let p = after(mut s, 1_000)
     assert p.len() == MOST && p[0].more == 0 && p[2].more == MOST_KEPT - MOST && p[2].under().ends_with(", and ${MOST_KEPT - MOST} more")
-    for n in 0..MOST_NOTES + 9 { hear(mut s, .One(t(n, "a-rowan", 1, 5, .Failed))) }
+    for n in 0..MOST_NOTES + 9 { told(mut s, t(n, "a-rowan", 1, 5, .Failed)) }
     assert s.flights.notes.len() == MOST_NOTES
 }
 
-test "your own machines are not shown, and a stranger is nobody you know" {
+test "neither your own machines nor strangers are shown, by day or in words" {
     let s = there()
     let h = family(s)
     let own = h.machines[h.machines.find_index({ m => !m.own.is_empty() && !m.agents.is_empty() }) ?? 0]
-    hear(mut s, .One(t(1, own.own, 1, 5, .InProgress)))
-    hear(mut s, .One(t(2, own.agents[0].id, 1, 5, .InProgress)))
-    hear(mut s, .One(t(3, far_agent("d"), 1, 5, .InProgress)))
+    lists(mut s, [t(1, own.own, 1, 5, .InProgress), t(2, own.agents[0].id, 1, 5, .InProgress), t(3, far_agent("d"), 1, 5, .InProgress), t(4, "a-rowan", 1, 5, .InProgress)])
     let p = after(mut s, 1_000)
-    assert p.len() == 1 && p[0].who == "" && p[0].spoken(h).contains("an agent that nobody knows")
+    assert p.len() == 1 && p[0].who == ROWAN
     // Nor what goes to one of them that x0x has not told of yet.
-    s.alike.coming = .Some((id(3), 1, "x"))
+    s.alike.coming = .Some((id(4), 1, "x"))
     assert planes(s).is_empty()
+}
+
+test "a page has every file of its friend, also when the sky is full, and all of it lands at the end of its way" {
+    let s = there()
+    lists(mut s, [t(n, "a-rowan", 1, 5_000_000, .InProgress) for n in 1..6])
+    assert after(mut s, 2_000).len() == MOST
+    let says: Vec<mootstone.shore.Block> = []
+    page(s, family(s), ROWAN, mut says)
+    assert says.len() == 5
+    let s = there()
+    told(mut s, t(1, "a-rowan", 70, 0, .InProgress))
+    let _ = after(mut s, 2_000)
+    assert planes(s)[0].part() == 0.0
+    told(mut s, t(1, "a-rowan", 90, 0, .Complete))
+    assert planes(s)[0].stage == .Landed && planes(s)[0].part() == 1.0
+}
+
+test "what is held for a picture keeps nothing busy" {
+    let s = there()
+    pose(mut s, "")
+    let _ = after(mut s, 5_000)
+    assert !lively(s) && !ravens(s).is_empty()
 }
 
 test "what a friend made and gave is called by its name" {
     let s = there()
     let sum = far_agent("b")
     s.kept.gifts.push(mootstone.handing.Gift { sha256: sum.clone(), with: "a-rowan", mine: false, name: "Boats", size: 900, step: .Asked })
-    hear(mut s, .One(x0x_base.files.Transfer { filename: home.passing.file(sum), ..t(1, "a-rowan", 1, 900, .InProgress) }))
+    told(mut s, x0x_base.files.Transfer { filename: home.passing.file(sum), ..t(1, "a-rowan", 1, 900, .InProgress) })
     assert after(mut s, 1_000)[0].name == "Boats"
 }
 
@@ -284,108 +312,8 @@ test "unlinked agents send no raven, and neither does an old message that comes 
 
 test "the view in words has the same in a line" {
     let s = there()
-    hear(mut s, .One(t(1, "a-rowan", 2_100_000, 5_000_000, .InProgress)))
+    told(mut s, t(1, "a-rowan", 2_100_000, 5_000_000, .InProgress))
     let _ = after(mut s, 1_000)
     let all = mootstone.shore.ledger(s)
     assert all[0] == .Head("Files on their way") && all[1] == .Row("tides.pdf, on its way to you from Rowan · 9f21: 2.1 of 5 MB.", .Person(ROWAN))
-}
-
-// ---- The one who listens
-
-const KEY: str = "pretend-key-of-fern"
-
-/// What a pretended x0x says next, and every request that it saw.
-struct Sky { stop: bool = false, list: str = "", frames: Vec<str> = [], hang_up: bool = false, saw: Vec<str> = [] }
-
-struct Wire { fd: i32, rx: std.bytes.Bytes = std.bytes.Bytes.new(), tx: std.bytes.Bytes = std.bytes.Bytes.new(), news: bool = false, done: bool = false }
-
-/// A pretended x0x that has a list of files and a socket for news, and nothing else.
-priv fn pretend(door: i32, sky: std.sync.Shared<std.sync.Mutex<Sky>>) needs { std.sys.Net, std.tasks.Tasks } {
-    let t = http.SocketTransport { listener: 0 }
-    let all: Vec<Wire> = []
-    while !sky.with_mutex({ mut o => o.stop }) {
-        let d: std.os.Fd = std.os.from_raw(door)
-        if (try std.sys.Net.accept_nonblocking(d)) is .Ok(fd) { all.push(Wire { fd: std.os.into_raw(move fd) }) }
-        let _ = std.os.into_raw(move d)
-        let say = if all.any({ w => w.news && !w.done }) { sky.with_mutex({ mut o => std.mem.take(mut o.frames) }) } else { [] }
-        let hang = sky.with_mutex({ mut o => std.mem.take(mut o.hang_up) })
-        for i in 0..all.len() {
-            if !all[i].done && t.read(all[i].fd, mut all[i].rx) is .Ended | .Failed { all[i].done = true }
-            if all[i].news {
-                for x in say { http.ws_encode_frame_into(mut all[i].tx, true, http.WS_OPCODE_TEXT, std.bytes.of_str(x), .None) }
-                if hang { all[i].done = true }
-            } else if !all[i].done && (try all[i].rx.to_str()) is .Ok(text) && text.contains("\r\n\r\n") {
-                let head = text.split("\r\n\r\n")[0].clone()
-                let first = head.split("\r\n")[0].clone()
-                all[i].rx.clear()
-                let known = head.contains(KEY)
-                let list = sky.with_mutex({ mut o => o.saw.push(first.clone()); o.list.clone() })
-                if first.starts_with("GET /ws ") && known {
-                    let key = ""
-                    for l in head.split("\r\n") { if l.lower().starts_with("sec-websocket-key: ") { key = l[19..].clone() } }
-                    let _ = http.write_websocket_upgrade(mut all[i].tx, key, "", std.bytes.of_str("Sun, 27 Dec 2026 10:00:00 GMT"))
-                    all[i].news = true
-                } else {
-                    let body = if first.starts_with("GET /health ") { "{\"ok\":true,\"status\":\"healthy\",\"version\":\"0.73.0\"}" } else if first.starts_with("GET /files/transfers ") && known { list } else { "{\"ok\":false}" }
-                    all[i].tx.push_str("HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
-                    all[i].done = true
-                }
-            }
-            if !all[i].tx.is_empty() { if t.write(all[i].fd, all[i].tx, 0) is .Moved { n } { all[i].tx.consume(n) } }
-            if all[i].done && all[i].tx.is_empty() { t.close(all[i].fd); all[i].fd = -1 }
-        }
-        all.retain({ w => w.fd >= 0 })
-        let _: Option<()> = try std.tasks.sleep(std.time.millis(1))
-    }
-    for w in all { t.close(w.fd) }
-}
-
-priv fn listed(n: u64, done: u64, status: str) -> str { "{\"transfer_id\":\"${id(n)}\",\"direction\":\"Receiving\",\"remote_agent_id\":\"${far_agent("a")}\",\"filename\":\"tides.pdf\",\"total_size\":100,\"bytes_transferred\":$done,\"status\":\"$status\",\"sha256\":\"x\"}" }
-priv fn list_of(all: Vec<str>) -> str { "{\"ok\":true,\"transfers\":[${std.text.join(all, ",")}]}" }
-
-/// The next thing that is told, within five seconds.
-priv fn next(tell: std.sync.Channel<News>) -> Option<News> needs { std.tasks.Tasks } {
-    for _ in 0..2_500 {
-        if tell.try_recv() is .Ok(got) { return .Some(move got) }
-        let _: Option<()> = try std.tasks.sleep(std.time.millis(2))
-    }
-    .None
-}
-
-@target(os: "macos")
-test "it hears x0x, reads the list again after a gap, and asks for nothing else" {
-    provide { std.sys.MemFs, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
-        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-        let _ = try std.sys.Net.set_nonblocking(fd, true)
-        let port = std.sys.Net.local_port(fd) ?? 0
-        let door = std.os.into_raw(move fd)
-        std.sys.Fs.make_dir_all("/fern")?
-        std.sys.write_text("/fern/api.port", "127.0.0.1:$port")?
-        std.sys.write_text("/fern/api-token", KEY)?
-        // One is under way, and one was over before anybody listened.
-        let sky = std.sync.Shared.new_mutex<Sky>(Sky { list: list_of([listed(1, 10, "InProgress"), listed(2, 100, "Complete")]) })
-        let tell = std.sync.Channel.new<News>(0)
-        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-            scope {
-                let x0x = fork { pretend(door, sky) }
-                let flyer = fork { run("/fern", tell, -1) }
-                assert next(tell) is .Some(.All(a)) && a.len() == 1 && a[0].id == id(1) && a[0].done == 10
-                sky.with_mutex({ mut o => o.frames.push("{\"type\":\"file:progress\",\"data\":${listed(1, 40, "InProgress")}}") })
-                assert next(tell) is .Some(.One(b)) && b.done == 40
-                // The end of it was lost. The list has it.
-                sky.with_mutex({ mut o => o.list = list_of([listed(1, 100, "Complete"), listed(2, 100, "Complete")]); o.frames.push("{\"type\":\"resync\",\"stream\":\"broadcast\"}") })
-                assert next(tell) is .Some(.All(c)) && c.len() == 1 && c[0].id == id(1) && c[0].status == .Complete
-                // x0x goes away and comes back.
-                sky.with_mutex({ mut o => o.list = list_of([listed(3, 1, "InProgress")]); o.hang_up = true })
-                assert next(tell) is .Some(.All(d)) && d.len() == 1 && d[0].id == id(3)
-                std.tasks.Task.cancel(move flyer)
-                sky.with_mutex({ mut o => o.stop = true })
-                x0x.join()
-            }
-        }
-        std.sys.Net.close_quiet(std.os.from_raw(door))
-        for s in sky.with_mutex({ mut o => std.mem.take(mut o.saw) }) { assert s.starts_with("GET /health ") || s.starts_with("GET /ws ") || s.starts_with("GET /files/transfers ") }
-        std.sync.Shared.release_mutex(move sky)
-        std.sync.Channel.release(move tell)
-    }
 }
