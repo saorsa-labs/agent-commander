@@ -1,0 +1,86 @@
+/// MootStone on Windows and Linux: one folder with the program in it, and in `parts-<version>` all that goes with
+/// that version.
+///
+/// Windows moves a program that runs, but no folder that holds one. So a new version lays its parts down first, where
+/// the old one never looks, and then only the program changes places. Going back takes only the program too.
+///
+/// Neither system says who made a program, as Apple's signature does. So each archive has a signature of ours beside
+/// it, made with a key that only the release has.
+namespace upkeep.folder
+
+/// The public halves of our keys, each as 64 hex digits: the one that releases are signed with, and a spare one that
+/// lies somewhere safe, so that losing the first strands nobody. While there is none, this app never looks for new
+/// versions here.
+pub fn keys() -> Vec<str> { [] }
+
+/// What goes with this version of the app, beside its program.
+pub fn parts(v: upkeep.version.Version) -> str { "parts-${v.say()}" }
+
+pub fn program(os: std.os.Os) -> str { if os is .Windows { "mootstone.exe" } else { "mootstone" } }
+
+/// What is signed. The name says the version and for which machines it is.
+pub fn sworn(name: str, sha256: str) -> str { "MootStone release 1\n$name\n$sha256\n" }
+
+pub fn ours(keys: Vec<str>, name: str, sha256: str, signature: [u8]) -> bool {
+    let text = std.bytes.of_str(sworn(name, sha256))
+    for k in keys {
+        let bytes = try { std.enc.hex_decode_vec(k)? } catch { _ => continue }
+        if bytes.len() != 32 { continue }
+        let key: [u8; 32] = [0; 32]
+        for i in 0..32 { key[i] = bytes[i] }
+        if std.crypto.ed25519_verify_bytes(key, text.view_of(), signature) is .Valid { return true }
+    }
+    false
+}
+
+/// Written through to the disk, because the app does not start any more when the power fails and half of it is there.
+fn settle(dir: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let at = std.path.join(dir, e.name)
+        if is_kind(at, .Dir) { settle(at) }
+        if !is_kind(at, .File) { continue }
+        let fd = try { std.sys.Fs.open(at, .ReadWrite)? } catch { _ => continue }
+        let _ = try std.sys.Fs.sync(fd, .Stable)
+        let _ = try std.sys.Fs.close(move fd)
+    }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))
+}
+
+pub fn is_kind(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => st.kind == kind, .Err(_) => false } }
+
+@derive(Eq, Show)
+pub enum Unfit {
+    /// It holds something else than a MootStone of this version, and always will.
+    Strange
+    /// The disk is full, or something had a file open.
+    Disk
+}
+
+/// Unpacks a version beside the program at `live`: its parts where they belong, and its program at `staged`, from
+/// where it can change places. `room` is used in between, and gone afterwards.
+pub fn unpack(live: str, v: upkeep.version.Version, os: std.os.Os, archive: [u8], room: str, staged: str) needs { std.sys.Fs } fails { Unfit } {
+    defer { let _ = try std.sys.Fs.remove_tree(room) }
+    try { let _ = x0x_base.archive.extract_archive_unwrap_root_bytes(if os is .Windows { .Zip } else { .TarGz }, archive, room)? } catch { x0x_base.archive.ArchiveError.IoError => fail Unfit.Disk, _ => fail Unfit.Strange }
+    let (new, its) = (std.path.join(room, program(os)), std.path.join(room, parts(v)))
+    if (std.sys.Fs.list(room) ?? []).len() != 2 || !is_kind(new, .File) || !is_kind(its, .Dir) { fail Unfit.Strange }
+    settle(room)
+    let dir = std.path.parent(live) ?? ""
+    let to = std.path.join(dir, parts(v))
+    try {
+        std.sys.Fs.remove_tree(to)?
+        // In one step, so that nobody ever finds half of them.
+        std.sys.Fs.rename(its, to)?
+        std.sys.Fs.rename(new, staged)?
+    } catch { _ => fail Unfit.Disk }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))
+}
+
+/// Clears away the parts of all other versions. What another window still uses stays on Windows, until the next time.
+pub fn sweep(live: str, now: upkeep.version.Version) needs { std.sys.Fs } {
+    let dir = std.path.parent(live) ?? ""
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.starts_with("parts-") || upkeep.version.parse(e.name["parts-".len()..]).is_none() || e.name == parts(now) { continue }
+        let at = std.path.join(dir, e.name)
+        if is_kind(at, .Dir) { let _ = try std.sys.Fs.remove_tree(at) }
+    }
+}

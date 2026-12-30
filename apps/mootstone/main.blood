@@ -401,13 +401,10 @@ priv fn settle(own: str, plain: str) -> std.Result<upkeep.renewal.Home, str> nee
 priv fn itself(plain: str) -> str needs { std.sys.Process } { if !plain.is_empty() { return plain.clone() }; try { std.sys.Process.self_path()? } catch { _ => "" } }
 
 /// The Fae that was asked for, or the first one in the usual places (FAE_BIN -> PATH/Apps -> beside).
-priv fn find_fae(wanted: str, plain: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs } {
+priv fn find_fae(wanted: str, plain: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !wanted.is_empty() { return fae_client.find.first([wanted.clone()]) }
-    let me = if plain.is_empty() { std.sys.Env.arg0_bytes().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "" } else { plain.clone() }
-    let beside = try { std.path.parent(me)? } catch { _ => "" }
     let fae_bin = std.sys.Env.var("FAE_BIN") ?? ""
-    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
-    fae_client.find.first(fae_client.find.places_for(std.os.target(), fae_bin, beside, std.sys.Env.var("PATH") ?? "", home))
+    fae_client.find.first(fae_client.find.places_for(std.os.target(), fae_bin, beside(plain), std.sys.Env.var("PATH") ?? "", x0x_base.places.homes().home))
 }
 
 /// The program that lends models: the one that was asked for, or the one beside this app.
@@ -416,13 +413,16 @@ priv fn lender(wanted: str, plain: str) -> str needs { std.sys.Fs, std.sys.Proce
     home.lend.beside(beside(plain))
 }
 
-/// The folder that this app was started from. A look has nothing beside it.
-priv fn beside(plain: str) -> str needs { std.sys.Process } {
-    try { std.path.parent(itself(plain))? } catch { _ => "" }
+/// Where the programs that came with this app are: beside it, or on Windows and Linux in the parts of its version.
+/// A look has nothing beside it.
+priv fn beside(plain: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = try { std.path.parent(itself(plain))? } catch { _ => return "" }
+    let parts = if upkeep.version.parse(mootstone.about.VERSION) is .Some(v) { std.path.join(dir, upkeep.folder.parts(v)) } else { "" }
+    if !parts.is_empty() && (std.sys.Fs.exists(parts) ?? false) { parts } else { dir }
 }
 
 /// Finds Fae without running her, and says whether she can be woken from here. Returns her path.
-priv fn meet_fae(mut s: mootstone.shore.State, opts: Options) -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn meet_fae(mut s: mootstone.shore.State, opts: Options) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let homes = x0x_base.places.homes()
     let found = find_fae(opts.fae, opts.plain)
     s.talk.life = match found { .None => .Absent, .Other(_) => .Other, .Here(_) => .Asleep }

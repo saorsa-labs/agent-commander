@@ -28,32 +28,37 @@ pub enum Ask { Look, Fetch, Start, Stop }
 /// How big the archive is, about, in bytes.
 pub const SIZE: u64 = 60_000_000
 
-/// The parts of this app's environment that x0x is given.
-pub const NEEDS: [str; 9] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "SHELL"]
+/// The parts of this app's environment that x0x is given. The second line is for Windows, where hardly a program starts
+/// without them.
+pub const NEEDS: [str; 21] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "SHELL",
+    "SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "USERNAME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "TEMP", "TMP"]
 
 /// Where programs are put on a machine. An app that was not started from a terminal is told of few of them.
 pub fn folders(os: std.os.Os, h: x0x_base.places.Homes, path: str) -> Vec<str> {
     let out: Vec<str> = [x0x_base.places.user_bin_dir(os, h.clone())]
-    for d in path.split(":") { out.push(d.clone()) }
-    for d in ["/opt/homebrew/bin", "/usr/local/bin"] { out.push(d.clone()) }
-    if !h.home.is_empty() { out.push(std.path.join(h.home, ".cargo/bin")) }
+    let as_there: std.path.PathFlavor = if os is .Windows { .Windows } else { .Posix }
+    for d in std.path.split_paths_in(as_there, path) { out.push(d.clone()) }
+    if !(os is .Windows) { for d in ["/opt/homebrew/bin", "/usr/local/bin"] { out.push(d.clone()) } }
+    if !h.home.is_empty() { out.push(std.path.join_in(as_there, h.home, if os is .Windows { ".cargo\\bin" } else { ".cargo/bin" })) }
     let seen: Vec<str> = []
-    for d in out { if d.starts_with("/") && !seen.contains(d) { seen.push(d.clone()) } }
+    for d in out { if x0x_base.ant.is_strict_absolute_path(os, d) && !seen.contains(d) { seen.push(d.clone()) } }
     seen
 }
 
-fn program(dir: str, name: str) -> bool needs { std.sys.Fs } { match try std.sys.Fs.stat(std.path.join(dir, name)) { .Ok(st) => st.kind is .File && st.mode & 0o111 != 0, .Err(_) => false } }
+/// Windows tells programs by their names, and says nothing of who may run them.
+fn program(os: std.os.Os, dir: str, name: str) -> bool needs { std.sys.Fs } { match try std.sys.Fs.stat(std.path.join(dir, name)) { .Ok(st) => st.kind is .File && (os is .Windows || st.mode & 0o111 != 0), .Err(_) => false } }
 
 /// Says how x0x stands when it does not answer. It runs nothing.
 pub fn look(os: std.os.Os, h: x0x_base.places.Homes, path: str) -> Standing needs { std.sys.Fs } { look_in(folders(os, h.clone(), path), os, h) }
 
 fn look_in(dirs: [str], os: std.os.Os, h: x0x_base.places.Homes) -> Standing needs { std.sys.Fs } {
     let half = ""
+    let (x0x, x0xd) = x0x_base.bootstrap.binary_names(os)
     for d in dirs {
-        let cli = program(d, "x0x")
-        let daemon = program(d, "x0xd")
-        if cli && daemon { return .Stopped(std.path.join(d, "x0x")) }
-        if half.is_empty() && (cli || daemon) { half = std.path.join(d, if cli { "x0x" } else { "x0xd" }) }
+        let cli = program(os, d, x0x)
+        let daemon = program(os, d, x0xd)
+        if cli && daemon { return .Stopped(std.path.join(d, x0x)) }
+        if half.is_empty() && (cli || daemon) { half = std.path.join(d, if cli { x0x.clone() } else { x0xd.clone() }) }
     }
     if !half.is_empty() { return .Half(half) }
     if h.home.is_empty() { return .Failed("MootStone cannot tell where your home folder is.") }
@@ -88,7 +93,7 @@ pub fn start(x0x: str, dir: str, env: Vec<(str, str)>, wait: () -> bool) -> Stan
 pub fn setting(os: std.os.Os, h: x0x_base.places.Homes, path: str, own: Vec<(str, str)>) -> Vec<(str, str)> {
     let out = own.clone()
     let all = ""
-    for d in folders(os, h, path) { if !all.is_empty() { all.push(":") }; all.push(d) }
+    for d in folders(os, h, path) { if !all.is_empty() { all.push(if os is .Windows { ";" } else { ":" }) }; all.push(d) }
     out.push(("PATH", move all))
     out
 }

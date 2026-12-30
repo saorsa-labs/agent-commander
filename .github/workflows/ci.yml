@@ -87,3 +87,41 @@ jobs:
           sudo apt-get install -qy --no-install-recommends xvfb x11-xkb-utils xdotool dbus libglib2.0-bin python3-dbus python3-gi \
               pipewire pipewire-pulse wireplumber pulseaudio-utils
       - run: packages/talk_key/c/tests/${{ matrix.tests }}
+
+  # What is given to people on Windows and Linux, made and opened, and a program that replaces itself there. Nothing is
+  # kept: releases are made in release.yml.
+  package:
+    name: Package for ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux, runner: ubuntu-24.04 }
+          - { system: Windows, runner: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - uses: actions/cache@v5
+        with:
+          path: build/transcribe.cpp
+          key: hearing-${{ matrix.runner }}-${{ hashFiles('scripts/ear.sh') }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -qy --no-install-recommends patchelf xvfb
+      - run: |
+          EAR="$(scripts/ear.sh)"
+          if [[ "$RUNNER_OS" == Linux ]]; then export LEND="$(scripts/lend.sh)"; fi
+          EAR="$EAR" scripts/package.sh
+      - run: if [[ "$RUNNER_OS" == Linux ]]; then python3 scripts/try-update.py; else python scripts/try-update.py; fi
+      # Without what was only here to build it.
+      - run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo rm /usr/local/lib/libwgpu_native.so
+              xvfb-run -a -s "-screen 0 1280x900x24" python3 scripts/try-package.py dist/MootStone-*.tar.gz
+          else
+              python scripts/try-package.py dist/MootStone-*.zip
+          fi
