@@ -25,6 +25,8 @@ pub enum Msg {
     Walk(mootstone.bank.Step)
     /// Turns the box to Fae, or back.
     ToFae
+    /// The boat with a look that this person sent you.
+    Boat(str)
     NextTheme
     /// Typed into one of the fields for a name.
     Name(u64, str)
@@ -240,6 +242,8 @@ pub struct State {
     pub making: mootstone.making.Making = mootstone.making.Making {}
     pub changing: mootstone.changing.Changing = mootstone.changing.Changing {}
     pub handing: mootstone.handing.Handing = mootstone.handing.Handing {}
+    /// The two pictures of a look that a friend gave you.
+    pub guest: mootstone.guest.Seen = mootstone.guest.Seen {}
     pub alike: mootstone.alike.Going = mootstone.alike.Going {}
     pub wish: mootstone.wish.Wish = mootstone.wish.Wish {}
     /// The home is invented, but what is said about MootStone itself is meant.
@@ -628,6 +632,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => { mootstone.bank.settle(mut s); mootstone.wish.look(mut s) }
         .Walk(x) => mootstone.bank.step(mut s, x)
+        .Boat(who) => mootstone.handing.boat(mut s, who)
         .Open(topic) => { mootstone.bank.release(mut s); if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None } }
         .Pick(topic) => { s.clear(); s.go_to(move topic); s.found = .None }
         .ToggleWords => s.words = !s.words
@@ -815,7 +820,8 @@ pub enum Block {
     Paper(str, str)
     /// The field that narrows a list, with its hint.
     Find(str)
-    /// A piece that the window draws itself. Only a look that runs apart is told of it.
+    /// A piece that the window draws itself, as a look that runs apart is told of it. On a page of this window it is the two
+    /// pictures of the look that a friend gave you.
     Own
     /// A field for a name: its number, what it is for, and what stands in it while it is empty.
     Entry(u64, str, str)
@@ -991,7 +997,7 @@ pub fn ledger(s: State) -> Vec<Block> {
     }
     out.push(.Head("People"))
     if h.people.is_empty() { out.push(.Say("Nobody yet. Somebody appears here when you mark them as known in x0x, or share something with them.")) }
-    for p in h.people { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
+    for p in h.people { out.push(.Row("${home.words.person_line(p)}${if mootstone.handing.brings(s, p) { " Sent you a look." } else { "" }}", .Person(p.id.clone()))) }
     if !h.unlinked.is_empty() { out.push(.Head("Unlinked agents")) }
     for p in h.unlinked { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
     if !h.gathered().is_empty() { out.push(.Row("The Fae are together: ${home.words.whose_fae(h, h.gathered())}.", .Together)) }

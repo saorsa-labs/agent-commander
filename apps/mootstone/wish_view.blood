@@ -55,7 +55,7 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     if s.wish.over is .Some((on, _)) { light(s, mut v, on.at) }
     if s.wish.worn is .Some(a) && (s.wish.fresh || !(s.wish.without is .No)) { let (says, does) = about(s, a); strip(s, mut v, size, says, does) } else if mootstone.changing.one(s, s.wish.fell) is .Some(a) { strip(s, mut v, size, "\"${named(a)}\" stopped.", [("again", "Try again", .Wear(a.id.clone())), ("leave", "Leave it off", .Leave)]) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) } else if !s.alike.from.is_empty() && !s.kept.alike.told && s.wish.worn.is_some() { strip(s, mut v, size, mootstone.alike.says(s), [("ok", "Good", .Fine), ("no", "Not on this machine", .NotHere)]) } else if s.changing.now == mootstone.changing.FIT { strip(s, mut v, size, "Fitting your looks to the new MootStone. Carry on.", []) } else if !s.wish.unfit.is_empty() { strip(s, mut v, size, "Your looks wait. ${s.wish.unfit}", [("fit", "Try again", .Fit)]) } else if s.wish.untold && s.wish.open.is_none() && s.wish.id.is_empty() {
         let does: Vec<(str, str, mootstone.wish.Press)> = []
-        if s.wish.rests.is_empty() { does.push(("ok", "Good", .Rest)) } else { does.push(("fit", if s.wish.rests.len() == 1 { "Fit it again" } else { "Fit them again" }, .Refit)); does.push(("rest", "Let it rest", .Rest)) }
+        if mootstone.wish.refits(s).is_empty() { does.push(("ok", "Good", .Rest)) } else { does.push(("fit", if mootstone.wish.refits(s).len() == 1 { "Fit it again" } else { "Fit them again" }, .Refit)); does.push(("rest", "Let it rest", .Rest)) }
         strip(s, mut v, size, mootstone.wish.news(s), does)
     }
     if s.wish.open is .Some(b) { light(s, mut v, b.on.at); bubble(s, mut v, b, vp) } else if !s.wish.kept.is_empty() { kept(s, mut v, vp) } else if mootstone.wish.one(s) is .Some(a) { word(s, mut v, a, vp) }
@@ -84,6 +84,8 @@ fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.
 
 fn named(a: mootstone.bench.Alter) -> str { x0x_base.text.clean_capped(mootstone.changing.name(a), 34) }
 
+fn trying(a: mootstone.bench.Alter) -> str { "Trying: ${named(a)}${if mootstone.guest.given(a) { ", from ${x0x_base.text.clean_capped(a.from, 20)}" } else { "" }}" }
+
 /// What the strip says of the look that is worn, and what can be done about it.
 fn about(s: mootstone.shore.State, a: mootstone.bench.Alter) -> (str, Vec<(str, str, mootstone.wish.Press)>) {
     // One look may lie on another, and MootStone is shown without any.
@@ -100,7 +102,7 @@ fn about(s: mootstone.shore.State, a: mootstone.bench.Alter) -> (str, Vec<(str, 
             does.push(("wrong", "Something is wrong", .Wrong))
             // To put it back could mean the look, for whoever sees MootStone without it.
             does.push(("back", if stays { "Take it off" } else { "Put it back" }, .PutBack))
-            (if s.wish.without is .No { "Trying: ${named(a)}" } else { "This is how it was" }, move does)
+            (if s.wish.without is .No { trying(a) } else { "This is how it was" }, move does)
         }
     }
 }
@@ -119,7 +121,7 @@ fn holds(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
 fn strip(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, says: str, does: [(str, str, mootstone.wish.Press)]) {
     let k = inks(s, mut v, false)
     // It keeps its place under the pointer while "How it was" is held.
-    let n = std.num.max(std.text.char_count(says), if s.wish.without is .Held(_) && s.wish.worn is .Some(a) { std.text.char_count("Trying: ${named(a)}") } else { 0 })
+    let n = std.num.max(std.text.char_count(says), if s.wish.without is .Held(_) && s.wish.worn is .Some(a) { std.text.char_count(trying(a)) } else { 0 })
     for (_, x, _) in does { n += std.text.char_count(x) + 2 }
     let (wants, has) = (54.0 + 7.4 * n.to_f32(), size.w - 2.0 * EDGE)
     let wide = std.f32.min(wants, has)

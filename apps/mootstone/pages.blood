@@ -165,9 +165,22 @@ fn put(mut s: mootstone.shore.State, n: u64, move job: mootstone.desk.Job) {
     if s.slips.find_index({ x => x.n == n }) is .Some(i) { s.slips[i].stage = .Refused("This home is invented, so nothing was done.") }
 }
 
+/// A letter from here that x0x tries to bring for as long as it `lasts_ms`.
+fn letter(s: mootstone.shore.State, to: str, sub: str, text: str, lasts_ms: u64) -> home.act.Letter {
+    home.act.Letter { to: to.clone(), sub: sub.clone(), text: text.clone(), key: "moot-${s.unix_ms}-${s.next}", until_ms: s.unix_ms + lasts_ms }
+}
+
+/// Sends what belongs to no page and what nobody waits for a receipt of.
+pub fn pass(mut s: mootstone.shore.State, to: str, text: str, lasts_ms: u64) {
+    let it = letter(s, to, "", text, lasts_ms)
+    let n = s.next
+    s.next += 1
+    if !s.demo { s.jobs.push(.Send(n, move it)) }
+}
+
 /// `name` is whose answer it will be, for one of several.
 pub fn write(mut s: mootstone.shore.State, to: str, sub: str, name: str, text: str, group: u64) {
-    let letter = home.act.Letter { to: to.clone(), sub: sub.clone(), text: text.clone(), key: "moot-${s.unix_ms}-${s.next}", until_ms: s.unix_ms + 82_800_000 }
+    let letter = letter(s, to, sub, text, 82_800_000)
     let n = slip(mut s, .Letter, text, if sub.is_empty() { to } else { sub })
     let i = s.slips.len() - 1
     s.slips[i].letter = .Some(letter.clone())
@@ -421,7 +434,7 @@ fn seconds(ms: u64) -> str { if ms < 1000 { "$ms ms" } else { home.words.count(m
 
 /// What x0x keeps of your talks, as it is now.
 pub fn listen(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>, move callers: Vec<home.act.Caller>) {
-    s.talks = move talks
+    s.talks = mootstone.phone.sift(mut s, move talks)
     s.callers = move callers
     // A message that x0x keeps needs no receipt of ours any more. Each line there stands for one of them.
     let kept: Vec<u64> = []

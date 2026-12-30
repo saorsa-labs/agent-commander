@@ -43,7 +43,7 @@ fn asked(wish: str, thing: str, files: Files, told: [(str, str)], mends: Option<
 
 The owner must see at one glance that the wish came true: what should be bigger grows by about a third or more, and what should stand out does so from across the room. If the wish is about the whole scene, as a season, the weather, a time of day, a mood, the colours at large or everything, it is meant for all of the loch, whatever the owner pointed at: the hills, both shores, the water, the islands and every house. Give what is there other colours, and lay no large flat shapes over it: their edges show, and nothing may lie over words. Otherwise it is meant for what they pointed at. If the wish names one thing, change only that one, found by its name or kind as the code finds it; the machine this app runs on is only one of the machines. Words that come from a function elsewhere can be changed where they are drawn, as in x.replace(\"old\", \"new\").
 
-The first line of your answer is NAME: and what the change is called, in two to four plain words. After it come only edits in this form, each OLD copied exactly, occurring only once in all the files that may change:
+The first line of your answer is NAME: and what the change is called, in two to four plain words. When the wish asks for faces, emojis or signs to send while calling, and only then, the next line is FACES: and up to eight single emojis, as in FACES: 👏 ❤️ 😂. MootStone does the rest itself: in a call with somebody who has this look too it shows a button for each, and the one that is pressed floats up on both sides. So draw nothing for that, and it is no reason for BIGGER. MootStone has its own marks, so take nothing that looks like ✓ ~ ✎ or a cross. If the wish asks for nothing else, these two lines are the whole answer. Otherwise only edits come after them, in this form, each OLD copied exactly, occurring only once in all the files that may change:
 <<<<
 OLD lines
 ====
@@ -65,6 +65,28 @@ If most of the wish can come true like this, do that. Only if it needs something
     } else { out.push("The owner pointed at $thing and said: ${std.json.encode(wish.trim())}") }
     if !before.is_empty() { out.push("\n\nThat was done once, in an older version of MootStone, and the owner liked it. These were its lines then, and they do not fit these files any more:\n```diff\n$before\n```\nMake the same again here, so that it looks as it did then.") }
     out
+}
+
+/// How the line begins that a look keeps its faces in, at the top of the first file. It is only a remark, and it makes a
+/// look with faces another one than the same without them, wherever it goes.
+const FACES: str = "// FACES: "
+
+/// The same files with these faces and no others.
+fn Files.faced(f: Files, faces: [str]) -> Files {
+    let out = f.clone()
+    for i in 0..out.all.len() {
+        if out.all[i].0 != SHOWN[0] { continue }
+        let t = out.all[i].1.clone()
+        if t.starts_with(FACES) { t = t[(t.find("\n") ?? t.len() - 1) + 1..].clone() }
+        out.all[i].1 = if faces.is_empty() { t } else { "$FACES${std.text.join(faces.to_vec(), " ")}\n$t" }
+    }
+    out
+}
+
+/// The faces in an answer, before its first edit.
+fn faces(said: str) -> Vec<str> {
+    for x in said.split("<<<<")[0].lines() { let x = x.replace("*", ""); let x = x.trim(); if x.starts_with("FACES:") { return home.faces.all(x[6..].clone()) } }
+    []
 }
 
 /// The look that is to be mended: what it is called, what it was to be, and its lines.
@@ -127,6 +149,8 @@ fn hear(said: str, mut f: Files) -> Heard {
         if x == "<<<<" { break }
     }
     let edits = parted(said)
+    // Faces alone are a whole answer.
+    if edits.is_empty() && !said.contains("<<<<") && !faces(said).is_empty() { return .Edits(name) }
     if edits.is_empty() { return .Misfit("There was no edit in that answer in the form that was asked for.") }
     let next = f.clone()
     for (old, new) in edits {
@@ -267,6 +291,8 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
             let now = plain.clone()
             lie(dir, clean, mut now)?
             b.remember(dir, beneath, now, view)?
+            // What lies on a look of a friend is held as that one is.
+            if a.guest && !a.apart { fail Stuck { why: "It does more than draw your loch, and that cannot lie on a look of a friend." } }
             a.flaw = g.flaw.clone()
             a.stage = .Ready
             a.why = ""
@@ -320,7 +346,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
     let dir = folder(b.own, a.id)
     let q = quick_folder(b.own)
     b.warm(clean)?
-    let files = first.clone()
+    let files = first.faced(a.faces)
     let best: Option<Good> = .None
     // What the look was made for that is mended here.
     let was = if a.mends && b.mended(a.on) is .Some(m) { m.wish.clone() } else { "" }
@@ -343,7 +369,12 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
                 trouble = "Write the two lines first, MADE: and GONE:, from the pictures that you have seen. After them FINE, or SEEN: and edits."
             } else if best is .Some(g) { return .Some(Good { flaw: if looks { "" } else { g.flaw.clone() } }) } else { trouble = "Answer with NAME: and edits, in the form that was asked for." }
             .Misfit(why) => trouble = "$why\nNone of those edits was made. Give all of them again."
-            .Edits(name) => if a.called.is_empty() { a.called = name }
+            .Edits(name) => {
+                if a.called.is_empty() { a.called = name }
+                let faces = mootstone.quick.faces(said)
+                if !faces.is_empty() { a.faces = faces }
+                files = files.faced(a.faces)
+            }
         }
         // It has seen what is wrong with the last one. That stays so when the correction comes to nothing.
         let flaw = if best.is_some() { mootstone.quick.seen(said) } else { "" }
@@ -386,7 +417,9 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             a.apart = laid.2
             a.quiet = true
             best = .Some(Good { flaw: if !faults.is_empty() { faults[0].clone() } else if flaw.is_empty() { "" } else { "Nobody has looked at its last correction yet." } })
-            if !sees && faults.is_empty() { return .Some(Good { flaw: "" }) }
+            // Faces are seen only in a call, so of them alone there is nothing to look at.
+            let only_faces = files.faced([]).all == first.faced([]).all
+            if (!sees || only_faces) && faults.is_empty() { return .Some(Good { flaw: "" }) }
         }
         if fixes == mootstone.quick.MOST_FIXES {
             // Nobody has looked at its last correction, so what was wrong before is still said, and you decide.
@@ -412,7 +445,8 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
         // Whoever mends compares three pictures, and tells of two things.
         let most = if trouble.is_empty() && faults.is_empty() { mootstone.quick.GLANCE_NS * (if a.mends { 2 } else { 1 }) } else { mootstone.quick.ANSWER_MS * 2_000_000 }
         looks = trouble.is_empty()
-        let _ = orders.send(.More { text: if trouble.is_empty() { mootstone.quick.look_at(faults, shows, was) } else { trouble }, pictures: shots })
+        let faces = if a.faces.is_empty() { "" } else { " The faces for calls are not in the pictures, and they are right." }
+        let _ = orders.send(.More { text: if trouble.is_empty() { "${mootstone.quick.look_at(faults, shows, was)}$faces" } else { trouble }, pictures: shots })
         said = match answer(says, tell, most) {
             .Word(x, _) => x
             .Slow => return if best is .Some(g) { .Some(Good { alone: true, ..g.clone() }) } else { .None }

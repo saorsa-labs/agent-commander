@@ -95,6 +95,7 @@ const ROWAN: str = "9f21c07be4a8"
 
 /// One text on the screen.
 struct Text {
+    node: u64 = 0
     says: str
     at: ui.Rect
     tall: f32
@@ -152,7 +153,7 @@ fn seen(sc: ui.Scene<mootstone.shore.Msg>, by: Drawn, w: f32, h: f32) -> Seen {
             let tall = if button { 100.0 } else { d.font[i].size_pt }
             // What is longer than its field moves along while you write, and a button has room beside its words.
             let whole = by.fields.contains(i.to_u32()) || clear.w >= at.w - 1.5 && (rolls || clear.h >= at.h - 1.5) && (at.h > tall * 2.1 || sc.slab.laid.nat[i].w <= at.w + (if button { 12.0 } else { 1.5 }))
-            out.texts.push(Text { says: part(d.bytes, d.text_at[i], d.text_len[i]), at, tall, of: press, ink: shown.style[i].color, font: d.font[i], alpha: shown.alpha[i], whole, rolled: !there || (rolls && clear.h < at.h - 1.5), loch })
+            out.texts.push(Text { node: i, says: part(d.bytes, d.text_at[i], d.text_len[i]), at, tall, of: press, ink: shown.style[i].color, font: d.font[i], alpha: shown.alpha[i], whole, rolled: !there || (rolls && clear.h < at.h - 1.5), loch })
         }
         of.push((press, if d.kind[i] is .Scroll && !rolls { .Some(at) } else { roll }))
     }
@@ -823,8 +824,44 @@ fn add_marks(on: str, sc: ui.Scene<mootstone.shore.Msg>, v: Seen, mut out: moots
 
 fn shade(c: ui.Color) -> u32 { let out: u32 = 0; for x in [c.r, c.g, c.b, c.a] { out = out * 256 + (std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }; out }
 
+/// Which look goes over the invented home: this program itself, or one that somebody else made, which is started for it.
+struct Guest { skin: mootstone.skin.Skin, worn: mootstone.bench.Alter }
+
+/// What the look drew of this way of being, or why it did not.
+fn Guest.draws(mut g: Guest, mut p: Pose) -> str needs { ui.WindowHost, std.sys.Clock, std.sys.Process } {
+    p.ear.s.wish.worn = .Some(g.worn.clone())
+    p.ear.s.skin = .None
+    if !g.skin.here() { return "it had stopped" }
+    if p.ear.s.words || !(p.ear.s.sight is .Loch) { return "" }
+    match move g.skin.once(p.ear.s, ui.Size { w: p.w, h: p.h }, p.ear.s.now_ms) { .Ok(c) => { p.ear.s.skin = .Some(move c); "" }, .Err(why) => why }
+}
+
+fn Guest.leave(move g: Guest) needs { std.sys.Process } { let Guest { skin, .. } = move g; skin.leave() }
+
+/// The names that the window draws belong to what a press there does.
+fn Seen.owns(mut v: Seen, c: mootstone.skin.Cover) {
+    for i in 0..v.texts.len() {
+        if v.texts[i].of.is_some() { continue }
+        let at = v.texts[i].at
+        if c.ours.find({ l => l.at.x == at.x && l.at.y == at.y && l.at.h == at.h }) is .Some(l) && l.does is .Some(m) { v.texts[i].of = v.presses.find_index({ x => x.does == m && shares(x.at, at) }) }
+    }
+}
+
 /// Draws the invented home in many ways, without a window on the screen, and gives what is wrong, and what it looks like.
-pub fn over(w: f32, h: f32) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.WindowHost, std.tasks.Tasks } {
+/// With a folder in `through`, the look in it is started there, and draws the loch as a friend's does.
+pub fn over(w: f32, h: f32, through: str) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let guest: Vec<Guest> = []
+    if through.is_empty() { let out = gone_over(w, h, mut guest); for g in move guest { g.leave() }; return out }
+    let g = Guest { skin: mootstone.skin.none(), worn: mootstone.bench.Alter { id: "change-look", wish: "A look", called: "A look", quick: true, apart: true, guest: true, stage: .Ready } }
+    let out = match move mootstone.skin.prepare(through, "$through-own") {
+        .Ok(cmd) => { g.skin.start(cmd, 0); guest.push(move g); gone_over(w, h, mut guest) }
+        .Err(why) => { guest.push(move g); (["!it could not be started: $why"], mootstone.likeness.Marks {}) }
+    }
+    for g in move guest { g.leave() }
+    out
+}
+
+fn gone_over(w: f32, h: f32, mut guest: Vec<Guest>) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Process } {
     // The last is a small one, where not everything has room.
     let sizes: [(f32, f32, u64, bool); 4] = [(w, h, 30, false), (740.0, 900.0, 9, false), (1000.0, 700.0, 12, true), (740.0, 620.0, 12, true)]
     let r = ui.app.Runner.open_headless<u64, mootstone.shore.Msg>(.Scale1x)
@@ -861,6 +898,7 @@ pub fn over(w: f32, h: f32) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.W
         for k in 0..all[i].len() {
             let p = all[i][k].clone()
             p.ear.s.loch = water[if p.ear.s.dark() { 1 } else { 0 }]
+            if !guest.is_empty() { guest[0].skin.letters = .Some(slot.sh.host_text()); let why = guest[0].draws(mut p); if !why.is_empty() { add_once(mut out, "!${why.replace(".", "")}"); if !guest[0].skin.here() { r.close(); return (out, marks) } } }
             let by = Drawn {}
             for pass in 0..2 {
                 slot.session.scene.invalidate()
@@ -868,6 +906,7 @@ pub fn over(w: f32, h: f32) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.W
                 if pass == 1 { let _ = slot.sh.present_offscreen(mut slot.session.scene, kind, true) }
             }
             let v = seen(slot.session.scene, by, w, h)
+            if p.ear.s.skin is .Some(c) { v.owns(c) }
             for x in wrong(v, p.ear.s, w, h) { add_once(mut out, x) }
             if i == 0 {
                 // Some of them have the same name, and keep it in the same order.

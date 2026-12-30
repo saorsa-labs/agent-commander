@@ -265,19 +265,57 @@ priv fn between(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, over: Bend, under: B
 
 /// The far side of the boat and its inside, with its image in the water. One that leaves soon flies a small `pennant`.
 pub fn skiff_back(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, pennant: Option<ui.Color>) {
-    let k = boards(p.dark, theirs)
     if pennant is .Some(red) {
         c.line(on(p, theirs, (9.0, 25.0)), on(p, theirs, (9.0, 7.0)), ui.canvas.StrokeStyle { width: 1.3 * p.f, ink: ink(tones(p.dark).frame), caps: ui.CAP_ROUND })
         c.tri_solid(on(p, theirs, (9.0, 6.5)), on(p, theirs, (19.0, 10.0)), on(p, theirs, (9.0, 13.5)), red, 0)
     }
+    far_side(mut c, p, theirs, boards(p.dark, theirs))
+}
+
+priv fn far_side(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, k: Boards) {
     between(mut c, p, theirs, WATERLINE, IMAGE, ui.Color.from_rgb(k.low, k.image))
     between(mut c, p, theirs, FAR, NEAR, ink(k.inside))
 }
 
 /// The near side, which hides the feet of the cargo.
-pub fn skiff_front(mut c: ui.canvas.Ctx, p: Pen, theirs: bool) {
-    let k = boards(p.dark, theirs)
+pub fn skiff_front(mut c: ui.canvas.Ctx, p: Pen, theirs: bool) { near_side(mut c, p, theirs, boards(p.dark, theirs)) }
+
+priv fn near_side(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, k: Boards) {
     between(mut c, p, theirs, NEAR, KEEL, ink(k.hull))
     between(mut c, p, theirs, PLANK, KEEL, ink(k.low))
     c.quad_bezier(on(p, theirs, NEAR.a), on(p, theirs, NEAR.m), on(p, theirs, NEAR.b), ui.canvas.StrokeStyle { width: 1.7 * p.f, ink: ink(k.rim), caps: ui.CAP_ROUND })
+}
+
+/// The boat of a present, in the colour of heather, so that nobody takes it for one that was lent.
+priv fn rosy(dark: bool) -> Boards {
+    if dark { Boards { hull: 0xB57F7E, low: 0x8B5A5C, rim: 0xE6D2C4, inside: 0x33201F, image: 0.30 } } else { Boards { hull: 0xB87B7A, low: 0x96595B, rim: 0xFAF0E3, inside: 0x552F32, image: 0.24 } }
+}
+
+/// The small boat with something that a friend sent, as large as the others: its far side.
+pub fn present_back(mut c: ui.canvas.Ctx, p: Pen) { far_side(mut c, p, true, rosy(p.dark)) }
+
+/// What lies in it: a parcel in pale paper, tied with a ribbon and a bow.
+pub fn present(mut c: ui.canvas.Ctx, p: Pen) {
+    let (paper, shade, lid, band, knot) = if p.dark { (0xE8DAC3u32, 0xBBA98Eu32, 0xF3E8D5u32, 0xDDA057u32, 0xF0C07Eu32) } else { (0xFBF3E4u32, 0xDDCBAFu32, 0xFFFBF2u32, 0xD9964Au32, 0xEBB069u32) }
+    box(mut c, p, 24.0, 14.0, 19.0, 17.0, ink(paper))
+    box(mut c, p, 43.0, 14.0, 6.0, 17.0, ink(shade))
+    quad(mut c, pt(p, 24.0, 14.0), pt(p, 29.0, 10.5), pt(p, 54.0, 10.5), pt(p, 49.0, 14.0), ink(lid))
+    let tie = ui.canvas.StrokeStyle { width: 2.8 * p.f, ink: ink(band) }
+    c.line(pt(p, 34.5, 14.0), pt(p, 34.5, 31.0), tie)
+    c.line(pt(p, 34.5, 14.0), pt(p, 39.0, 10.6), tie)
+    // The two loops of the bow.
+    for x in [-9.0f32, 9.0] {
+        c.cubic_bezier(pt(p, 36.6, 11.6), pt(p, 36.6 + x, 3.1), pt(p, 36.6 + x * 1.3, 10.75), pt(p, 36.6, 11.6), ui.canvas.StrokeStyle { width: 2.5 * p.f, ink: ink(knot), caps: ui.CAP_ROUND })
+    }
+    dot(mut c, p, 36.6, 11.4, 2.0, ink(band))
+}
+
+/// Its near side, and the water that laps at it, which rests while everything is `still`.
+pub fn present_front(mut c: ui.canvas.Ctx, p: Pen, still: bool) {
+    near_side(mut c, p, true, rosy(p.dark))
+    let light = if p.dark { 0xBFD3CF } else { 0xFFFFFF }
+    for (i, x, y, long) in [(0u64, 37.0f32, 38.6f32, 25.0f32), (1, 27.0, 41.2, 12.0), (2, 46.0, 42.4, 9.0)] {
+        let drift: ui.canvas.Drift = if still { .Still } else { .Breathe { period_ns: 3_200_000_000 + i * 700_000_000, low: 0.15 } }
+        c.line(pt(p, x - long, y), pt(p, x + long, y), ui.canvas.StrokeStyle { width: 1.3 * p.f, ink: ui.Color.from_rgb(light, if p.dark { 0.3 } else { 0.5 }), caps: ui.CAP_ROUND, drift })
+    }
 }

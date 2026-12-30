@@ -137,7 +137,7 @@ const TINTS: [u32; 5] = [0x245B5E, 0x8C4E51, 0x7A6046, 0x4A6468, 0x55704F]
 
 /// The picture you chose for somebody, or the first letters of their name in a colour that comes from their id.
 pub fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, p: home.model.Person, size: f32) {
-    if s.picture(p.id) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, size, .Circle) } else { ui.kit.avatar_initials(mut v, "a", home.names.initials(p.name), size, ink(TINTS[home.names.hue(p.id, TINTS.len())]), ink(0xF9F7F3), .Circle) }
+    if s.picture(p.id) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, size, .Circle) } else { ui.kit.avatar_initials(mut v, "a", home.words.first(p), size, ink(TINTS[home.names.hue(p.id, TINTS.len())]), ink(0xF9F7F3), .Circle) }
 }
 
 /// Smoke from a chimney, 44 by 44: somebody has written to you and you have not read it yet, or offers you a file. The chimney is at
@@ -241,12 +241,32 @@ priv fn boat(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, hull: u32, k: Paint) 
     c.line(pt(x + h * 0.04, y - h * 0.34), pt(x - h * 0.38, y - h * 0.32), ui.canvas.StrokeStyle { width: h * 0.07, ink: ink(k.rock), caps: ui.CAP_ROUND })
 }
 
-/// Two boats in the strip of water that is always free, between the names on the bank and the first island.
-priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool, cast: loch.Cast) {
+/// Two boats in the strip of water that is always free, between the names on the bank and the first island. One that has
+/// come with a present, at `there`, has the place to itself.
+priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool, cast: loch.Cast, there: [f32]) {
     v.canvas_static("boats", ui.Size { w, h: horizon + 96.0 }) { mut c =>
         let k = paint(dark, cast)
-        boat(mut c, w * 0.17, horizon + 84.0, 18.0, k.wall, k)
-        boat(mut c, w * 0.87, horizon + 78.0, 15.0, k.heather, k)
+        for (x, y, h, hull) in [(w * 0.17, horizon + 84.0, 18.0f32, k.wall), (w * 0.87, horizon + 78.0, 15.0, k.heather)] { if !there.any({ t => std.f32.abs(t - x) < 46.0 }) { boat(mut c, x, y, h, hull, k) } }
+    }
+}
+
+/// How large the boat of a present is, and how far below the far bank it lies: under the names, and above the islands.
+const PRESENT: f32 = 0.74
+const PRESENT_Y: f32 = 53.0
+
+/// The small boat with a look that `who` sent you, before their house. `f` of it can be seen.
+priv fn present(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, who: home.model.Person, x: f32, y: f32, f: f32) {
+    let dim = v.style(ui.Style { opacity: f * (if near(s, h, .Person(who.id.clone())) { 1.0 } else { 0.32 }) })
+    let of = ui.Size { w: mootstone.folk.SKIFF_W * PRESENT, h: mootstone.folk.SKIFF_H * PRESENT }
+    let pen = mootstone.folk.Pen { f: PRESENT, dark: s.dark() }
+    v.col_at("present", own_key(who.id), ui.Box { w: .Hug, pad: at(x - of.w / 2.0, y) }) { mut v =>
+        v.stack("boat", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h), style: dim }) { mut v =>
+            v.on_click(.Boat(who.id.clone()))
+            v.describe(0u8, "${who.name} sent you a look. Shows it.")
+            v.canvas_static("back", of) { mut c => mootstone.folk.present_back(mut c, pen) }
+            v.canvas_static("in", of) { mut c => mootstone.folk.present(mut c, pen) }
+            v.canvas("front", of) { mut c, _ => mootstone.folk.present_front(mut c, pen, s.still) }
+        }
     }
 }
 
@@ -503,7 +523,9 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let bank = home.place.bank(h, size.w)
     let row = along(s, h, mut v, bank, where.horizon)
     // On a very low loch they would lie on the sand.
-    if where.shore > where.horizon + 120.0 { boats(mut v, size.w, where.horizon, dark, s.cast) }
+    let deep = where.shore > where.horizon + PRESENT_Y + 40.0
+    let brought = [x for x in row.all if deep && mootstone.handing.brings(s, h.people[x.at])]
+    if where.shore > where.horizon + 120.0 { boats(mut v, size.w, where.horizon, dark, s.cast, [x.x for x in brought]) }
     // Those whose house is drawn come first, when there are more than can hover there.
     let met: Vec<str> = []
     if where.moot.is_some() {
@@ -604,6 +626,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         }
     }
     if pitch > 0.0 { rolled(mut v, pitch) }
+    for x in brought { present(s, h, mut v, h.people[x.at], x.x, where.horizon + PRESENT_Y, row.seen(x.x, bank)) }
     if row.left > 0 { farther(s, h, mut v, row, where.horizon, bank, false) }
     if row.right > 0 { farther(s, h, mut v, row, where.horizon, bank, true) }
     if where.post is .Some((x, y)) {
@@ -825,7 +848,7 @@ priv fn machine(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<moo
     thing(s, h, mut v, "machine", ix, spot.x, spot.y - home.place.MACHINE_H, 116.0, topic, "${m.name}. ${home.words.machine_state(m)}") { mut v =>
         let of = ui.Size { w: mootstone.folk.COMPUTER_W, h: mootstone.folk.COMPUTER_H }
         v.stack("pc", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
-            v.canvas_static("c", of) { mut c => mootstone.folk.computer(mut c, mootstone.folk.Pen { dark, silent }, mootstone.folk.form(m.name, m.this), m.this) }
+            v.canvas_static("c", of) { mut c => mootstone.folk.computer(mut c, mootstone.folk.Pen { dark, silent }, mootstone.folk.form(if m.form.is_empty() { m.name } else { m.form }, m.this), m.this) }
             chosen(s, mut v, m.id, mootstone.folk.SCREEN.0 - 10.0, mootstone.folk.SCREEN.1 - 10.0, 20.0)
         }
         v.text("n", x0x_base.text.clean_capped(if m.unnamed && !m.this { home.model.short(m.id) } else { m.name.clone() }, 14), bold)

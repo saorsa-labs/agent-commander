@@ -5,9 +5,13 @@ namespace home.passing
 /// How large a parcel with an app may be.
 pub const MOST_BYTES: u64 = 12_582_912
 
-/// An app that is offered: what it is called, what it does, the system it runs on, and which file it is.
+/// How many faces a look may have.
+pub const MOST_FACES: u64 = 8
+
+/// An app that is offered: what it is called, what it does, the system it runs on, and which file it is. A `look` is a
+/// change that only draws the loch otherwise.
 @derive(std.Json, Eq, Show)
-pub struct Tag { pub sha256: str, pub name: str, pub words: str = "", pub system: str = "", pub size: u64, pub change: bool = false }
+pub struct Tag { pub sha256: str, pub name: str, pub words: str = "", pub system: str = "", pub size: u64, pub change: bool = false, pub look: bool = false }
 
 @derive(Eq, Show)
 pub enum Word {
@@ -16,6 +20,8 @@ pub enum Word {
     Want(str)
     Got(str)
     No(str)
+    /// Sent by one press in a call: one of the faces of the look with this hash, which both have.
+    Face(str, u64)
 }
 
 @derive(std.Json)
@@ -28,11 +34,13 @@ pub fn is_hash(x: str) -> bool { x.len() == 64 && std.bytes.of_str(x).all({ b =>
 /// The text of the letter.
 pub fn text(w: Word) -> str {
     match w {
+        .Offer(t) if t.look => "I changed how my loch looks, and you can have it too: ${t.name}. ${t.words}\nThe newest MootStone shows you what it would look like.\n$MARK${std.json.encode(Wire { say: "look", sha256: t.sha256.clone(), name: t.name.clone(), words: t.words.clone(), system: t.system.clone(), size: t.size })}"
         .Offer(t) if t.change => "I changed my MootStone, and you can have the change: ${t.name}. ${t.words}\nYours can have it read before it uses it.\n$MARK${std.json.encode(Wire { say: "change", sha256: t.sha256.clone(), name: t.name.clone(), words: t.words.clone(), size: t.size })}"
         .Offer(t) => "I made an app that you may like: ${t.name}. ${t.words}\nMootStone can keep it for you.\n$MARK${std.json.encode(Wire { say: "offer", sha256: t.sha256.clone(), name: t.name.clone(), words: t.words.clone(), system: t.system.clone(), size: t.size })}"
         .Want(h) => "Yes please, I would like to have it.\n$MARK${std.json.encode(Wire { say: "want", sha256: h.clone() })}"
         .Got(h) => "It is here. Thank you!\n$MARK${std.json.encode(Wire { say: "got", sha256: h.clone() })}"
         .No(h) => "Not this one, but thank you.\n$MARK${std.json.encode(Wire { say: "no", sha256: h.clone() })}"
+        .Face(h, n) => "A face for our call.\n$MARK${std.json.encode(Wire { say: "face", sha256: h.clone(), size: n })}"
     }
 }
 
@@ -45,20 +53,23 @@ pub fn read(text: str) -> Option<Word> {
     if !is_hash(w.sha256) { return .None }
     match w.say {
         // A MootStone that knows nothing of changes takes this for an ordinary message.
-        "offer" | "change" => {
+        "offer" | "change" | "look" => {
             let name = x0x_base.text.clean_capped(w.name, 40)
             if name.is_empty() || w.size == 0 || w.size > MOST_BYTES { return .None }
-            .Some(.Offer(Tag { sha256: w.sha256.clone(), name, words: x0x_base.text.clean_capped(w.words, 400), system: x0x_base.text.clean_capped(w.system, 40), size: w.size, change: w.say == "change" }))
+            .Some(.Offer(Tag { sha256: w.sha256.clone(), name, words: x0x_base.text.clean_capped(w.words, 400), system: x0x_base.text.clean_capped(w.system, 40), size: w.size, change: w.say != "offer", look: w.say == "look" }))
         }
         "want" => .Some(.Want(w.sha256.clone()))
         "got" => .Some(.Got(w.sha256.clone()))
         "no" => .Some(.No(w.sha256.clone()))
+        "face" if w.size < MOST_FACES => .Some(.Face(w.sha256.clone(), w.size))
         _ => .None
     }
 }
 
-/// Whether a letter only answers an offer, so that nobody has to read it.
-pub fn is_answer(text: str) -> bool { match read(text) { .Some(.Want(_)) | .Some(.Got(_)) | .Some(.No(_)) => true, _ => false } }
+/// Whether a letter only answers an offer or is a face, so that nobody has to read it.
+pub fn is_answer(text: str) -> bool { match read(text) { .Some(.Want(_)) | .Some(.Got(_)) | .Some(.No(_)) | .Some(.Face(_, _)) => true, _ => false } }
+
+pub fn is_face(text: str) -> bool { read(text) is .Some(.Face(_, _)) }
 
 /// What the file is called while it is on its way.
 pub fn file(sha256: str) -> str { "mootstone-${sha256[..16]}.app.json" }
@@ -67,7 +78,7 @@ test "a letter says to a person what it says to MootStone" {
     let h = "ab${"0".repeat(62)}"
     let t = Tag { sha256: h.clone(), name: "Boats", words: "It counts boats.", system: "macos-aarch64", size: 900 }
     let c = Tag { name: "Emojis in calls", system: "", change: true, ..t.clone() }
-    for w in [Word.Offer(t.clone()), Word.Offer(c), Word.Want(h.clone()), Word.Got(h.clone()), Word.No(h.clone())] {
+    for w in [Word.Offer(t.clone()), Word.Offer(c), Word.Want(h.clone()), Word.Got(h.clone()), Word.No(h.clone()), Word.Face(h.clone(), 7), Word.Offer(Tag { name: "Autumn", change: true, look: true, ..t.clone() })] {
         assert read(text(w)) == .Some(w.clone())
         assert is_answer(text(w)) != (w is .Offer(_))
         // As x0x's messages are made ready to be drawn.

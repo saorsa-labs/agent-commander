@@ -53,11 +53,13 @@ pub enum Chore {
     Lines(str)
     /// Makes a look ready to run apart, and says whether it was only just put on.
     Dress(str, bool)
+    /// Reads the two pictures of a look that a friend gave you.
+    Pictures(str)
     /// You have been told what rests.
     Told
 }
 
-pub enum Done { All(Vec<mootstone.bench.Alter>), Lines(str, str), Dressed(str, bool, std.Result<std.sys.Command, str>) }
+pub enum Done { All(Vec<mootstone.bench.Alter>), Pictures(str, Vec<picture_box.Picture>), Lines(str, str), Dressed(str, bool, std.Result<std.sys.Command, str>) }
 
 pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.Process } {
     match c {
@@ -65,6 +67,7 @@ pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.
         .Drop(id) => mootstone.bench.drop(own, id)
         .Told => mootstone.wear.told(own)
         .Lines(id) => return .Lines(id.clone(), mootstone.bench.lines(own, id))
+        .Pictures(id) => return .Pictures(id.clone(), mootstone.guest.pictures(own, id))
         .Dress(id, fresh) => return .Dressed(id.clone(), fresh, mootstone.skin.prepare(mootstone.bench.folder(own, id), std.path.join(own, "changes/apart")))
     }
     .All(mootstone.bench.all(own, busy))
@@ -77,8 +80,9 @@ pub fn one(s: mootstone.shore.State, id: str) -> Option<mootstone.bench.Alter> {
 
 pub fn name(a: mootstone.bench.Alter) -> str { if !a.called.is_empty() { a.called.clone() } else { mootstone.making.name(mootstone.workshop.App { id: "", wishes: [a.wish.clone()] }) } }
 
-/// Whether it can be given to somebody: it was made here, read here, and it works here.
-pub fn gives(a: mootstone.bench.Alter) -> bool { a.stage is .Ready && a.from.is_empty() && !a.quick }
+/// Whether it can be given to somebody: it was made here, read here, and it works here. A look has to run apart, or it
+/// could not be worn there.
+pub fn gives(s: mootstone.shore.State, a: mootstone.bench.Alter) -> bool { a.stage is .Ready && a.from.is_empty() && (!a.quick || (a.apart && mootstone.wish.fits(s, a))) }
 
 /// Who can be asked behind a fence, whom Fae would ask first.
 pub fn hands(s: mootstone.shore.State) -> Vec<mootstone.bench.Hand> {
@@ -169,14 +173,14 @@ pub fn put(mut s: mootstone.shore.State, a: mootstone.bench.Alter) {
 
 pub fn press(mut s: mootstone.shore.State, move p: Press) {
     match move p {
-        .Check(id) => if one(s, id) is .Some(a) {
+        .Check(id) => if one(s, id) is .Some(a) && !a.guest {
             if pair(s).is_none() { s.notice = "There is nobody here to ask yet."; return }
             s.close_cards()
             s.changing.card = .Some(Card { wish: a.wish.clone(), id, since: s.now_ms })
         }
-        .Again(id) => if one(s, id) is .Some(a) { if a.quick { mootstone.wish.anew(mut s, a) } else { ask(mut s, a.wish) } }
+        .Again(id) => if one(s, id) is .Some(a) { if mootstone.guest.given(a) { mootstone.guest.again(mut s, id) } else if a.quick { mootstone.wish.anew(mut s, a) } else { ask(mut s, a.wish) } }
         .Stop => if !s.changing.now.is_empty() { s.changing.stop = true; s.changing.stopping = true }
-        .Try(id) => if one(s, id) is .Some(a) && a.stage is .Ready && s.changing.tried.is_empty() {
+        .Try(id) => if one(s, id) is .Some(a) && a.stage is .Ready && !a.guest && s.changing.tried.is_empty() {
             if s.demo { s.notice = "This home is invented, so nothing is opened."; return }
             s.changing.start = id.clone()
             s.changing.tried = id
@@ -187,6 +191,7 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .Keep => s.changing.dropping = false
         .Really(id) => {
             if s.changing.now == FIT || s.changing.now == mootstone.alike.COME { s.notice = "Your looks are being made ready. It can be deleted in a moment."; return }
+            if mootstone.wish.coming(s, id) { s.notice = "It is just being put on. You can put it back in a moment."; return }
             if !s.changing.dropping || s.changing.now == id || mootstone.wish.beneath_it(s, id) || s.changing.tried == id { return }
             s.changing.dropping = false
             s.changing.all.retain({ x => x.id != id })
@@ -218,6 +223,7 @@ pub fn hear(mut s: mootstone.shore.State, move t: mootstone.bench.Told) {
             // A look round that began before may still say that it is not done.
             s.jobs.push(.Change("", .Look))
             put(mut s, a.clone())
+            if mootstone.guest.given(a) { mootstone.guest.ended(mut s, a); return }
             if a.quick { mootstone.wish.ended(mut s, a); return }
             s.note(s.clock, match a.stage { .Ready => "\"${name(a)}\" can be tried.", .Stopped => "You stopped the change to MootStone.", _ => "There is nothing to try of \"${name(a)}\"." })
         }
@@ -231,6 +237,7 @@ pub fn found(mut s: mootstone.shore.State, move d: Done) {
             if one(s, s.changing.now) is .Some(a) { all.retain({ x => x.id != a.id }); let _ = try all.insert(0, a) }
             s.changing.all = move all
         }
+        .Pictures(id, all) => mootstone.guest.read(mut s, id, move all)
         .Lines(id, text) => if s.topic is .Changed(at) && at == id { s.changing.lines = .Some((id, text)) }
         // Whatever was put back meanwhile is not put on any more.
         .Dressed(id, fresh, how) => if s.wish.dressing == id { s.wish.dressing = ""; s.wish.dressed = .Some((id, fresh, how)) }
@@ -272,12 +279,12 @@ pub fn list(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
         out.push(.Press([("Ask me each time", .Wish(.AskFirst))]))
     }
     for a in s.changing.all {
-        let line = if s.changing.now == a.id { "being ${doing(a)}" } else if s.wish.worn is .Some(w) && w.id == a.id { "on now" } else if s.wish.rests.any({ r => r.id == a.id }) { "resting" } else { match a.stage { .Here => "from ${a.from}, not read yet", .Ready => if a.from.is_empty() { "ready" } else { "from ${a.from}, ready" }, .Stopped => "stopped", _ => "not used" } }
-        out.push(.One { name: name(a), line, topic: .Changed(a.id.clone()), tick: "", on: false, wants: a.stage is .Here && s.changing.now != a.id })
+        let line = if s.changing.now == a.id { "being ${doing(a)}" } else if s.wish.worn is .Some(w) && w.id == a.id { "on now" } else if s.wish.rests.any({ r => r.id == a.id }) { "resting" } else { match a.stage { .Here => if a.guest { "from ${a.from}" } else { "from ${a.from}, not read yet" }, .Ready => if a.from.is_empty() { "ready" } else { "from ${a.from}, ready" }, .Stopped => "stopped", _ => "not used" } }
+        out.push(.One { name: name(a), line, topic: .Changed(a.id.clone()), tick: "", on: false, wants: a.stage is .Here && !a.guest && s.changing.now != a.id })
     }
 }
 
-fn doing(a: mootstone.bench.Alter) -> str { match a.stage { .Writing => "written", .Reading => "read", _ => "built" } }
+fn doing(a: mootstone.bench.Alter) -> str { if mootstone.guest.given(a) { return "made ready" }; match a.stage { .Writing => "written", .Reading => "read", _ => "built" } }
 
 pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block>) {
     let .Some(a) = one(s, id) else { return }
@@ -286,7 +293,12 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
         out.push(.Press([("Go back", .Changing(.GoBack))]))
         return
     }
-    if a.from.is_empty() { out.push(.Mine(mootstone.making.plain(a.wish, 2_000), "")) } else {
+    if mootstone.guest.given(a) {
+        out.push(.Say("${a.from} changed how their loch looks, and gave it to you."))
+        if a.wish != a.called { out.push(.Theirs(mootstone.making.plain(a.wish, 2_000), a.from.clone())) }
+        let rests = s.wish.rests.any({ r => r.id == id })
+        if s.changing.now == id || !(a.stage is .Ready) || (!(s.wish.worn is .Some(w) && w.id == id) && !rests && !mootstone.wish.beneath_it(s, id)) { mootstone.guest.show(s, a, mut out); return }
+    } else if a.from.is_empty() { out.push(.Mine(mootstone.making.plain(a.wish, 2_000), "")) } else {
         out.push(.Say("${a.from} changed MootStone, and offers you the change. It came as source code, and nothing of it has run."))
         out.push(.Theirs(mootstone.making.plain(a.wish, 2_000), a.from.clone()))
     }
@@ -313,7 +325,7 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
     let rest = s.wish.rests.find({ r => r.id == id })
     let below = mootstone.wish.beneath_it(s, id)
     if below { out.push(.Say("It lies beneath the one that is on.")) }
-    if rest is .Some(r) && !worn { out.push(.Say("It is resting, because it does not go with this MootStone. ${r.why}")); all.push(("Fit it again", .Wish(.RefitOne(id.clone())))) } else if old && !worn { out.push(.Say("This look was made for another version of MootStone. You can ask for it again.")) }
+    if rest is .Some(r) && !worn { out.push(.Say("It is resting, because it does not go with this MootStone. ${r.why}")); if !mootstone.guest.given(a) { all.push(("Fit it again", .Wish(.RefitOne(id.clone())))) } } else if old && !worn { out.push(.Say("This look was made for another version of MootStone. You can ask for it again.")) }
     if worn {
         all.push((if s.wish.without is .No { "Put it back" } else { "Take it off" }, .Wish(.PutBack)))
         if mootstone.wish.compares(s) { all.push((if s.wish.without is .No { "How it was" } else { "Show my look" }, .Wish(.Without))) }
@@ -321,7 +333,7 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
     } else if a.stage is .Ready && !old { all.push(if a.quick { ("Put it on", .Wish(.Wear(a.id.clone()))) } else { ("Try it", .Changing(.Try(a.id.clone()))) }) }
     if a.stage is .Here || (!a.from.is_empty() && a.stage is .Failed) { all.push(("Have it read", .Changing(.Check(a.id.clone())))) }
     if a.from.is_empty() && mootstone.wish.again(s, a) && ((old && rest.is_none()) || a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
-    if gives(a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
+    if gives(s, a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
     if !a.facts.is_empty() { all.push((if unfolded(s, a.id) { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
     if !worn && !below { all.push(("Delete", .Changing(.Delete))) }
     out.push(.Press(move all))
@@ -350,6 +362,7 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
         "work" => { a.stage = .Writing; a.called = ""; a.said = ""; a.read = ""; a.facts = []; s.changing.now = a.id.clone(); s.changing.from = s.now_ms }
         "here" => { a.stage = .Here; a.from = "Rowan"; a.wish = a.said.clone(); a.said = ""; a.read = ""; a.facts = [] }
         "refused" => { a.stage = .Refused; a.wish = "Keep a copy of my messages on my web site"; a.called = "Messages on the web"; a.said = "Your messages are copied to your web site now."; a.read = ""; a.facts = ["It changes 2 files, in the app.", "It asks for new powers: to use the network.", "It names new addresses: notes.example.org."]; a.quiet = false; a.why = "No change may do that, so it was not built." }
+        "given" => { a.from = "Rowan"; a.guest = true; a.quick = true; a.apart = true; a.brought = true; a.called = "Autumn on the loch"; a.wish = "The hills turn red and gold."; a.said = ""; a.read = ""; a.facts = []; a.faces = ["🍂", "🍄", "🦊"]; s.guest.id = a.id.clone() }
         _ => {}
     }
     s.changing.all = [a]

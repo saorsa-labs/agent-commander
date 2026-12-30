@@ -46,7 +46,20 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, b: mo
             }
         }
         .Find(hint) => v.col_at("seek", i, ui.Box { style: box }) { mut v => v.field("f", hint, s.seek, ui.FieldSpec { h: .Fixed(28.0), style: v.style(typed(p, s.seek.is_empty())) }) { move text => .Seek(move text) } }
-        // Only its place, for the window to fill.
-        _ => v.col_at("own", i, ui.Box {}) { mut v => {} }
+        // Only its place, for the window to fill, or what this window has to show there.
+        _ => v.row_at("own", i, ui.Box { gap: 10.0 }) { mut v =>
+            for (key, says, one) in [("a", "MootStone without it", s.guest.before), ("b", "With it", s.guest.now)] {
+                let .Some(x) = one else { continue }
+                let vp = v.vp()
+                let loch = mootstone.shore_view.loch_size(vp.w, vp.h).w
+                // Half as wide as the page each, with its edges left free, so that the question beneath them is seen too.
+                let wide = std.f32.clamp(((if loch < vp.w { vp.w - loch } else { vp.w }) - 84.0) / 2.0, 60.0, 420.0)
+                let size = ui.Size { w: wide, h: wide * x.h.to_f32() / std.num.max(x.w, 1).to_f32() }
+                v.col(key, ui.Box { w: .Fixed(size.w), gap: 6.0 }) { mut v =>
+                    v.text_box("t", says, .Fill, .Hug, k.under)
+                    v.stack("p", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: v.style(ui.Style { radius: 10.0, clip_children: true, border_w: 1.0, border: .Some(ink(p.line)) }) }) { mut v => v.image("i", size, x.id); v.describe_image(says) }
+                }
+            }
+        }
     }
 }
