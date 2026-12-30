@@ -3,11 +3,6 @@ namespace upkeep.renewal
 
 const ROOT: str = "/apps/MootStone"
 
-/// Keys only for these tests.
-fn seed(n: u8) -> [u8; 32] { [n; 32] }
-
-fn public(n: u8) -> str { std.enc.hex_32(std.crypto.ed25519_public(seed(n))) }
-
 /// An archive with a program that says it is `version`, and a helper of that version.
 fn boxed(version: str, os: std.os.Os) -> Vec<u8> { packed_with(os, [(upkeep.folder.program(os), "program $version"), ("parts-$version/mootstone-ear", "ear $version")]) }
 
@@ -22,7 +17,7 @@ fn target_of(os: std.os.Os) -> str { upkeep.offer.target(os, .Some(.X64)) }
 
 fn offer_of(version: str, os: std.os.Os, file: [u8]) -> upkeep.offer.Offer { upkeep.offer.Offer { target: target_of(os), ..offered(version, file) } }
 
-fn signed(o: upkeep.offer.Offer, by: u8) -> Proof { .Signed(std.crypto.ed25519_sign(seed(by), std.bytes.of_str(upkeep.folder.sworn(upkeep.offer.named(o.version, o.target), o.sha256)))) }
+fn signed(o: upkeep.offer.Offer, by: u64) -> Proof { .Signed(upkeep.pgp.sign(by, std.bytes.of_str(upkeep.folder.sworn(upkeep.offer.named(o.version, o.target), o.sha256)).view_of())) }
 
 fn live(os: std.os.Os) -> str { std.path.join(ROOT, upkeep.folder.program(os)) }
 
@@ -32,7 +27,7 @@ fn unpacked(os: std.os.Os) -> Home needs { std.sys.Fs, std.sys.Process } fails {
     std.sys.Fs.make_dir_all("/home/update")?
     std.sys.write_text(live(os), "program 0.1.0-pre.4")?
     std.sys.write_text("$ROOT/parts-0.1.0-pre.4/mootstone-ear", "ear 0.1.0-pre.4")?
-    Home { target: target_of(os), ..at("/home/update", live(os), v("0.1.0-pre.4"), os, [public(1), public(2)])? }
+    Home { target: target_of(os), ..at("/home/update", live(os), v("0.1.0-pre.4"), os, [upkeep.pgp.public(1), upkeep.pgp.public(2)])? }
 }
 
 fn runs(os: std.os.Os) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(live(os)) ?? "" }
@@ -45,11 +40,11 @@ fn systems() -> Vec<std.os.Os> { [.Linux, .Windows] }
 
 test "a signature counts for one archive, and only from one of our keys" {
     let text = std.bytes.of_str(upkeep.folder.sworn("a.zip", "00"))
-    let made = std.crypto.ed25519_sign(seed(1), text)
-    let both: Vec<str> = [public(2), public(1)]
+    let made = upkeep.pgp.sign(1, text.view_of())
+    let both: Vec<str> = [upkeep.pgp.public(2), upkeep.pgp.public(1)]
     assert upkeep.folder.ours(both, "a.zip", "00", made.view_of())
     assert !upkeep.folder.ours(both, "b.zip", "00", made.view_of()) && !upkeep.folder.ours(both, "a.zip", "01", made.view_of())
-    assert !upkeep.folder.ours([public(2)], "a.zip", "00", made.view_of()) && !upkeep.folder.ours([], "a.zip", "00", made.view_of())
+    assert !upkeep.folder.ours([upkeep.pgp.public(2)], "a.zip", "00", made.view_of()) && !upkeep.folder.ours([], "a.zip", "00", made.view_of())
     assert !upkeep.folder.ours(["", "zz", "00"], "a.zip", "00", made.view_of()) && !upkeep.folder.ours(both, "a.zip", "00", [])
 }
 
@@ -60,7 +55,7 @@ test "on Windows and Linux only a newer, whole and signed MootStone is kept" {
             let good = boxed("0.1.0-pre.5", os)
             let o = offer_of("0.1.0-pre.5", os, good.view_of())
             assert (try take(h, upkeep.offer.Offer { sha256: "00", ..o.clone() }, signed(o, 1), good.view_of(), "a")).is_err()
-            assert (try take(h, o, signed(o, 3), good.view_of(), "a")) is .Err(e) && e.why.contains("signature")
+            assert (try take(Home { keys: [upkeep.pgp.public(1)], ..h.clone() }, o, signed(o, 2), good.view_of(), "a")) is .Err(e) && e.why.contains("signature")
             // An older one that we signed, offered as a newer one.
             let old = boxed("0.1.0-pre.2", os)
             let past = offer_of("0.1.0-pre.2", os, old.view_of())
@@ -71,14 +66,14 @@ test "on Windows and Linux only a newer, whole and signed MootStone is kept" {
             assert (try take(h, other, signed(other, 1), good.view_of(), "a")) is .Err(e) && e.why.contains("something else")
             assert count(shelf(h)) == 0 && memo(h.dir).ready.is_none()
             forgive(h)
-            for by in [1u8, 2u8] {
+            for by in [1u64, 2] {
                 assert take(h, o, signed(o, by), good.view_of(), "a")?.version == "0.1.0-pre.5"
                 assert count(shelf(h)) == 2 && count(ROOT) == 2 && runs(os) == "program 0.1.0-pre.4"
             }
             // What comes later and is not ours leaves the one that waits alone.
             let next = boxed("0.1.0-pre.6", os)
             let six = offer_of("0.1.0-pre.6", os, next.view_of())
-            assert (try take(h, six, signed(six, 3), next.view_of(), "a")).is_err()
+            assert (try take(Home { keys: [upkeep.pgp.public(1)], ..h.clone() }, six, signed(six, 2), next.view_of(), "a")).is_err()
             assert count(shelf(h)) == 2 && std.sys.Fs.exists(lies(h))?
             drop(h)
             assert count(shelf(h)) == 0 && memo(h.dir).ready.is_none()
@@ -103,7 +98,7 @@ test "a new version brings its own parts, and the old ones go once it is well" {
             assert std.sys.Fs.read_text("${live(os)}.previous")? == "program 0.1.0-pre.4" && hears("0.1.0-pre.4") == "ear 0.1.0-pre.4"
             tidy(h)
             assert count(ROOT) == 4
-            let new = at("/home/update", live(os), v("0.1.0-pre.5"), os, [public(1)])?
+            let new = at("/home/update", live(os), v("0.1.0-pre.5"), os, [upkeep.pgp.public(1)])?
             assert mend(new, [], 1_005) == .Open("") && well(new, 1_006)
             // A window of the old one that is still open takes nothing from the new one.
             tidy(h)
@@ -186,10 +181,10 @@ test "without keys, or outside of its folder, a copy does not replace itself and
         let _ = unpacked(.Linux)?
         let now = v("0.1.0-pre.4")
         assert (try at("/home/update", live(.Linux), now, .Linux, [])) is .Err(e) && e.why.contains("yet")
-        assert (try at("/home/update", "/usr/bin/mootstone", now, .Linux, [public(1)])) is .Err(e) && e.why.contains("folder")
-        assert (try at("/home/update", "$ROOT/other", now, .Linux, [public(1)])).is_err()
-        // None are set until the owner of the project has made them.
-        for k in upkeep.folder.keys() { assert k.len() == 64 && std.enc.is_lower_hex(k) }
+        assert (try at("/home/update", "/usr/bin/mootstone", now, .Linux, [upkeep.pgp.public(1)])) is .Err(e) && e.why.contains("folder")
+        assert (try at("/home/update", "$ROOT/other", now, .Linux, [upkeep.pgp.public(1)])).is_err()
+        assert !upkeep.folder.keys().is_empty()
+        for k in upkeep.folder.keys() { assert k.len() == upkeep.pgp.KEY * 2 && std.enc.is_lower_hex(k) }
     }
 }
 
@@ -221,7 +216,7 @@ test "what a cut power left behind is cleared away" {
 test "Windows writes the way to the app with backslashes" {
     provide { std.sys.MemFs, Signs } {
         let h = unpacked(.Windows)?
-        let there = at("/home/update", "\\apps\\MootStone\\mootstone.exe", h.now, .Windows, [public(1)])?
+        let there = at("/home/update", "\\apps\\MootStone\\mootstone.exe", h.now, .Windows, [upkeep.pgp.public(1)])?
         assert there.unit == h.unit && there.stamp == h.stamp
     }
 }

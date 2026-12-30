@@ -1,10 +1,12 @@
 name: Release
 
-# Push a tag such as v0.1.0-pre.1 to test, build, sign and draft a release for Macs with Apple silicon.
-# Someone looks at the draft and publishes it.
+# Push a tag such as v0.1.0-pre.1 to test, build, sign and draft a release for Macs with Apple silicon, for Linux and for
+# Windows. Someone looks at the draft and publishes it. Run by hand it only tries the key that packages are signed with,
+# and keeps nothing.
 on:
   push:
     tags: ['v[0-9]*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +19,7 @@ jobs:
   # Uses no secrets, because it compiles third-party packages.
   build:
     name: Test and build
+    if: github.event_name == 'push'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -46,6 +49,10 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           LEND="$(scripts/lend.sh)"
           echo "LEND=$LEND" >> "$GITHUB_ENV"
+      - name: Build the program that writes down what you say
+        run: |
+          EAR="$(scripts/ear.sh)"
+          echo "EAR=$EAR" >> "$GITHUB_ENV"
       - run: scripts/package.sh
       # A plain upload drops the executable bit.
       - run: COPYFILE_DISABLE=1 tar --format=ustar -C dist -czf dist/unsigned.tar.gz MootStone.app
@@ -54,15 +61,76 @@ jobs:
           name: unsigned
           path: dist/unsigned.tar.gz
           if-no-files-found: error
+          retention-days: 1
+
+  # Uses no secrets either.
+  others:
+    name: Package for ${{ matrix.target }}
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: windows-x64, runner: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - if: runner.os == 'Linux'
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: |
+          sudo apt-get install -qy --no-install-recommends patchelf xvfb
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          LEND="$(scripts/lend.sh)"
+          echo "LEND=$LEND" >> "$GITHUB_ENV"
+      - run: |
+          EAR="$(scripts/ear.sh)"
+          EAR="$EAR" scripts/package.sh
+      # Without what was only here to build it.
+      - run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo rm /usr/local/lib/libwgpu_native.so
+              xvfb-run -a -s "-screen 0 1280x900x24" python3 scripts/try-package.py dist/MootStone-*.tar.gz
+          else
+              python scripts/try-package.py dist/MootStone-*.zip
+          fi
+      - uses: actions/upload-artifact@v5
+        with:
+          name: package-${{ matrix.target }}
+          path: |
+            dist/MootStone-*.tar.gz
+            dist/MootStone-*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  # Says whether MootStone takes a signature. Uses no secrets.
+  probe:
+    name: Build the check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/blood
+      - run: '"$BLOOD" build fixtures/renewal-probe -o probe'
+      - uses: actions/upload-artifact@v5
+        with:
+          name: probe
+          path: probe
+          if-no-files-found: error
+          retention-days: 1
 
   sign:
-    name: Sign, notarize and draft
+    name: Sign and notarize
     needs: build
     runs-on: macos-15
     environment: release
     timeout-minutes: 75
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -95,11 +163,113 @@ jobs:
       - name: Remove the keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
-      - name: Draft the release
+      - uses: actions/upload-artifact@v5
+        with:
+          name: package-macos-arm64
+          path: |
+            dist/MootStone-*.dmg
+            dist/MootStone-*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  # The key is the one that x0x is signed with. MootStone has its public half in packages/upkeep/folder.blood. By hand
+  # `sign` and `others` are left out, which would leave this out too if it did not say when it runs.
+  seal:
+    name: Sign for Windows and Linux
+    needs: [sign, others]
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (needs.sign.result == 'success' && needs.others.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@v5
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Import the key
         env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/keys"
+          echo "GNUPGHOME=$RUNNER_TEMP/keys" >> "$GITHUB_ENV"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | GNUPGHOME="$RUNNER_TEMP/keys" gpg --batch --quiet --import
+      - name: Sign
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          KEY: CEB3506E7DCB8A2DD2D679E8EDDA4827D89C0F29
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              scripts/seal-release.sh "$KEY" dist
+          else
+              mkdir dist
+              echo "nothing" > dist/nothing.txt
+              scripts/sign-update.sh "$KEY" dist/nothing.txt
+          fi
+      - name: Remove the key
+        if: always()
+        run: |
+          gpgconf --kill all || true
+          rm -rf "${RUNNER_TEMP:?}/keys"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sealed
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # Apart from the keys, and from what is released, because it runs a program.
+  check:
+    name: See that MootStone takes it
+    needs: [seal, probe]
+    if: ${{ !cancelled() && needs.seal.result == 'success' && needs.probe.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: sealed
+          path: dist
+      - uses: actions/download-artifact@v5
+        with:
+          name: probe
+          path: probe
+      - run: |
+          chmod +x probe/probe
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              scripts/check-release.sh dist probe/probe
+          else
+              probe/probe check "" dist/nothing.txt
+          fi
+
+  draft:
+    name: Draft the release
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: sealed
+          path: dist
+      - env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            Pre-alpha.
+
+            - **Mac with Apple silicon:** open the `.dmg`.
+            - **Windows 10 and 11:** unpack the `.zip` and open `mootstone.exe`. Windows warns you first, because it does not know who made it.
+            - **Linux:** unpack the `.tar.gz` and open `mootstone`. It needs Ubuntu 24.04, or another one as new.
+
+            The sums are signed with the key of Saorsa Labs, which comes with every release of x0x.
         run: |
           cd dist
-          shasum -a 256 -- *.dmg MootStone-*.tar.gz > SHA256SUMS.txt
           KIND=(); if [[ "$GITHUB_REF_NAME" == *-pre.* ]]; then KIND=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" ./*.dmg ./MootStone-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft "${KIND[@]}" --verify-tag --title "MootStone ${GITHUB_REF_NAME#v}" --notes "Pre-alpha."
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --draft "${KIND[@]}" --verify-tag --title "MootStone ${GITHUB_REF_NAME#v}" --notes "$NOTES"

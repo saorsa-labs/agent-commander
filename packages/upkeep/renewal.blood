@@ -311,7 +311,7 @@ fn exchange(h: Home, r: Ready, unix: u64) -> upkeep.version.Version needs { std.
     let name = std.path.file_name(r.path) ?? ""
     if r.path != std.path.join(shelf(h), name) { fail Failed { why: "The new version is not where it should be." } }
     let archive = try { std.sys.Fs.read_regular_bounded_nofollow(r.path, upkeep.offer.FILE_MAX)? } catch { _ => fail Failed { why: "The new version is no longer there.", luck: true } }
-    let signature = try { std.sys.Fs.read_regular_bounded_nofollow("${r.path}.sig", 64)? } catch { _ => fail Failed { why: "The new version is no longer there.", luck: true } }
+    let signature = try { std.sys.Fs.read_regular_bounded_nofollow("${r.path}.sig", upkeep.pgp.MOST)? } catch { _ => fail Failed { why: "The new version is no longer there.", luck: true } }
     let v = vouch(h, r, name, archive.view_of(), signature.view_of())?
     x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path)
     let staged = x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, v.seq(), "program")
