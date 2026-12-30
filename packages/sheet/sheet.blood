@@ -7,13 +7,13 @@ namespace sheet
 
 /// The largest sheet, in bytes.
 pub const MOST: u64 = 2_000_000
-const NODES: u64 = 2_000
+const NODES: u64 = 8_000
 const DEPTH: u64 = 24
 const STYLES: u64 = 400
 const STROKES: u64 = 12_000
 const TRIS: u64 = 3_000
 /// Of all texts and spoken lines together, in bytes.
-const TEXT: u64 = 65_536
+const TEXT: u64 = 524_288
 /// No place or size is farther out than this.
 const FAR: f32 = 20_000.0
 const NONE: u32 = 0xFFFF_FFFF
@@ -87,6 +87,8 @@ pub fn none<A>() -> Sheet<A> { Sheet { number: 0, moving: false, nodes: [], styl
 /// What whoever has the window makes of a sheet.
 pub trait Puts<A, Msg> {
     fn act(p: Self, a: A) -> Msg
+    /// What a button for it says, drawn and read aloud, whatever the sheet says. Nothing when the sheet may say it.
+    fn label(p: Self, a: A) -> Option<str>
     /// The node can be pulled, and does `opens` when it is only pressed.
     fn pull(p: Self, opens: Option<A>, e: ui.DragEvent) -> Option<Msg>
     fn roll(p: Self, e: ui.InputEvent) -> ui.Reply<Msg>
@@ -463,11 +465,15 @@ pub fn read<A>(move b: Vec<u8>, known: |str| -> Option<A>) -> Sheet<A> fails { W
 
 // ---- Into the window
 
-/// Puts the sheet where `v` is now. `pictures` are the numbers of those that it may show.
-pub fn put<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, p: P, pictures: [u32], mut v: ui.View<Msg>) {
-    let styles: Vec<ui.StyleId> = [v.style(x) for x in s.styles]
-    let i: u64 = 0
-    while i < s.nodes.len() { one(s, p, pictures, styles, i, mut v); i = s.nodes[i].end.to_u64() }
+/// Where the parts begin that lie in no other, and those that lie directly in the `i`th.
+pub fn Sheet.roots<A>(s: Sheet<A>) -> Vec<u64> { side_by_side(s, 0, s.nodes.len()) }
+pub fn Sheet.within<A>(s: Sheet<A>, i: u64) -> Vec<u64> { side_by_side(s, i + 1, s.nodes[i].end.to_u64()) }
+
+priv fn side_by_side<A>(s: Sheet<A>, from: u64, to: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = from
+    while i < to { out.push(i); i = s.nodes[i].end.to_u64() }
+    out
 }
 
 priv fn boxed<A>(n: Node<A>, style: ui.StyleId, align: ui.Align) -> ui.Box {
@@ -480,14 +486,15 @@ priv fn among(all: [u32], x: u32) -> bool { for y in all { if y == x { return tr
 
 priv fn long(s: ui.Sizing) -> f32 { if s is .Fixed { pt } { pt } else { 0.0 } }
 
-priv fn one<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, p: P, pictures: [u32], styles: Vec<ui.StyleId>, i: u64, mut v: ui.View<Msg>) {
+/// Puts the `i`th part with all that is in it where `v` is now. `pictures` are the numbers of those that it may show.
+pub fn put<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, i: u64, p: P, pictures: [u32], mut v: ui.View<Msg>) {
     let n = s.nodes[i]
     let key = "${n.key}"
-    let style = styles[n.style.to_u64()]
+    let style = v.style(s.styles[n.style.to_u64()])
     let of = ui.Size { w: long(n.w), h: long(n.h) }
     match n.what {
         .Text => v.text_box(key, n.text, n.w, n.h, style)
-        .Button => if n.act is .Some(a) { v.button_box(key, n.text, n.w, n.h, style, p.act(a)) } else { v.text_box(key, n.text, n.w, n.h, style) }
+        .Button => if n.act is .Some(a) { v.button_box(key, p.label(a) ?? n.text.clone(), n.w, n.h, style, p.act(a)) } else { v.text_box(key, n.text, n.w, n.h, style) }
         .Space => v.spacer_styled(key, n.w, n.h, style)
         .Picture(x) => if among(pictures, x) { v.image_styled(key, of, ui.ImageId { raw: x }, style) } else { v.spacer(key, n.w, n.h) }
         .Canvas { strokes, tris, still } => if still { v.canvas_static_styled(key, of, style) { mut c => paint(s, strokes, tris, mut c) } } else { v.canvas_styled(key, of, style) { mut c, _ => paint(s, strokes, tris, mut c) } }
@@ -500,7 +507,7 @@ priv fn one<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, p: P, pictures: [u32], styles:
             }
             also(n, p, mut v)
             let j = i + 1
-            while j < n.end.to_u64() { one(s, p, pictures, styles, j, mut v); j = s.nodes[j].end.to_u64() }
+            while j < n.end.to_u64() { put(s, j, p, pictures, mut v); j = s.nodes[j].end.to_u64() }
             v.end(move g)
         }
     }
@@ -513,7 +520,7 @@ priv fn one<A, Msg, P: Puts<A, Msg>>(s: Sheet<A>, p: P, pictures: [u32], styles:
 priv fn also<A, Msg, P: Puts<A, Msg>>(n: Node<A>, p: P, mut v: ui.View<Msg>) {
     if n.pulled { v.on_drag { e => p.pull(n.act, e) } }
     if !(n.what is .Button) && n.act is .Some(a) { v.on_click(p.act(a)) }
-    if n.told is .Some((k, t)) { v.describe(k, t) }
+    if n.told is .Some((k, t)) && !(n.act is .Some(a) && p.label(a).is_some()) { v.describe(k, t) }
     if n.heading { v.describe_heading() }
     if n.ornament { v.decorative() }
 }

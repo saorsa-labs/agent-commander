@@ -3,6 +3,7 @@
 /// approval.
 namespace mootstone.shore
 
+@derive(Eq)
 pub enum Msg {
     Tick
     Open(home.words.Topic)
@@ -56,6 +57,8 @@ pub enum Sight { Loch, Yours, Network }
 /// What a button on a page does.
 @derive(Eq, Show)
 pub enum Deed {
+    /// The button with this number. A look that runs apart is told no more of what it does.
+    Nth(u64)
     /// Ends the share with this id, at once.
     TakeBack(str)
     /// Opens the sharing card: for this person, or for this thing of yours, when one is given.
@@ -364,9 +367,11 @@ pub struct State {
     pub renew: bool = false
     pub phone: mootstone.phone.Phone = mootstone.phone.Phone {}
     /// The left side as the look that is worn draws it, in a process of its own.
-    pub skin: Option<sheet.Sheet<mootstone.skin.Act>> = .None
+    pub skin: Option<mootstone.skin.Cover> = .None
     /// In that process: what it was told, because it has neither your letters nor a clock.
     pub far: Option<mootstone.skin.Far> = .None
+    /// And of the open page.
+    pub leaf: Option<mootstone.skin.Leaf> = .None
 }
 
 /// Fae has a question for you.
@@ -600,6 +605,22 @@ pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
     got
 }
 
+/// What can be pressed above the box: names that match, or what needs no typing.
+pub fn chips(s: State) -> Vec<(str, Msg)> {
+    if s.leaf is .Some(l) { return [(x.says.clone(), .Do(.Nth(x.n))) for x in l.chips] }
+    if !(s.to() is .Fae) || s.talk.asking() { return [] }
+    let all: Vec<(str, Msg)> = []
+    for x in matches(s) { all.push((home.names.cut(x.0, 20), .Pick(x.1.clone()))) }
+    if all.is_empty() && s.draft.text.is_empty() && s.topic is .Fae {
+        if s.talk.awake() { for i in 0..QUICK.len() { all.push((QUICK[i].0.clone(), .Quick(i))) } }
+        if s.home.is_some() { for x in SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
+        if s.home.is_some() && mootstone.making.can() { let (name, at) = mootstone.making.pill(s); all.push((name, .Open(at))) }
+        if s.home.is_some() { all.push((mootstone.files.pill(s), .Open(.Files))) }
+        if s.home.is_some() && mootstone.changing.can(s) { all.push(("Change MootStone", .Open(if s.changing.now.is_empty() { .Changing } else { .Changed(s.changing.now.clone()) }))) }
+    }
+    all
+}
+
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => { mootstone.bank.settle(mut s); mootstone.wish.look(mut s) }
@@ -791,6 +812,8 @@ pub enum Block {
     Paper(str, str)
     /// The field that narrows a list, with its hint.
     Find(str)
+    /// A piece that the window draws itself. Only a look that runs apart is told of it.
+    Own
     /// A field for a name: its number, what it is for, and what stands in it while it is empty.
     Entry(u64, str, str)
     /// What another program shows, inside a frame.
@@ -868,8 +891,17 @@ pub fn marks(s: State) -> str {
     if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(p) { home.words.marks(p) } else { "" }
 }
 
+/// What stands under the name of a page however long it is.
+pub fn names(s: State) -> Vec<Block> {
+    if s.leaf is .Some(l) { return mootstone.skin.pieces(l.names) }
+    let out: Vec<Block> = []
+    mootstone.naming.fill(s, mut out)
+    out
+}
+
 /// The page, top to bottom.
 pub fn page(s: State) -> Vec<Block> {
+    if s.leaf is .Some(l) { return mootstone.skin.pieces(l.log) }
     let out: Vec<Block> = []
     if s.topic is .Fae { fae(s, mut out); mootstone.gift.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }

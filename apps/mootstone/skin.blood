@@ -7,14 +7,25 @@ namespace mootstone.skin
 
 /// What a press in a look can do: go somewhere, or choose what is seen.
 @derive(Eq, std.Json)
-pub enum Act { Open(home.words.Topic), Page(bool), To(str), Words, See(mootstone.shore.Sight), Theme }
+pub enum Act {
+    Open(home.words.Topic)
+    Page(bool)
+    To(str)
+    Words
+    See(mootstone.shore.Sight)
+    Theme
+    Only(home.words.Kind)
+    Wake
+    /// A button that does something, by its number. What it does is known only here, and the window writes what it says.
+    Nth(u64)
+}
 
 fn Act.msg(a: Act) -> mootstone.shore.Msg {
-    match a { .Open(t) => .Open(t.clone()), .Page(right) => .Walk(.Page(right)), .To(id) => .Walk(.To(id.clone())), .Words => .ToggleWords, .See(x) => .See(x), .Theme => .NextTheme }
+    match a { .Only(k) => .Only(k), .Wake => .Wake, .Nth(n) => .Do(.Nth(n)), .Open(t) => .Open(t.clone()), .Page(right) => .Walk(.Page(right)), .To(id) => .Walk(.To(id.clone())), .Words => .ToggleWords, .See(x) => .See(x), .Theme => .NextTheme }
 }
 
 fn say(m: mootstone.shore.Msg) -> Option<str> {
-    let a: Act = match m { .Open(t) => .Open(t.clone()), .Walk(.Page(right)) => .Page(right), .Walk(.To(id)) => .To(id.clone()), .ToggleWords => .Words, .See(x) => .See(x), .NextTheme => .Theme, _ => return .None }
+    let a: Act = match m { .Open(t) => .Open(t.clone()), .Walk(.Page(right)) => .Page(right), .Walk(.To(id)) => .To(id.clone()), .ToggleWords => .Words, .See(x) => .See(x), .NextTheme => .Theme, .Only(k) => .Only(k), .Wake => .Wake, .Do(.Nth(n)) => .Nth(n), _ => return .None }
     .Some(std.json.encode(a))
 }
 
@@ -72,9 +83,112 @@ struct Facts {
     pictures: Vec<Shown>
 }
 
-/// One question: how big the window is, by which clock, and what there is when that is not as it was.
+/// A button: what it says, and its number.
+@derive(Eq, std.Json)
+pub struct Button { pub says: str, pub n: u64 }
+
+/// One piece of a page, as a look is told of it. It is `shore.Block` without what a button does, and without the pieces
+/// that the window draws itself.
+@derive(Eq, std.Json)
+pub enum Cell {
+    Own
+    Say(str)
+    Yours(str)
+    Hers(str)
+    Wake
+    Fact(str, str)
+    Head(str)
+    Row(str, home.words.Topic)
+    Small(str)
+    Hint(str)
+    Press(Vec<Button>)
+    Bar(f32)
+    Theirs(str, str)
+    Mine(str, str)
+    Code(str)
+    One(str, str, home.words.Topic, bool)
+    Found(str, str)
+}
+
+/// All that a look is told of the open page.
+@derive(Eq, std.Json)
+pub struct Leaf { pub deeds: Vec<Button>, pub names: Vec<Cell>, pub log: Vec<Cell>, pub chips: Vec<Button> }
+
+/// What the window keeps for itself about the page that it told a look of: whose it is, what its buttons do, and the pieces
+/// that it draws itself, with their places.
+@derive(Eq)
+pub struct Kept { topic: home.words.Topic, does: Vec<(Part, str, mootstone.shore.Msg)>, dark: bool, names: Vec<(u64, mootstone.shore.Block)>, log: Vec<(u64, mootstone.shore.Block)> }
+
+/// More than this is not told, and the page is drawn without the look.
+const PIECES: u64 = 500
+const LETTERS: u64 = 200_000
+
+fn Kept.button(mut k: Kept, from: Part, says: str, move does: mootstone.shore.Msg) -> Button { k.does.push((from, says.clone(), move does)); Button { says: says.clone(), n: k.does.len() - 1 } }
+
+/// Whether each button says by itself what it is for. The pills do.
+fn Kept.clear(k: Kept) -> bool {
+    for i in 0..k.does.len() { for j in 0..i { if k.does[i].0 == k.does[j].0 && !(k.does[i].0 is .Chips) && k.does[i].1 == k.does[j].1 { return false } } }
+    true
+}
+
+fn Kept.cell(mut k: Kept, from: Part, b: mootstone.shore.Block) -> Cell {
+    if mootstone.piece.own(b) { return .Own }
+    match b {
+        .Say(t) => .Say(t.clone()), .Yours(t) => .Yours(t.clone()), .Hers(t) => .Hers(t.clone()), .Head(t) => .Head(t.clone()), .Small(t) => .Small(t.clone()), .Hint(t) => .Hint(t.clone()), .Code(t) => .Code(t.clone())
+        .Fact(a, t) => .Fact(a.clone(), t.clone()), .Theirs(a, t) => .Theirs(a.clone(), t.clone()), .Mine(a, t) => .Mine(a.clone(), t.clone()), .Found(a, t) => .Found(a.clone(), t.clone())
+        .Row(t, to) => .Row(t.clone(), to.clone())
+        .Bar(part) => .Bar(part)
+        .Wake => .Wake
+        .Press(all) => .Press([k.button(from, x.0, .Do(x.1.clone())) for x in all])
+        .One { name, line, topic, wants, .. } => .One(name.clone(), line.clone(), topic.clone(), wants)
+        _ => .Own
+    }
+}
+
+/// The pieces of a page as the look has them.
+pub fn pieces(all: [Cell]) -> Vec<mootstone.shore.Block> {
+    let out: Vec<mootstone.shore.Block> = []
+    for c in all {
+        out.push(match c {
+            .Own => .Own
+            .Say(t) => .Say(t.clone()), .Yours(t) => .Yours(t.clone()), .Hers(t) => .Hers(t.clone()), .Head(t) => .Head(t.clone()), .Small(t) => .Small(t.clone()), .Hint(t) => .Hint(t.clone()), .Code(t) => .Code(t.clone())
+            .Fact(a, t) => .Fact(a.clone(), t.clone()), .Theirs(a, t) => .Theirs(a.clone(), t.clone()), .Mine(a, t) => .Mine(a.clone(), t.clone()), .Found(a, t) => .Found(a.clone(), t.clone())
+            .Row(t, to) => .Row(t.clone(), to.clone())
+            .Bar(part) => .Bar(part)
+            .Wake => .Wake
+            .Press(list) => .Press([(x.says.clone(), mootstone.shore.Deed.Nth(x.n)) for x in list])
+            .One(name, line, topic, wants) => .One { name: name.clone(), line: line.clone(), topic: topic.clone(), tick: "", on: false, wants }
+        })
+    }
+    out
+}
+
+/// What the window draws itself, and at which place.
+fn owned(all: [mootstone.shore.Block]) -> Vec<(u64, mootstone.shore.Block)> { [(i, all[i].clone()) for i in 0..all.len() if mootstone.piece.own(all[i])] }
+
+/// The open page as a look is told of it, and what stays here. Nothing for a page that is drawn without the look: that of a
+/// program apart, one that is too long or has two buttons with one name, and the one where looks are put on and back.
+fn leaf(s: mootstone.shore.State) -> Option<(Leaf, Kept)> {
+    if s.topic is .Panel || s.topic is .Changing { return .None }
+    let (names, log) = (mootstone.shore.names(s), mootstone.shore.page(s))
+    if names.len() + log.len() > PIECES || log.any({ b => mootstone.piece.foreign(b) }) { return .None }
+    let k = Kept { topic: s.topic.clone(), does: [], dark: s.dark(), names: [], log: [] }
+    let l = Leaf { deeds: [], names: [], log: [], chips: [] }
+    if s.naming.is_none() { for x in mootstone.pages.deeds(s) { l.deeds.push(k.button(.Deeds, x.0, .Do(x.1.clone()))) } }
+    l.names = [k.cell(.Names, b) for b in names]
+    l.log = [k.cell(.Log, b) for b in log]
+    k.names = owned(names)
+    k.log = owned(log)
+    for x in mootstone.shore.chips(s) { l.chips.push(k.button(.Chips, x.0, x.1.clone())) }
+    // Two buttons with one name are told apart by the lines above them, and those come from the look.
+    if !k.clear() { return .None }
+    .Some((move l, move k))
+}
+
+/// One question: how big the window is, by which clock, and what there is when that is not as it was. A page that is not
+/// told is an empty list.
 @derive(std.Json)
-struct Ask { number: u32, w: f32, h: f32, now_ns: u64, facts: Option<Facts> = .None }
+struct Ask { number: u32, w: f32, h: f32, now_ns: u64, facts: Option<Facts> = .None, page: Option<Vec<Leaf>> = .None }
 
 fn far(s: mootstone.shore.State) -> Far {
     let f = Far { wrote: [], sends: [], calls: [], asks: s.asks(), awake: s.awake(), out: s.out() }
@@ -128,18 +242,39 @@ fn Facts.state(move f: Facts) -> mootstone.shore.State {
 
 // ---- The look's side
 
-/// Draws the left side, and answers with it. `scene` is only there for what glides from one drawing to the next.
+/// Draws the left side and the page, and answers with them. `scene` is only there for what glides from one drawing to the next.
 struct Painter { s: mootstone.shore.State, scene: ui.Scene<mootstone.shore.Msg>, shell: ui.FakeShell, size: (f32, f32) }
 
 fn painter() -> Painter { Painter { size: (100.0, 100.0),  s: mootstone.shore.State {}, scene: ui.Scene.open<mootstone.shore.Msg>(1024, 100.0, 100.0), shell: ui.FakeShell {} } }
 
-fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) { let vp = v.vp(); mootstone.shore_view.left(s, mut v, mootstone.shore_view.loch_size(vp.w, vp.h)) }
+/// The parts of a look, one after the other. All but the first belong to the open page.
+@derive(Copy, Eq)
+pub enum Part { Kinds, Deeds, Names, Log, Chips }
+
+/// The loch is the first, and what the page stands on the second.
+const GROUND: u64 = 1
+const PARTS: u64 = 7
+fn Part.at(p: Part) -> u64 { match p { .Kinds => 2, .Deeds => 3, .Names => 4, .Log => 5, .Chips => 6 } }
+
+fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let vp = v.vp()
+    mootstone.shore_view.left(s, mut v, mootstone.shore_view.loch_size(vp.w, vp.h))
+    if s.leaf.is_none() { return }
+    v.col("ground", ui.Box { style: v.style(ui.Style { bg: .Some(mootstone.shore_view.floor(s)) }) }) { mut _ => {} }
+    v.col("kinds", ui.Box {}) { mut v => mootstone.shore_view.kinds(s, mut v) }
+    v.col("deeds", ui.Box {}) { mut v => mootstone.shore_view.deeds(s, mut v) }
+    v.col("names", ui.Box {}) { mut v => mootstone.shore_view.said(s, mut v, mootstone.shore.names(s)) }
+    let (pad, gap) = mootstone.shore_view.air(v)
+    v.col("log", ui.Box { pad, gap }) { mut v => mootstone.shore_view.said(s, mut v, mootstone.shore.page(s)) }
+    v.col("chips", ui.Box {}) { mut v => mootstone.shore_view.chips(s, mut v) }
+}
 
 fn Painter.input(mut p: Painter, move i: ui.Input) { p.scene.input_with(mut p.s, i, sketch, { mut _, move _, move c => c }) }
 
 fn Painter.answer(mut p: Painter, move a: Ask) -> std.Result<Vec<u8>, str> {
-    let Ask { number, w, h, now_ns, facts } = move a
-    if move facts is .Some(f) { p.s = (move f).state() }
+    let Ask { number, w, h, now_ns, facts, page } = move a
+    if move facts is .Some(f) { let told = std.mem.take(mut p.s.leaf); p.s = (move f).state(); p.s.leaf = move told }
+    if move page is .Some(all) { p.s.leaf = if all.is_empty() { .None } else { .Some(all[0].clone()) } }
     if p.size != (w, h) { p.size = (w, h); p.input(.Resize { width: w, height: h }) }
     p.input(.Tick { now_ns })
     p.scene.invalidate()
@@ -169,11 +304,18 @@ fn next(mut held: std.bytes.Bytes, most: u64) -> std.Result<Option<Vec<u8>>, ()>
     .Ok(.Some(move one))
 }
 
-/// Whether this left side, as this program draws it, can be sent and is taken.
+/// Whether the left side and the page, as this program draws them, can be sent and are taken, with every button named as it
+/// is here.
 pub fn crosses(s: mootstone.shore.State, w: f32, h: f32) -> bool {
     let p = painter()
-    match p.answer(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(facts(s)) }) { .Ok(b) => (try sheet.read(move b, known)).is_ok(), .Err(_) => false }
+    let (page, kept) = split(leaf(s))
+    let .Ok(b) = p.answer(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(facts(s)), page: .Some(move page) }) else { return false }
+    let .Ok(x) = try sheet.read(move b, known) else { return false }
+    let c = Cover { sheet: move x, page: move kept }
+    c.wrong().is_empty() && !c.sheet.nodes.any({ n => n.act is .Some(a) && c.says(a) is .Some(t) && t != n.text })
 }
+
+fn split(l: Option<(Leaf, Kept)>) -> (Vec<Leaf>, Option<Kept>) { if l is .Some(x) { ([x.0.clone()], .Some(x.1.clone())) } else { ([], .None) } }
 
 /// The most that a look is told at once.
 const TOLD: u64 = 8_000_000
@@ -196,10 +338,160 @@ pub fn answer() -> u8 needs { std.sys.Stdio } {
     } catch { _ => 1 }
 }
 
+// ---- What is taken
+
+/// A drawing with what the window keeps about the page in it.
+pub struct Cover { pub sheet: sheet.Sheet<Act>, page: Option<Kept> }
+
+/// How light a color is to the eye.
+fn light(c: ui.Color) -> f32 {
+    let part: fn(f32) -> f32 = { x => if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+    0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+}
+
+/// How well one can be read on the other, from 1 to 21.
+fn reads(a: ui.Color, b: ui.Color) -> f32 { let (x, y) = (light(a), light(b)); (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05) }
+
+/// How much darker, or lighter, the letters of a button that does something are than what is under them, at least.
+const ON_BUTTON: f32 = 3.0
+/// And all that the window writes on the ground of a page.
+const ON_GROUND: f32 = 4.0
+
+/// What a button for this says, or nothing when it only turns a page.
+fn Cover.says(c: Cover, a: Act) -> Option<str> {
+    match a { .Wake => .Some("Wake Fae"), .Nth(n) => .Some(if c.page is .Some(k) && n < k.does.len() { x0x_base.text.clean_capped(k.does[n].1, 40) } else { "" }), _ => .None }
+}
+
+/// Which part a button that does something stands in.
+fn Cover.from(c: Cover, a: Act) -> Option<Part> { if a is .Wake { .Some(.Log) } else if a is .Nth(n) && c.page is .Some(k) && n < k.does.len() { .Some(k.does[n].0) } else { .None } }
+
+fn Cover.act(c: Cover, a: Act) -> mootstone.shore.Msg { if a is .Nth(n) && c.page is .Some(k) && n < k.does.len() { k.does[n].2.clone() } else { a.msg() } }
+
+/// Where the pieces that the window draws itself have their places in this part.
+fn own(name: str, all: [(u64, mootstone.shore.Block)]) -> Vec<u64> { [ui.key(name).child("own").index(x.0).bits for x in all] }
+
+/// This color over that one.
+fn over(a: Option<ui.Color>, b: ui.Color) -> ui.Color { let c = a ?? ui.Color.clear(); ui.Color { r: c.r * c.a + b.r * (1.0 - c.a), g: c.g * c.a + b.g * (1.0 - c.a), b: c.b * c.a + b.b * (1.0 - c.a), a: 1.0 } }
+
+/// Whether something in this style is all there and stands straight.
+fn whole(s: ui.Style) -> bool { s.opacity >= 0.99 && s.rotation == 0.0 && (s.scale == 0.0 || s.scale == 1.0) && (s.hover_opacity ?? 1.0) >= 0.7 && (s.pressed_opacity ?? 1.0) >= 0.7 && s.gradient.is_none() }
+
+/// Whether the letters of a button can be read on this, also under the pointer and while it is pressed.
+fn clear(s: ui.Style, on: ui.Color) -> bool {
+    let ink = s.color ?? ui.Color.clear()
+    for (c, bg) in [(ink, s.bg), (s.hover_color ?? ink, if s.hover_bg.is_some() { s.hover_bg } else { s.bg }), (s.pressed_color ?? ink, if s.pressed_bg.is_some() { s.pressed_bg } else { s.bg })] { if c.a < 0.99 || reads(c, over(bg, on)) < ON_BUTTON { return false } }
+    true
+}
+
+/// Whether a button has a size at which its name can be read, and no more.
+fn sized(n: sheet.Node<Act>, s: ui.Style) -> bool {
+    let pt = s.font.effective_pt()
+    let p = s.pad
+    if pt < 9.0 || pt > 40.0 || n.by[2] != 0.0 || n.by[4] != 0.0 || n.by[1] > 420.0 || n.by[3] > 80.0 || [p.left, p.top, p.right, p.bottom].any({ x => x < 0.0 || x > 40.0 }) { return false }
+    // Nothing in the font or the edge pulls the letters apart, or covers them.
+    if s.border_w > 2.0 || s.font.letter_spacing < -0.5 || s.font.letter_spacing > 2.0 || s.font.line_height > pt * 1.8 || s.enter_dy != 0.0 { return false }
+    let tall = if n.h is .Fixed(h) { h >= std.f32.max(24.0, pt * 1.2) && h <= 80.0 } else { n.h is .Hug }
+    tall && (if n.w is .Fixed(w) { w >= 40.0 + p.left + p.right && w <= 420.0 } else { n.w is .Hug })
+}
+
+/// Whether this can reach beyond its place, onto what stands beside it.
+fn spills(n: sheet.Node<Act>, s: ui.Style) -> bool {
+    let q = n.pad ?? ui.Insets {}
+    if n.what is .Space { return false }
+    !(n.h is .Hug) || n.by[4] != 0.0 || n.by[0] < 0.0 || n.what is .Canvas || !whole(s) || [q.left, q.top, q.right, q.bottom, s.pad.left, s.pad.top, s.pad.right, s.pad.bottom].any({ x => x < 0.0 })
+}
+
+/// The same for what a button that does something stands in or beside, which may not hide it either.
+fn loose(n: sheet.Node<Act>, s: ui.Style) -> bool { spills(n, s) || n.w is .Fixed(_) || n.by[2] != 0.0 || n.ornament || n.what is .Stack || n.what is .Scroll }
+
+/// Why this drawing is not taken, or `""`. Each piece of the window has its place, once and in order. A button that does
+/// something can be seen for what it is: nothing beside it can lie on it, and it is not faint, tiny or as big as the page.
+fn Cover.wrong(c: Cover) -> str {
+    let r = c.sheet.roots()
+    let n = c.sheet.nodes
+    if r.len() != (if c.page.is_some() { PARTS } else { 1 }) { return "It has other parts than were asked for." }
+    let under = ui.Color.clear()
+    if c.page is .Some(k) {
+        for i in 1..r.len() { if !(n[r[i]].what is .Col(_)) { return "A part of its page is no column." } }
+        let g = c.sheet.styles[n[r[GROUND]].style.to_u64()]
+        let .Some(bg) = g.bg else { return "Its page has no ground." }
+        if bg.a < 1.0 || g.gradient.is_some() { return "Its page has no plain ground." }
+        let p = x0x_base.palette.for_pref(if k.dark { .Dark } else { .Light }, false)
+        for x in [p.ink, p.muted, p.heather] { if reads(ui.Color.from_rgb(x, 1.0), bg) < ON_GROUND { return "What stands on its page cannot be read." } }
+        under = bg
+        for (part, all) in [(Part.Names, own("names", k.names)), (.Log, own("log", k.log))] {
+            let found = [n[j].key for j in c.sheet.within(r[part.at()]) if all.contains(n[j].key)]
+            if found != all { return "It has no place for a piece of the page." }
+        }
+    }
+    let used: Vec<Act> = []
+    let from: u64 = 0
+    // One row of buttons after the other. What is in none of them has no button that does something.
+    for (part, i) in c.units() {
+        let end = n[i].end.to_u64()
+        for j in from..i { if n[j].act is .Some(a) && c.says(a).is_some() { return "It has a button that is not there." } }
+        from = end
+        if !n[i..end].any({ x => x.act is .Some(a) && c.says(a).is_some() }) { continue }
+        // What each stands on.
+        let within: Vec<(u64, ui.Color)> = [(end, under)]
+        for j in i..end {
+            while within.len() > 1 && within[within.len() - 1].0 <= j { let _ = try within.pop() }
+            let ground = within[within.len() - 1].1
+            let s = c.sheet.styles[n[j].style.to_u64()]
+            if n[j].act is .Some(a) && c.says(a).is_some() {
+                if used.contains(a) || c.from(a) != .Some(part) { return "It has a button that is not there." }
+                used.push(a.clone())
+                if !(n[j].what is .Button) || n[j].ornament || !whole(s) || !clear(s, ground) || !sized(n[j], s) { return "A button that does something cannot be seen for what it is." }
+                continue
+            }
+            if loose(n[j], s) { return "Something can lie on a button." }
+            within.push((n[j].end.to_u64(), over(s.bg, ground)))
+        }
+    }
+    for j in from..n.len() { if n[j].act is .Some(a) && c.says(a).is_some() { return "It has a button that is not there." } }
+    ""
+}
+
+/// What can have a button that does something, in order, and where it begins: the buttons of the page, the pills, and each
+/// piece of what is said.
+fn Cover.units(c: Cover) -> Vec<(Part, u64)> {
+    let r = c.sheet.roots()
+    let out: Vec<(Part, u64)> = []
+    if r.len() < PARTS { return out }
+    out.push((.Deeds, r[Part.Deeds.at()]))
+    for i in c.sheet.within(r[Part.Names.at()]) { out.push((.Names, i)) }
+    for i in c.sheet.within(r[Part.Log.at()]) { out.push((.Log, i)) }
+    out.push((.Chips, r[Part.Chips.at()]))
+    out
+}
+
+/// The same, and nothing that could reach beyond its place does. What stands with a button was looked at already.
+fn Cover.held(move c: Cover) -> Cover {
+    for (_, i) in c.units() {
+        let all = c.sheet.nodes[i..c.sheet.nodes[i].end.to_u64()]
+        if all.any({ n => n.act is .Some(a) && c.says(a).is_some() }) || !all.any({ n => let s = c.sheet.styles[n.style.to_u64()]; spills(n, s) && !fits(n, s) }) { continue }
+        let s = c.sheet.styles[c.sheet.nodes[i].style.to_u64()].clone()
+        s.clip_children = true
+        c.sheet.styles.push(s)
+        c.sheet.nodes[i].style = (c.sheet.styles.len() - 1).to_u32()
+    }
+    c
+}
+
+/// Whether something with a height of its own holds back what is in it.
+fn fits(n: sheet.Node<Act>, s: ui.Style) -> bool { n.h is .Fixed(_) && n.by[4] == 0.0 && n.text.is_empty() && !(n.what is .Canvas) && whole(s) && (s.clip_children || n.what is .Picture(_)) }
+
 // ---- The window's side
 
-/// How the look in this folder is started: it can read that folder and nothing else of yours, and has no network and no window.
-pub fn prepare(dir: str, keep: str) -> std.Result<std.sys.Command, str> needs { std.sys.Fs, std.sys.Process } { ext_host.prepare(std.os.target(), dir, keep, mootstone.bench.PROGRAM, ["--as-look"]) }
+/// How the look in this folder is started: it can read that folder and nothing else of yours, and has no network and no
+/// window. What it may write goes to a folder of its own in `keep`, which is emptied before.
+pub fn prepare(dir: str, keep: str) -> std.Result<std.sys.Command, str> needs { std.sys.Fs, std.sys.Process } {
+    // It is told what is on your pages, so nothing that it wrote down stays for the next time.
+    let real = try { std.sys.Fs.resolve(dir)? } catch { _ => return .Err("The folder was not found.") }
+    let own = std.path.join(keep, ext_host.own_name(real))
+    if (std.sys.Fs.exists(own) ?? true) && (try std.sys.Fs.remove_tree(own)) is .Err(_) { return .Err("Its folder could not be emptied.") }
+    ext_host.prepare(std.os.target(), dir, keep, mootstone.bench.PROGRAM, ["--as-look"])
+}
 
 /// How long a look may take to answer, and to come up.
 const ANSWER_MS: u64 = 500
@@ -223,6 +515,9 @@ pub struct Skin {
     priv rest: Vec<u8> = []
     /// What it was told last, as it was written, and how big the window was.
     priv told: str = ""
+    priv page: str = ""
+    /// What is kept here about the page in the question that is open.
+    priv kept: Option<Kept> = .None
     priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     priv number: u32 = 0
     /// The question that is open, and since when.
@@ -261,6 +556,7 @@ pub fn Skin.done(k: Skin) -> bool { !k.here() || (k.up && k.asked.is_none()) }
 pub fn Skin.start(mut k: Skin, cmd: std.sys.Command, now_ms: u64) needs { std.sys.Process } {
     k.end("")
     k.told = ""
+    k.page = ""
     k.up = false
     k.looked = now_ms
     try { k.kid.push(std.sys.spawn_io(cmd, x0x_base.sandbox.talk_spawn_options())?) } catch { _ => k.gone = "It could not be started." }
@@ -283,12 +579,18 @@ fn Skin.ask(mut k: Skin, s: mootstone.shore.State, now_ms: u64) needs { std.sys.
     let all = facts(s)
     let said = std.json.encode(all)
     let same = said == k.told
-    if same && k.up && !(k.moving && now_ms >= k.last + MOVE_MS) { return }
+    let (page, kept) = split(leaf(s))
+    let leaf = std.json.encode(page)
+    if leaf.len() > LETTERS { page = []; kept = .None; leaf = "[]" }
+    let turned = leaf != k.page || kept != k.kept
+    if same && !turned && k.up && !(k.moving && now_ms >= k.last + MOVE_MS) { return }
     k.last = now_ms
     k.looked = now_ms
     k.number = k.number.wrapping_add(1)
-    let ask = Ask { number: k.number, w: k.size.w, h: k.size.h, now_ns: now_ms * 1_000_000, facts: if same { .None } else { .Some(move all) } }
+    let ask = Ask { number: k.number, w: k.size.w, h: k.size.h, now_ns: now_ms * 1_000_000, facts: if same { .None } else { .Some(move all) }, page: if leaf == k.page { .None } else { .Some(move page) } }
     k.told = move said
+    k.page = move leaf
+    k.kept = move kept
     k.rest.append_move(piece(std.bytes.of_str(std.json.encode(ask)).view_of()))
     k.asked = .Some(now_ms)
     k.send()
@@ -303,8 +605,8 @@ fn Skin.send(mut k: Skin) needs { std.sys.Process } {
 }
 
 /// Reads what has come, for no longer than `most_ns`, and gives the last whole drawing in it.
-fn Skin.hear(mut k: Skin, most_ns: u64) -> Option<sheet.Sheet<Act>> needs { std.sys.Clock, std.sys.Process } {
-    let out: Option<sheet.Sheet<Act>> = .None
+fn Skin.hear(mut k: Skin, most_ns: u64) -> Option<Cover> needs { std.sys.Clock, std.sys.Process } {
+    let out: Option<Cover> = .None
     let until = std.sys.Clock.now() + most_ns
     for _ in 0..64 {
         if !k.here() { break }
@@ -318,9 +620,13 @@ fn Skin.hear(mut k: Skin, most_ns: u64) -> Option<sheet.Sheet<Act>> needs { std.
                     .Err(w) => k.end("It drew ${w.what}.")
                     .Ok(x) => if k.asked.is_none() || x.number != k.number { k.end("It answered without being asked.") } else {
                         k.asked = .None
-                        k.up = true
-                        k.moving = x.moving
-                        out = .Some(move x)
+                        let c = Cover { sheet: move x, page: k.kept.clone() }
+                        let wrong = c.wrong()
+                        if wrong.is_empty() {
+                            k.up = true
+                            k.moving = c.sheet.moving
+                            out = .Some(c.held())
+                        } else { k.end(wrong) }
                     }
                 }
                 break
@@ -336,7 +642,7 @@ pub fn Skin.turn(mut k: Skin, mut s: mootstone.shore.State, size: ui.Size, now_m
     // This machine slept, and the look with it.
     if k.asked is .Some(t) && now_ms > k.looked + ASLEEP_MS { k.asked = .Some(t + (now_ms - k.looked)) }
     k.looked = now_ms
-    if k.size.w != size.w || k.size.h != size.h { k.size = size; k.told = "" }
+    if k.size.w != size.w || k.size.h != size.h { k.size = size; k.told = ""; k.page = "" }
     k.send()
     // A moment, so that the window does not go round and round while it draws.
     let new = k.hear(if k.asked.is_some() { WAIT_NS } else { 0 })
@@ -410,18 +716,66 @@ pub fn Skin.close(move k: Skin, own: str) needs { std.sys.Fs, std.sys.Process } 
 }
 
 /// What the window makes of a drawing. How far a pull goes is measured here, by the houses as they stand.
-struct Hands { pitch: f32 }
+struct Hands { pitch: f32, of: view Cover }
 
 impl sheet.Puts<Act, mootstone.shore.Msg> for Hands {
-    fn act(_p: Hands, a: Act) -> mootstone.shore.Msg { a.msg() }
+    fn act(p: Hands, a: Act) -> mootstone.shore.Msg { p.of.act(a) }
+    fn label(p: Hands, a: Act) -> Option<str> { p.of.says(a) }
     fn pull(p: Hands, opens: Option<Act>, e: ui.DragEvent) -> Option<mootstone.shore.Msg> { mootstone.shore_view.pull(e, p.pitch, if opens is .Some(.Open(t)) { .Some(t.clone()) } else { .None }) }
     fn roll(p: Hands, e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> { mootstone.shore_view.roll(e, p.pitch) }
 }
 
+fn hands(s: mootstone.shore.State, k: Cover, w: f32) -> Hands { Hands { pitch: std.f32.max(if s.home is .Some(h) { home.place.houses(h, home.place.bank(h, w), 0.0, mootstone.bank.resting(s)).pitch } else { 1.0 }, 1.0), of: k } }
+
 /// The left side: as the look draws it, or as this program does. Nothing of a look reaches beyond its place.
 pub fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let .Some(k) = s.skin else { mootstone.shore_view.left(s, mut v, size); return }
-    let pitch: f32 = if s.home is .Some(h) { home.place.houses(h, home.place.bank(h, size.w), 0.0, mootstone.bank.resting(s)).pitch } else { 1.0 }
     let held = v.style(ui.Style { clip_children: true })
-    v.stack("skin", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: held }) { mut v => sheet.put(k, Hands { pitch: std.f32.max(pitch, 1.0) }, pictures(s), mut v) }
+    v.stack("skin", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: held }) { mut v => sheet.put(k.sheet, 0, hands(s, k, size.w), pictures(s), mut v) }
+}
+
+/// The look's drawing of the page that is open now. One of another page, or for the other light, is never shown.
+fn paged(s: mootstone.shore.State) -> Option<(view Cover, view Kept, Vec<u64>)> { if s.skin is .Some(k) && k.page is .Some(p) && p.topic == s.topic && p.dark == s.dark() { .Some((k, p, k.sheet.roots())) } else { .None } }
+
+/// What the page stands on.
+pub fn ground(s: mootstone.shore.State) -> ui.Color { if paged(s) is .Some((k, _, r)) && k.sheet.styles[k.sheet.nodes[r[GROUND]].style.to_u64()].bg is .Some(c) { c } else { mootstone.shore_view.floor(s) } }
+
+/// The most room around what is said, so that the window's own pieces are never pushed away.
+const ROOM: f32 = 60.0
+
+/// The room around what is said on the page, and between two pieces of it.
+pub fn air(s: mootstone.shore.State, v: ui.View<mootstone.shore.Msg>) -> (ui.Insets, f32) {
+    let .Some((k, _, r)) = paged(s) else { return mootstone.shore_view.air(v) }
+    let n = k.sheet.nodes[r[Part.Log.at()]]
+    let p = n.pad ?? ui.Insets {}
+    let some: fn(f32) -> f32 = { x => std.num.clamp(x, 0.0, ROOM) }
+    (ui.Insets { left: some(p.left), top: some(p.top), right: some(p.right), bottom: some(p.bottom) }, some(n.by[0]))
+}
+
+/// How much of the window a part of the page may take, so that none pushes away what the window draws.
+const SHARE: f32 = 0.28
+
+/// One of the parts of the page that need no box to type in.
+pub fn part(which: Part, s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let .Some((k, _, r)) = paged(s) else { match which { .Kinds => mootstone.shore_view.kinds(s, mut v), .Deeds => mootstone.shore_view.deeds(s, mut v), .Chips => mootstone.shore_view.chips(s, mut v), _ => {} }; return }
+    let at = which.at()
+    let inside = k.sheet.within(r[at])
+    if inside.is_empty() { return }
+    let (held, hold, shows) = (v.style(ui.Style { clip_children: true }), hands(s, k, 1.0), pictures(s))
+    v.col("skin$at", ui.Box { max_h: v.vp().h * SHARE, style: held }) { mut v => for j in inside { sheet.put(k.sheet, j, hold, shows, mut v) } }
+}
+
+/// What is said on the page, or what stands under its name. The pieces with a box to type in, and those with a button that
+/// belongs to one thing, are always drawn here.
+pub fn said(which: Part, s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, list: [mootstone.shore.Block]) {
+    let .Some((k, p, r)) = paged(s) else { mootstone.shore_view.said(s, mut v, list); return }
+    let (i, name, mine) = if which is .Names { (r[which.at()], "names", p.names.clone()) } else { (r[which.at()], "log", p.log.clone()) }
+    // These are drawn as they are now, and not as they were when the look was asked.
+    let now = owned(list)
+    if [x.0 for x in now] != [x.0 for x in mine] { mootstone.shore_view.said(s, mut v, list); return }
+    let (keys, hold, shows) = (own(name, mine), hands(s, k, 1.0), pictures(s))
+    for j in k.sheet.within(i) {
+        let at = k.sheet.nodes[j].key
+        if keys.find_index({ x => x == at }) is .Some(n) { mootstone.piece.draw(s, mut v, now[n].1, now[n].0) } else { sheet.put(k.sheet, j, hold, shows, mut v) }
+    }
 }

@@ -122,14 +122,21 @@ fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     mootstone.shore_view.draw(s, mut edit, mut v)
 }
 
-/// Whether the loch of all these can come from a process of its own.
+/// Whether the loch and the pages of all these can come from a process of their own.
 fn apart(all: [Pose]) -> bool {
     for x in all {
         if !(x.of is .Loch) { continue }
-        for (dark, sight) in [(false, mootstone.shore.Sight.Loch), (true, .Loch), (false, .Yours), (false, .Network)] {
+        let .Some(h) = x.ear.s.home else { continue }
+        let (who, what) = (home.words.Topic.Person(h.people[0].id.clone()), home.words.Topic.Machine(h.machines[0].id.clone()))
+        let ways: Vec<(bool, mootstone.shore.Sight, home.words.Topic)> = [
+            (false, .Loch, .Fae), (true, .Loch, .Fae), (false, .Yours, .You), (false, .Network, .App), (true, .Yours, who.clone()), (true, .Network, what.clone()), (false, .Loch, who.clone()), (false, .Loch, what)
+            (false, .Loch, .Each(.People)), (true, .Loch, .Each(.Agents)), (false, .Loch, .Can), (true, .Loch, .Making)
+        ]
+        for (dark, sight, topic) in ways {
             let s = x.ear.s.clone()
             s.theme = if dark { .Dark } else { .Light }
             s.sight = sight
+            s.topic = topic.clone()
             if !mootstone.skin.crosses(s, x.w, x.h) { return false }
         }
     }

@@ -167,3 +167,27 @@ pub fn paper(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide
         match move act { .Some(a) => .Send(.Do(.Panel(.Paper(id.clone(), move a)))), .None => .Pass }
     }
 }
+
+/// A piece that only the page of a program apart has, the `i`th there.
+pub fn piece(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wide: f32, b: mootstone.shore.Block, i: u64) {
+    let p = s.palette()
+    let plate = v.style(mootstone.piece.plate(p, false))
+    let chip = mootstone.shore_view.plain(s, mut v).chip
+    match b {
+        .Big(text) => v.col_at("big", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(30.0, mootstone.shore_view.SERIF) })) }
+        .Board(id, across, squares) => v.col_at("board", i, ui.Box {}) { mut v => board(s, mut v, wide - 40.0, id, across, squares) }
+        .Field(id, hint, all) => v.row_at("line", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("f", ui.Box { style: plate, h: .Fixed(46.0), justify: .Center }) { mut v => field(s, mut v, id, hint) }
+            for j in 0..all.len() { v.col_at("b", j, ui.Box { w: .Hug }) { mut v => v.button_box("b", x0x_base.text.clean_capped(all[j].0, 24), .Hug, .Fixed(40.0), chip, .Do(all[j].1.clone())) } }
+        }
+        .Tick(id, label, on, away) => v.col_at("tick", i, ui.Box {}) { mut v => tick(s, mut v, id, label, on, away) }
+        .Paper(id, hint) => v.col_at("paper", i, ui.Box {}) { mut v => paper(s, mut v, wide - 40.0, id, hint) }
+        _ => {}
+    }
+}
+
+/// The frame around some of them.
+pub fn framed(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, i: u64, body: |mut ui.View<mootstone.shore.Msg>|) {
+    let p = s.palette()
+    v.col_at("framed", i, ui.Box { gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(p.line_ui)), radius: 14.0, pad: ui.Insets { left: 18.0, top: 4.0, right: 18.0, bottom: 18.0 } }) }) { mut v => body(mut v) }
+}
