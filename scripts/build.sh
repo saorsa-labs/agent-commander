@@ -10,10 +10,15 @@ if ! command -v "$BLOOD" > /dev/null; then
 fi
 
 EXE=""; if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then EXE=.exe; fi
-# Not every Windows has vcruntime140.dll, so that goes into the program. The rest of the C library is part of Windows.
-if [[ -n "$EXE" ]]; then export LINK="-nodefaultlib:msvcrt -nodefaultlib:vcruntime -nodefaultlib:libucrt -defaultlib:libcmt -defaultlib:libvcruntime -defaultlib:ucrt"; fi
 mkdir -p "$ROOT/build"
 cd "$ROOT"
+if [[ -n "$EXE" && -z "${BLOOD_CC:-}" ]]; then
+    clang -O1 -D_CRT_SECURE_NO_WARNINGS scripts/cc_windows.c -o build/cc_windows.exe
+    BLOOD_CC="$(cygpath -m "$ROOT/build/cc_windows.exe")"
+    CC_WINDOWS_LOG="$(cygpath -m "$ROOT/build/link.log")"
+    export BLOOD_CC CC_WINDOWS_LOG
+fi
 "$BLOOD" build apps/mootstone -o "build/mootstone$EXE"
+if [[ -n "$EXE" ]]; then cat build/link.log 2> /dev/null || echo "nothing was linked through cc_windows"; fi
 if [[ -n "$EXE" ]]; then python "$ROOT/scripts/windows_gui.py" "$ROOT/build/mootstone.exe"; fi
 ls -lh "$ROOT/build/mootstone$EXE"
