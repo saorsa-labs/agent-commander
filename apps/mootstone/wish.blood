@@ -73,6 +73,8 @@ pub struct Wish {
     pub kept: str = ""
     /// The look that this very program wears, and whether you have just put it on.
     pub worn: Option<mootstone.bench.Alter> = .None
+    /// What you wore before that one, when it is a friend's.
+    pub before: str = ""
     pub fresh: bool = false
     pub without: Without = .No
     /// This whole program is a look, and not only what draws the loch.
@@ -376,14 +378,17 @@ fn start(mut s: mootstone.shore.State, move w: mootstone.bench.Hand) {
     let .Some(b) = std.mem.take(mut s.wish.open) else { return }
     let a = mootstone.bench.Alter { id: mootstone.changing.next_id(mut s), wish: b.text.clone(), by: w.name.clone(), quick: true }
     a.again = b.again.clone()
-    if s.wish.worn is .Some(x) { a.on = x.id.clone(); a.mends = b.mends == x.id; if a.mends { a.under = beneath(s, x) } }
+    if s.wish.worn is .Some(x) { a.on = x.id.clone(); a.mends = b.mends == x.id; if a.mends { a.under = under(s, x) }; a.guest = x.guest; a.faces = x.faces.clone() }
+    if mootstone.changing.one(s, b.again) is .Some(x) { a.guest = a.guest || x.guest; if !x.faces.is_empty() { a.faces = x.faces.clone() } }
     if s.kept.wishes.contains(b.text) { s.kept.wishes.retain({ x => x != b.text }); s.keep = true }
     s.wish.id = a.id.clone()
     s.wish.on = .Some(b.on)
     mootstone.changing.started(mut s, a)
-    let view = mootstone.quick.View { w: window(s).w.to_u64(), h: window(s).h.to_u64(), dark: s.dark(), crowd: if s.crowded() { 30 } else { 0 } }
-    s.changing.tasks.push(.Look(a, w, told(b.on.what), view))
+    s.changing.tasks.push(.Look(a, w, told(b.on.what), mootstone.quick.View { crowd: if s.crowded() { 30 } else { 0 }, ..view(s) }))
 }
+
+/// A window like this one, with the few people of the invented home.
+fn view(s: mootstone.shore.State) -> mootstone.quick.View { mootstone.quick.View { w: window(s).w.to_u64(), h: window(s).h.to_u64(), dark: s.dark(), crowd: 0 } }
 
 /// Somebody was found, or the look is there and you have nothing in your hands.
 pub fn look(mut s: mootstone.shore.State) {
@@ -409,8 +414,11 @@ fn next(mut s: mootstone.shore.State) {
 
 /// Whether this look lies beneath the one that is worn, which would be lost with it.
 pub fn beneath_it(s: mootstone.shore.State, id: str) -> bool {
+    // Beneath a friend's nothing lies, but what you wore before waits for its end.
+    let wait = s.wish.before.clone()
     let at = if s.wish.worn is .Some(a) { a.below() } else { "" }
     for _ in 0..100 {
+        if at.is_empty() { at = std.mem.take(mut wait) }
         if at.is_empty() { return false }
         if at == id { return true }
         at = if mootstone.changing.one(s, at) is .Some(a) { a.below() } else { "" }
@@ -420,8 +428,12 @@ pub fn beneath_it(s: mootstone.shore.State, id: str) -> bool {
 
 /// What rests, by the names you know, and what MootStone does by itself now.
 pub fn news(s: mootstone.shore.State) -> str {
-    let names: Vec<str> = [mootstone.changing.name(a) for a in s.changing.all if s.wish.rests.any({ r => r.id == a.id })]
-    mootstone.lasting.words(names, s.wish.gone)
+    let yours = refits(s)
+    let names: Vec<str> = [mootstone.changing.name(a) for a in s.changing.all if yours.contains(a.id)]
+    let theirs = s.changing.all.filter({ a => mootstone.guest.given(a) && s.wish.rests.any({ r => r.id == a.id }) })
+    let why = if !theirs.is_empty() && s.wish.rests.find({ r => r.id == theirs[0].id }) is .Some(r) { r.why.clone() } else { "" }
+    let out = if theirs.is_empty() { "" } else if theirs.len() == 1 { "\"${mootstone.changing.name(theirs[0])}\" is resting. $why" } else { "${theirs.len()} looks from friends are resting." }
+    "${mootstone.lasting.words(names, s.wish.gone)} $out".trim().clone()
 }
 
 fn window(s: mootstone.shore.State) -> ui.Size { s.wish.size ?? ui.Size { w: 1280.0, h: 800.0 } }
@@ -438,6 +450,9 @@ fn put_by(mut s: mootstone.shore.State) {
 fn chosen(mut s: mootstone.shore.State, id: str) { mootstone.alike.pressed(mut s); s.alike.from = ""; wear(mut s, id) }
 
 /// One that is still being made is not forgotten. What you were writing of the look that goes off now is.
+/// It is about to be put on, so it stays where it is.
+fn coming(s: mootstone.shore.State, id: str) -> bool { s.wish.due == id || s.wish.dressing == id || s.wish.wear == .Some(id.clone()) || (s.wish.dressed is .Some(d) && d.0 == id) }
+
 fn wear(mut s: mootstone.shore.State, id: str) { s.wish.due = ""; s.wish.rests.retain({ r => r.id != id }); if s.wish.open is .Some(b) && !b.mends.is_empty() { s.wish.open = .None }; s.wish.wear = .Some(id.clone()); if !works(s) { s.wish.id = "" } }
 
 /// Whether it can be put on now: this window stays, or nothing would be lost with it.
@@ -447,10 +462,16 @@ const ONE: str = "One change at a time. The one before is still being made."
 const BUSY: str = "Something is still on its way. Try again in a moment."
 
 /// Whether it can be put on: it is whole, and made from the code of this version.
-pub fn fits(s: mootstone.shore.State, a: mootstone.bench.Alter) -> bool { a.quick && a.stage is .Ready && s.changing.source is .Some(c) && c.at == a.at }
+pub fn fits(s: mootstone.shore.State, a: mootstone.bench.Alter) -> bool { a.quick && a.stage is .Ready && (!a.guest || a.apart) && s.changing.source is .Some(c) && c.at == a.at }
 
-/// What was worn before it, or `""` for no look. You may have deleted it since.
-fn beneath(s: mootstone.shore.State, a: mootstone.bench.Alter) -> str { let id = a.below(); if mootstone.changing.one(s, id) is .Some(x) && fits(s, x) { id } else { "" } }
+/// The look beneath it, or `""`. You may have deleted it since.
+fn under(s: mootstone.shore.State, a: mootstone.bench.Alter) -> str { let id = a.below(); if mootstone.changing.one(s, id) is .Some(x) && fits(s, x) { id } else { "" } }
+
+/// Those that rest and that somebody here can make once more. What a friend made only that friend can.
+pub fn refits(s: mootstone.shore.State) -> Vec<str> { [r.id.clone() for r in s.wish.rests if !(mootstone.changing.one(s, r.id) is .Some(a) && mootstone.guest.given(a))] }
+
+/// What was worn before it, or `""` for no look.
+fn beneath(s: mootstone.shore.State, a: mootstone.bench.Alter) -> str { let id = if a.guest && a.below().is_empty() { s.wish.before.clone() } else { a.below() }; if mootstone.changing.one(s, id) is .Some(x) && fits(s, x) { id } else { "" } }
 
 /// Nothing is under way that would be lost with this window.
 fn idle(s: mootstone.shore.State) -> bool { s.changing.now.is_empty() && s.changing.tried.is_empty() && mootstone.about.quiet(s) }
@@ -513,8 +534,8 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .Wear(id) => if mootstone.changing.one(s, id) is .Some(a) && fits(s, a) {
             if s.demo && !s.trial { s.notice = "This home is invented, so nothing is opened." } else if may(s, id) { chosen(mut s, id) } else { s.notice = BUSY }
         }
-        .Refit => { s.wish.anew = [r.id.clone() for r in s.wish.rests]; answered(mut s) }
-        .RefitOne(id) => if s.wish.rests.any({ r => r.id == id }) && !s.wish.anew.contains(id) {
+        .Refit => { s.wish.anew = refits(s); answered(mut s) }
+        .RefitOne(id) => if refits(s).contains(id) && !s.wish.anew.contains(id) {
             if !s.changing.now.is_empty() { s.notice = ONE; return }
             s.wish.anew.push(id)
             s.words = false

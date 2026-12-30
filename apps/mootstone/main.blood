@@ -34,6 +34,8 @@ struct Options {
     mind_key: str = ""
     /// How the invented home shows the model that Fae needs: `offer`, `going`, `paused` or `failed`.
     gift: str = ""
+    /// So many people of the invented home have each sent a look.
+    boats: u64 = 0
     /// The invented Fae has a question.
     question: bool = false
     sight: mootstone.shore.Sight = .Loch
@@ -74,6 +76,8 @@ struct Options {
     fit: bool = false
     /// The folder of a changed program whose look is put on this invented home, apart from it.
     look: str = ""
+    /// The same for a look that somebody else made: it is told no name and no word, and what it draws is judged.
+    through: str = ""
     /// The look that this program is, and the plain MootStone that it stands in for.
     worn: str = ""
     plain: str = ""
@@ -88,7 +92,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --making HOW, --call HOW, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --boats N, --making HOW, --call HOW, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -126,6 +130,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--look-over" => { out.look_over = next; i += 1 }
             "--fit" => out.fit = true
             "--look" => { out.look = next; i += 1 }
+            "--through" => { out.look = next.clone(); out.through = next; i += 1 }
             "--yours" => out.sight = .Yours
             "--network" => out.sight = .Network
             "--people" => out.kind = .People
@@ -138,6 +143,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--mind-list" => { out.mind_list = next; i += 1 }
             "--mind-key" => { out.mind_key = next; i += 1 }
             "--gift" => { out.gift = next; i += 1 }
+            "--boats" => { out.boats = std.num.parse_u64(next) catch { _ => 0 }; i += 1 }
             "--classic" => out.classic = true
             "--help" => out.help = true
             "--picture" if next.is_empty() || next.starts_with("--") => out.help = true
@@ -238,7 +244,8 @@ priv fn seek(dir: str, quest: std.sync.Channel<str>, feed: std.sync.Channel<Read
 }
 
 /// Reads x0x every five seconds until it is cancelled. Whom it has not heard goes into `quest`.
-priv fn watch(dir: str, own: str, feed: std.sync.Channel<Reading>, quest: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
+/// While something is in `soon`, only the talks are read, and every second.
+priv fn watch(dir: str, own: str, feed: std.sync.Channel<Reading>, quest: std.sync.Channel<str>, soon: std.sync.Channel<bool>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client } {
     let last: Option<home.wire.Raw> = .None
     let talks: Vec<home.letters.Talk> = []
     let callers: Vec<home.act.Caller> = []
@@ -264,8 +271,14 @@ priv fn watch(dir: str, own: str, feed: std.sync.Channel<Reading>, quest: std.sy
                 let _ = feed.try_send(.Said(talks.clone(), callers.clone()))
             } catch { _ => {} }
         }
-        let done = try { std.tasks.sleep(std.time.millis(5000))?; false } catch { _ => true }
-        if done { break }
+        for _ in 0..5 {
+            if try { std.tasks.sleep(std.time.millis(1000))?; false } catch { _ => true } { return }
+            if !(soon.try_recv() is .Ok(_)) { continue }
+            try {
+                home.letters.freshen(home.wire.find(dir)?, whose, mut talks)?
+                let _ = feed.try_send(.Said(talks.clone(), callers.clone()))
+            } catch { _ => {} }
+        }
     }
 }
 
@@ -328,6 +341,7 @@ priv fn hang(mut s: mootstone.shore.State, own: str, mut r: ui.app.Runner<ui.app
         if mootstone.phone.sees(s, .Camera) { s.phone.theirs = .Some(invented(0.0, mut r)) }
         if mootstone.phone.sees(s, .Screen) { s.phone.screen = .Some(invented(1.0, mut r)) }
         if mootstone.phone.seen(s) { s.phone.mine = .Some(invented(1.0, mut r)) }
+        if !s.guest.id.is_empty() && s.guest.now.is_none() { s.guest.before = .Some(invented(0.0, mut r)); s.guest.now = .Some(invented(1.0, mut r)) }
     }
     r.invalidate_all()
 }
@@ -471,6 +485,25 @@ priv fn drawn(mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>, rev: u64, 
 /// A reading comes every five seconds or so. Older than this is said to be old.
 const SLOW_SECS: u64 = 20
 
+/// Says why the look of a friend is off, when what was worn before it is on again.
+priv fn put_back(mut s: mootstone.shore.State, move f: mootstone.wear.First) -> mootstone.wear.First needs { std.sys.Clock } {
+    let .Back(id, why) = f else { return f }
+    if !why.is_empty() { s.note(time_of_day(), why) }
+    .On(id.clone())
+}
+
+/// Hands the two pictures of a friend's look to the graphics card, in the place of those before.
+priv fn hung_up(mut s: mootstone.shore.State, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) -> bool needs { std.tasks.Tasks, ui.WindowHost } {
+    let .Some((id, all)) = std.mem.take(mut s.guest.came) else { return false }
+    let views: Vec<Option<mootstone.phone.View>> = []
+    let slots = [if s.guest.before is .Some(x) { x.id } else { ui.ImageId.none() }, if s.guest.now is .Some(x) { x.id } else { ui.ImageId.none() }]
+    let at: u64 = 0
+    for p in all { let slot = slots[at]; views.push(.Some(hung(mut slot, p, mut r))); at += 1 }
+    if views.len() == 2 { s.guest.before = views[0]; s.guest.now = views[1] } else { s.guest.before = .None; s.guest.now = .None }
+    s.guest.id = id
+    true
+}
+
 /// What does not go with this version, until you have answered.
 priv fn rested(mut s: mootstone.shore.State, own: str) needs { std.sys.Fs } {
     let w = mootstone.wear.read(own)
@@ -503,7 +536,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             return if why.is_empty() { 0 } else { 1 }
         }
         if !opts.look_over.is_empty() {
-            let (all, marks) = mootstone.looking.over(opts.wide, opts.tall)
+            let (all, marks) = mootstone.looking.over(opts.wide, opts.tall, opts.through)
             // What it looks like comes first, for the last line of the other file says that all of it is there.
             if (try std.sys.Fs.write_atomic("${opts.look_over}.json", std.bytes.of_str(std.json.encode(marks)))) is .Err(_) { return 1 }
             all.push("done")
@@ -548,8 +581,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let plainly = desktop.shift()
                 if plainly { s.note(time_of_day(), "You held Shift, so this is MootStone without your looks. They are back the next time it opens.") }
                 let was_at = mootstone.wear.read(own).at.clone()
-                if !plainly { match mootstone.wear.first(own, if code is .Some(c) { c.at.clone() } else { "" }) {
-                    .On(id) => if mootstone.wear.read(own).apart { s.changing.all = mootstone.bench.all(own, ""); mootstone.changing.dress(mut s, id, false) } else if mootstone.wear.read(own).at != was_at && !was_at.is_empty() {
+                if !plainly { match put_back(mut s, mootstone.wear.first(own, if code is .Some(c) { c.at.clone() } else { "" })) {
+                    .On(id) | .Back(id, _) => if mootstone.wear.read(own).apart { s.changing.all = mootstone.bench.all(own, ""); mootstone.changing.dress(mut s, id, mootstone.wear.read(own).fresh) } else if mootstone.wear.read(own).at != was_at && !was_at.is_empty() {
                         // This MootStone shows first that it works by itself, or a look that does not would take it back.
                         s.changing.all = mootstone.bench.all(own, "")
                         s.wish.due = id
@@ -567,7 +600,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         s.repaint = true
         if opts.demo { pose(mut s, opts) }
         if opts.demo && !opts.look.is_empty() {
-            s.changing.all.push(mootstone.bench.Alter { id: "change-look", wish: "A look", called: "A look", quick: true, apart: true, stage: .Ready })
+            s.changing.all.push(mootstone.bench.Alter { id: "change-look", wish: "A look", called: "A look", quick: true, apart: true, guest: !opts.through.is_empty(), stage: .Ready })
             s.wish.dressed = .Some(("change-look", opts.picture.is_empty(), mootstone.skin.prepare(opts.look, "${opts.look}-own")))
         }
         if opts.picture.is_empty() { s.wish.hint = !s.kept.pointed }
@@ -592,6 +625,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let counted = false
         let feed = std.sync.Channel.new<Reading>(8)
         defer std.sync.Channel.release(move feed)
+        let soon = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move soon)
         let quest = std.sync.Channel.new<str>(16)
         defer std.sync.Channel.release(move quest)
         let news = std.sync.Channel.new<mootstone.desk.News>(64)
@@ -666,7 +701,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let path = std.sys.Env.var("PATH") ?? ""
         let screen: Vec<(str, str)> = [("PATH", path.clone())]
         for k in mootstone.faces.NEEDS { if std.sys.Env.var(k) is .Some(x) { screen.push((k.clone(), x)) } }
-        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend, opts.plain) } else { "" }, screen }
+        let around = mootstone.desk.Around { homes: homes.clone(), path: path.clone(), env: own_env.clone(), lend: if usual { lender(opts.lend, opts.plain) } else { "" }, screen, plain: start.plain.clone() }
         let by_itself = !s.kept.by_hand
         // You asked for no more looking, and the worker has not said yet that it heard.
         let unheard = false
@@ -694,7 +729,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let painter = fork { loop { let .Ok(of) = try hours.recv() else { break }; if lochs.send((of, loch.paint(of))) is .Err(_) { break } } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
             let looked: u64 = 0
-            let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest) } }
+            let reader = fork { if !opts.demo { watch(opts.dir, own, feed, quest, soon) } }
             let seeker = fork { if !opts.demo { seek(opts.dir, quest, feed) } }
             // A picture is painted without a window on the screen.
             let r = if opts.picture.is_empty() { ui.app.Runner.open<ui.app.Main, mootstone.shore.Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, mootstone.shore.Msg>() }
@@ -767,7 +802,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             if got is .Over(_) { while ends.try_recv() is .Ok(_) {} }
                             mootstone.changing.hear(mut s, move got)
                             if std.mem.take(mut s.wish.turned) {
-                                let got = mootstone.wear.first(own, if code is .Some(c) { c.at.clone() } else { "" })
+                                let got = put_back(mut s, mootstone.wear.first(own, if code is .Some(c) { c.at.clone() } else { "" }))
                                 s.changing.all = mootstone.bench.all(own, "")
                                 if got is .Carry { s.wish.unfit = "The disk may be full.".clone() }
                                 if got is .On(id) { if mootstone.wear.read(own).apart { mootstone.changing.dress(mut s, id, false) } else { came = id.clone(); s.wish.due = id } }
@@ -787,6 +822,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             mootstone.gift.hear(mut s, got)
                         }
                         if opts.demo { mootstone.phone.pretend(mut s) } else { mootstone.phone.look(mut s) }
+                        // A face is for now, and not for five seconds later.
+                        if mootstone.phone.set(s) is .Some(_) { let _ = soon.try_send(true) }
                         while fresh.try_recv() is .Ok(got) { if got is .Quiet { unheard = false }; s.fresh = move got }
                         // The version that lies ready fits your looks to itself, so that they are there when it starts.
                         if s.fresh is .Ready(v) && v != ahead && place is .Some(h) && code is .Some(c) && !(s.wish.worn.is_none() && s.wish.rests.is_empty()) {
@@ -799,6 +836,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         if (s.sight is .Network || (s.searched_net && s.topic == .Each(.Machines))) && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
                         if mootstone.lends.due(s) { mootstone.lends.read(mut s) }
                         mootstone.handing.go_on(mut s)
+                        mootstone.guest.go_on(mut s)
                         mootstone.alike.go_on(mut s)
                         if std.mem.take(mut s.wish.came) is .Some(c) {
                             if mootstone.wear.came(own, c, if code is .Some(x) { x.at.clone() } else { "" }) {
@@ -831,8 +869,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if !opts.demo { show(mut s, album, mut slots, mut r) }
                 s.front = win.focused || !opts.picture.is_empty()
                 if opts.picture.is_empty() && mootstone.wish.feel(mut s, if win.focused { desktop.held() } else { .None }, ui.Size { w: win.w, h: win.h }) { r.invalidate(ui.app.MAIN) }
+                if skin.letters.is_none() { let _ = r.with_window(ui.app.MAIN, { mut w => skin.letters = .Some(w.host_text()) }) }
+                let put = s.wish.dressed.is_some()
                 if skin.go(mut s, own, ui.Size { w: win.w, h: win.h }, now_ms()) { r.invalidate(ui.app.MAIN) }
                 if skin.waits() { r.wake_now() }
+                mootstone.guest.back(mut s, own, put)
+                if hung_up(mut s, mut r) { r.invalidate(ui.app.MAIN) }
                 r.set_idle_wait_ms(if skin.moves() { mootstone.skin.MOVE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
                 if !opts.demo {
                     if runs_apart != s.panel.n { runs_apart = s.panel.n; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
@@ -964,13 +1006,13 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if (well || came.is_empty()) && std.mem.take(mut s.wish.wear) is .Some(id) {
                     if s.keep { s.keep = false; mootstone.desk.save(own, s.kept) }
                     // One that runs apart changes nothing but what is drawn, so this window stays.
-                    if opts.worn.is_empty() && id.is_empty() { skin.off(mut s, own); r.invalidate(ui.app.MAIN); continue }
+                    if opts.worn.is_empty() && id.is_empty() { skin.off(mut s, own); mootstone.wear.forget(own); s.wish.before = ""; r.invalidate(ui.app.MAIN); continue }
                     if opts.worn.is_empty() && mootstone.changing.one(s, id) is .Some(a) && a.apart { mootstone.changing.dress(mut s, id, true); r.wake_now(); continue }
                     let carried = !id.is_empty() && id == came
                     came = ""
                     let now = (win.w.to_u64(), win.h.to_u64())
                     let awake = s.talk.awake()
-                    if if id.is_empty() { mootstone.wear.off(start, now, awake) } else { mootstone.wear.on(start, id, !carried, now, awake) } { left = true; break }
+                    if if id.is_empty() { mootstone.wear.off(start, now, awake) } else if mootstone.changing.one(s, id) is .Some(a) && a.guest { mootstone.wear.over(start, id, now, awake) } else { mootstone.wear.on(start, id, !carried, now, awake) } { left = true; break }
                     mootstone.wear.stays(own, opts.worn)
                     s.notice = "That did not start, so MootStone stays as it is."
                 }
@@ -1088,7 +1130,7 @@ priv fn pose(mut s: mootstone.shore.State, opts: Options) {
     if opts.about { s.x0x = .Fine; s.fresh = .Newest; s.go_to(.App) }
     s.unix_ms = home.demo.NOW * 1000
     s.kept.since = home.demo.READ * 1000
-    mootstone.pages.listen(mut s, home.demo.talks(), [])
+    mootstone.pages.listen(mut s, if opts.boats > 0 { home.demo.sent(opts.boats) } else { home.demo.talks() }, [])
     s.sight = opts.sight
     mootstone.pages.hear(mut s, .Net(home.demo.net(1)))
     s.now_ms += 1000

@@ -163,9 +163,11 @@ pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: 
                             let does = ""
                             for (key, says) in [("camera", showing(camera == .Some(true))), ("screen", sharing(screen == .Some(true))), ("mute", muting(muted)), ("devices", CHOOSE), ("end", END)] { if v.hover_within(row.child(key)) { does = says.clone() } }
                             who(s, mut v, agent, if does.is_empty() { text } else { does }, most, name, if timed && does.is_empty() { clock } else { soft })
+                            risen_beside(s, mut v)
                             if !low { talk(s, mut v, room, muted, camera, screen) }
                         }
                         if low { v.row("below", ui.Box { gap, align: .Center, justify: .End }) { mut v => talk(s, mut v, room, muted, camera, screen) } }
+                        send_row(s, mut v, room - 26.0)
                         // As long as the screen is shared this stands on every page, with the way to end it.
                         let shares = mootstone.phone.shared(s)
                         if !shares.is_empty() {
@@ -184,7 +186,7 @@ pub fn bar(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: 
 }
 
 /// The buttons of a call do not fit beside the name.
-fn crowded(s: mootstone.shore.State, room: f32) -> bool { room < 440.0 && (mootstone.phone.shows(s, .Camera).is_some() || mootstone.phone.shows(s, .Screen).is_some()) }
+fn crowded(s: mootstone.shore.State, room: f32) -> bool { room < 540.0 && (mootstone.phone.set(s).is_some() || mootstone.phone.shows(s, .Camera).is_some() || mootstone.phone.shows(s, .Screen).is_some()) }
 
 /// Who, with the mark, and under it how it is. As on the loch, the piece of the id is small like the mark.
 fn who(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, agent: str, says: str, most: u64, name: ui.StyleId, under: ui.StyleId) {
@@ -282,6 +284,7 @@ fn stage(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, room: ui
                 if s.phone.screen.is_some() && s.phone.theirs is .Some(they) { shown(mut v, "face", they, small(they, most), 10.0, .Some(edge)) }
                 if s.phone.mine is .Some(me) { shown(mut v, "me", me, small(me, most), 10.0, .Some(edge)) }
             }
+            risen_over(s, mut v, size)
         }
     }
 }
@@ -291,7 +294,7 @@ pub fn cinema(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) -> 
     if !fills(s) { return false }
     let vp = v.vp()
     let side: f32 = if vp.w >= 700.0 { 32.0 } else { 14.0 }
-    let head: f32 = 78.0 * mootstone.phone.strips(s).len().to_f32() + 14.0 + (if s.phone.menu { vp.h * 0.4 } else { 0.0 }) + (if crowded(s, vp.w - side * 2.0) { 50.0 } else { 0.0 }) + (if mootstone.phone.shared(s).is_empty() { 0.0 } else if vp.w >= 700.0 { 58.0 } else { 78.0 })
+    let head: f32 = 78.0 * mootstone.phone.strips(s).len().to_f32() + 14.0 + (if s.phone.menu { vp.h * 0.4 } else { 0.0 }) + (if crowded(s, vp.w - side * 2.0) { 50.0 } else { 0.0 }) + (if mootstone.phone.set(s).is_some() { 48.0 } else { 0.0 }) + (if mootstone.phone.shared(s).is_empty() { 0.0 } else if vp.w >= 700.0 { 58.0 } else { 78.0 })
     let ground = v.style(ui.Style { bg: .Some(ink(0x0E1517)) })
     v.col("cinema", ui.Box { w: .Fill, h: .Fill, align: .Center, style: ground }) { mut v =>
         bar(s, mut v, side, std.f32.min(vp.w, 684.0) - side * 2.0)

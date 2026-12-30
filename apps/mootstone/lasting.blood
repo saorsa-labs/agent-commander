@@ -30,6 +30,8 @@ pub struct Carried {
     pub from: str = ""
     /// The one that is on top now, or `""` when none came through.
     pub id: str = ""
+    /// That is one of a friend, and this is what comes back when it goes.
+    pub before: str = ""
     pub rests: Vec<Rest> = []
     /// What MootStone does by itself now: these looks are put away.
     pub gone: Vec<str> = []
@@ -47,10 +49,17 @@ fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? fa
 
 pub fn layer(dir: str) -> Option<Layer> needs { std.sys.Fs } { try { .Some(std.json.decode<Layer>(std.sys.Fs.read_text("$dir/layer.json")?)?) } catch { _ => .None } }
 
-/// The looks that are worn, from the lowest to the one on top.
+/// The looks that are worn, from the lowest to the one on top. Those that wait beneath one of a friend come first.
 pub fn worn(own: str, w: mootstone.wear.Worn) -> Vec<mootstone.bench.Alter> needs { std.sys.Fs } {
+    let out = chain(own, w.before)
+    for a in chain(own, w.id) { if !out.any({ x => x.id == a.id }) { out.push(a.clone()) } }
+    out
+}
+
+/// This look and all beneath it, the lowest first.
+pub fn chain(own: str, id: str) -> Vec<mootstone.bench.Alter> needs { std.sys.Fs } {
     let out: Vec<mootstone.bench.Alter> = []
-    let at = w.id.clone()
+    let at = id.clone()
     while !at.is_empty() && !out.any({ x => x.id == at }) {
         let .Some(a) = mootstone.bench.read(own, at) else { break }
         at = a.below()
@@ -212,12 +221,40 @@ pub fn Bench.fit(b: Bench) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, s
     defer x0x_base.upgrade.release_upgrade_lock(move lock)
     // Another window may have done it meanwhile.
     if b.fits_already(from) { return }
-    let out = b.carry_all([(id.clone(), folder(b.own, id)) for id in mootstone.lasting.stack(b.own, w)])?
+    let out = b.carry_worn([(id.clone(), folder(b.own, id)) for id in mootstone.lasting.stack(b.own, w)], w.id)?
     out.from = from
     if (try std.sys.Fs.make_dir_all(mootstone.lasting.others(b.own))) is .Err(_) || (try std.sys.Fs.write_atomic(mootstone.lasting.for_file(b.own, b.src.at), std.bytes.of_str(std.json.encode(out)))) is .Err(_) { fail Stuck { why: FULL } }
 }
 
 fn Bench.fits_already(b: Bench, from: str) -> bool needs { std.sys.Fs } { mootstone.lasting.carried(b.own, b.src.at) is .Some(c) && c.from == from }
+
+/// Carries these over: yours one on the other, and each one of a friend on plain MootStone alone, with what was made on top
+/// of it. `top` is the one that is worn.
+fn Bench.carry_worn(b: Bench, list: [(str, str)], top: str) -> mootstone.lasting.Carried needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let own: Vec<(str, str)> = []
+    let theirs: Vec<Vec<(str, str)>> = []
+    for x in list {
+        let .Some(a) = read_in(x.1) else { continue }
+        if !a.guest { own.push(x.clone()); continue }
+        let below = a.below()
+        if !below.is_empty() && theirs.find_index({ g => g[g.len() - 1].0 == below }) is .Some(i) { theirs[i].push(x.clone()) } else { theirs.push([x.clone()]) }
+    }
+    let can = b.can_build()
+    if can && theirs.is_empty() { return b.carry_all(own)? }
+    if !can { theirs.push(own.clone()) }
+    let out = if own.is_empty() || !can { mootstone.lasting.Carried {} } else { b.carry_all(own)? }
+    for g in theirs {
+        if !can {
+            for x in g { if read_in(x.1) is .Some(a) { out.rests.push(mootstone.lasting.Rest { id: x.0.clone(), why: if a.from.is_empty() || a.at.is_empty() || a.at == b.src.at { "There is nothing on this computer to put it together with." } else { mootstone.guest.other_version(a.from) } }) } }
+            continue
+        }
+        let c = b.carry_all(g)?
+        for r in c.rests { out.rests.push(r.clone()) }
+        for x in c.gone { out.gone.push(x.clone()) }
+        if !c.id.is_empty() && g.any({ x => x.0 == top }) { out.before = out.id.clone(); out.id = c.id.clone() }
+    }
+    out
+}
 
 /// Carries these looks over, one on the other: the id of each, and the folder with it. What came through is among the
 /// others then, for this version. Only while `hold` is held.
@@ -262,7 +299,7 @@ fn Bench.fitted(b: Bench, mut a: Alter, l: mootstone.lasting.Layer, old: str, cl
     let _ = try std.sys.Fs.remove_tree(dir)
     if (try std.sys.Fs.make_dir_all("$dir/bin")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
     let (why, _, what) = b.lay(dir, clean, base, now)?
-    if !why.is_empty() { return "It would change more than a look now." }
+    if !why.is_empty() { return "It would do more than change how your loch looks." }
     if !b.shut_in("$q/code", "$q/temp", ["${b.tools()}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 300_000_000_000)?.is_empty() { return "It does not go together with the new MootStone." }
     let view = mootstone.quick.View { w: l.w, h: l.h, dark: false, crowd: 0 }
     let (hard, soft, whole) = b.look_over("$q/code/built", under, view)?
@@ -273,12 +310,17 @@ fn Bench.fitted(b: Bench, mut a: Alter, l: mootstone.lasting.Layer, old: str, cl
     for x in ["$old/was.json", "$old/with.json", "$q/temp/marks-was", "$q/temp/marks-now"] { if mootstone.likeness.read(try { std.sys.Fs.read_text(x)? } catch { _ => "" }) is .Some(m) { marks.push(m) } }
     if marks.len() != 4 { return "Nobody knows any more what it looked like." }
     match mootstone.likeness.left(marks[0], marks[1], marks[2], marks[3]) { .Same => {}, .Part => return "It would not look as it did.", .Nothing => return "It would make no difference any more." }
+    let apart = what.2 && !whole
+    if a.guest && !apart { return "It does more than draw your loch." }
     copy("$q/code/built", "$dir/$PROGRAM")?
     b.settle(dir)?
     a.facts = what.0.clone()
     a.parcel = what.1.clone()
-    a.apart = what.2 && !whole
+    a.apart = apart
+    a.brought = false
     b.remember(dir, beneath, now, view)?
+    // It looks as it did, so MootStone's pictures of it still hold.
+    for x in ["before.jpg", "now.jpg"] { if a.guest && mootstone.lasting.there("$old/$x") { copy("$old/$x", "$dir/$x")? } }
     if (try std.sys.Fs.write_atomic("$dir/alter.json", std.bytes.of_str(std.json.encode(a)))) is .Err(_) { fail Stuck { why: FULL } }
     ""
 }

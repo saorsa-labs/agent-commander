@@ -50,8 +50,9 @@ pub struct Offer { pub to: str, pub id: str, pub count: u64, pub ms: u64 }
 pub struct One { pub about: mootstone.bench.Alter, pub layer: mootstone.lasting.Layer, pub diff: str, pub was: u64, pub with: u64 }
 
 /// All that is worn, from the lowest to the one on top, and what rests. Without any press it only asks for the newest.
+/// `before` is what comes back when the one on top, which is a friend's, goes.
 @derive(std.Json)
-pub struct Parcel { pub v: u64, pub count: u64, pub by: str, pub by_name: bool, pub top: str, pub looks: Vec<One>, pub drawn: Vec<str> }
+pub struct Parcel { pub v: u64, pub count: u64, pub by: str, pub by_name: bool, pub top: str, pub looks: Vec<One>, pub drawn: Vec<str>, pub before: str = "" }
 
 pub enum Errand {
     /// Makes the file and offers it: the press, its machine, the order of names, and for whom.
@@ -67,6 +68,11 @@ pub enum News {
     Taken(bool)
     Refused
 }
+
+/// With a look of a friend in it, or one with faces, it has another number: a MootStone that does not know those would
+/// take them for looks of yours.
+const PLAIN: u64 = 1
+const BLIND: u64 = 2
 
 const LOOK_MS: u64 = 5_000
 const IDLE_MS: u64 = 45_000
@@ -305,13 +311,14 @@ pub fn work(d: Option<home.wire.Door>, own: str, move e: Errand) -> News needs {
 
 /// All that is worn here, or nothing when one of them was made before that could be carried over.
 pub fn pack(own: str, count: u64, by: str, by_name: bool) -> Option<Parcel> needs { std.sys.Fs } {
-    if count == 0 { return .Some(Parcel { v: 1, count, by: by.clone(), by_name, top: "", looks: [], drawn: [] }) }
+    if count == 0 { return .Some(Parcel { v: PLAIN, count, by: by.clone(), by_name, top: "", looks: [], drawn: [] }) }
     let w = mootstone.wear.read(own)
-    let out = Parcel { v: 1, count, by: by.clone(), by_name, top: w.id.clone(), looks: [], drawn: [] }
+    let out = Parcel { v: PLAIN, count, by: by.clone(), by_name, top: w.id.clone(), looks: [], drawn: [], before: w.before.clone() }
     for id in mootstone.lasting.stack(own, w) {
         let dir = mootstone.bench.folder(own, id)
         let (about, layer) = (mootstone.bench.read(own, id), mootstone.lasting.layer(dir))
         if about is .Some(a) && layer is .Some(l) {
+            if a.blind() { out.v = BLIND }
             let (was, with) = (once(mut out.drawn, mootstone.bench.text_of(dir, "was.json")), once(mut out.drawn, mootstone.bench.text_of(dir, "with.json")))
             out.looks.push(One { about: a.clone(), layer: l.clone(), diff: mootstone.bench.lines(own, id), was, with })
         } else if !w.rests.any({ r => r.id == id }) { return .None }
@@ -349,12 +356,21 @@ fn Bench.come(b: Bench, path: str, count: u64, by: str) -> Came needs { std.sys.
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, home.passing.MOST_BYTES)? } catch { _ => return Came { count, by: by.clone(), why: "It could not be read.", again: true } }
     if path.ends_with("_${mootstone.alike.file(count, by)}") { let _ = try std.sys.Fs.remove(path) }
     let p = try { std.json.decode<mootstone.alike.Parcel>(std.compress.gzip.decompress(bytes.view_of(), mootstone.alike.MOST_TEXT)?.to_str()?)? } catch { _ => fail Stuck { why: "It could not be understood. That machine may have a newer MootStone." } }
-    if p.v != 1 || p.count != count || !p.by.starts_with(by) || p.by.len() != 64 { fail Stuck { why: "It is not what was announced." } }
+    if (p.v != mootstone.alike.PLAIN && p.v != mootstone.alike.BLIND) || p.count != count || !p.by.starts_with(by) || p.by.len() != 64 { fail Stuck { why: "It is not what was announced." } }
     let ids = [x.about.id.clone() for x in p.looks]
     if ids.len() > 100 || !p.top.is_empty() && !ids.contains(p.top) { fail Stuck { why: "It could not be understood." } }
     for id in ids { if !good(id) || ids.filter({ x => x == id }).len() > 1 { fail Stuck { why: "It could not be understood." } } }
+    if !p.known() { fail Stuck { why: "It could not be understood." } }
     // What goes wrong from here on is about this machine, and not about the looks.
     try { b.take_in(p)? } catch { x => Came { count, by: by.clone(), why: if x.why.is_empty() { "It was stopped." } else { x.why.clone() }, again: true } }
+}
+
+/// Whether everything in it is of a kind that is known here.
+fn mootstone.alike.Parcel.known(p: mootstone.alike.Parcel) -> bool {
+    if p.v == mootstone.alike.PLAIN && (!p.before.is_empty() || p.looks.any({ x => x.about.blind() })) { return false }
+    // Only one of a friend has something waiting beneath it, and that is one of yours.
+    if !p.before.is_empty() && (!p.looks.any({ x => x.about.id == p.top && x.about.guest }) || !p.looks.any({ x => x.about.id == p.before && !x.about.guest })) { return false }
+    p.looks.all({ x => mootstone.guest.faces_ok(x.about.faces) && (x.about.guest || x.about.from.is_empty()) })
 }
 
 fn Bench.take_in(b: Bench, p: mootstone.alike.Parcel) -> Came needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
@@ -367,7 +383,7 @@ fn Bench.take_in(b: Bench, p: mootstone.alike.Parcel) -> Came needs { std.sys.Cl
     // Those that are worn there, up to the one on top. What rests there rests here too.
     let on: u64 = if p.looks.find_index({ x => x.about.id == p.top }) is .Some(i) { i + 1 } else { 0 }
     let w = mootstone.wear.read(b.own)
-    if w.at == b.src.at && w.id == p.top && p.looks[on..].all({ x => read(b.own, x.about.id).is_some() }) && [(a.id.clone(), a.rev.clone()) for a in mootstone.lasting.worn(b.own, w)] == [(x.about.id.clone(), x.about.rev.clone()) for x in p.looks[..on]] {
+    if w.at == b.src.at && w.id == p.top && w.before == p.before && p.looks[on..].all({ x => read(b.own, x.about.id).is_some() }) && [(a.id.clone(), a.rev.clone()) for a in mootstone.lasting.worn(b.own, w)] == [(x.about.id.clone(), x.about.rev.clone()) for x in p.looks[..on]] {
         out.got.id = w.id.clone()
         out.same = true
         return out
@@ -377,7 +393,9 @@ fn Bench.take_in(b: Bench, p: mootstone.alike.Parcel) -> Came needs { std.sys.Cl
         let id = x.about.id
         let dir = "$room/$id"
         // It is one of yours, wherever it was made. What this machine finds out about it, it finds out by itself.
-        let a = Alter { id: id.clone(), wish: x0x_base.text.clean_capped(x.about.wish, 600), called: x0x_base.text.clean_capped(x.about.called, 40), stage: .Ready, by: x0x_base.text.clean_capped(x.about.by, 30), quick: true, rev: x.about.rev.clone(), flaw: x0x_base.text.clean_capped(x.about.flaw, 200), secs: 0 }
+        let a = Alter { id: id.clone(), wish: x0x_base.text.clean_capped(x.about.wish, 600), called: x0x_base.text.clean_capped(x.about.called, 40), stage: .Ready, by: x0x_base.text.clean_capped(x.about.by, 30), quick: true, rev: x.about.rev.clone(), flaw: x0x_base.text.clean_capped(x.about.flaw, 200), guest: x.about.guest, from: x0x_base.text.clean_capped(x.about.from, 40), faces: [f.clone() for f in x.about.faces if home.faces.one(f)], secs: 0 }
+        // What was made on top of one of a friend stays on that.
+        if a.guest { let below = x.about.below(); if p.looks.any({ y => y.about.id == below && y.about.guest }) { a.on = below } }
         let l = mootstone.lasting.Layer { sides: x.layer.sides.clone(), w: std.num.clamp(x.layer.w, 320, 4_000), h: std.num.clamp(x.layer.h, 320, 4_000) }
         try {
             std.sys.Fs.make_dir_all(dir)?
@@ -389,7 +407,7 @@ fn Bench.take_in(b: Bench, p: mootstone.alike.Parcel) -> Came needs { std.sys.Cl
         list.push((id.clone(), dir))
     }
     if list.is_empty() { return out }
-    let got = if on == 0 { mootstone.lasting.Carried {} } else { b.carry_all(list[..on])? }
+    let got = if on == 0 { mootstone.lasting.Carried {} } else { b.carry_worn(list[..on], p.top)? }
     out.whole = got.rests.is_empty() && got.gone.is_empty()
     if got.id.is_empty() && !p.top.is_empty() && got.gone.is_empty() { out.why = if got.rests.is_empty() { "It did not work." } else { got.rests[0].why.clone() }; return out }
     for x in list[on..] { got.rests.push(mootstone.lasting.Rest { id: x.0.clone(), why: "It rests on your other machine too." }) }

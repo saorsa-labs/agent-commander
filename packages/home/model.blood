@@ -32,6 +32,8 @@ pub struct Machine {
     /// x0x's own agent there. It stands for the machine, so it is not one of `agents`.
     pub own: str = ""
     pub agents: Vec<Agent> = []
+    /// What it looks like, for whoever is not told its name: `laptop`, `desktop` or `box`.
+    pub form: str = ""
 }
 
 /// Somebody you know. In `Home.people` it is a person, and `id` is their user id. In `Home.unlinked` it is one agent
@@ -66,6 +68,9 @@ pub struct Person {
     pub sure: Vec<str> = []
     /// What is known of whose it is, and of the name, in words.
     pub proof: str = ""
+    /// For whoever is not told the name: what stands for its first letters, and for the mark beside it.
+    pub first: str = ""
+    pub seal: str = ""
     /// Their machines, with their agents on each. One that somebody else is on as well is in `Home.common`.
     pub machines: Vec<Machine> = []
 }
@@ -105,6 +110,8 @@ pub struct Share {
     pub caps: Vec<str> = []
     /// Nobody has proven that whoever signed it owns the agent in it, and `person` is that agent.
     pub unsure: bool = false
+    /// What stands for the mark beside its name, for whoever is not told it.
+    pub seal: str = ""
 }
 
 /// Where a person writes to what this lends them, or `""`. x0x takes a person's words only for an x0x agent of
@@ -192,6 +199,44 @@ pub fn Home.drawn(h: Home) -> Drawn { Drawn { me: h.me.clone(), machines: h.mach
 pub fn Drawn.home(move d: Drawn) -> Home {
     let Drawn { me, machines, people, unlinked, common, shares, spaces, strangers, wrote } = move d
     Home { me, machines, people, unlinked, common, shares, spaces, strangers, wrote }
+}
+
+/// What stands in the place of the words and the ids of a home, for a look that may not know them.
+pub trait Stands {
+    /// For a text that somebody chose: a name, or a line with one in it.
+    fn word(mut w: Self, x: str) -> str
+    /// For the name of the person `id`, its first letters, and the mark beside it.
+    fn name(mut w: Self, id: str, x: str) -> str
+    fn mark(mut w: Self, id: str, x: str) -> str
+    fn id(mut w: Self, x: str) -> str
+}
+
+fn Person.hidden<W: Stands>(p: Person, mut w: W) -> Person {
+    // Nobody's machines are drawn on the loch, and no other names of theirs.
+    Person {
+        name: w.name(p.id, p.name), first: w.word(home.names.initials(p.name)), seal: w.mark(p.id, if p.proven { "✓" } else { "~" }), id: w.id(p.id), proof: w.word(p.proof)
+        calls: "", heard: "", petname: "", petnames: [], agents: [w.id(a) for a in p.agents], sure: [w.id(a) for a in p.sure], machines: []
+        yours: p.yours, lone: p.lone, proven: p.proven, once: p.once, trusted: p.trusted, standing: p.standing.clone()
+    }
+}
+
+/// The same home with something else in the place of every name, line and id. What the numbers say stays.
+pub fn Drawn.hidden<W: Stands>(d: Drawn, mut w: W, form: |str, bool| -> str) -> Drawn {
+    Drawn {
+        me: w.word(d.me), strangers: d.strangers, wrote: [w.id(x) for x in d.wrote]
+        machines: [Machine {
+            id: w.id(m.id), name: w.word(if m.unnamed && !m.this { short(m.id) } else { m.name.clone() }), form: form(m.name, m.this), this: m.this, standing: m.standing.clone(), own: w.id(m.own)
+            agents: [Agent { id: w.id(a.id), name: w.word(a.name), tool: "" } for a in m.agents]
+        } for m in d.machines]
+        people: [p.hidden(mut w) for p in d.people], unlinked: [p.hidden(mut w) for p in d.unlinked]
+        common: [Common { id: w.id(c.id), name: w.word(c.name), owners: [w.id(o) for o in c.owners], others: c.others } for c in d.common]
+        // A Fae is called Fae, which says nothing of anybody.
+        shares: [Share {
+            id: w.id(x.id), person: w.id(x.person), theirs: x.theirs, name: if x.is_fae() { "Fae" } else { w.word(x.name) }, may: x.may.clone(), verb: x.verb.clone(), days: x.days
+            agents: [w.id(a) for a in x.agents], caps: [c.clone() for c in x.caps if c == "dm" || c == "exec" || c == "model"], unsure: x.unsure, seal: if x.unsure { w.mark(x.id, "~") } else { "" }
+        } for x in d.shares]
+        spaces: [Space { id: w.id(x.id), name: w.word(x.name), members: x.members, faes: [w.id(f) for f in x.faes] } for x in d.spaces]
+    }
 }
 
 /// The person or unlinked agent with this id.

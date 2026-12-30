@@ -1,0 +1,168 @@
+/// Faces in a call: two people who wear the same look can send each other the faces that belong to it. Which ones there
+/// are is fixed with the look. A press sends the number of one, as an ordinary letter, and nothing else ever does.
+namespace mootstone.phone
+
+/// One that floats up now. `n` tells it from the others, and says where it rises.
+@derive(Eq, Show)
+pub struct Risen { pub face: str, pub mine: bool, pub since: u64, pub n: u64 }
+
+/// A face that came, so that it is not shown again when the talks are read again.
+@derive(Eq, Show)
+pub struct Had { pub agent: str, pub id: u64, pub came: u64 }
+
+/// How long one is seen, how many are at once, and how many of theirs may begin in a second.
+pub const RISES_MS: u64 = 3_000
+const MOST_RISEN: u64 = 6
+const MOST_A_SECOND: u64 = 4
+/// Your own are at least this far apart.
+const APART_MS: u64 = 500
+/// One that took longer to come belongs to a moment that is over.
+const FRESH_MS: u64 = 10_000
+
+/// What can be sent in this call: to which agent, the hash of the look, and each face with its number. Nothing when the
+/// other one does not have the look that is on here.
+pub struct Set { agent: str, sha: str, all: Vec<(u64, str)> }
+
+pub fn set(s: mootstone.shore.State) -> Option<Set> {
+    let .Some(m) = s.phone.shown.calls.mine else { return .None }
+    if m.open_since().is_none() || m.over.is_some() { return .None }
+    let .Some(w) = s.wish.worn else { return .None }
+    if w.faces.is_empty() { return .None }
+    let .Some(sha) = mootstone.handing.same(s, m.agent) else { return .None }
+    // The look may come from a friend, so what is in its list is looked at once more. The numbers stay as they are.
+    let all = [(i, w.faces[i].clone()) for i in 0..std.num.min(w.faces.len(), home.faces.MOST) if home.faces.one(w.faces[i])]
+    if all.is_empty() { .None } else { .Some(Set { agent: m.agent.clone(), sha, all }) }
+}
+
+fn rise(mut s: mootstone.shore.State, face: str, mine: bool) {
+    let now = s.now_ms
+    s.phone.risen.retain({ x => now < x.since + RISES_MS })
+    if s.phone.risen.len() >= MOST_RISEN {
+        // You see what you pressed. One of theirs waits for nobody.
+        if !mine { return }
+        let _ = try s.phone.risen.remove(0)
+    }
+    s.phone.risen_so_far += 1
+    s.phone.risen.push(Risen { face: face.clone(), mine, since: now, n: s.phone.risen_so_far })
+}
+
+/// Sends one, and shows it here as well.
+fn send(mut s: mootstone.shore.State, n: u64) {
+    let .Some(x) = set(s) else { return }
+    let .Some((_, face)) = x.all.find({ f => f.0 == n }) else { return }
+    if s.phone.sent_at is .Some(t) && s.now_ms < t + APART_MS { return }
+    s.phone.sent_at = .Some(s.now_ms)
+    mootstone.pages.pass(mut s, x.agent, home.passing.text(.Face(x.sha.clone(), n)), FRESH_MS)
+    rise(mut s, face, true)
+}
+
+/// Takes the faces out of the talks before anything else reads them, so that none is ever read, counted or told of as a
+/// message. One that has just come from whoever you talk with is shown.
+pub fn sift(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>) -> Vec<home.letters.Talk> {
+    let now = s.unix_ms
+    s.phone.had.retain({ x => now < x.came + 2 * FRESH_MS })
+    let of = set(s)
+    for i in 0..talks.len() {
+        let agent = talks[i].agent.clone()
+        for l in talks[i].lines {
+            let .Some(.Face(sha, n)) = home.passing.read(l.text) else { continue }
+            if l.mine || !l.to.is_empty() || now > l.came() + FRESH_MS || s.phone.had.any({ x => x.agent == agent && x.id == l.id }) { continue }
+            let .Some(x) = of else { continue }
+            if x.agent != agent || x.sha != sha { continue }
+            let .Some((_, face)) = x.all.find({ f => f.0 == n }) else { continue }
+            s.phone.had.push(Had { agent: agent.clone(), id: l.id, came: l.came() })
+            if s.phone.risen.filter({ r => !r.mine && s.now_ms < r.since + 1_000 }).len() >= MOST_A_SECOND { continue }
+            rise(mut s, face, false)
+        }
+        talks[i].lines.retain({ l => !home.passing.is_face(l.text) })
+    }
+    talks
+}
+
+/// Takes away those that have risen, and all of them when nothing can be sent any more.
+fn settle(mut s: mootstone.shore.State) {
+    let now = s.now_ms
+    let on = set(s).is_some()
+    s.phone.risen.retain({ x => on && now < x.since + RISES_MS })
+}
+
+/// In the invented home, a look with faces that Rowan has too.
+fn share_faces(mut s: mootstone.shore.State, agent: str) {
+    let faces: Vec<str> = ["👏", "❤️", "😂", "🎉", "😮", "👋🏽", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "☕"]
+    s.wish.worn = .Some(mootstone.bench.Alter { id: "change-9", wish: "Let us send faces in calls", called: "Faces in calls", stage: .Ready, quick: true, apart: true, faces })
+    s.kept.gifts.push(mootstone.handing.Gift { sha256: "9a".repeat(32), with: agent.clone(), app: "change-9", name: "Faces in calls", mine: true, size: 90_000, change: true, look: true, step: .Has })
+}
+
+/// Rowan sends one of them now and then.
+fn pretend_faces(mut s: mootstone.shore.State) {
+    let .Some(x) = set(s) else { return }
+    let last: u64 = 0
+    for r in s.phone.risen { last = std.num.max(last, r.since) }
+    if s.phone.risen.is_empty() || s.now_ms >= last + 700 { rise(mut s, x.all[(s.phone.risen_so_far * 5 + 1) % x.all.len()].1, s.phone.risen_so_far % 3 == 2) }
+}
+
+namespace mootstone.phone_view
+
+/// The faces that can be sent, under the buttons of the call. Without the look on the other side nothing is there.
+fn send_row(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, room: f32) {
+    let .Some(x) = mootstone.phone.set(s) else { return }
+    let p = s.palette()
+    let n = x.all.len().to_f32()
+    let gap: f32 = 4.0
+    let size = std.f32.min(((room - gap * (n - 1.0)) / n).floor(), 38.0)
+    let face = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(p.surface_hover)), pressed_bg: .Some(ink(p.bg_alt)) })
+    let one = std.f32.min(size * 0.62, 22.0)
+    v.row("faces", ui.Box { gap, align: .Center, justify: .End }) { mut v =>
+        for i in 0..x.all.len() {
+            v.col_at("f", x.all[i].0, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: face }) { mut v =>
+                v.on_click(.Phone(.Face(x.all[i].0)))
+                v.describe(0u8, "Send ${x.all[i].1} to ${mootstone.phone.name(s, x.agent)}")
+                emoji(mut v, x.all[i].1, one, 1.0)
+            }
+            v.on_input { move e => mootstone.shore_view.once(e) }
+        }
+    }
+}
+
+fn emoji(mut v: ui.View<mootstone.shore.Msg>, face: str, size: f32, alpha: f32) {
+    let box = ui.Size { w: size * 1.24, h: size * 1.24 }
+    v.icon("i", face, box, ui.IconSpec { kind: .Emoji, pt_size: size, tint: .Native { alpha } })
+}
+
+/// How far one has come: from 0 to 1, slower towards the end. The clock ticks a few times a second, and between them it glides.
+fn way(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, x: mootstone.phone.Risen) -> f32 {
+    let left = 1.0 - std.f32.min((s.now_ms - std.num.min(x.since, s.now_ms)).to_f32() / mootstone.phone.RISES_MS.to_f32(), 1.0)
+    let soft = motion.Spring { duration: 0.35, bounce: 0.0 }
+    let at = v.spring("up${x.n}", 1.0 - left * left, motion.Token { enter: soft, exit: soft })
+    if s.still { 0.5 } else { at }
+}
+
+/// It is there at once, and gone before it stops.
+fn seen_at(at: f32) -> f32 { std.f32.clamp(at / 0.06, 0.0, 1.0) * std.f32.clamp((0.985 - at) / 0.16, 0.0, 1.0) }
+
+/// Those that rise now, over a picture of this size: theirs on the left, yours further right. No name stands on a
+/// picture, and your own small one keeps its corner.
+fn risen_over(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+    let tall = std.num.clamp(size.h * 0.17, 26.0, 76.0)
+    for x in s.phone.risen {
+        let at = way(s, mut v, x)
+        // The next one never begins right beside the one before it.
+        let column = (x.n * 2 % 5).to_f32()
+        let left = size.w * (if x.mine { 0.48 + 0.04 * column } else { 0.07 + 0.08 * column })
+        let top = size.h * (0.66 - 0.42 * at + 0.05 * (x.n % 3).to_f32())
+        v.col_at("risen", x.n, ui.Box { w: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v => emoji(mut v, x.face, tall * (0.8 + 0.2 * at), seen_at(at)) }
+    }
+}
+
+/// Those that rise beside a name, when there is no picture: this wide, and as high as the line.
+const BESIDE: f32 = 92.0
+
+fn risen_beside(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    if s.phone.risen.is_empty() || s.phone.looks() { return }
+    v.stack("risen", ui.Box { w: .Fixed(BESIDE), h: .Fixed(ROUND) }) { mut v =>
+        for x in s.phone.risen {
+            let at = way(s, mut v, x)
+            v.col_at("risen", x.n, ui.Box { w: .Hug, pad: ui.Insets { left: 30.0 * (x.n % 3).to_f32(), top: 16.0 * (1.0 - at), right: 0.0, bottom: 0.0 } }) { mut v => emoji(mut v, x.face, 23.0, seen_at(at)) }
+        }
+    }
+}

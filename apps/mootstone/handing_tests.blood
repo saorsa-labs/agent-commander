@@ -266,3 +266,24 @@ test "a press that brings the window to the front does not share an app" {
     does(mut s, .Agree(true))
     assert !s.card_open() && s.jobs.len() == 1
 }
+
+test "a look that is offered is asked for only by the owner, and a change is offered as before" {
+    let s = posed()
+    let look = home.passing.Tag { name: "Autumn", words: "The hills are red.", change: true, look: true, ..tag() }
+    gets(mut s, "a-rowan", 80, home.passing.text(.Offer(look.clone())))
+    s.go_to(.Person("u-rowan"))
+    assert says(s, "Rowan changed how their loch looks, and you can have it too.") && says(s, "The hills are red.") && !says(s, "mootstone app 1")
+    if !mootstone.changing.can(s) { assert says(s, "cannot wear looks here") && !push(mut s, "Look at it"); return }
+    go_on(mut s)
+    assert posted(mut s) is .None
+    assert push(mut s, "Look at it")
+    assert posted(mut s) is .Some(l) && home.passing.read(l.text) == .Some(.Want(look.sha256.clone()))
+    assert gift(s, look.sha256, "a-rowan", false) is .Some(g) && g.look && g.change && g.step is .Asked
+    // What an older MootStone offers is no look, and is told as the change it is.
+    let s = posed()
+    gets(mut s, "a-rowan", 81, home.passing.text(.Offer(home.passing.Tag { change: true, ..tag() })))
+    s.go_to(.Person("u-rowan"))
+    assert says(s, "Rowan changed MootStone, and offers you the change.") && !says(s, "loch looks")
+    assert push(mut s, "No, thank you")
+    assert gift(s, tag().sha256, "a-rowan", false) is .Some(g) && !g.look && g.step is .Declined
+}

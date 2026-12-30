@@ -32,6 +32,10 @@ pub struct Gift {
     pub due_ms: u64 = 0
     /// It is a change to MootStone, and no app of its own.
     pub change: bool = false
+    /// That change is a look.
+    pub look: bool = false
+    /// Which making of the look it is. One that was made once more has the same id here, and is not what they have.
+    pub rev: str = ""
     /// Why it could not be kept.
     pub why: str = ""
     pub words: str = ""
@@ -60,6 +64,8 @@ pub struct Handing {
 pub enum Errand {
     /// Makes the parcel: the app or the change, its name and what it does.
     Pack(str, str, str, bool)
+    /// Makes the parcel of a look.
+    Wrap(mootstone.guest.Giving)
     /// Offers the file to x0x, for the agent there.
     Offer(Gift)
     /// Which files x0x knows of.
@@ -98,7 +104,7 @@ pub fn can(s: mootstone.shore.State, a: mootstone.workshop.App) -> bool { a.read
 /// Opens the card.
 pub fn ask(mut s: mootstone.shore.State, id: str) {
     let .Some(h) = s.home else { return }
-    if !(mootstone.making.app(s, id) is .Some(a) && can(s, a)) && !(mootstone.changing.one(s, id) is .Some(c) && mootstone.changing.gives(c)) { return }
+    if !(mootstone.making.app(s, id) is .Some(a) && can(s, a)) && !(mootstone.changing.one(s, id) is .Some(c) && mootstone.changing.gives(s, c)) { return }
     let who = ""
     for p in h.everyone() { if p.can_get() && !mootstone.pages.address(s, h, p).is_empty() { who = p.id.clone(); break } }
     s.close_cards()
@@ -117,6 +123,7 @@ pub fn terms(s: mootstone.shore.State) -> str {
     let .Some(c) = s.handing.card else { return "" }
     let .Some(h) = s.home else { return "" }
     let who = home.words.person_name(h, c.person)
+    if mootstone.changing.one(s, c.app) is .Some(a) && a.quick { return "$who gets the look: its name, the lines that are different and, when it can go along, its finished program. Nothing you said goes along, and a look with a name in it stays here. It cannot be taken back." }
     if mootstone.changing.one(s, c.app).is_some() { return "$who gets every line that is different, as source code, and can have it read and built there. It cannot be taken back." }
     "$who gets a copy of the app and its code, as they are now. What you keep in it stays here. It cannot be taken back."
 }
@@ -128,7 +135,7 @@ pub fn agree(mut s: mootstone.shore.State, yes: bool) {
     if mootstone.changing.one(s, c.app) is .Some(a) {
         if s.demo { s.notice = "This home is invented, so nothing was shared."; return }
         s.handing.packing = .Some((c.app.clone(), c.person.clone()))
-        s.jobs.push(.Carry(.Pack(a.id.clone(), mootstone.changing.name(a), mootstone.making.gist(a.said), true)))
+        s.jobs.push(.Carry(if a.quick { .Wrap(mootstone.guest.giving(s, a)) } else { .Pack(a.id.clone(), mootstone.changing.name(a), mootstone.making.gist(a.said), true) }))
         return
     }
     let .Some(a) = mootstone.making.app(s, c.app) else { return }
@@ -177,11 +184,11 @@ pub fn show(s: mootstone.shore.State, l: home.act.Line, with: str, who: str, mut
         out.push(.Mine("${what(t)} ${t.name}", "${mootstone.pages.when(s, l.at_ms)}, $how"))
         return true
     }
-    out.push(.Say(if t.change { "$who changed MootStone, and offers you the change." } else { "$who shares an app with you." }))
+    out.push(.Say(if t.look { "$who changed how their loch looks, and you can have it too." } else if t.change { "$who changed MootStone, and offers you the change." } else { "$who shares an app with you." }))
     out.push(.Theirs(if t.words.is_empty() { t.name.clone() } else { "${t.name}\n${t.words}" }, mootstone.pages.when(s, l.at_ms)))
     let step = if gift(s, t.sha256, with, false) is .Some(g) { Option<Step>.Some(g.step) } else { Option<Step>.None }
     let keep: mootstone.shore.Deed = .Handing(.Keep(with.clone(), l.id))
-    if t.change && !mootstone.changing.can(s) { out.push(.Hint("This MootStone cannot be changed here.")); return true }
+    if t.change && !mootstone.changing.can(s) { out.push(.Hint(if t.look { "This MootStone cannot wear looks here." } else { "This MootStone cannot be changed here." })); return true }
     if !t.change && (t.system != parcel.system(std.os.target(), std.os.host_cpu()) || !mootstone.making.can()) { out.push(.Hint("It was made for another kind of computer, so it cannot be opened on this one.")); return true }
     match step {
         .None => out.push(.Press([(if t.change { "Look at it" } else { "Keep it" }, keep), ("No, thank you", .Handing(.No(with.clone(), l.id)))]))
@@ -189,11 +196,12 @@ pub fn show(s: mootstone.shore.State, l: home.act.Line, with: str, who: str, mut
         .Some(.Coming) => { out.push(.Hint("It is on its way.")); if s.handing.far.find({ x => x.0 == t.sha256 }) is .Some(x) { out.push(.Bar(x.1)) } }
         .Some(.Kept) => {
             let id = if gift(s, t.sha256, with, false) is .Some(g) { g.app.clone() } else { "" }
-            if t.change && mootstone.changing.one(s, id).is_some() { out.push(.Press([("See the change", .Handing(.Change(id)))])); return true }
+            if t.look && mootstone.changing.one(s, id) is .Some(a) && (id == mootstone.guest.asked(s, [with.clone()]) || (s.wish.worn is .Some(w) && w.id == id)) { mootstone.guest.show(s, a, mut out); return true }
+            if t.change && mootstone.changing.one(s, id).is_some() { out.push(.Press([(if t.look { "See it" } else { "See the change" }, .Handing(.Change(id)))])); return true }
             if t.change { if s.changing.read { out.push(.Hint("You had it, and deleted it.")); out.push(.Press([("Look at it again", keep)])) }; return true }
             if mootstone.making.app(s, id).is_some() { out.push(.Press([("Open it", .Making(.Open(id))), ("Your apps", .Handing(.Apps))])) } else if s.making.read { out.push(.Hint("You had it, and deleted it.")); out.push(.Press([("Keep it again", keep)])) }
         }
-        .Some(.Declined) => { out.push(.Hint("You did not keep it.")); out.push(.Press([("Keep it after all", keep)])) }
+        .Some(.Declined) => { out.push(.Hint(if t.look { "You left it." } else { "You did not keep it." })); out.push(.Press([(if t.look { "Look at it after all" } else { "Keep it after all" }, keep)])) }
         .Some(.Broken) => { let why = if gift(s, t.sha256, with, false) is .Some(g) && !g.why.is_empty() { g.why.clone() } else { "It could not be kept." }
             out.push(.Say(if why == WRONG { "What came was not what $who offered, so it was thrown away." } else { why })); out.push(.Press([("Ask for it again", keep)])) }
         _ => {}
@@ -206,7 +214,7 @@ pub fn plain(text: str) -> Option<str> {
     match home.passing.read(text) { .Some(.Offer(t)) => .Some("${what(t)} ${t.name}"), .Some(_) => .Some(""), .None => .None }
 }
 
-fn what(t: home.passing.Tag) -> str { if t.change { "The change to MootStone" } else { "The app" } }
+fn what(t: home.passing.Tag) -> str { if t.look { "The look" } else if t.change { "The change to MootStone" } else { "The app" } }
 
 // ---- What you press
 
@@ -220,6 +228,8 @@ pub enum Press {
     Apps
     /// The page of a change that came.
     Change(str)
+    /// You do not want this look, which is here.
+    Leave(str)
 }
 
 fn letter(s: mootstone.shore.State, with: str, n: u64) -> Option<home.passing.Tag> {
@@ -232,22 +242,57 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .Share(id) => ask(mut s, id)
         .Apps => s.go_to(.Making)
         .Change(id) => s.go_to(.Changed(id))
+        .Leave(id) => mootstone.guest.leave(mut s, id)
         .Keep(with, n) => {
             let .Some(t) = letter(s, with, n) else { return }
             if s.demo { s.notice = "This home is invented, so nothing was asked for."; return }
-            put(mut s, Gift { sha256: t.sha256.clone(), with: with.clone(), mine: false, name: t.name.clone(), size: t.size, step: .Asked, change: t.change, words: t.words.clone(), due_ms: s.unix_ms + ASK_AGAIN_MS })
+            put(mut s, Gift { sha256: t.sha256.clone(), with: with.clone(), mine: false, name: t.name.clone(), size: t.size, step: .Asked, change: t.change, look: t.look, words: t.words.clone(), due_ms: s.unix_ms + ASK_AGAIN_MS })
             tell(mut s, with, .Want(t.sha256.clone()))
         }
         .No(with, n) => {
             let .Some(t) = letter(s, with, n) else { return }
             if s.demo { return }
-            put(mut s, Gift { sha256: t.sha256.clone(), with: with.clone(), mine: false, name: t.name.clone(), size: t.size, step: .Declined })
+            put(mut s, Gift { sha256: t.sha256.clone(), with: with.clone(), mine: false, name: t.name.clone(), size: t.size, step: .Declined, change: t.change, look: t.look })
             tell(mut s, with, .No(t.sha256.clone()))
         }
     }
 }
 
 fn tell(mut s: mootstone.shore.State, with: str, w: home.passing.Word) { mootstone.pages.write(mut s, with, "", "", home.passing.text(w), 0) }
+
+// ---- Looks that come by boat
+
+/// The newest look that somebody offers and that you have not answered: who sent it, and the number of the letter.
+fn brought(s: mootstone.shore.State, p: home.model.Person) -> Option<(str, u64)> {
+    let best: Option<(str, u64, u64)> = .None
+    for t in s.talks {
+        if !p.agents.contains(t.agent) { continue }
+        for l in t.lines {
+            if l.mine || best is .Some(b) && b.2 > l.at_ms { continue }
+            if home.passing.read(l.text) is .Some(.Offer(tag)) && tag.look && gift(s, tag.sha256, t.agent, false).is_none() { best = .Some((t.agent.clone(), l.id, l.at_ms)) }
+        }
+    }
+    if best is .Some(b) { .Some((b.0.clone(), b.1)) } else { .None }
+}
+
+/// Whether a boat with a look lies at this person's house.
+pub fn brings(s: mootstone.shore.State, p: home.model.Person) -> bool { if s.far is .Some(f) { f.brings.contains(p.id) } else { brought(s, p).is_some() } }
+
+/// You pressed the boat: what is in it is fetched, and you see it in the talk with whoever sent it.
+pub fn boat(mut s: mootstone.shore.State, person: str) {
+    let .Some(h) = s.home else { return }
+    let .Some(p) = h.who(person) else { return }
+    let one = brought(s, p)
+    s.go_to(.Person(person.clone()))
+    if one is .Some((with, n)) { press(mut s, .Keep(with, n)) }
+}
+
+/// The look that you wear now and that the agent `with` has too, by the hash that both know it by.
+pub fn same(s: mootstone.shore.State, with: str) -> Option<str> {
+    let .Some(w) = s.wish.worn else { return .None }
+    for g in s.kept.gifts { if g.look && g.with == with && g.app == w.id && w.rev == (if g.mine { g.rev } else { g.sha256 }) && (if g.mine { g.step is .Has } else { g.step is .Kept }) { return .Some(g.sha256.clone()) } }
+    .None
+}
 
 // ---- What happens by itself
 
@@ -308,7 +353,7 @@ pub fn hear(mut s: mootstone.shore.State, move n: News) {
             let .Some(p) = h.who(person) else { return }
             let with = mootstone.pages.address(s, h, p)
             if with.is_empty() { s.notice = "x0x has not told us where ${p.name} can be reached."; return }
-            put(mut s, Gift { sha256: t.sha256.clone(), with: with.clone(), mine: true, name: t.name.clone(), size: t.size, step: .Offered, change: t.change, app: id, heard_ms: s.unix_ms })
+            put(mut s, Gift { sha256: t.sha256.clone(), with: with.clone(), mine: true, name: t.name.clone(), size: t.size, step: .Offered, change: t.change, look: t.look, rev: if mootstone.changing.one(s, id) is .Some(a) { a.rev.clone() } else { "" }, app: id, heard_ms: s.unix_ms })
             s.go_to(.Person(person))
             tell(mut s, with, .Offer(t))
         }
@@ -397,9 +442,10 @@ fn store(own: str) -> str { std.path.join(own, "passing") }
 
 fn parcel_file(own: str, sha256: str) -> str { std.path.join(store(own), home.passing.file(sha256)) }
 
-pub fn work(d: Option<home.wire.Door>, own: str, move e: Errand) -> News needs { std.sys.Fs, http.Client } {
+pub fn work(d: Option<home.wire.Door>, own: str, move e: Errand, house: str = "") -> News needs { std.sys.Fs, http.Client } {
     match move e {
         .Pack(id, name, words, change) => .Packed(id.clone(), if change { pack_change(own, id, name, words) } else { pack(own, id, name, words) })
+        .Wrap(g) => .Packed(g.id.clone(), pack_look(own, g, house))
         .Offer(g) => {
             let .Some(d) = d else { return .Offered(g.sha256, g.with, .Err("")) }
             // It has to be the very file that was offered.
@@ -436,6 +482,13 @@ fn pack_change(own: str, id: str, name: str, words: str) -> std.Result<home.pass
     .Ok(home.passing.Tag { sha256, name: name.clone(), words: words.clone(), size: bytes.len(), change: true })
 }
 
+fn pack_look(own: str, g: mootstone.guest.Giving, house: str) -> std.Result<home.passing.Tag, str> needs { std.sys.Fs } {
+    let bytes = match mootstone.guest.pack(own, g, house) { .Ok(x) => x, .Err(why) => return .Err(why) }
+    let size = bytes.len()
+    let sha256 = try { lay_out(own, bytes)? } catch { x => return .Err(x.why) }
+    .Ok(home.passing.Tag { sha256, name: g.name.clone(), words: g.words.clone(), system: parcel.system(std.os.target(), std.os.host_cpu()), size, change: true, look: true })
+}
+
 /// Puts it where x0x can take it from, under its hash.
 fn lay_out(own: str, bytes: Vec<u8>) -> str needs { std.sys.Fs } fails { mootstone.bench.Stuck } {
     let sha256 = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
@@ -447,6 +500,7 @@ fn lay_out(own: str, bytes: Vec<u8>) -> str needs { std.sys.Fs } fails { mootsto
 fn keep(own: str, g: Gift, who: str, path: str) -> std.Result<str, str> needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, home.passing.MOST_BYTES)? } catch { _ => return .Err("It could not be read.") }
     if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != g.sha256 { return .Err(WRONG) }
+    if g.look { return mootstone.guest.receive(own, bytes.view_of(), g.sha256, g.name, g.words, who) }
     if g.change { return mootstone.bench.receive(own, bytes.view_of(), g.sha256, g.name, g.words, who) }
     let p = try { parcel.open(bytes.view_of())? } catch { t => return .Err(t.why) }
     // It is called what you were told when you said yes.

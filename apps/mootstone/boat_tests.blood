@@ -1,0 +1,62 @@
+/// Tests of the small boat that brings a look of a friend's.
+namespace mootstone.looking
+
+/// The loch of the invented home where so many have sent a look.
+priv fn brought(sent: u64, crowd: u64, w: f32, h: f32, dark: bool = false) -> (mootstone.shore.State, Seen) {
+    let s = posed(w, h, someone(crowd), .Loch).ear.s.clone()
+    mootstone.pages.listen(mut s, home.demo.sent(sent), [])
+    if dark { s.theme = .Dark }
+    let size = mootstone.shore_view.loch_size(w, h)
+    if s.home is .Some(all) { let fit = home.place.houses(all, home.place.bank(all, size.w), 0.0, home.place.Bank {}).fit; mootstone.bank.fitted(mut s, fit) }
+    let v = lying(s, w, h)
+    (s, v)
+}
+
+priv fn lying(s: mootstone.shore.State, w: f32, h: f32) -> Seen {
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, w, h)
+    let sh = ui.FakeShell {}
+    let by = Drawn {}
+    for _ in 0..2 { sc.invalidate(); let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v); by = drawn(v) }) }
+    seen(sc, by, w, h)
+}
+
+priv fn boats(v: Seen) -> Vec<Press> { [p.clone() for p in v.presses if p.does is .Boat(_)] }
+
+test "a look that came lies in a boat before the house of whoever sent it" {
+    let (s, v) = brought(1, 0, 1240.0, 800.0)
+    let all = boats(v)
+    assert all.len() == 1 && all[0].does == .Boat("9f21c07be4a8")
+    if all[0].says != "Rowan · 9f21 sent you a look. Shows it." { std.test.fail_msg(all[0].says) }
+    assert all[0].says == "Rowan · 9f21 sent you a look. Shows it."
+    // It is painted, and says nothing more than that.
+    assert all[0].tints.len() > 5 && !v.texts.any({ t => t.of is .Some(p) && v.presses[p].does is .Boat(_) })
+    let .Some(house) = v.presses.find({ p => p.loch && p.does == .Open(.Person("9f21c07be4a8")) }) else { assert false; return }
+    assert all[0].at.y > house.at.y && std.f32.abs(all[0].at.x + all[0].at.w / 2.0 - house.at.x - house.at.w / 2.0) < 30.0
+    assert boats(brought(0, 0, 1240.0, 800.0).1).is_empty()
+    // Pressed, it shows the talk with them.
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, .Boat("9f21c07be4a8"), mut cmds)
+    assert s.topic == .Person("9f21c07be4a8")
+}
+
+test "the boats of looks lie over no name, no island and no other boat" {
+    for (w, h) in [(740.0f32, 620.0f32), (1240.0, 800.0), (1700.0, 1000.0), (420.0, 820.0)] {
+        for (sent, crowd) in [(1u64, 0u64), (4, 0), (6, 30)] {
+            let (_, v) = brought(sent, crowd, w, h, sent == 4)
+            let all = boats(v)
+            assert !all.is_empty()
+            for i in 0..all.len() {
+                assert all[i].at.x >= 0.0 && all[i].at.x + all[i].at.w <= v.loch.w
+                for t in v.texts { if t.loch && shares(all[i].at, t.at) { std.test.fail_msg("$w by $h, $sent sent: a boat lies over ${t.says}") } }
+                for p in v.presses { if p.loch && !(p.does == all[i].does) && shares(all[i].at, p.at) { std.test.fail_msg("$w by $h, $sent sent: a boat lies over ${p.says}") } }
+            }
+        }
+    }
+}
+
+test "a look that draws the loch in its own process is told of the boat too" {
+    let (s, _) = brought(1, 0, 1240.0, 800.0)
+    s.far = .Some(mootstone.skin.Far { wrote: [], sends: [], calls: [], brings: ["u-tam"], asks: false, awake: true, out: .None })
+    let all = boats(lying(s, 1240.0, 800.0))
+    assert all.len() == 1 && all[0].does == .Boat("u-tam")
+}

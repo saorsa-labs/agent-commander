@@ -98,7 +98,10 @@ pub fn person_state(p: home.model.Person) -> str {
 }
 
 /// Whose it is: `✓` when x0x has checked it, `~` when nobody has proven it. It says nothing about the name.
-pub fn mark(p: home.model.Person) -> str { if p.proven { "✓" } else { "~" } }
+pub fn mark(p: home.model.Person) -> str { if !p.seal.is_empty() { p.seal.clone() } else if p.proven { "✓" } else { "~" } }
+
+/// One or two letters for a circle without a picture.
+pub fn first(p: home.model.Person) -> str { if p.first.is_empty() { home.names.initials(p.name) } else { p.first.clone() } }
 
 /// The same with `✎` before it when you gave the name. Where a name comes from never hides whose it is.
 pub fn marks(p: home.model.Person) -> str { if p.yours { "✎${mark(p)}" } else { mark(p) } }
@@ -125,7 +128,7 @@ pub fn several(h: home.model.Home, m: home.model.Common) -> str {
 }
 
 /// The name of a share on the loch, with `~` when nobody has proven whose it is.
-pub fn share_name(s: home.model.Share, max: u64) -> str { if s.unsure { "${home.names.cut(s.name, max - 2)} ~" } else { x0x_base.text.clean_capped(s.name, max) } }
+pub fn share_name(s: home.model.Share, max: u64) -> str { if s.unsure { "${home.names.cut(s.name, max - 2)} ${if s.seal.is_empty() { "~" } else { s.seal.clone() }}" } else { x0x_base.text.clean_capped(s.name, max) } }
 
 pub fn share_line(h: home.model.Home, s: home.model.Share) -> str {
     let who = person_name(h, s.person)

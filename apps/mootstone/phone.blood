@@ -21,6 +21,8 @@ pub enum Press {
     Menu
     Microphone(str)
     Speaker(str)
+    /// Sends the face with this number.
+    Face(u64)
 }
 
 /// What stands in the bar for a while after a call.
@@ -64,6 +66,11 @@ pub struct Phone {
     /// What the bar says for a moment instead of the time: that a chosen device is gone, or why the camera went off or the screen is not
     /// shared any more.
     pub note: Option<(str, u64)> = .None
+    /// The faces that float up now, how many ever did, those that came a moment ago, and when you sent the last one.
+    pub risen: Vec<Risen> = []
+    pub risen_so_far: u64 = 0
+    pub had: Vec<Had> = []
+    pub sent_at: Option<u64> = .None
 }
 
 /// One line of the bar.
@@ -310,16 +317,19 @@ pub fn pretend(mut s: mootstone.shore.State) {
     }
     let now = s.now_ms
     play(mut s, .Tick, now)
+    pretend_faces(mut s)
 }
 
 /// Shows an invented call: `ringing`, `talking`, `muted`, `quiet`, `menu`, `incoming`, `second`, `refused`,
 /// `over`, `elsewhere`, `seen` when they are seen, `both` when you are, too,
 /// `only-me` when you alone are, `large` for the whole window, `screen` when they share theirs, `sharing` and
-/// `sharing-all` when you do, `choosing` before that, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
+/// `sharing-all` when you do, `choosing` before that, `faces`, `faces-seen` and `faces-large` with faces to send, `gone` for a microphone that is gone, `unable` for a system without a voice box, or `unlinked` for an agent
 /// without an owner that calls.
 pub fn pose(mut s: mootstone.shore.State, how: str) {
     let (rowan, isla, id) = ("a-rowan", "a-isla", "c-1")
     let now = s.now_ms
+    if how.starts_with("faces") { share_faces(mut s, rowan) }
+    let how = match how { "faces" => "talking", "faces-seen" => "both", "faces-large" => "large", _ => how.clone() }
     let ringing = calls.call.Told { id: id.clone(), agent: rowan.clone(), incoming: false, stage: .Ringing }
     s.phone.shown.devices = [
         voice_box.Device { id: "d-1", name: "Desktop microphone", microphone: true, speaker: false, default_microphone: true, default_speaker: false }

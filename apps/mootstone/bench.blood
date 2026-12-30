@@ -53,6 +53,12 @@ pub struct Alter {
     pub quick: bool = false
     /// It changes nothing but the loch, so it can run in a process of its own.
     pub apart: bool = false
+    /// It came from a friend, or lies on one that did. It runs only apart, and never learns a name.
+    pub guest: bool = false
+    /// The faces that can be sent in a call while this is on.
+    pub faces: Vec<str> = []
+    /// Its program was put together by whoever gave it to you, and not here.
+    pub brought: bool = false
     /// The look that it came on top of, or `""`.
     pub on: str = ""
     /// It puts right what was wrong with that one.
@@ -72,6 +78,9 @@ pub struct Alter {
     pub secs: u64 = 0
 }
 
+/// Whether it is kept from every name and every word: one from a friend, and one with a way out, which are its faces.
+pub fn Alter.blind(a: Alter) -> bool { a.guest || !a.faces.is_empty() }
+
 /// The look that is there again without this one, or `""`.
 pub fn Alter.below(a: Alter) -> str { if a.mends { a.under.clone() } else { a.on.clone() } }
 
@@ -89,6 +98,8 @@ pub enum Task {
     Check(Alter, Hand)
     /// Has a look made: by whom, of what, and how it is looked at.
     Look(Alter, Hand, str, mootstone.quick.View)
+    /// Makes a look that a friend gave you ready to be looked at, in a window like this.
+    Guest(Alter, mootstone.quick.View)
     /// Carries the looks over to this version.
     Fit
     /// Makes the looks of another machine ready for this one: the file, the number of the press, and its machine.
@@ -224,13 +235,13 @@ pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync
     loop {
         let t = try { tasks.recv()? } catch { _ => return }
         let a = match t {
-            .Make(a, _, _) | .Check(a, _) | .Look(a, _, _, _) => a.clone()
+            .Make(a, _, _) | .Check(a, _) | .Look(a, _, _, _) | .Guest(a, _) => a.clone()
             .Fit => { let why = try { b.fit()?; "" } catch { x => x.why.clone() }; let _ = tell.send(.Fitted(why)); continue }
             .Come(path, count, by) => { let c = try { b.come(path, count, by)? } catch { x => Came { count, by: by.clone(), why: if x.why.is_empty() { "It did not work." } else { x.why.clone() } } }; let _ = tell.send(.Came(c)); continue }
             .Ahead(h, new) => { ahead(own, h, new); continue }
         }
         let from = std.sys.Clock.now()
-        try { b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
+        try { b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() || a.guest { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
         a.secs = (std.sys.Clock.now() - from) / 1_000_000_000
         keep(own, a)
         let _ = tell.send(.Over(a))
@@ -260,6 +271,7 @@ struct Bench { own: str, around: mootstone.desk.Around, src: Source }
 
 fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
     if t is .Look(_, h, thing, view) { b.quick(mut a, h, thing, view, orders, tell)?; return }
+    if t is .Guest(_, view) { b.guest(mut a, view, orders, tell)?; return }
     if b.own.is_empty() || !good(a.id) { fail Stuck { why: "There is no place for it." } }
     let _ = try std.sys.Fs.create_dir_mode(b.own, 0o700)
     let dir = folder(b.own, a.id)
@@ -292,7 +304,7 @@ fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.O
     if diff.len() > MOST_READ { a.stage = .Refused; fail Stuck { why: "It is too long for anybody to read it well, so it was not built." } }
     a.stage = .Reading
     b.now(a, tell)
-    let reader = match t { .Make(_, _, r) | .Check(_, r) => r, .Look(_, _, _, _) | .Fit | .Come(_, _, _) | .Ahead(_, _) => return }
+    let reader = match t { .Make(_, _, r) | .Check(_, r) => r, .Look(_, _, _, _) | .Guest(_, _) | .Fit | .Come(_, _, _) | .Ahead(_, _) => return }
     let room = "$dir/room"
     let _ = try std.sys.Fs.remove_tree(room)
     if (try std.sys.Fs.make_dir_all(room)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
@@ -350,11 +362,30 @@ fn pass_on(from: std.sync.Channel<acp.work.Said>, to: std.sync.Channel<Told>) {
     loop { match try from.recv() { .Ok(.Doing(x)) => { let _ = to.try_send(.Doing(x)) }, .Ok(_) => {}, .Err(_) => return } }
 }
 
+/// Whether Apple's tools are here. Without them macOS has a program under the name of git that opens a window, so it is
+/// never started to find out. This one only answers.
+fn apples() -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return true }
+    let cmd = std.sys.command("/usr/bin/xcode-select")
+    cmd.args = ["-p"]
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 10_000_000_000
+    let at = try { let r = std.sys.Process.run_status(cmd)?; if r.status is .Code(0) { r.stdout.trim().clone() } else { "" } } catch { _ => "" }
+    !at.is_empty() && mootstone.lasting.there("$at/usr/bin/git")
+}
+
+/// Whether MootStone can be put together on this computer.
+fn Bench.can_build(b: Bench) -> bool needs { std.sys.Fs, std.sys.Process } { mootstone.lasting.there("${b.tools()}/v$BLOOD/blood") && apples() }
+
+/// Where the untouched code of this version is kept, once it was fetched.
+fn clean_at(own: str, src: Source) -> str { "${top(own)}/source/${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${src.url} ${src.at}").view_of()))[..16]}" }
+
 /// The untouched code of this version, and its commit. It is fetched once.
 fn Bench.source(b: Bench) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    if !apples() { fail Stuck { why: "Apple's tools for developers are not on this computer." } }
     let store = "${top(b.own)}/source"
-    let name = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${b.src.url} ${b.src.at}").view_of()))[..16].clone()
-    let at = "$store/$name"
+    let at = clean_at(b.own, b.src)
     if !(std.sys.Fs.exists(at) ?? false) {
         if (try std.sys.Fs.make_dir_all(store)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
         let part = "$at.part"
