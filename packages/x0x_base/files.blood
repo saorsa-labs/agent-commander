@@ -5,6 +5,8 @@
 /// - Every offer is kept in memory only, on both sides. It has no end of its own, and is gone once x0x starts again.
 /// - x0x checks the hash of what arrives, and gives a path only when it was right.
 /// - An offer that failed cannot be taken any more, even when the other side still sees it. It has to be sent again.
+/// - x0x tells of every change by itself, over a stream that stays open: `listen`. So nobody has to ask again and again.
+/// - An offer from somebody whom x0x does not know stands on a list of its own. This app only counts those.
 namespace x0x_base.files
 
 /// The most that x0x sends at once.
@@ -13,6 +15,9 @@ pub const MOST_BYTES: u64 = 1_073_741_824
 const TELL_MS: u64 = 90_000
 const LOOK_MS: u64 = 10_000
 const MOST_REPLY: u64 = 8_388_608
+/// x0x says something at least every 15 seconds while the stream is open. After this long without a word it is dead.
+const QUIET_MS: u64 = 45_000
+const MOST_PART: u64 = 65_536
 
 @derive(Copy, Eq, Show)
 pub enum Direction { Sending, Receiving }
@@ -45,6 +50,19 @@ pub struct Transfer {
     pub error: Option<str>
     /// Where a file that arrived lies. As x0x gave it, so it can be opened. Clean it before it is shown.
     pub output_path: Option<str>
+    /// When it was offered, in Unix milliseconds, or 0 when x0x did not say.
+    pub at_ms: u64 = 0
+}
+
+/// What x0x tells while somebody listens, as far as files go.
+@derive(Copy, Eq, Show)
+pub enum Word {
+    /// The stream has just been opened, or something was missed. Whatever is known may be old.
+    Anew
+    /// Files were offered, taken, refused, or have ended.
+    Changed
+    /// Only more bytes have come.
+    Moved
 }
 
 @derive(std.Json)
@@ -70,7 +88,11 @@ struct Row {
     status: str
     error: Option<str>
     output_path: Option<str>
+    started_at_unix_ms: Option<u64>
 }
+
+@derive(std.Json)
+struct CountReply { ok: Option<bool>, count: Option<u64> }
 
 /// An id as x0x makes it: a UUID in small letters. It goes into an address, so nothing else is let through.
 pub fn is_transfer_id(s: str) -> bool {
@@ -130,9 +152,60 @@ pub fn list(e: x0x_base.daemon.Endpoint) -> Vec<Transfer> needs { http.Client } 
             status: status_of(x.status)
             error: match x.error { .Some(s) => .Some(x0x_base.text.clean_capped(s, 200)), .None => .None }
             output_path: x.output_path.clone()
+            at_ms: x.started_at_unix_ms ?? 0
         })
     }
     out
+}
+
+/// How many files were offered by somebody whom x0x does not know. Nothing else of them is read. An older x0x drops such
+/// offers and has no such list.
+pub fn strangers(e: x0x_base.daemon.Endpoint) -> u64 needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    let (status, text) = ask(x0x_base.daemon.build_auth_request(e, .Get, "/files/requests")?, LOOK_MS, "x0x gave no answer in time.")?
+    if status == 404u16 { return 0 }
+    if status != 200u16 { fail trouble("x0x could not say how many files strangers offered.") }
+    let r = try { std.json.decode<CountReply>(text)? } catch { _ => fail unclear() }
+    r.count ?? 0
+}
+
+/// Listens to x0x until the stream ends or `heard` says `false`, and tells `heard` whenever the files may be different.
+/// The first word comes as soon as x0x listens to us, so nothing falls between a list that is read then and what follows.
+/// True when anything came at all.
+///
+/// It needs an `http.Client` that hands over an answer while it is still coming, such as `http.Client.Reactor`.
+/// `http.ClientFetch` waits for the end of it, and this one has none.
+pub fn listen(e: x0x_base.daemon.Endpoint, heard: |Word| -> bool) -> bool needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    let limits = http.ClientTimeout { connect_ms: 2000, headers_ms: LOOK_MS, total_ms: 0, idle_ms: QUIET_MS }
+    let req = x0x_base.daemon.build_auth_request(e, .Get, "/events")?
+    let got = try { http.Client.open((move req).with_timeout(limits).with_max_response_bytes(std.u64.MAX))? } catch { _ => fail trouble("x0x does not answer.") }
+    let (status, _, body) = http.OpenedResponse.into_parts(move got)
+    let any = false
+    if status == 200u16 && heard(.Anew) {
+        let p = http.SseParser.new()
+        loop {
+            let part = try { http.Client.read_body(mut body, MOST_PART)? } catch { _ => break }
+            if !part.data.is_empty() { any = true }
+            if words(mut p, part.data) is .Some(w) { if !heard(w) { break } }
+            if part.done { break }
+        }
+    }
+    let _ = try http.Client.close_body(move body)
+    if status != 200u16 { fail trouble("x0x does not tell what becomes of files.") }
+    any
+}
+
+/// What a piece of the stream says of files, all of it in one word: the one that asks for the most.
+fn words(mut p: http.SseParser, part: [u8]) -> Option<Word> {
+    let out: Option<Word> = .None
+    let at: u64 = 0
+    loop {
+        match try p.step(part, mut at) {
+            .Ok(.None) => return out
+            .Ok(.Some(x)) => if x.event == "resync" { out = .Some(.Anew) } else if x.event == "file:progress" { if out.is_none() { out = .Some(.Moved) } } else if x.event.starts_with("file:") { if !(out is .Some(.Anew)) { out = .Some(.Changed) } }
+            // A line that is too long, or no text. Nobody knows what it said.
+            .Err(_) => out = .Some(.Anew)
+        }
+    }
 }
 
 /// Takes a file that was offered. The bytes then come by themselves, and `list` says how far they are. When this fails
