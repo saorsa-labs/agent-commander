@@ -1,0 +1,155 @@
+namespace mootstone.card
+
+/// Letters that are all half as wide as they are high.
+fn ruler(text: str, font: ui.Font) -> f32 { std.text.char_count(text).to_f32() * font.size_pt / 2.0 }
+
+fn of(look: talk_key.Look, words: str, hint: str) -> mootstone.hearing.Mark { mootstone.hearing.Mark { look, title: "To Fae", words: words.clone(), hint: hint.clone() } }
+
+fn laid(look: talk_key.Look, words: str, hint: str) -> Sheet { lay(of(look, words, hint), { t, f => ruler(t, f) }) }
+
+fn many(n: u64) -> str { std.text.join([ "word$i" for i in 0..n ], " ") }
+
+test "it is as high as the one on the Mac" {
+    // The same as in "pictures of every look have the size of their words", at one pixel for each point.
+    for (look, words, tall) in [(talk_key.Look.Listening, "", 84.0f32), (.Listening, "Is it", 109.0), (.Writing, "", 84.0), (.Words, "Is it Thursday?", 84.0), (.Answer, "It is.", 84.0), (.Trouble, "There is no microphone.", 84.0), (.Words, many(90), 159.0), (.Answer, many(90), 159.0), (.Words, "<b>one</b>\n\n\ntwo", 84.0)] {
+        assert laid(look, words, "Hint").tall == tall
+    }
+    let wordless = laid(.Trouble, "", "")
+    assert wordless.tall == 50.0 && wordless.lines.is_empty()
+}
+
+test "of what you say the end stays, and of what she says the start" {
+    let (yours, hers) = (laid(.Words, many(90), ""), laid(.Answer, many(90), ""))
+    assert yours.lines.len() == 4 && hers.lines.len() == 4
+    assert yours.lines[0].starts_with("…word") && yours.lines[3].ends_with("word89")
+    assert hers.lines[0].starts_with("word0 word1") && hers.lines[3].ends_with("…")
+    for line in yours.lines { assert ruler(line, WORDS) <= ROOM }
+    for line in hers.lines { assert ruler(line, HERS) <= ROOM }
+    assert laid(.Words, "One two.", "").lines == ["One two."]
+}
+
+test "lines stay as they are while more is said" {
+    let all = break_up(many(12), WORDS, true, { t, f => ruler(t, f) })
+    let more = break_up(many(20), WORDS, true, { t, f => ruler(t, f) })
+    assert all.len() == 2 && more.len() >= 3 && more[0] == all[0]
+}
+
+test "a word that is longer than a line goes on in the next one" {
+    let long = std.text.join(Vec.filled<str>(70, "é"), "")
+    let s = laid(.Words, "So ${long} it is", "")
+    assert s.lines[0] == "So" && std.text.char_count(s.lines[1]) == 48 && s.lines[2] == "${std.text.join(Vec.filled<str>(22, "é"), "")} it is"
+    let without_end = laid(.Answer, std.text.join(Vec.filled<str>(400, "é"), ""), "")
+    assert without_end.lines.len() == 4 && without_end.lines[3].ends_with("é…") && ruler(without_end.lines[3], HERS) <= ROOM
+}
+
+test "Chinese is broken between its signs" {
+    let s = laid(.Words, "abc ${std.text.join(Vec.filled<str>(60, "渡"), "")}", "")
+    assert s.lines.len() == 2 && s.lines[0].starts_with("abc 渡") && std.text.char_count(s.lines[0]) == 48
+}
+
+test "what turns text around does not come in, and what is written from the right stands there" {
+    assert plain("  a\u{202E}b\u{200F}\n\t c\u{0} ", 100) == "ab c" && plain("abcdef", 3) == "abc"
+    assert laid(.Words, "מה חדש היום?", "").right && !laid(.Words, "What is חדש?", "").right && !laid(.Words, "12", "").right
+}
+
+test "the hint gets a line of its own only when there is no room beside the title" {
+    let short = laid(.Words, "One", "Press both keys twice to send")
+    assert !short.below && short.tall == 84.0
+    let m = of(.Words, "One", "Press both keys twice to send, or go on speaking for as long as you like")
+    let long = lay(m, { t, f => ruler(t, f) })
+    assert long.below && long.tall == 107.0 && long.hint == m.hint
+    m.title = many(40)
+    let both = lay(m, { t, f => ruler(t, f) })
+    assert both.title.ends_with("…") && ruler(both.title, TITLE) <= ROOM - LIT
+}
+
+/// How far from its rest the water gets anywhere.
+fn highest(now: Moment) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..101 { most = std.f32.max(most, std.f32.abs(wave(i.to_f32() / 100.0, now))) }
+    most
+}
+
+test "the water is fast at its ends, moves with the voice, and comes to rest" {
+    let loud = Moment { seconds: 1.05, level: 0.68 }
+    assert std.f32.abs(wave(0.0, loud)) < 0.001 && std.f32.abs(wave(1.0, loud)) < 0.001
+    assert highest(loud) > 5.0 && highest(loud) < WATER / 2.0
+    assert highest(Moment { seconds: 1.05 }) > 0.3 && highest(Moment { seconds: 1.05 }) < 1.0
+    assert highest(Moment { seconds: 1.05, level: 0.68, rest: 1.0 }) == 0.0
+    for look in [talk_key.Look.Listening, .Writing] {
+        for still in [false, true] {
+            for i in 0..101 { let a = shine(i.to_f32() / 100.0, look, still, loud); assert a >= -0.001 && a <= 1.001 }
+        }
+    }
+}
+
+test "it gets loud fast and quiet slowly" {
+    let up = Moment {}.after(.Listening, 1.0, 0, 33)
+    let down = Moment { level: 1.0 }.after(.Listening, 0.0, 0, 33)
+    assert up.level > 0.45 && up.level < 0.5 && down.level > 0.85 && down.level < 0.9 && up.rest == 0.0
+    // After a long sleep it does not jump, and while writing nothing is loud.
+    assert Moment {}.after(.Listening, 1.0, 0, 9000).level < 0.9
+    let rests = Moment { level: 0.5 }.after(.Writing, 1.0, 700, 33)
+    assert rests.level < 0.5 && rests.rest > 0.85 && rests.rest < 0.87
+}
+
+test "it stands in the middle of the lower edge, also on a screen with other points" {
+    let at = spot(ui.DisplayMetrics { visible: std.simd.f32x4.from_array([1000.0, 100.0, 1200.0, 700.0]), scale: 1.5, ..ui.DisplayMetrics.zero() })
+    assert at == Spot { middle: 1600.0, foot: 770.0, scale: 1.5 }
+    assert at.corner(84.0, 1.5) == (1370.0, 686.0) && at.corner(134.0, 1.5) == (1370.0, 636.0)
+    assert at.corner(84.0, 1.0) == (2055.0, 1029.0)
+}
+
+test "a notice does not change with every word" {
+    let (hears, more) = (of(.Listening, "", "Let go when you are done"), of(.Listening, "Is it", "Let go when you are done"))
+    assert notice(hears, .None) == .Some(("To Fae", "Let go when you are done")) && notice(more, .Some(hears.clone())) is .None
+    let writes = of(.Writing, "Is it", "")
+    assert notice(writes, .Some(more.clone())) is .None
+    let done = of(.Words, "Is it Thursday?", "Press both keys twice to send")
+    assert notice(done, .Some(writes.clone())) == .Some(("To Fae", "Is it Thursday?\nPress both keys twice to send"))
+    let sent = mootstone.hearing.Mark { look: .Writing, title: "Fae", words: "Waking", hint: "" }
+    assert notice(sent, .Some(done.clone())) == .Some(("Fae", "Waking"))
+    assert notice(mootstone.hearing.Mark { look: .Writing, title: "Fae", words: "Thinking", hint: "" }, .Some(sent.clone())) is .None
+}
+
+test "every pose has a mark, and all of it can be pressed" {
+    for how in ["listening", "writing", "heard", "answer", "trouble"] {
+        let s = mootstone.shore.State { demo: true }
+        mootstone.hearing.pose(mut s, how)
+        let .Some(m) = mootstone.hearing.mark(s) else { assert false; return }
+        let sheet = lay(m, { t, f => ruler(t, f) })
+        let p = Shown { letters: Letters { wide: [ruler(l, WORDS) for l in sheet.lines] }, sheet: move sheet, dark: false }
+        let scene = ui.Scene.open<Msg>(64, WIDE, p.sheet.tall)
+        let _ = scene.step_with(p, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+        let (tree, shown) = (scene.slab.v.decl, scene.slab.shown)
+        assert tree.msg.filter({ x => x.is_some() }).len() == 1
+        let at = tree.msg.find_index({ x => x.is_some() }) ?? 0
+        assert shown.presented[at] == ui.Rect.new(0.0, 0.0, WIDE, p.sheet.tall)
+    }
+}
+
+/// The window itself, painted and never shown.
+fn unseen(m: mootstone.hearing.Mark) -> Card needs { ui.WindowHost } {
+    let win = ui.Window.open(WIDE, 100.0, "MootStone", .Light, .Headless { scale: .Retina2x })
+    let shown = set(win, m, false)
+    Card { win: move win, scene: ui.Scene.open<Msg>(64, WIDE, shown.sheet.tall), events: [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 } for _ in 0..32], shown: move shown, at: .None, born: 1000, since: 1000, last: 0 }
+}
+
+test "it moves only as often as it has to, and a click is told once" {
+    provide { ui.WindowHost } {
+        let c = unseen(of(.Listening, "Is it", "Let go when you are done"))
+        defer c.win.close()
+        // Where nothing can be painted there is nothing to try.
+        if !c.win.is_open() { return }
+        assert c.turn(1.0, 1000) == .Some(false) && c.last == 1000 && c.moves()
+        assert c.turn(1.0, 1010) == .Some(false) && c.last == 1000
+        assert c.turn(1.0, 1033) == .Some(false) && c.last == 1033 && c.shown.now.level > 0.4
+        c.change(of(.Words, "Is it Thursday?", "Press both keys twice to send"), true, false, 1050)
+        assert c.shown.sheet.tall == 84.0 && c.since == 1050 && !c.moves()
+        assert c.turn(0.0, 1060) == .Some(false) && c.last == 1060
+        assert c.turn(0.0, 5000) == .Some(false) && c.last == 1060
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] { assert c.win.post_event(kind, 0, 450 * 16, 10 * 16) }
+        assert c.turn(0.0, 5010) == .Some(true)
+        assert c.turn(0.0, 5020) == .Some(false)
+    }
+}

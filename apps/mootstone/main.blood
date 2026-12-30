@@ -35,6 +35,8 @@ struct Options {
     /// How the invented home shows the model that Fae needs: `offer`, `going`, `paused` or `failed`.
     gift: str = ""
     hearing: str = ""
+    /// Save a picture of what stands over other apps, posed as `mootstone.hearing.pose` says. It is not in the help.
+    card: str = ""
     /// Another program that turns speech into text than the one beside this app.
     ear: str = ""
     /// So many people of the invented home have each sent a look.
@@ -155,6 +157,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--mind-key" => { out.mind_key = next; i += 1 }
             "--gift" => { out.gift = next; i += 1 }
             "--hearing" => { out.hearing = next; i += 1 }
+            "--card" => { out.card = next; i += 1 }
             "--ear" => { out.ear = next; i += 1 }
             "--boats" => { out.boats = std.num.parse_u64(next) catch { _ => 0 }; i += 1 }
             "--classic" => out.classic = true
@@ -559,8 +562,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let opts = options()
     if opts.help { let _ = try std.sys.Stdio.write_out(HELP); return 0 }
     let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, desktop.Native, talk_key.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real(false) } {
+    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, desktop.Native, talk_key.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real(false), ui.WaylandHost } {
         if opts.classic { return classic() }
+        if !opts.card.is_empty() {
+            let s = mootstone.shore.State { demo: true }
+            mootstone.hearing.pose(mut s, opts.card)
+            let .Some(m) = mootstone.hearing.mark(s) else { return 1 }
+            return if mootstone.card.picture(m, opts.dark, false, opts.picture) { 0 } else { 1 }
+        }
         if opts.fit {
             let .Some(src) = code_of(opts.source) else { return 1 }
             if opts.memory.is_empty() { return 1 }
@@ -702,9 +711,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let brings = std.sync.Channel.new<mind.give.Standing>(64)
         defer std.sync.Channel.release(move brings)
         let speech = std.path.join(own, "hearing")
-        let copies = mootstone.hearing.others(x0x_base.places.homes().home)
+        let copies = mootstone.hearing.others(std.os.target(), x0x_base.places.homes())
         if !opts.demo && talk_key.possible() {
-            s.hearing.program = if opts.ear.is_empty() { std.path.join(beside(opts.plain), ear.PROGRAM) } else { opts.ear.clone() }
+            s.hearing.program = if opts.ear.is_empty() { std.path.join(beside(opts.plain), "${ear.PROGRAM}${if std.os.target() is .Windows { ".exe" } else { "" }}") } else { opts.ear.clone() }
             s.hearing.can = !own.is_empty() && (std.sys.Fs.exists(s.hearing.program) ?? false)
             s.hearing.near = copies.any({ c => (try { std.sys.Fs.lstat(c)?.len } catch { _ => 0 }) == mootstone.hearing.file().size })
             mootstone.hearing.begin(mut s, .Look)
@@ -712,7 +721,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // Never in the invented home, whatever is pressed there.
         let hears_here = s.hearing.can && !opts.demo
         // What stands over the other apps now.
-        let mark: Option<mootstone.hearing.Mark> = .None
+        let over = mootstone.card.Over {}
         // What is to be made for you, your answers to who makes it, and what they do. 0 is no limit.
         let orders_made = std.sync.Channel.new<mootstone.workshop.Order>(0)
         defer std.sync.Channel.release(move orders_made)
@@ -962,19 +971,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if skin.waits() { r.wake_now() }
                 mootstone.guest.back(mut s, own, put)
                 if hung_up(mut s, mut r) { r.invalidate(ui.app.MAIN) }
-                r.set_idle_wait_ms(if skin.moves() { mootstone.skin.MOVE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
                 if hears_here {
-                    if talk_key.clicked() { desktop.come(); mootstone.hearing.clicked(mut s); r.invalidate(ui.app.MAIN) }
+                    if over.turn(now_ms()) {
+                        desktop.come()
+                        // Nothing here can raise a window on Linux. One that comes back is on top, as a new one would be.
+                        if std.os.target() is .Linux { let _ = r.with_window(ui.app.MAIN, { mut w => w.set_visible(false); w.set_visible(true) }) }
+                        mootstone.hearing.clicked(mut s)
+                        r.invalidate(ui.app.MAIN)
+                    }
                     // At once, so that nothing listens for a moment longer than it is switched on.
                     mootstone.hearing.turn(mut s)
                     for a in std.mem.take(mut s.hearing.asks) { let _ = wants.try_send(a) }
                     for o in move std.mem.take(mut s.hearing.orders) { let _ = listens.send(move o) }
-                    let now = mootstone.hearing.mark(s)
-                    if now != mark {
-                        if now is .Some(m) { talk_key.show(m.look, m.title, m.words, m.hint, s.dark()) } else { talk_key.hide() }
-                        mark = move now
-                    }
+                    over.show(mootstone.hearing.mark(s), s.dark(), less, now_ms())
                 }
+                let rests = over.wait() ?? ui.app.DEFAULT_IDLE_WAIT_MS
+                r.set_idle_wait_ms(if skin.moves() { std.num.min(mootstone.skin.MOVE_MS, rests) } else { rests })
                 if !opts.demo {
                     mootstone.watch.look(mut s)
                     // While its window cannot be seen, macOS would let it look at the keys only now and then.
@@ -1170,7 +1182,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
             // Whoever closes the window hangs up. The microphone closes at once, and the program stays until x0x knows.
             if calls_here { let _ = orders.send(.Do(.Quit)) }
-            if mark.is_some() { talk_key.hide() }
+            over.hide()
             // Its microphone closes with it.
             std.tasks.Task.cancel(move hearer)
             std.tasks.Task.cancel(move bringer)

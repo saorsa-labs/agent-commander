@@ -24,6 +24,8 @@ pub enum Heard {
     Said(str)
     /// It could not be done, and why.
     Failed(str)
+    /// It needs a newer processor than this one.
+    Old
     /// It cannot work with this model, whether somebody speaks or not.
     Broken
 }
@@ -138,6 +140,7 @@ fn Ear.pour(mut e: Ear) -> bool {
 fn Ear.heard(mut e: Ear, line: str, now: u64) -> Option<Heard> {
     // The first start can take long, and only from now on can it be slow to answer.
     if line == "ready" { e.ready = true; if e.ended.is_some() { e.ended = .Some(now) }; return .None }
+    if line == "old" { let _ = e.finish(); return .Some(.Old) }
     let at = std.text.splitn(line, " ", 3)
     if at.len() < 3 { return .None }
     let n = std.num.parse_u32(at[1]) ?? 0

@@ -1,23 +1,25 @@
-/// What two keys held together mean. Command and Option, and nothing else with them, for as long as somebody speaks.
-/// Pressed twice quickly, they stand for Enter.
+/// What two keys held together mean, such as Command and Option: nothing else with them, for as long as somebody speaks.
+/// Pressed twice quickly, they stand for Enter. Where that is hard to press, a key of its own does the same.
 ///
 /// It is told again and again which keys are down, and knows nothing of a system, so all of it can be tried in a test.
 namespace ear.gesture
 
 @derive(Copy, Eq, Show)
 pub struct Keys {
-    pub cmd: bool = false
-    pub opt: bool = false
-    pub shift: bool = false
-    pub ctrl: bool = false
+    pub one: bool = false
+    pub two: bool = false
+    /// Another of the keys that go with others.
+    pub wrong: bool = false
+    /// The key that stands for pressing both twice.
+    pub send: bool = false
     /// Changes with every other key and every click.
     pub others: u64 = 0
     /// Somebody types a password somewhere, or holds a mouse button.
     pub secret: bool = false
 }
 
-fn Keys.pair(k: Keys) -> bool { k.cmd && k.opt && !k.shift && !k.ctrl }
-fn Keys.none(k: Keys) -> bool { !k.cmd && !k.opt && !k.shift && !k.ctrl }
+fn Keys.pair(k: Keys) -> bool { k.one && k.two && !k.wrong }
+fn Keys.none(k: Keys) -> bool { !k.one && !k.two && !k.wrong }
 
 @derive(Copy, Eq, Show)
 pub enum Deed {
@@ -60,7 +62,7 @@ enum At {
 }
 
 @derive(Copy, Eq, Show)
-pub struct Gesture { priv at: At = .Rest, priv seen: u64 = 0 }
+pub struct Gesture { priv at: At = .Rest, priv seen: u64 = 0, priv sends: bool = false }
 
 pub fn idle() -> Gesture { Gesture {} }
 
@@ -76,7 +78,7 @@ pub fn Gesture.stop(mut g: Gesture) { g.at = .Spoilt }
 pub fn Gesture.caught_up(mut g: Gesture, now: u64) { g.seen = now }
 
 /// Nothing else was pressed since, or is held with them.
-fn Keys.alone(k: Keys, others: u64) -> bool { k.others == others && !k.shift && !k.ctrl }
+fn Keys.alone(k: Keys, others: u64) -> bool { k.others == others && !k.wrong }
 
 /// Where it stands when this press counts for nothing more.
 fn Keys.after(k: Keys) -> At { if k.none() { .Rest } else { .Spoilt } }
@@ -84,13 +86,17 @@ fn Keys.after(k: Keys) -> At { if k.none() { .Rest } else { .Spoilt } }
 pub fn Gesture.step(mut g: Gesture, k: Keys, now: u64, behind: bool) -> Deed {
     let late = g.seen > 0 && now > g.seen + GAP_MS
     g.seen = now
+    let sends = k.send && !g.sends
+    g.sends = k.send
+    // Whoever is still speaking has not finished, so there is nothing to send yet.
+    if sends && !g.talking() { g.at = .Spoilt; return .Twice }
     if late || k.secret {
         let was = g.talking()
         g.at = k.after()
         return if was { .Drop } else { .Nothing }
     }
     match g.at {
-        .Rest => { if k.pair() { g.at = .Down { since: now, others: k.others, second: false } } else if k.shift || k.ctrl { g.at = .Spoilt } }
+        .Rest => { if k.pair() { g.at = .Down { since: now, others: k.others, second: false } } else if k.wrong { g.at = .Spoilt } }
         .Spoilt => g.at = k.after()
         .Down { since, others, second } => {
             if !k.alone(others) { g.at = .Spoilt } else if k.pair() {

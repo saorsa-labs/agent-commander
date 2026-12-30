@@ -53,3 +53,37 @@ jobs:
       - name: Have a look made
         if: runner.os == 'Linux'
         run: python3 scripts/try-look.py
+
+  # The program that writes down what somebody says to Fae, and the C that listens to the keys and to a pretend microphone.
+  hearing:
+    name: Hearing on ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macOS, runner: macos-15, tests: run.sh }
+          - { system: Linux, runner: ubuntu-24.04, tests: run-linux.sh }
+          - { system: Windows, runner: windows-2025, tests: run-win.sh }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: build/transcribe.cpp
+          key: hearing-${{ matrix.runner }}-${{ hashFiles('scripts/ear.sh') }}
+      # Its model is too big to fetch every time, so it is only seen to start and to say what is wrong.
+      - run: |
+          EAR="$(scripts/ear.sh)"
+          SAID="$("$EAR" no-such-model < /dev/null || true)"
+          echo "$SAID"
+          [[ "$SAID" == "bad 0 "* ]]
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends xvfb x11-xkb-utils xdotool dbus libglib2.0-bin python3-dbus python3-gi \
+              pipewire pipewire-pulse wireplumber pulseaudio-utils
+      - run: packages/talk_key/c/tests/${{ matrix.tests }}

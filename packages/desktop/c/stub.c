@@ -11,7 +11,9 @@ uint32_t desktop_bring(uint32_t pid, const uint8_t *part, size_t len) {
     return 0;
 }
 
+#ifndef _WIN32
 void desktop_come(void) {}
+#endif
 
 uint32_t desktop_seen(void) {
     return 1;

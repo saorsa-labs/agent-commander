@@ -1,9 +1,8 @@
 #include "engine.h"
+#include "threads.h"
 #include <math.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
-#include <time.h>
 
 #ifndef LONGEST_MS
 #define LONGEST_MS 130000
@@ -29,8 +28,8 @@ static const Device pretend_device;
 static struct {
     // The door is for opening and closing, the desk for the sound. Whoever needs both takes the door first.
     // The desk is only ever held for a copy, so the audio thread may take it too: more buffers wait behind the one it has.
-    pthread_mutex_t door, desk;
-    pthread_cond_t opened;
+    Lock door, desk;
+    Bell opened;
     bool kept;
     const Device *device;
     uint32_t tickets;
@@ -46,16 +45,7 @@ static struct {
     // `start` is the oldest sample. Whatever is not between it and `start + count` is zero.
     size_t start, count;
     float ring[RING];
-} box = {.door = PTHREAD_MUTEX_INITIALIZER, .desk = PTHREAD_MUTEX_INITIALIZER, .opened = PTHREAD_COND_INITIALIZER, .why = ""};
-
-// Goes on while the computer sleeps, so that nothing outlives a sleep.
-static int64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
-
-static void rest_ms(long ms) { nanosleep(&(struct timespec){0, ms * 1000000}, NULL); }
+} box = {.door = LOCK_OPEN, .desk = LOCK_OPEN, .opened = BELL_STILL, .why = ""};
 
 static size_t least(size_t a, size_t b) { return a < b ? a : b; }
 
@@ -90,7 +80,7 @@ bool talk_key_engine_wants(uint32_t ticket) { return ticket && atomic_load(&box.
 
 void talk_key_engine_record(uint32_t ticket, const float *samples, size_t n) {
     if (!n) return;
-    pthread_mutex_lock(&box.desk);
+    lock(&box.desk);
     if (talk_key_engine_wants(ticket)) {
         loudness_held(samples, n);
         // The newest words matter most, so the oldest make room.
@@ -100,17 +90,17 @@ void talk_key_engine_record(uint32_t ticket, const float *samples, size_t n) {
         for (size_t i = 0; i < n; i++) box.ring[(at + i) % RING] = tame(samples[i]);
         box.count += n;
     }
-    pthread_mutex_unlock(&box.desk);
+    unlock(&box.desk);
 }
 
 // Opening and closing. All that end in _locked need the door.
 
 static void wipe(void) {
-    pthread_mutex_lock(&box.desk);
+    lock(&box.desk);
     memset(box.ring, 0, sizeof box.ring);
     box.start = box.count = 0;
     atomic_store(&box.loud, 0);
-    pthread_mutex_unlock(&box.desk);
+    unlock(&box.desk);
 }
 
 // Nothing records after this. What was recorded stays.
@@ -147,14 +137,13 @@ static const char *start_device_locked(void) {
 }
 
 // The dead man's switch. It has a thread of its own, so it works when nothing in Blood does.
-static void *keep(void *unused) {
-    (void)unused;
-    pthread_mutex_lock(&box.door);
+static void keep(void) {
+    lock(&box.door);
     for (;;) {
-        while (!atomic_load(&box.session)) pthread_cond_wait(&box.opened, &box.door);
-        pthread_mutex_unlock(&box.door);
+        while (!atomic_load(&box.session)) await(&box.opened, &box.door);
+        unlock(&box.door);
         rest_ms(100);
-        pthread_mutex_lock(&box.door);
+        lock(&box.door);
         if (!atomic_load(&box.session)) continue;
         int64_t now = now_ns();
         const char *why = now - box.since > LONGEST_NS ? TOO_LONG : now - atomic_load(&box.asked) > PATIENCE_NS ? NOBODY_TOOK : NULL;
@@ -173,15 +162,10 @@ static void *keep(void *unused) {
         }
         if (health == GIVE_UP) shut_locked(why);
     }
-    return NULL;
 }
 
 static bool keeper_locked(void) {
-    pthread_t thread;
-    if (!box.kept && !pthread_create(&thread, NULL, keep, NULL)) {
-        pthread_detach(thread);
-        box.kept = true;
-    }
+    if (!box.kept) box.kept = apart(keep);
     return box.kept;
 }
 
@@ -197,7 +181,7 @@ static const char *start_locked(const Device *device) {
     box.since = now_ns();
     atomic_store(&box.asked, box.since);
     atomic_store(&box.session, box.tickets);
-    pthread_cond_signal(&box.opened);
+    ring(&box.opened);
     return NULL;
 }
 
@@ -220,7 +204,7 @@ int32_t talk_key_open(uint8_t *why, size_t room) {
     const Device *device = device_now();
     uint32_t attempt = atomic_fetch_add(&box.attempt, 1) + 1;
     const char *no = device->allowed(false);
-    pthread_mutex_lock(&box.door);
+    lock(&box.door);
     // Somebody let go, or opened it again, while this one was on its way.
     bool late = atomic_load(&box.attempt) != attempt;
     if (late) {
@@ -231,14 +215,14 @@ int32_t talk_key_open(uint8_t *why, size_t room) {
     }
     if (!atomic_load(&box.session)) atomic_store(&box.why, no);
     else if (!late) atomic_store(&box.why, "");
-    pthread_mutex_unlock(&box.door);
+    unlock(&box.door);
     return answer(no, why, room);
 }
 
 void talk_key_engine_shut(const char *why) {
-    pthread_mutex_lock(&box.door);
+    lock(&box.door);
     shut_locked(why);
-    pthread_mutex_unlock(&box.door);
+    unlock(&box.door);
 }
 
 void talk_key_close(void) {
@@ -252,16 +236,16 @@ int64_t talk_key_take(float *samples, size_t room) {
     int64_t now = now_ns();
     // After a sleep this may be here before the keeper is.
     if (now - atomic_exchange(&box.asked, now) > PATIENCE_NS) {
-        pthread_mutex_lock(&box.door);
+        lock(&box.door);
         if (atomic_load(&box.session) == session) shut_locked(NOBODY_TOOK);
-        pthread_mutex_unlock(&box.door);
+        unlock(&box.door);
         return -1;
     }
-    pthread_mutex_lock(&box.desk);
+    lock(&box.desk);
     bool open = atomic_load(&box.session) == session;
     size_t n = open ? least(room, box.count) : 0;
     if (n) leave_held(samples, n);
-    pthread_mutex_unlock(&box.desk);
+    unlock(&box.desk);
     return open ? (int64_t)n : -1;
 }
 
@@ -275,7 +259,9 @@ float talk_key_level(void) {
 
 size_t talk_key_why(uint8_t *text, size_t room) { return say(atomic_load(&box.why), text, room); }
 
+#ifndef __linux__
 uint32_t talk_key_possible(void) { return 1; }
+#endif
 
 // The pretend device: whoever calls talk_key_pretend_turn is its audio thread.
 

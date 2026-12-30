@@ -3,7 +3,6 @@
 #include "../engine.c"
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 
 #define CHECK(yes) ((yes) ? (void)0 : (fprintf(stderr, "line %d: %s\n", __LINE__, #yes), exit(1)))
 
@@ -31,17 +30,17 @@ static int32_t ask(void) {
 // How many samples of the ring are not zero.
 static size_t left_behind(void) {
     size_t n = 0;
-    pthread_mutex_lock(&box.desk);
+    lock(&box.desk);
     for (size_t i = 0; i < RING; i++) n += box.ring[i] != 0;
-    pthread_mutex_unlock(&box.desk);
+    unlock(&box.desk);
     return n;
 }
 
 static bool wait_closed(int ms) {
-    for (; ms > 0 && atomic_load(&box.session); ms -= 10) usleep(10000);
+    for (; ms > 0 && atomic_load(&box.session); ms -= 10) rest_ms(10);
     // The session ends just before the sound is wiped.
-    pthread_mutex_lock(&box.door);
-    pthread_mutex_unlock(&box.door);
+    lock(&box.door);
+    unlock(&box.door);
     return !atomic_load(&box.session);
 }
 
@@ -49,24 +48,27 @@ static bool wait_closed(int ms) {
 
 static _Atomic(const char *) permission, refuses;
 static _Atomic uint32_t ticket;
-static _Atomic int running, begun, health, asked, refusals, silent, allowed_takes_ms, start_takes_ms;
-static pthread_t audio;
+static _Atomic int running, playing, begun, health, asked, refusals, silent, allowed_takes_ms, start_takes_ms;
 
-static void *audio_thread(void *unused) {
-    (void)unused;
+// Threads here end by themselves, so whoever waits for one looks at what it counts down last.
+static void wait_for(_Atomic int *left) {
+    while (atomic_load(left)) rest_ms(1);
+}
+
+static void audio_thread(void) {
     uint64_t seed = 7;
     static float in[4096];
     for (int i = 0; i < 4096; i++) in[i] = 0.3f;
     while (atomic_load(&running)) {
         if (!atomic_load(&silent)) talk_key_engine_record(atomic_load(&ticket), in, 1 + dice(&seed) % 4096);
-        usleep(500);
+        rest_ms(1);
     }
-    return NULL;
+    atomic_store(&playing, 0);
 }
 
 static const char *fake_allowed(bool may_ask) {
     if (may_ask) atomic_fetch_add(&asked, 1);
-    usleep((useconds_t)atomic_load(&allowed_takes_ms) * 1000);
+    rest_ms((uint32_t)atomic_load(&allowed_takes_ms));
     return atomic_load(&permission);
 }
 
@@ -74,16 +76,17 @@ static const char *fake_start(uint32_t t) {
     const char *no = atomic_load(&refuses);
     if (no) return no;
     if (atomic_load(&refusals) > 0 && atomic_fetch_sub(&refusals, 1) > 0) return talk_key_not_started;
-    usleep((useconds_t)atomic_load(&start_takes_ms) * 1000);
+    rest_ms((uint32_t)atomic_load(&start_takes_ms));
     atomic_store(&ticket, t);
     atomic_fetch_add(&begun, 1);
     atomic_store(&running, 1);
-    CHECK(!pthread_create(&audio, NULL, audio_thread, NULL));
+    atomic_store(&playing, 1);
+    CHECK(apart(audio_thread));
     return NULL;
 }
 
 static void fake_stop(void) {
-    if (atomic_exchange(&running, 0)) pthread_join(audio, NULL);
+    if (atomic_exchange(&running, 0)) wait_for(&playing);
 }
 
 static Health fake_check(const char **why) {
@@ -160,31 +163,34 @@ static void permission_first(void) {
     talk_key_pretend(ALLOWED);
 }
 
-static void *open_elsewhere(void *said) {
-    *(int32_t *)said = open_it();
-    return NULL;
+static _Atomic int opening;
+static _Atomic int32_t said;
+
+static void open_elsewhere(void) {
+    atomic_store(&said, open_it());
+    atomic_store(&opening, 0);
 }
 
 // Somebody lets go while the microphone is still opening.
 static void let_go(void) {
     static float some[10];
-    pthread_t other;
-    int32_t said = 0;
     int before = atomic_load(&begun);
     atomic_store(&allowed_takes_ms, 200);
-    CHECK(!pthread_create(&other, NULL, open_elsewhere, &said));
-    usleep(50000);
+    atomic_store(&opening, 1);
+    CHECK(apart(open_elsewhere));
+    rest_ms(50);
     talk_key_close();
-    pthread_join(other, NULL);
-    CHECK(said < 0 && why_is("closed before it was open") && atomic_load(&begun) == before && talk_key_take(some, 10) == -1);
+    wait_for(&opening);
+    CHECK(atomic_load(&said) < 0 && why_is("closed before it was open") && atomic_load(&begun) == before && talk_key_take(some, 10) == -1);
     atomic_store(&allowed_takes_ms, 0);
 
     atomic_store(&start_takes_ms, 200);
-    CHECK(!pthread_create(&other, NULL, open_elsewhere, &said));
-    usleep(50000);
+    atomic_store(&opening, 1);
+    CHECK(apart(open_elsewhere));
+    rest_ms(50);
     talk_key_close();
     CHECK(!atomic_load(&running) && !left_behind());
-    pthread_join(other, NULL);
+    wait_for(&opening);
     CHECK(talk_key_take(some, 10) == -1 && !atomic_load(&running));
     atomic_store(&start_takes_ms, 0);
 }
@@ -206,23 +212,23 @@ static void troubles(void) {
 
     // The device changes: what was said before stays, and it goes on.
     CHECK(open_it() == OPEN);
-    usleep(30000);
+    rest_ms(30);
     int before = atomic_load(&begun);
     atomic_store(&health, START_AGAIN);
-    for (int i = 0; i < 100 && atomic_load(&begun) == before; i++) usleep(10000);
+    for (int i = 0; i < 100 && atomic_load(&begun) == before; i++) rest_ms(10);
     CHECK(atomic_load(&begun) == before + 1);
-    usleep(30000);
+    rest_ms(30);
     CHECK(talk_key_take(some, RING) > 0 && some[0] == 0.3f);
     // The new one refuses at first.
     before = atomic_load(&begun);
     atomic_store(&refusals, 2);
     atomic_store(&health, START_AGAIN);
-    for (int i = 0; i < 100 && atomic_load(&begun) == before; i++) usleep(10000);
-    usleep(30000);
+    for (int i = 0; i < 100 && atomic_load(&begun) == before; i++) rest_ms(10);
+    rest_ms(30);
     CHECK(atomic_load(&begun) == before + 1 && talk_key_take(some, RING) > 0 && talk_key_level() > 0.5f);
     // It stops answering: the line rests, and after the third time it is over.
     atomic_store(&silent, 1);
-    usleep(400000);
+    rest_ms(400);
     CHECK(talk_key_level() == 0);
     atomic_store(&silent, 0);
     atomic_store(&health, START_AGAIN);
@@ -243,7 +249,7 @@ static void troubles(void) {
 
     // As when the computer goes to sleep.
     CHECK(open_it() == OPEN);
-    usleep(20000);
+    rest_ms(20);
     talk_key_engine_shut("It slept.");
     CHECK(why_is("It slept.") && !left_behind() && !atomic_load(&running) && talk_key_take(some, 1) == -1);
 
@@ -255,16 +261,17 @@ static void troubles(void) {
     // Somebody goes on taking for too long. The real limit is LONGEST_MS as it stands in engine.c.
     from = now_ns();
     CHECK(open_it() == OPEN);
-    while (talk_key_take(some, RING) >= 0) usleep(10000);
+    while (talk_key_take(some, RING) >= 0) rest_ms(10);
     CHECK(wait_closed(100) && why_is("2 minutes") && !left_behind() && !atomic_load(&running));
     CHECK(now_ns() - from > LONGEST_NS && now_ns() - from < LONGEST_NS + 600000000);
 }
 
 // Many at once, on the way of the real device and with nothing in order.
 static _Atomic bool enough;
+static _Atomic int numbers, many;
 
-static void *one_of_many(void *number) {
-    uint64_t seed = (uint64_t)(uintptr_t)number * 7919 + 1;
+static void one_of_many(void) {
+    uint64_t seed = (uint64_t)(atomic_fetch_add(&numbers, 1) + 1) * 7919 + 1;
     static _Thread_local float some[3000];
     uint8_t text[WHY_MOST];
     while (!atomic_load(&enough)) {
@@ -282,17 +289,17 @@ static void *one_of_many(void *number) {
                 for (int64_t i = 0; i < n; i++) CHECK(some[i] == 0.3f);
             }
         }
-        if (dice(&seed) % 8 == 0) usleep(dice(&seed) % 2000);
+        if (dice(&seed) % 8 == 0) rest_ms((uint32_t)(dice(&seed) % 3));
     }
-    return NULL;
+    atomic_fetch_sub(&many, 1);
 }
 
 static void crowd(int seconds) {
-    pthread_t all[8];
-    for (size_t i = 0; i < 8; i++) CHECK(!pthread_create(&all[i], NULL, one_of_many, (void *)(i + 1)));
-    sleep((unsigned)seconds);
+    atomic_store(&many, 8);
+    for (int i = 0; i < 8; i++) CHECK(apart(one_of_many));
+    rest_ms((uint32_t)seconds * 1000);
     atomic_store(&enough, true);
-    for (size_t i = 0; i < 8; i++) pthread_join(all[i], NULL);
+    wait_for(&many);
     talk_key_close();
     CHECK(!left_behind() && !atomic_load(&running) && atomic_load(&begun) > 20);
 }

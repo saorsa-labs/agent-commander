@@ -54,7 +54,7 @@ fn go_on(mut s: mootstone.shore.State, ms: u64) -> bool {
 test "it is offered once, and nothing is fetched, asked for or looked at before you say yes" {
     let s = asleep()
     turn(mut s)
-    assert says(s, "hold Command and Option and speak") && says(s, "It takes 0.7 GB") && does(s, "Set it up") && s.hearing.orders.is_empty() && s.hearing.asks.is_empty()
+    assert says(s, "hold ${mootstone.hearing.holds(s)} and speak") && says(s, "It takes 0.7 GB") && does(s, "Set it up") && s.hearing.orders.is_empty() && s.hearing.asks.is_empty()
     s.hearing.near = true
     assert !says(s, "0.7 GB") && says(s, "What you say stays on this computer")
     press(mut s, .Later)
@@ -83,7 +83,17 @@ test "one yes fetches it and settles the microphone, and only with both are the 
     turn(mut s)
     // The page moves to where that is said.
     assert s.turns == before + 1
-    assert s.hearing.orders == [.On("/app/mootstone-ear", "/models/x.gguf"), .Behind(false)] && says(s, "Let go, and press both twice")
+    assert s.hearing.orders == [.On("/app/mootstone-ear", "/models/x.gguf"), .Behind(false)]
+    // Some desktops ask you first which keys they may be, and one of those can be for sending.
+    assert !says(s, "Your desktop may ask")
+    mootstone.hearing.hear(mut s, .Keys(.Unknown))
+    assert says(s, "Your desktop may ask")
+    mootstone.hearing.hear(mut s, .Keys(.Refused("No keys here.")))
+    assert says(s, "No keys here.") && does(s, "Leave it") && !says(s, "Let go")
+    mootstone.hearing.hear(mut s, .Keys(.Ready { hold: "Ctrl+Alt+Space", send: "Ctrl+Alt+Return" }))
+    assert says(s, "Hold Ctrl+Alt+Space, and speak. Let go, and press Ctrl+Alt+Return to send it.")
+    mootstone.hearing.hear(mut s, .Keys(.Ready { hold: "Command and Option", send: "" }))
+    assert says(s, "Hold Command and Option") && says(s, "Let go, and press both twice")
     s.hearing.orders = []
     s.front = false
     turn(mut s)
@@ -423,4 +433,26 @@ test "the keys that you speak with do not open what changes a look" {
     s.hearing.on = false
     for i in 0..40 { s.now_ms += 50; let _ = mootstone.wish.feel(mut s, .Some(held), size); let _ = i }
     assert s.wish.open.is_some()
+}
+
+test "a copy of the model that Hex has is looked for where Hex keeps it on each system" {
+    let name = mootstone.hearing.NAME
+    let h = x0x_base.places.Homes { home: "/home/fern", local_appdata: "C:\\Local" }
+    assert mootstone.hearing.others(.MacOs, h) == ["/home/fern/Library/Application Support/hex/models/$name"]
+    assert mootstone.hearing.others(.Linux, h) == ["/home/fern/.local/share/hex/models/$name"]
+    assert mootstone.hearing.others(.Windows, h) == ["C:\\Local/hex/models/$name"]
+    assert mootstone.hearing.others(.Linux, x0x_base.places.Homes { xdg_data: "/data" }) == ["/data/hex/models/$name"]
+    assert mootstone.hearing.others(.Linux, x0x_base.places.Homes {}).is_empty()
+}
+
+test "a processor that is too old is said so, and nothing listens any more" {
+    let s = ready()
+    // Also when they have let go already.
+    mootstone.hearing.hear(mut s, .Began)
+    mootstone.hearing.hear(mut s, .Ended)
+    mootstone.hearing.hear(mut s, .Old)
+    assert s.hearing.stage is .Quiet
+    s.hearing.orders = []
+    mootstone.hearing.turn(mut s)
+    assert s.hearing.orders == [.Off] && says(s, "processor of this computer cannot") && !does(s, "Try again")
 }
