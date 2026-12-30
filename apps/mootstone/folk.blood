@@ -2,14 +2,17 @@
 /// `Pen.f`, in the colours of the shore and lit from the upper left.
 namespace mootstone.folk
 
-/// How large to draw, and whether what is drawn is silent: then it is pale, with a dashed edge.
-pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false }
+/// How large to draw, and whether what is drawn is silent: then it is pale, with a dashed edge. `left` is what stays
+/// free on the left.
+pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false, left: f32 = 0.0 }
 
 pub const ROBOT_W: f32 = 40.0
 pub const ROBOT_H: f32 = 44.0
 pub const COMPUTER_W: f32 = 60.0
 pub const COMPUTER_H: f32 = 42.0
-pub const HOUSE_W: f32 = 62.0
+/// The house itself is 62 wide. What grows beside it stands in what is free on both sides.
+pub const HOUSE_LEFT: f32 = 19.0
+pub const HOUSE_W: f32 = 62.0 + 2.0 * HOUSE_LEFT
 pub const HOUSE_H: f32 = 40.0
 pub const YOURS_W: f32 = 96.0
 pub const YOURS_H: f32 = 66.0
@@ -31,7 +34,7 @@ priv fn tones(dark: bool) -> Tones {
 const BANDS: [u32; 5] = [0xC98F7A, 0x8C4E51, 0xD9B36A, 0x5E8FA3, 0x7A9A6B]
 
 priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
-priv fn pt(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * p.f, y * p.f) }
+priv fn pt(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new((p.left + x) * p.f, y * p.f) }
 
 priv fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, k: ui.Color) {
     // The shared edge is sharp, so no seam shows down the middle.
@@ -147,17 +150,34 @@ pub fn computer(mut c: ui.canvas.Ctx, p: Pen, form: Form, this: bool) {
     }
 }
 
-struct Paint { wall: u32, rock: u32, roof: u32, slope: u32, lit: u32 }
+struct Paint { wall: u32, rock: u32, roof: u32, slope: u32, lit: u32, leaf: u32, bark: u32 }
 
 priv fn paint(dark: bool) -> Paint {
-    if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, slope: 0x101B1E, lit: 0xF6D3B4 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, slope: 0x37605F, lit: 0xE9B9A6 } }
+    if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, slope: 0x101B1E, lit: 0xF6D3B4, leaf: 0x4C6A61, bark: 0x4A4136 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, slope: 0x37605F, lit: 0xE9B9A6, leaf: 0xA3BD9F, bark: 0xB79C7C } }
 }
 
-/// Somebody's house on the far bank, 62 by 40. The windows are lit when its person is here.
-pub fn house(mut c: ui.canvas.Ctx, p: Pen, here: bool) {
+/// A cabbage palm, `h` high: they grow along the street of a village on a mild western loch.
+priv fn palm(mut c: ui.canvas.Ctx, p: Pen, x: f32, h: f32, k: Paint) {
+    let (cx, cy) = (x + h * 0.05, HOUSE_H - h * 0.66)
+    c.line(pt(p, x, HOUSE_H), pt(p, cx, cy), ui.canvas.StrokeStyle { width: h * 0.075 * p.f, ink: ink(k.bark) })
+    for i in 0..9 {
+        // Its leaves fall over to both sides, the lower ones farther.
+        let side = i.to_f32() / 4.0 - 1.0
+        let up = h * (0.34 - 0.36 * side * side)
+        c.quad_bezier(pt(p, cx, cy), pt(p, cx + side * h * 0.18, cy - up * 0.8 - h * 0.06), pt(p, cx + side * h * 0.34, cy - up), ui.canvas.StrokeStyle { width: h * 0.055 * p.f, ink: ink(k.leaf), caps: ui.CAP_ROUND })
+    }
+}
+
+/// Somebody's house on the far bank, 100 by 40, with a chimney at each gable. The windows are lit when its person is
+/// here. Beside every other house there are palms, and `id` says which.
+pub fn house(mut c: ui.canvas.Ctx, p: Pen, id: str, here: bool) {
     let k = paint(p.dark)
+    let p = Pen { f: p.f, dark: p.dark, left: HOUSE_LEFT }
     let glass = ink(if here { k.lit } else { k.roof })
-    box(mut c, p, 14.0, 3.0, 6.0, 9.0, ink(k.roof))
+    for x in [14.0f32, 39.0] {
+        box(mut c, p, x, 4.0, 6.0, 8.0, ink(k.wall))
+        box(mut c, p, x - 0.7, 2.6, 7.4, 2.2, ink(k.roof))
+    }
     box(mut c, p, 6.0, 23.0, 42.0, 17.0, ink(k.wall))
     box(mut c, p, 48.0, 23.0, 8.0, 17.0, ink(k.rock))
     quad(mut c, pt(p, 2.0, 24.0), pt(p, 11.0, 9.0), pt(p, 45.0, 9.0), pt(p, 52.0, 24.0), ink(k.roof))
@@ -165,6 +185,9 @@ pub fn house(mut c: ui.canvas.Ctx, p: Pen, here: bool) {
     box(mut c, p, 24.0, 29.0, 7.0, 11.0, ink(k.roof))
     box(mut c, p, 11.0, 28.0, 8.0, 7.0, glass)
     box(mut c, p, 36.0, 28.0, 8.0, 7.0, glass)
+    let kind = home.names.hue(id, 4)
+    if kind < 2 { palm(mut c, p, -5.0, 27.0, k) }
+    if kind == 0 { palm(mut c, p, -12.0, 20.0, k) }
 }
 
 /// Your own house, 96 by 66, on this side of the water: the door stands open and there is light in it. The picture you

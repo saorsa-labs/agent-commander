@@ -108,10 +108,10 @@ priv fn half(mut c: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, up: bool,
     }
 }
 
-struct Paint { wall: u32, roof: u32, lit: u32, rock: u32, pine: u32, moss: u32, moss2: u32 }
+struct Paint { wall: u32, roof: u32, lit: u32, rock: u32, weed: u32, pine: u32, bark: u32, moss: u32, moss2: u32, heather: u32, mast: u32 }
 
 priv fn paint(dark: bool) -> Paint {
-    if dark { Paint { wall: 0xA9B7B6, roof: 0x0F181B, lit: 0xF6D3B4, rock: 0x54625F, pine: 0x101B1E, moss: 0x2B4247, moss2: 0x1C2E32 } } else { Paint { wall: 0xFCFBF8, roof: 0x4A6468, lit: 0xE9B9A6, rock: 0xD9CDB9, pine: 0x37605F, moss: 0x7E9F98, moss2: 0x5E857F } }
+    if dark { Paint { wall: 0xA9B7B6, roof: 0x0F181B, lit: 0xF6D3B4, rock: 0x54625F, weed: 0x222E2D, pine: 0x101B1E, bark: 0x3A3631, moss: 0x2F484A, moss2: 0x23383B, heather: 0x5A4850, mast: 0x74827E } } else { Paint { wall: 0xFCFBF8, roof: 0x4A6468, lit: 0xE9B9A6, rock: 0xD9CDB9, weed: 0x8A8B76, pine: 0x37605F, bark: 0x9C7F63, moss: 0x8FAE9F, moss2: 0x6F9489, heather: 0xBC929A, mast: 0x4A6468 } }
 }
 
 /// Two mooring posts with a rope between them, 62 by 40. All unlinked agents share them.
@@ -156,36 +156,91 @@ priv fn smoke(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
     }
 }
 
-priv fn pine(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, k: ui.Color) {
-    c.tri_solid(pt(x, y - h), pt(x + h * 0.22, y - h * 0.5), pt(x - h * 0.22, y - h * 0.5), k, 0)
-    c.tri_solid(pt(x, y - h * 0.72), pt(x + h * 0.32, y), pt(x - h * 0.32, y), k, 0)
+/// Fills what is under a line of points, down to its lowest. They are shares of `rx` to the side of `cx`, and of `ry`
+/// above `y`. A canvas holds 128 triangles and 256 strokes, and leaves out the rest without a word.
+priv fn crest(mut c: ui.canvas.Ctx, line: [(f32, f32)], cx: f32, y: f32, rx: f32, ry: f32, k: ui.Color) {
+    let low = line[0].1
+    for p in line { low = std.f32.min(low, p.1) }
+    let foot = y - low * ry
+    for i in 1..line.len() {
+        let a = pt(cx + line[i - 1].0 * rx, y - line[i - 1].1 * ry)
+        let b = pt(cx + line[i].0 * rx, y - line[i].1 * ry)
+        c.tri_solid(a, b, pt(b.x, foot), k, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+        c.tri_solid(a, pt(b.x, foot), pt(a.x, foot), k, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+}
+
+const ROCK: [(f32, f32); 8] = [(-1.0, 0.0), (-0.97, 0.22), (-0.88, 0.38), (-0.72, 0.34), (0.76, 0.34), (0.86, 0.44), (0.95, 0.24), (1.0, 0.0)]
+const TURF: [(f32, f32); 9] = [(-0.80, 0.30), (-0.66, 0.60), (-0.42, 0.74), (-0.10, 0.98), (0.18, 1.0), (0.44, 0.80), (0.60, 0.66), (0.72, 0.56), (0.82, 0.30)]
+const SHADE: [(f32, f32); 6] = [(0.02, 0.30), (0.16, 0.62), (0.40, 0.68), (0.58, 0.60), (0.70, 0.50), (0.82, 0.30)]
+const SLABS: [(f32, f32); 9] = [(-0.80, 0.28), (-0.64, 0.50), (-0.50, 0.30), (-0.22, 0.26), (-0.04, 0.42), (0.10, 0.24), (0.34, 0.28), (0.52, 0.48), (0.82, 0.28)]
+const BELT: [(f32, f32); 6] = [(-1.04, -0.05), (-0.94, 0.14), (-0.46, 0.07), (0.20, 0.18), (0.92, 0.11), (1.04, -0.05)]
+/// A boulder, or a tuft of heather.
+const HUMP: [(f32, f32); 5] = [(-1.0, 0.0), (-0.66, 0.74), (-0.10, 1.0), (0.56, 0.70), (1.0, 0.0)]
+
+/// The ground of every island, `rx` to each side of `cx` and `ry` high, in water at `y`: turf between pale slabs, a belt of seaweed
+/// where the tide comes, and its image in the water.
+priv fn ground(mut c: ui.canvas.Ctx, k: Paint, cx: f32, y: f32, rx: f32, ry: f32) {
+    half(mut c, cx, y, rx * 0.96, ry * 0.42, false, ui.Color.from_rgb(k.moss2, 0.28))
+    for (line, of) in [(ROCK[..], k.rock), (TURF[..], k.moss), (SHADE[..], k.moss2), (SLABS[..], k.rock), (BELT[..], k.weed)] { crest(mut c, line, cx, y, rx, ry, ink(of)) }
+}
+
+/// A Scots pine: a bare leaning trunk, and flat clouds of needles at the top.
+priv fn pine(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, k: Paint) {
+    c.quad_bezier(pt(x, y), pt(x - h * 0.03, y - h * 0.5), pt(x + h * 0.05, y - h * 0.74), ui.canvas.StrokeStyle { width: h * 0.075, ink: ink(k.bark) })
+    for (dx, up, long, thick) in [(-0.20f32, 0.52f32, 0.12f32, 0.11f32), (0.22, 0.60, 0.13, 0.12), (0.02, 0.70, 0.25, 0.15), (0.03, 0.82, 0.13, 0.17)] {
+        let (cx, cy) = (x + dx * h, y - up * h)
+        c.quad_bezier(pt(cx - long * h, cy), pt(cx, cy - long * h * 0.7), pt(cx + long * h, cy), ui.canvas.StrokeStyle { width: thick * h, ink: ink(k.pine), caps: ui.CAP_ROUND })
+    }
 }
 
 /// An island, 140 by 60, in one of three shapes.
 priv fn isle(mut c: ui.canvas.Ctx, dark: bool, shape: u64) {
     let k = paint(dark)
-    half(mut c, 70.0, 53.0, 65.0, 6.0, false, ink(k.rock))
-    half(mut c, 70.0, 53.0, 65.0, 18.0, true, ink(k.moss))
-    half(mut c, 94.0, 53.0, 32.0, 10.0, true, ink(k.moss2))
-    let green = ink(k.pine)
+    ground(mut c, k, 70.0, 53.0, 64.0, 18.0)
     match shape {
         0 => {
-            pine(mut c, 38.0, 41.0, 26.0, green)
-            pine(mut c, 50.0, 37.0, 32.0, green)
-            pine(mut c, 61.0, 38.0, 22.0, green)
-            block(mut c, 96.0, 44.0, 40.0, 3.0, green)
-            for x in [104.0f32, 116.0, 128.0] { block(mut c, x, 46.0, 3.0, 8.0, green) }
+            crest(mut c, HUMP, 86.0, 39.5, 9.0, 4.0, ink(k.heather))
+            pine(mut c, 36.0, 42.0, 27.0, k)
+            pine(mut c, 63.0, 37.0, 25.0, k)
+            pine(mut c, 48.0, 39.0, 36.0, k)
+            block(mut c, 100.0, 45.0, 36.0, 2.6, ink(k.pine))
+            for x in [108.0f32, 119.0, 130.0] { block(mut c, x, 46.0, 2.6, 8.0, ink(k.pine)) }
         }
         1 => {
-            pine(mut c, 48.0, 40.0, 17.0, green)
+            crest(mut c, HUMP, 59.0, 39.5, 10.0, 4.4, ink(k.heather))
+            pine(mut c, 40.0, 41.0, 22.0, k)
             quad(mut c, pt(76.0, 40.0), pt(79.0, 14.0), pt(87.0, 14.0), pt(90.0, 40.0), ink(k.wall))
             block(mut c, 78.0, 7.0, 10.0, 8.0, ink(k.lit))
             c.tri_solid(pt(76.0, 7.0), pt(83.0, 1.0), pt(90.0, 7.0), ink(k.roof), 0)
         }
         _ => {
-            c.tri_solid(pt(50.0, 42.0), pt(62.0, 24.0), pt(82.0, 42.0), ink(k.rock), 0)
-            c.tri_solid(pt(82.0, 44.0), pt(92.0, 33.0), pt(104.0, 44.0), ink(k.rock), 0)
+            crest(mut c, HUMP, 71.0, 42.0, 14.0, 17.0, ink(k.rock))
+            crest(mut c, HUMP[2..], 71.0, 42.0, 14.0, 17.0, ui.Color.from_rgb(k.moss2, 0.30))
+            crest(mut c, HUMP, 88.0, 43.0, 8.0, 8.0, ink(k.rock))
+            crest(mut c, HUMP, 50.0, 42.0, 11.0, 5.0, ink(k.heather))
+            crest(mut c, HUMP, 103.0, 44.0, 9.0, 4.0, ink(k.heather))
         }
+    }
+}
+
+/// A sailing boat at its mooring, with its sail down: its waterline at `x`, `y`, and `h` to the top of the mast.
+priv fn boat(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, hull: u32, k: Paint) {
+    let mast = x + h * 0.06
+    quad(mut c, pt(x - h * 0.50, y - h * 0.17), pt(x + h * 0.52, y - h * 0.21), pt(x + h * 0.36, y), pt(x - h * 0.40, y), ink(hull))
+    block(mut c, x - h * 0.16, y - h * 0.27, h * 0.30, h * 0.10, ink(k.wall))
+    half(mut c, x, y, h * 0.42, h * 0.16, false, ui.Color.from_rgb(hull, 0.35))
+    c.line(pt(mast, y - h * 0.2), pt(mast, y - h), ui.canvas.StrokeStyle { width: 0.9, ink: ink(k.mast) })
+    c.line(pt(mast, y - h), pt(x + h * 0.52, y - h * 0.21), ui.canvas.StrokeStyle { width: 0.5, ink: ui.Color.from_rgb(k.mast, 0.6) })
+    c.line(pt(x + h * 0.04, y - h * 0.34), pt(x - h * 0.38, y - h * 0.32), ui.canvas.StrokeStyle { width: h * 0.07, ink: ink(k.rock), caps: ui.CAP_ROUND })
+}
+
+/// Two boats in the strip of water that is always free, between the names on the bank and the first island.
+priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool) {
+    v.canvas_static("boats", ui.Size { w, h: horizon + 96.0 }) { mut c =>
+        let k = paint(dark)
+        boat(mut c, w * 0.17, horizon + 87.0, 25.0, k.wall, k)
+        boat(mut c, w * 0.87, horizon + 78.0, 20.0, k.heather, k)
     }
 }
 
@@ -201,8 +256,8 @@ priv fn breath(still: bool, n: u64) -> ui.canvas.Drift { if still { .Still } els
 
 const GOLD: (u32, u32) = (0xF3BE78, 0xF6C98A)
 
-/// The island of the Fae, `MOOT_ISLE_W` by `MOOT_ISLE_H`: a ring of standing stones with a light in it. Three layers,
-/// because one canvas holds 256 shapes: the land and the far stones, the light, and the near stones.
+/// The island of the Fae, `MOOT_ISLE_W` by `MOOT_ISLE_H`: a ring of standing stones with a light in it. In layers:
+/// the land and the far stones, the light, and the near stones.
 priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
     let size = ui.Size { w: home.place.MOOT_ISLE_W, h: home.place.MOOT_ISLE_H }
     let gold = if dark { GOLD.1 } else { GOLD.0 }
@@ -210,17 +265,16 @@ priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
     v.stack("land", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
         v.canvas_static("far", size) { mut c =>
             let k = paint(dark)
-            half(mut c, 115.0, 66.0, 107.0, 8.0, false, ink(k.rock))
-            half(mut c, 115.0, 66.0, 107.0, 25.0, true, ink(k.moss))
-            half(mut c, 150.0, 66.0, 58.0, 14.0, true, ink(k.moss2))
+            ground(mut c, k, 115.0, 68.0, 107.0, 26.0)
             for (x, y, h, lean) in [(82.0f32, 49.0f32, 25.0f32, 2.0f32), (104.0, 46.0, 31.0, -1.0), (127.0, 46.0, 27.0, 1.5), (148.0, 49.0, 23.0, -2.5)] { menhir(mut c, x, y, h, lean, lit, shade) }
         }
-        v.canvas_static("glow", size) { mut c =>
-            for i in 0..7 {
-                let f = i.to_f32() / 6.0
-                let k = ui.Color.from_rgb(gold, (if dark { 0.05 } else { 0.09 }) + 0.09 * f)
-                half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, 24.0 - 15.0 * f, true, k)
-                half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, 9.0 - 5.0 * f, false, k)
+        // The upper and the lower half apart, because together they are too many triangles for one canvas.
+        for (key, tall, less, up) in [("glow-up", 24.0f32, 15.0f32, true), ("glow-down", 9.0, 5.0, false)] {
+            v.canvas_static(key, size) { mut c =>
+                for i in 0..7 {
+                    let f = i.to_f32() / 6.0
+                    half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, tall - less * f, up, ui.Color.from_rgb(gold, (if dark { 0.05 } else { 0.09 }) + 0.09 * f))
+                }
             }
         }
         v.canvas("near", size) { mut c, _ =>
@@ -435,6 +489,8 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let where = home.place.place_at(h, size.w, size.h, home.place.Bank { order: s.bank.at.order.clone(), first: s.bank.rest })
     let bank = home.place.bank(h, size.w)
     let row = along(s, h, mut v, bank, where.horizon)
+    // On a very low loch they would lie on the sand.
+    if where.shore > where.horizon + 120.0 { boats(mut v, size.w, where.horizon, dark) }
     // Those whose house is drawn come first, when there are more than can hover there.
     let met: Vec<str> = []
     if where.moot.is_some() {
@@ -491,9 +547,9 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
             seen(s, h, mut v, "person", key, spot.x, spot.y, wide, clear, pitch, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else if file { "${who.name} offers you a file. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
                 let of = ui.Size { w: mootstone.folk.HOUSE_W * f, h: mootstone.folk.HOUSE_H * f }
                 v.stack("house", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
-                    v.canvas_static("c", of) { mut c => mootstone.folk.house(mut c, mootstone.folk.Pen { f, dark }, who.standing.here() || !call.is_empty()) }
-                    // In front of the right half, so that the chimney can still be seen.
-                    chosen(s, mut v, who.id, 30.0 * f, 8.0 * f, 32.0 * f)
+                    v.canvas_static("c", of) { mut c => mootstone.folk.house(mut c, mootstone.folk.Pen { f, dark }, who.id, who.standing.here() || !call.is_empty()) }
+                    // In front of the right half, so that the left chimney, the one that smokes, can still be seen.
+                    chosen(s, mut v, who.id, (mootstone.folk.HOUSE_LEFT + 30.0) * f, 8.0 * f, 32.0 * f)
                 }
                 v.row("nm", ui.Box { w: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
                     // The piece of the id is small, like the mark, so that the name keeps to one line. A long name is
