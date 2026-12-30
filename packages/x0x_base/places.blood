@@ -19,6 +19,18 @@ pub fn homes() -> Homes needs { std.sys.Env } {
     }
 }
 
+/// A path that Windows gave, written with `/` as everywhere else. Windows takes both, but `std.path.parent` and its
+/// kind know only this one. A `\\?\` before a drive goes, because no `/` counts after it.
+pub fn slashed(os: std.os.Os, path: str) -> str {
+    if !(os is .Windows) { return path.clone() }
+    let plain = match std.path.parse_win_prefix(path).kind {
+        .VerbatimDrive => path[4..].clone()
+        .VerbatimUnc => "//${path[8..]}"
+        _ => path.clone()
+    }
+    plain.replace("\\", "/")
+}
+
 /// Matches x0xd's `dirs::data_dir()`. Returns empty when the required home/appdata env var is unset
 /// so callers never fall back to a relative path in the working directory.
 pub fn data_dir(os: std.os.Os, h: Homes) -> str {

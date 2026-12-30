@@ -71,12 +71,13 @@ pub fn keep(dir: str, m: Memo) needs { std.sys.Fs } {
 pub fn at(dir: str, self_path: str, now: upkeep.version.Version, os: std.os.Os, keys: Vec<str> = upkeep.folder.keys()) -> Home needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     if !(os is .MacOs) && keys.is_empty() { fail Failed { why: "This early version does not replace itself on Windows or Linux yet." } }
     if dir.is_empty() { fail Failed { why: "MootStone cannot tell where your home folder is." } }
+    let path = x0x_base.places.slashed(os, self_path)
     if x0x_base.upgrade.is_app_translocation_path(self_path) || self_path.starts_with("/Volumes/") { fail Failed { why: "Move MootStone to the Applications folder and open it there. It cannot put a new version in place where it is now." } }
-    let unit = try { x0x_base.upgrade.resolve_swap_unit_for_os(self_path, os)? } catch { _ => fail Failed { why: "MootStone cannot tell where it is installed." } }
+    let unit = try { x0x_base.upgrade.resolve_swap_unit_for_os(path, os)? } catch { _ => fail Failed { why: "MootStone cannot tell where it is installed." } }
     let whole = if os is .MacOs { unit.kind is .MacAppBundle } else { (std.path.file_name(unit.live_path) ?? "").lower() == upkeep.folder.program(os) && upkeep.folder.is_kind(std.path.join(unit.parent_dir, upkeep.folder.parts(now)), .Dir) }
     if !whole { fail Failed { why: if os is .MacOs { "This copy runs outside of an app, so it does not replace itself." } else { "This copy is not in the folder it came in, so it does not replace itself." } } }
     try { x0x_base.upgrade.check_parent_writable(unit.parent_dir)? } catch { _ => fail Failed { why: "Your account may not change the folder that MootStone is in. Ask whoever looks after this machine, or move it to a folder of your own." } }
-    Home { dir: dir.clone(), unit: move unit, now, os, keys: keys.clone(), target: upkeep.offer.target(os, x0x_base.bootstrap.current_arch()), stamp: if os is .MacOs { "" } else { stamp(self_path) } }
+    Home { dir: dir.clone(), unit: move unit, now, os, keys: keys.clone(), target: upkeep.offer.target(os, x0x_base.bootstrap.current_arch()), stamp: if os is .MacOs { "" } else { stamp(path) } }
 }
 
 fn stamp(path: str) -> str needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => "${st.len} ${st.modified}", .Err(_) => "" } }

@@ -4,7 +4,7 @@ network: the app only draws its invented home. On Linux it needs a screen, such 
 
     python3 scripts/try-package.py dist/MootStone-VERSION-TARGET.tar.gz
 """
-import os, pathlib, re, shutil, struct, subprocess, sys, tarfile, tempfile, zipfile, zlib
+import os, pathlib, re, shutil, struct, subprocess, sys, tarfile, tempfile, time, zipfile, zlib
 
 # What every Windows 10 and 11 has. Anything else would have to be installed first.
 SYSTEM = {"advapi32", "avrt", "bcrypt", "bcryptprimitives", "cfgmgr32", "combase", "comctl32", "comdlg32", "crypt32", "d2d1", "d3d11", "d3d12",
@@ -90,6 +90,19 @@ def main():
     size, many = size_and_colours(picture)
     print("drew", size)
     assert size[0] > 600 and many > 100, (size, many)
+    # Opened as a person opens it, but with no x0x where it looks, so that it does not fetch and start one.
+    kept = home / ("MootStone" if windows else ".local/share/MootStone") / "home.json"
+    window = subprocess.Popen([programs[0], "--data-dir", home / "nothing-here"], env=env, cwd=home, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + 60
+    while not kept.exists():
+        assert window.poll() is None, ("it closed by itself", window.poll())
+        assert time.time() < end, ("it keeps nothing", [str(x.relative_to(home)) for x in home.rglob("*")])
+        time.sleep(0.2)
+    time.sleep(3)
+    assert window.poll() is None, ("it closed by itself", window.poll())
+    window.kill()
+    window.wait()
+    print("opened, and keeps its things in", kept.parent.name)
     said = subprocess.run([programs[1], "no-such-model"], stdin=subprocess.DEVNULL, env=env, capture_output=True, text=True, timeout=60).stdout
     assert said.startswith("bad 0 "), said
     if out:

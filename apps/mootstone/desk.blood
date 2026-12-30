@@ -290,7 +290,7 @@ pub fn recall(mut past: Vec<Past>, machine: str, line: str, ran: bool) {
 
 /// This app's own folder.
 pub fn folder(os: std.os.Os, h: x0x_base.places.Homes) -> str {
-    let x0x = x0x_base.places.data_dir(os, h)
+    let x0x = x0x_base.places.slashed(os, x0x_base.places.data_dir(os, h))
     if x0x.is_empty() { "" } else { std.path.join(try { std.path.parent(x0x)? } catch { _ => return "" }, "MootStone") }
 }
 
@@ -299,9 +299,16 @@ pub fn load(dir: str) -> Kept needs { std.sys.Fs } {
     try { std.json.decode<Kept>(std.sys.Fs.read_text(std.path.join(dir, "home.json"))?)? } catch { _ => Kept {} }
 }
 
+/// Makes this app's own folder, for nobody else to look into. A new account may not have the ones above it yet.
+pub fn make(dir: str) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    if (try std.path.parent(dir)) is .Ok(up) { let _ = try std.sys.Fs.make_dir_all(up) }
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+}
+
 pub fn save(dir: str, k: Kept) needs { std.sys.Fs } {
     if dir.is_empty() { return }
-    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    make(dir)
     let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "home.json"), std.bytes.of_str(std.json.encode(k)))
 }
 

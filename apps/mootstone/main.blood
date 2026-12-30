@@ -398,7 +398,7 @@ priv fn settle(own: str, plain: str) -> std.Result<upkeep.renewal.Home, str> nee
 }
 
 /// The program of the plain MootStone, which is this one unless it is a look. `""` when nobody knows.
-priv fn itself(plain: str) -> str needs { std.sys.Process } { if !plain.is_empty() { return plain.clone() }; try { std.sys.Process.self_path()? } catch { _ => "" } }
+priv fn itself(plain: str) -> str needs { std.sys.Process } { if !plain.is_empty() { return plain.clone() }; x0x_base.places.slashed(std.os.target(), try { std.sys.Process.self_path()? } catch { _ => "" }) }
 
 /// The Fae that was asked for, or the first one in the usual places (FAE_BIN -> PATH/Apps -> beside).
 priv fn find_fae(wanted: str, plain: str) -> fae_client.find.Found needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -593,6 +593,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let own = if opts.demo && !trial { "" } else if !opts.memory.is_empty() { opts.memory.clone() } else { mootstone.desk.folder(std.os.target(), x0x_base.places.homes()) }
         // The look that is worn runs already, so that one comes to the front and no second one is started.
         if opts.worn.is_empty() && opts.picture.is_empty() && mootstone.wear.here(own) { return 0 }
+        if opts.picture.is_empty() { mootstone.desk.make(own) }
         s.kept = mootstone.desk.load(own)
         let args: Vec<str> = []
         while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
