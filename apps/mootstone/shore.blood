@@ -98,6 +98,8 @@ pub enum Deed {
     Handing(mootstone.handing.Press)
     /// Something about how this app looks.
     Wish(mootstone.wish.Press)
+    /// Something about a file that somebody sent you.
+    Files(mootstone.files.Press)
     /// Something about models that are lent.
     Model(mootstone.lends.Wish)
     /// Chooses a picture for this thing, or goes back to the drawing.
@@ -242,6 +244,7 @@ pub struct State {
     pub wish: mootstone.wish.Wish = mootstone.wish.Wish {}
     /// The home is invented, but what is said about MootStone itself is meant.
     pub trial: bool = false
+    pub files: mootstone.files.Files = mootstone.files.Files {}
     /// She has never been awake here, so her folder will be made.
     pub fae_new: bool = false
     pub fae_folder: str = ""
@@ -463,6 +466,7 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     if s.topic is .Made(id) && s.making.news == id { s.making.news = "" }
     if s.topic is .Making || s.topic is .Made(_) { mootstone.making.enter(mut s) }
     if s.topic is .Changing || s.topic is .Changed(_) { mootstone.changing.enter(mut s) }
+    if s.topic is .Files { mootstone.files.enter(mut s) }
     if s.topic is .Machine(_) && mootstone.pages.at_home(s) { s.jobs.push(.Gate) }
 }
 
@@ -614,6 +618,7 @@ pub fn chips(s: State) -> Vec<(str, Msg)> {
         if s.talk.awake() { for i in 0..QUICK.len() { all.push((QUICK[i].0.clone(), .Quick(i))) } }
         if s.home.is_some() { for x in SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
         if s.home.is_some() && mootstone.making.can() { let (name, at) = mootstone.making.pill(s); all.push((name, .Open(at))) }
+        if s.home.is_some() { all.push((mootstone.files.pill(s), .Open(.Files))) }
         if s.home.is_some() && mootstone.changing.can(s) { all.push(("Change MootStone", .Open(if s.changing.now.is_empty() { .Changing } else { .Changed(s.changing.now.clone()) }))) }
     }
     all
@@ -680,7 +685,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Woken => {}
         .Back => {
             if s.wish.open.is_some() || !s.wish.kept.is_empty() { mootstone.wish.press(mut s, .Close) } else if s.phone.menu { s.phone.menu = false } else if s.phone.large { s.phone.large = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
-                let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Changed(_) { .Changing } else if s.topic is .Making || s.topic is .Changing { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
+                let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Changed(_) { .Changing } else if s.topic is .Making || s.topic is .Changing || s.topic is .Files { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
             } else if s.words { s.words = false } else { s.sight = .Loch; mootstone.bank.line_up(mut s) }
@@ -846,6 +851,7 @@ pub fn title(s: State) -> Option<(str, str)> {
         .Made(id) => if mootstone.making.app(s, id) is .Some(a) { .Some((mootstone.making.name(a), "")) } else { .None }
         .Changing => .Some(("Change MootStone", ""))
         .Changed(id) => if mootstone.changing.one(s, id) is .Some(a) { .Some((mootstone.changing.name(a), if s.changing.tried == id { "open beside this one" } else { "" })) } else { .None }
+        .Files => .Some(("Files", ""))
         .Models => .Some(("Models", "on ${h.machines[0].name}"))
         .You => .Some((h.me.clone(), if s.naming.is_some() { "other people see these names" } else { "you" }))
         .Machine(id) => {
