@@ -1,6 +1,9 @@
 /// Tests of a look that may not know a name or a word: what goes to it, what it can do with that, and what is taken.
 namespace mootstone.skin
 
+/// Files are on their way there, one of them from somebody whose house may be too far along the bank, and ravens.
+priv fn aloft(mut s: mootstone.shore.State) { mootstone.flights.pose(mut s, "") }
+
 /// A home in which every text that somebody chose has one word in it that is nowhere else.
 priv fn marked(crowd: u64) -> mootstone.shore.State {
     let s = someone(crowd)
@@ -14,6 +17,8 @@ priv fn marked(crowd: u64) -> mootstone.shore.State {
         for i in 0..h.spaces.len() { h.spaces[i].name = "Zebra space" }
         s.home = .Some(move h)
     }
+    aloft(mut s)
+    for i in 0..s.flights.files.len() { s.flights.files[i].name = "Zebra $i.pdf" }
     s.trouble = "Zebra trouble"
     s.net_why = "Zebra why"
     s
@@ -49,13 +54,16 @@ test "no name, no word and no id goes to a look that may not know them" {
         for m in h.machines { assert !said.contains(m.id) && (m.own.is_empty() || !said.contains(m.own)) }
         for x in h.shares { assert !said.contains(x.id) }
         for x in h.spaces { assert !said.contains(x.id) }
+        assert !s.flights.files.is_empty() && said.contains("\"planes\":[{") && said.contains("\"ravens\":[{")
+        for x in s.flights.files { assert !said.contains(x.id) && !said.contains(x.agent) }
     }
 }
 
 test "MootStone's own drawing is taken from such a look, with every name in its place" {
     provide { ui.WindowHost } {
-        for crowd in [0u64, 1, 30] { for (w, h) in [(1200.0f32, 800.0f32), (740.0, 620.0)] {
+        for (crowd, flying) in [(0u64, false), (1, false), (30, false), (0, true), (1, true), (30, true)] { for (w, h) in [(1200.0f32, 800.0f32), (740.0, 620.0)] {
             let s = someone(crowd)
+            if flying { aloft(mut s) }
             match round(s, w, h, { mut _, _ => {} }) {
                 .Err(why) => std.test.fail_msg("$crowd $w x $h: $why")
                 .Ok(c) => {
@@ -64,6 +72,26 @@ test "MootStone's own drawing is taken from such a look, with every name in its 
                     assert c.ours.len() > 3
                 }
             }
+        } }
+    }
+}
+
+test "a plane without a name beside it is no way to draw a house without one" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        aloft(mut s)
+        assert why_not(s, { mut d, v => { let i = text_of(d, { n => n.text == told_of(s, v, 0).0 }); d.nodes[i].text = "Isla" } }) == "A house has no name."
+    }
+}
+
+test "a long name that was cut is not taken for none" {
+    provide { ui.WindowHost } {
+        for long in ["Alexandrina Macdonald of the Western Isles", "Al Macdonald of the Western Isles"] { for flying in [false, true] {
+            let s = someone(0)
+            if s.home is .Some(x) { let h = x.clone(); h.people[0].name = long.clone(); s.home = .Some(move h) }
+            if flying { aloft(mut s) }
+            assert why_not(s, { mut _, _ => {} }) == ""
+            assert why_not(s, { mut d, v => { let i = text_of(d, { n => n.text.starts_with(told_of(s, v, 0).0[0..4]) }); d.nodes[i].text = "Isla" } }) == "A house has no name."
         } }
     }
 }

@@ -1,0 +1,127 @@
+/// Tests of where planes and ravens are drawn.
+namespace mootstone.flights_view
+
+priv fn family(crowd: u64) -> mootstone.shore.State {
+    let s = mootstone.shore.State { demo: true, front: true, still: true, theme: .Light }
+    s.take(home.model.make(if crowd > 0 { home.demo.crowd(crowd) } else { home.demo.full() }, home.demo.NOW), "20:41")
+    s.unix_ms = home.demo.NOW * 1000
+    s.now_ms = 60_000
+    s.kept.since = home.demo.READ * 1000
+    s
+}
+
+/// What is on the loch after so many frames of 16 ms.
+priv fn step(mut sc: ui.Scene<mootstone.shore.Msg>, mut at: u64, frames: u64, s: mootstone.shore.State, w: f32, h: f32) -> mootstone.looking.Seen needs { std.test.Asserts } {
+    let sh = ui.FakeShell {}
+    let by = mootstone.looking.Drawn {}
+    for _ in 0..frames {
+        at += 1
+        let nothing: u8 = 0
+        sc.input_with(mut nothing, .Tick { now_ns: 1_000_000_000 + at * 16_000_000 }, { _, mut _ => {} }, { mut _, move _, move c => c })
+        sc.invalidate()
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => mootstone.shore_view.left(s, mut v, mootstone.shore_view.loch_size(w, h)); by = mootstone.looking.drawn(v) })
+    }
+    mootstone.looking.seen(sc, by, w, h)
+}
+
+/// The middle of the first text that has this in it, or -1.
+priv fn middle(v: mootstone.looking.Seen, says: str) -> f32 { if v.texts.find({ t => t.says.contains(says) }) is .Some(t) { t.at.x + t.at.w / 2.0 } else { -1.0 } }
+
+priv fn told(done: u64, status: x0x_base.files.Status) -> mootstone.flights.News {
+    .One(x0x_base.files.Transfer { id: "0f8fad5b-d9cb-469f-a165-708672891001", direction: .Receiving, remote: "a-isla", filename: "tides.pdf", size: 10_000_000, done, status, error: .None, output_path: .None })
+}
+
+test "every way goes from the house to yours, and is long enough to be seen" {
+    for w in [360.0f32, 480.0, 734.0, 1200.0] {
+        let l = Lane { room: 60.0, rows: 2, end: home.place.yours_x(w) }
+        for i in 0..20 {
+            let from = 30.0 + (w - 60.0) * i.to_f32() / 19.0
+            assert std.f32.abs(l.at(w, from, 0.0).0 - from) < 0.1 && std.f32.abs(l.at(w, from, 1.0).0 - l.end) < 0.1
+            let (long, last) = (0.0f32, from)
+            for k in 1..101 {
+                let (x, look) = l.at(w, from, k.to_f32() / 100.0)
+                assert x > 0.0 && x < w && std.f32.abs(look) <= 1.0 && std.f32.abs(look) > 0.2
+                long += std.f32.abs(x - last)
+                last = x
+            }
+            assert long > w * 0.28
+        }
+    }
+}
+
+test "a plane glides to where x0x says and never beyond, and lands only when x0x says that it is done" {
+    let s = family(0)
+    s.still = false
+    let (w, h) = (1280.0f32, 800.0f32)
+    let sc = ui.Scene.open<mootstone.shore.Msg>(2048, w, h)
+    let at: u64 = 0
+    mootstone.flights.hear(mut s, told(1_000_000, .InProgress))
+    s.now_ms += 1_000
+    let first = middle(step(mut sc, mut at, 3, s, w, h), "1 of 10 MB")
+    assert first > 0.0
+    mootstone.flights.hear(mut s, told(5_000_000, .InProgress))
+    let last = first
+    let mid = false
+    for _ in 0..90 {
+        let x = middle(step(mut sc, mut at, 1, s, w, h), "5 of 10 MB")
+        assert x >= last - 0.01
+        if x > first + 5.0 && last <= first + 5.0 { mid = true }
+        last = x
+    }
+    // It has come to rest, and does not go on by itself.
+    assert mid && middle(step(mut sc, mut at, 60, s, w, h), "5 of 10 MB") - last < 0.5
+    let quiet = family(0)
+    mootstone.flights.hear(mut quiet, told(5_000_000, .InProgress))
+    quiet.now_ms += 1_000
+    let real = middle(step(mut ui.Scene.open<mootstone.shore.Msg>(2048, w, h), mut at, 1, quiet, w, h), "5 of 10 MB")
+    assert std.f32.abs(real - last) < 0.5 && last <= real + 0.01
+    // All of it has come, and still it flies.
+    mootstone.flights.hear(mut s, told(10_000_000, .InProgress))
+    let over = middle(step(mut sc, mut at, 120, s, w, h), "10 of 10 MB")
+    assert over > last
+    // Now it comes down, and says nothing on its way.
+    mootstone.flights.hear(mut s, told(10_000_000, .Complete))
+    let down = step(mut sc, mut at, 20, s, w, h)
+    assert middle(down, "10 of 10 MB") < 0.0 && down.presses.any({ p => p.says.contains("is here") })
+}
+
+test "nothing of a plane lies over a name, a mark or another text, in no window" {
+    for crowd in [0u64, 30] { for (w, h) in [(1280.0f32, 800.0f32), (1000.0, 640.0), (740.0, 620.0), (480.0, 860.0), (1600.0, 1100.0)] { for how in ["", "one", "stopped"] {
+        let s = family(crowd)
+        mootstone.pages.listen(mut s, home.demo.talks(), [])
+        mootstone.flights.pose(mut s, how)
+        let at: u64 = 0
+        let v = step(mut ui.Scene.open<mootstone.shore.Msg>(2048, w, h), mut at, 2, s, w, h)
+        let own = [t.clone() for t in v.texts if t.says.contains(" of ") || t.says.starts_with("waiting") || t.says.starts_with("stopped")]
+        assert !own.is_empty()
+        for a in own {
+            if !a.whole || a.at.x < 0.0 || a.at.x + a.at.w > w { std.test.fail_msg("$crowd $w x $h $how: \"${a.says}\" is cut") }
+            for b in v.texts { if b.says != a.says && mootstone.looking.shares(a.at, b.at) { std.test.fail_msg("$crowd $w x $h $how: \"${a.says}\" and \"${b.says}\"") } }
+        }
+        // The one drawn stands above the names.
+        for a in own { assert a.at.y + a.at.h < home.place.horizon(mootstone.shore_view.loch_size(w, h).h) }
+    } } }
+}
+
+test "while things keep still a plane stands at its place, and no raven flies" {
+    let s = family(0)
+    mootstone.flights.pose(mut s, "one")
+    let at: u64 = 0
+    let sc = ui.Scene.open<mootstone.shore.Msg>(2048, 1280.0, 800.0)
+    let a = middle(step(mut sc, mut at, 1, s, 1280.0, 800.0), "2.1 of 5 MB")
+    s.flights.files[0].done = 4_000_000
+    let b = middle(step(mut sc, mut at, 1, s, 1280.0, 800.0), "4 of 5 MB")
+    assert a > 0.0 && b > a + 60.0 && std.f32.abs(middle(step(mut sc, mut at, 30, s, 1280.0, 800.0), "4 of 5 MB") - b) < 0.01
+}
+
+test "a plane opens the page of its friend, also when their house is too far along" {
+    let s = family(30)
+    mootstone.flights.pose(mut s, "one")
+    let far = s.home is .Some(h) && { s.flights.files[0].agent = h.people[h.people.len() - 1].agents[0].clone(); true }
+    assert far
+    let at: u64 = 0
+    let v = step(mut ui.Scene.open<mootstone.shore.Msg>(2048, 1280.0, 800.0), mut at, 1, s, 1280.0, 800.0)
+    let who = if s.home is .Some(h) { h.people[h.people.len() - 1].id.clone() } else { "" }
+    let all = [p.clone() for p in v.presses if p.does == .Open(.Person(who.clone()))]
+    assert all.len() == 1 && all[0].says.contains("loch-morning.jpg")
+}

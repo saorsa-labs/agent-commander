@@ -1,0 +1,279 @@
+/// Draws what `mootstone.flights` knows: planes that carry files, and ravens that bring messages.
+///
+/// The planes keep to a lane in the sky, above the roofs and beneath the controls, so that nothing of theirs ever stands
+/// over a name, an island or a boat. A plane leaves the lane only when it lands, and then without its words.
+namespace mootstone.flights_view
+
+/// A plane is this big, and beside a house it is smaller.
+const W: f32 = 46.0
+const H: f32 = 22.0
+const PARKED: f32 = 0.62
+/// What one plane takes up in the lane with its words, from the top, and how wide that is.
+const ROW: f32 = 27.0
+/// The most from one row to the next.
+const LOOSE: f32 = 36.0
+const WORDS: f32 = 12.0
+const ROOM_W: f32 = 150.0
+/// Where the controls at the top end.
+const TOP: f32 = 46.0
+/// How much of the sky a file crosses at least, also from somebody who lives right across from you.
+const LEAST: f32 = 0.46
+/// How long a plane takes to where x0x says that it is.
+const GLIDE_S: f32 = 0.8
+
+/// The lane: how high it is, how many rows there are in it, and where it ends over your house.
+struct Lane { room: f32, rows: u64, end: f32 }
+
+fn lane(h: home.model.Home, size: ui.Size, horizon: f32) -> Lane {
+    // The chimneys reach this high, and a friend's Fae higher. In a low sky there is room only between the Fae.
+    let roofs = horizon - 40.0 - TOP
+    let room = if h.people.any({ p => mootstone.pages.their_fae(h, p.id).is_some() }) { std.f32.max(roofs - 24.0, std.f32.min(roofs, ROW)) } else { roofs }
+    let rows = std.f32.clamp(room / ROW, 1.0, mootstone.flights.MOST.to_f32()).to_u64()
+    Lane { room, rows, end: home.place.yours_x(size.w) }
+}
+
+/// Where a plane is that has done `f` of the way from the house at `from`: its middle, and which way it looks. One from
+/// far on the right first flies out over the loch and turns, so that every way is long enough to be seen.
+fn Lane.at(l: Lane, w: f32, from: f32, f: f32) -> (f32, f32) {
+    let long = std.f32.max(l.end - from, w * LEAST)
+    let west = std.f32.max((from + l.end - long) / 2.0, W)
+    if from <= west { return (from + (l.end - from) * f, 1.0) }
+    let gone = f * (from - west + l.end - west)
+    let x = if gone < from - west { from - gone } else { west + gone - (from - west) }
+    // Seen from the side it becomes short while it turns.
+    let turn = (gone - (from - west)) / 14.0
+    (x, if std.f32.abs(turn) >= 1.0 { if turn < 0.0 { -1.0 } else { 1.0 } } else if turn < 0.0 { std.f32.min(turn, -0.22) } else { std.f32.max(turn, 0.22) })
+}
+
+/// Where somebody lives, as far as it can be seen: over their house, at that end of the bank beyond which it is, or at the
+/// post. The last is whether it is their house.
+fn lives(s: mootstone.shore.State, h: home.model.Home, size: ui.Size, where: home.place.Places, row: home.place.Houses, bank: f32, who: str) -> (f32, f32, bool) {
+    if row.all.find({ x => h.people[x.at].id == who && row.seen(x.x, bank) > 0.5 }) is .Some(x) { return (x.x, x.y, true) }
+    if h.people.find_index({ p => p.id == who }) is .Some(i) {
+        let line = home.place.along(h, s.bank.at.order)
+        let left = (line.find_index({ x => x == i }) ?? 0) < row.left
+        return (if left { home.place.END_W * 0.7 } else { bank - home.place.END_W * 0.7 }, where.horizon - 30.0, false)
+    }
+    if where.post is .Some(p) { (p.0, p.1, false) } else { (size.w - 30.0, where.horizon - 30.0, false) }
+}
+
+struct Tones { body: u32, under: u32, stripe: u32, tail: u32, wing: u32, shade: u32, glass: u32, leg: u32, blade: u32 }
+
+fn tones(dark: bool, c: loch.Cast) -> Tones {
+    let k = if dark { Tones { body: 0xB9C6C4, under: 0x8B9B9A, stripe: 0x3F7476, tail: 0xA8696B, wing: 0x9DADAB, shade: 0x6E8180, glass: 0xF3CDB0, leg: 0x74827E, blade: 0xC6D3D0 } } else { Tones { body: 0xFCFBF8, under: 0xDCD3C4, stripe: 0x2F6E70, tail: 0xA85F5F, wing: 0xF1ECE2, shade: 0xB9B3A6, glass: 0x37565B, leg: 0x4A6468, blade: 0x37565B } }
+    Tones { body: c.on(k.body), under: c.on(k.under), stripe: c.on(k.stripe), tail: c.on(k.tail), wing: c.on(k.wing), shade: c.on(k.shade), leg: c.on(k.leg), blade: c.on(k.blade), ..k }
+}
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// Where a point of a drawing of `w` by `h` is on its canvas: `f` as large, turned by `look`, with its nose up by `tilt`.
+struct Frame { w: f32 = W, h: f32 = H, f: f32, look: f32, tilt: f32 }
+
+fn Frame.at(m: Frame, x: f32, y: f32) -> ui.canvas.Pt {
+    let (dx, dy) = ((x - m.w / 2.0) * m.look, y - m.h / 2.0 - (x - m.w / 2.0) * m.tilt)
+    ui.canvas.Pt.new((m.w / 2.0 + dx) * m.f, (m.h / 2.0 + dy) * m.f)
+}
+
+fn shape(mut c: ui.canvas.Ctx, m: Frame, p: [(f32, f32); 4], rgb: u32) { mootstone.shore_view.quad(mut c, m.at(p[0].0, p[0].1), m.at(p[1].0, p[1].1), m.at(p[2].0, p[2].1), m.at(p[3].0, p[3].1), ink(rgb)) }
+
+fn line(mut c: ui.canvas.Ctx, m: Frame, ax: f32, ay: f32, bx: f32, by: f32, wide: f32, k: ui.Color) { c.line(m.at(ax, ay), m.at(bx, by), ui.canvas.StrokeStyle { width: wide * m.f, ink: k, caps: ui.CAP_ROUND }) }
+
+/// The little plane of the islands, 46 by 22, with its nose to the right: a high wing, wheels that stay out, and a propeller
+/// that turns while it `flies`.
+fn plane(mut c: ui.canvas.Ctx, m: Frame, k: Tones, flies: bool, still: bool) {
+    // The wing on the far side.
+    shape(mut c, m, [(22.0, 6.4), (29.0, 6.4), (25.6, 1.6), (21.4, 1.6)], k.shade)
+    // The tail, then the body from the tail to the nose.
+    shape(mut c, m, [(1.6, 1.4), (5.6, 1.4), (11.0, 8.4), (3.4, 8.8)], k.tail)
+    shape(mut c, m, [(3.0, 8.2), (17.0, 6.2), (17.0, 14.4), (3.6, 10.6)], k.body)
+    shape(mut c, m, [(16.4, 6.2), (33.6, 6.2), (33.6, 14.9), (16.4, 14.3)], k.body)
+    shape(mut c, m, [(33.0, 6.2), (37.6, 9.4), (37.6, 14.6), (33.0, 15.0)], k.body)
+    shape(mut c, m, [(37.0, 9.3), (42.4, 10.4), (42.4, 13.2), (37.0, 14.6)], k.body)
+    shape(mut c, m, [(3.6, 10.6), (17.0, 12.6), (17.0, 14.4), (3.6, 10.8)], k.under)
+    shape(mut c, m, [(16.4, 12.6), (33.6, 13.0), (33.6, 14.9), (16.4, 14.3)], k.under)
+    shape(mut c, m, [(33.0, 13.0), (42.4, 12.4), (42.4, 13.2), (33.0, 15.0)], k.under)
+    // The windows: one for the pilot, three behind.
+    shape(mut c, m, [(31.4, 7.4), (33.6, 7.4), (36.6, 9.8), (31.4, 9.8)], k.glass)
+    for x in [18.4f32, 22.4, 26.4] { shape(mut c, m, [(x, 7.9), (x + 2.4, 7.9), (x + 2.4, 9.8), (x, 9.8)], k.glass) }
+    line(mut c, m, 7.0, 10.5, 40.6, 11.5, 1.1, ink(k.stripe))
+    line(mut c, m, 1.6, 8.6, 7.4, 8.4, 1.5, ink(k.tail))
+    // The wheels.
+    for x in [20.0f32, 34.8] {
+        line(mut c, m, x + 0.6, 14.6, x, 17.6, 1.0, ink(k.leg))
+        c.arc(m.at(x, 18.4), 0.95 * m.f, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.9 * m.f, ink: ink(k.leg) })
+    }
+    // The near wing lies over the body, so it is made of lines too.
+    for i in 0..5 { let t = i.to_f32() / 4.0; line(mut c, m, 21.6 - 1.4 * t, 5.6 + 5.2 * t, 28.6 - 4.2 * t, 5.6 + 5.2 * t, 1.7, ink(if i == 4 { k.shade } else { k.wing })) }
+    // The propeller.
+    line(mut c, m, 42.6, 11.8, 43.4, 11.8, 2.4, ink(k.tail))
+    if flies {
+        line(mut c, m, 44.6, 6.6, 44.6, 17.0, 1.8, ui.Color.from_rgb(k.blade, 0.28))
+        c.line(m.at(44.6, 7.0), m.at(44.6, 16.6), ui.canvas.StrokeStyle { width: 0.9 * m.f, ink: ui.Color.from_rgb(k.blade, 0.6), caps: ui.CAP_ROUND, drift: if still { ui.canvas.Drift.Still } else { ui.canvas.Drift.Breathe { period_ns: 260_000_000, low: 0.15 } } })
+    } else { line(mut c, m, 44.4, 8.4, 44.4, 15.2, 1.1, ink(k.blade)) }
+}
+
+fn far_side(s: mootstone.shore.State, h: home.model.Home, p: mootstone.flights.Plane) -> (home.words.Topic, f32) {
+    let t: home.words.Topic = if p.who.is_empty() { .Unlinked } else { .Person(p.who.clone()) }
+    let light: f32 = if mootstone.shore_view.near(s, h, t) { 1.0 } else { 0.32 }
+    (t, light)
+}
+
+/// Where a plane stands beside your house.
+fn beside_yours(size: ui.Size) -> f32 { home.place.yours_x(size.w) - 48.0 * home.place.yours_scale(size.h) - 22.0 }
+
+/// One that stands on the ground with its middle at `x` and its wheels at `y`.
+fn stands(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, p: mootstone.flights.Plane, x: f32, y: f32, f: f32) {
+    let (topic, light) = far_side(s, h, p)
+    let (w, tall) = (W * f, H * f)
+    v.col_at("parked", mootstone.shore_view.own_key(p.id), ui.Box { w: .Hug, pad: mootstone.shore_view.at(x - w / 2.0, y - 19.4 * f) }) { mut v =>
+        v.col("t", ui.Box { w: .Fixed(w), style: v.style(ui.Style { opacity: light }) }) { mut v =>
+            v.on_click(.Open(topic.clone()))
+            v.describe(0u8, p.spoken(h))
+            v.canvas_static("c", ui.Size { w, h: tall }) { mut c =>
+                c.line(ui.canvas.Pt.new(w * 0.22, 19.4 * f), ui.canvas.Pt.new(w * 0.84, 19.4 * f), ui.canvas.StrokeStyle { width: 2.4 * f, ink: ui.Color.from_rgb(0x213034, if s.dark() { 0.3 } else { 0.16 }), caps: ui.CAP_ROUND })
+                plane(mut c, Frame { f, look: 1.0, tilt: 0.0 }, tones(s.dark(), s.cast), false, true)
+            }
+        }
+    }
+}
+
+/// Everything in the air, and the planes that stand and wait to be taken.
+pub fn draw(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, where: home.place.Places, row: home.place.Houses, bank: f32) {
+    let all = mootstone.flights.planes(s)
+    let l = lane(h, size, where.horizon)
+    // A raven is behind the planes and what they say. While things keep still only one that is held for a picture is there.
+    for r in mootstone.flights.ravens(s) { if !s.still || r.held > 0.0 { raven(s, mut v, r, size, lives(s, h, size, where, row, bank, r.who)) } }
+    let flying = [p.clone() for p in all if !(p.stage is .Parked)]
+    for p in all {
+        if !(p.stage is .Parked) { continue }
+        if p.away { stands(s, h, mut v, p, beside_yours(size), size.h - 30.0, 0.8); continue }
+        let (x, _, there) = lives(s, h, size, where, row, bank, p.who)
+        let f = PARKED * (if there { row.scale } else { 0.8 })
+        // Between this house and what grows beside the next one. Farther along the bank there is only the number of them.
+        if there { stands(s, h, mut v, p, x + 31.0 * row.scale + W * f * 0.56, where.horizon + 4.0, f) } else if p.who.is_empty() || !h.people.any({ q => q.id == p.who }) { stands(s, h, mut v, p, x - (if where.post.is_some() { 46.0 } else { 0.0 }), where.horizon + 4.0, f) }
+    }
+    // A low sky has room for one, and that says how many others there are.
+    let many = std.num.min(flying.len(), l.rows)
+    for i in 0..many {
+        let p = flying[i].clone()
+        if i + 1 == many { p.more += flying.len() - many + (if many < flying.len() { flying[flying.len() - 1].more } else { 0 }) }
+        fly(s, h, mut v, p, i, many, l, size, lives(s, h, size, where, row, bank, p.who), row)
+    }
+}
+
+/// Whether nobody's Fae hovers where words would stand, from `x` on and so `long`.
+fn clear(h: home.model.Home, row: home.place.Houses, x: f32, long: f32) -> bool {
+    !row.all.any({ o => mootstone.pages.their_fae(h, h.people[o.at].id).is_some() && std.f32.abs(o.x + home.place.THEIR_FAE_X * row.scale - x - long / 2.0) < (long + home.place.THEIR_FAE) / 2.0 })
+}
+
+fn fly(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, p: mootstone.flights.Plane, i: u64, many: u64, l: Lane, size: ui.Size, from: (f32, f32, bool), row: home.place.Houses) {
+    let (topic, light) = far_side(s, h, p)
+    let low = l.room < ROW
+    // It never goes beyond the place that x0x has told.
+    let part = p.part()
+    let f = std.f32.clamp(mootstone.shore_view.ease(s, mut v, "fly-${p.id}", part, GLIDE_S), 0.0, part)
+    let way = if p.away { 1.0 - f } else { f }
+    let (x, look) = l.at(size.w, from.0, way)
+    let look = if p.away { -look } else { look }
+    // Alone it has the middle of the sky, and rises from the roofs in a gentle arc.
+    let rest = std.f32.max(l.room - ROW, 0.0)
+    let step = std.f32.min(l.room / many.to_f32(), LOOSE)
+    let first = TOP + if many == 1 { rest * 0.25 } else { (l.room - step * many.to_f32()) / 2.0 }
+    let line = mootstone.shore_view.ease(s, mut v, "row-${p.id}", first + step * i.to_f32(), 0.6)
+    let bend = mootstone.shore_view.ease(s, mut v, "bend-${p.id}", if many == 1 { rest * 0.75 } else { 0.0 }, 0.6)
+    let y = line + bend * (1.0 - way) * (1.0 - way) + H / 2.0
+    let rise = 2.0 * bend * (1.0 - way) / (size.w * LEAST)
+    let tilt = if p.away { -rise } else { rise }
+    let down = std.f32.clamp(mootstone.shore_view.ease(s, mut v, "land-${p.id}", if p.stage is .Landed { 1.0 } else { 0.0 }, 1.7), 0.0, 1.0)
+    let gone = mootstone.shore_view.ease(s, mut v, "gone-${p.id}", if p.stage is .Fading { 0.0 } else { 1.0 }, 1.2)
+    let (x, y, look, tilt) = if down > 0.0 { landing(p.away, (x, y, look, tilt), from, size, down) } else { (x, y, look, tilt) }
+    let light = light * std.f32.clamp(gone, 0.0, 1.0) * std.f32.min((1.0 - down) * 6.0, 1.0)
+    if light <= 0.01 { return }
+    let x = std.f32.clamp(x, W / 2.0 + 2.0, size.w - W / 2.0 - 2.0)
+    let words = p.under()
+    // In a low sky the words are beside it, because beneath it are the roofs: behind it, or before it when there is no room
+    // or somebody's Fae hovers there.
+    let long = 6.3 * words.len().to_f32() + 4.0
+    let (east, west) = (x + W / 2.0 + 4.0, x - W / 2.0 - 4.0 - long)
+    let (right, left) = (east + long < size.w && clear(h, row, east, long), west > 0.0 && clear(h, row, west, long))
+    let after = low && (if look > 0.0 { right && !left || west < 0.0 } else { (right || !left) && east + long < size.w })
+    let wide = if low { W + ROOM_W } else { std.f32.min(ROOM_W, size.w) }
+    let left = if !low { std.f32.clamp(x - wide / 2.0, 0.0, size.w - wide) } else if after { x - W / 2.0 } else { std.f32.max(x + W / 2.0 - wide, 0.0) }
+    v.col_at("plane", mootstone.shore_view.own_key(p.id), ui.Box { w: .Hug, pad: mootstone.shore_view.at(left, y - H / 2.0) }) { mut v =>
+        v.stack("t", ui.Box { w: .Fixed(wide), h: .Fixed(H + WORDS + 3.0), style: v.style(ui.Style { opacity: light }) }) { mut v =>
+            v.on_click(.Open(topic.clone()))
+            v.describe(0u8, p.spoken(h))
+            v.col("p", ui.Box { w: .Hug, pad: mootstone.shore_view.at(x - W / 2.0 - left, 0.0) }) { mut v =>
+                v.canvas_static("c", ui.Size { w: W, h: H }) { mut c => plane(mut c, Frame { f: 1.0, look, tilt }, tones(s.dark(), s.cast), !(p.stage is .Waiting | .Stopped | .Fading), s.still) }
+            }
+            if down == 0.0 {
+                let st = v.style(ui.Style { color: .Some(ink(s.palette().ink)), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+                if !low { v.col("w", ui.Box { w: .Fixed(wide), align: .Center, pad: ui.Insets { top: 18.5 } }) { mut v => v.text("w", words, st) } } else { v.row("w", ui.Box { w: .Fixed(if after { wide } else { x - left - W / 2.0 - 4.0 }), h: .Fixed(H), align: .Center, justify: if after { .Start } else { .End }, pad: ui.Insets { left: if after { W + 4.0 } else { 0.0 } } }) { mut v => v.text("w", words, st) } }
+            }
+        }
+    }
+}
+
+/// Down from the lane. What is for you comes around over the water to the sand beside your house, and what is for somebody
+/// else goes down to theirs.
+fn landing(away: bool, at: (f32, f32, f32, f32), from: (f32, f32, bool), size: ui.Size, f: f32) -> (f32, f32, f32, f32) {
+    let g = 1.0 - f
+    let b = if away { (from.0 + 34.0, from.1 + 24.0) } else { (beside_yours(size), size.h - 40.0) }
+    let mid = if away { ((at.0 + b.0) / 2.0, at.1) } else { (at.0 - size.w * 0.34, at.1 + (b.1 - at.1) * 0.62) }
+    let x = g * g * at.0 + 2.0 * g * f * mid.0 + f * f * b.0
+    let y = g * g * at.1 + 2.0 * g * f * mid.1 + f * f * b.1
+    if away { return (x, y, at.2, -0.12) }
+    let turn = (g * (mid.0 - at.0) + f * (b.0 - mid.0)) / (size.w * 0.05)
+    (x, y, if std.f32.abs(turn) >= 1.0 { if turn < 0.0 { -1.0 } else { 1.0 } } else if turn < 0.0 { std.f32.min(turn, -0.25) } else { std.f32.max(turn, 0.25) }, -0.2 * g)
+}
+
+/// A raven is this big.
+const RAVEN: f32 = 38.0
+
+/// Its way: most of it is through the sky, and it comes down over the water at the end.
+fn way(a: (f32, f32), b: (f32, f32), f: f32) -> (f32, f32) {
+    let g = 1.0 - f
+    let mid: (f32, f32) = (a.0 * 0.15 + b.0 * 0.85, a.1 - (b.1 - a.1) * 0.37)
+    (g * g * a.0 + 2.0 * g * f * mid.0 + f * f * b.0, g * g * a.1 + 2.0 * g * f * mid.1 + f * f * b.1)
+}
+
+/// A raven on its way from a friend's house to yours, as fast as they are.
+fn raven(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, r: mootstone.flights.Raven, size: ui.Size, from: (f32, f32, bool)) {
+    let f = if r.held > 0.0 { r.held } else { std.f32.clamp(mootstone.shore_view.ease(s, mut v, "raven-${r.n}", if r.on { 1.0 } else { 0.0 }, mootstone.flights.FLY_S), 0.0, 1.0) }
+    if f <= 0.0 || f >= 0.995 { return }
+    let (a, b) = ((from.0, from.1 - 4.0), (home.place.yours_x(size.w), home.place.yours_y(size.h) + 6.0))
+    let (x, y) = way(a, b, f)
+    let (nx, ny) = way(a, b, std.f32.min(f + 0.02, 1.0))
+    let look: f32 = if nx < x { -1.0 } else { 1.0 }
+    let steep = std.f32.clamp((ny - y) / std.f32.max(std.f32.abs(nx - x), 0.5), -0.55, 0.75)
+    // It comes nearer.
+    let big = 0.72 + 0.4 * f
+    let seen = std.f32.min(std.f32.min(f, 1.0 - f) * 9.0, 1.0)
+    v.col_at("raven", r.n, ui.Box { w: .Hug, pad: mootstone.shore_view.at(x - RAVEN / 2.0 * big, y - RAVEN / 2.0 * big) }) { mut v =>
+        v.col("t", ui.Box { w: .Hug, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
+            v.decorative()
+            v.canvas_static("c", ui.Size { w: RAVEN * big, h: RAVEN * big }) { mut c => bird(mut c, big, look, steep, std.f32.sin(f * 44.0), s.dark(), s.cast) }
+        }
+    }
+}
+
+/// The raven, 38 by 38, with its beak to the right. `beat` is where its wings are: up at 1, down at -1.
+fn bird(mut c: ui.canvas.Ctx, f: f32, look: f32, steep: f32, beat: f32, dark: bool, cast: loch.Cast) {
+    let (black, sheen) = if dark { (0x4F666Du32, 0xA9BDBFu32) } else { (0x1C2A30u32, 0x4C6870u32) }
+    let (black, sheen) = (cast.on(black), cast.on(sheen))
+    let m = Frame { w: RAVEN, h: RAVEN, f, look, tilt: -steep * 0.8 }
+    // The far wing, a little behind the near one.
+    let up = -11.0 * beat
+    shape(mut c, m, [(18.0, 18.0), (24.0, 18.0), (20.0, 18.0 + up * 0.8), (14.0, 18.0 + up * 0.7)], sheen)
+    // The tail like a wedge, the body, the head and the strong beak.
+    shape(mut c, m, [(12.8, 18.3), (12.8, 21.0), (3.0, 22.4), (2.2, 18.8)], black)
+    shape(mut c, m, [(11.0, 18.8), (17.0, 16.6), (17.0, 22.4), (11.0, 21.0)], black)
+    shape(mut c, m, [(16.2, 16.7), (26.6, 16.2), (26.6, 20.4), (16.2, 22.3)], black)
+    shape(mut c, m, [(26.0, 16.2), (30.0, 15.4), (31.4, 18.6), (26.0, 20.6)], black)
+    c.arc(m.at(28.6, 17.6), 1.3 * f, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.6 * f, ink: ink(black) })
+    shape(mut c, m, [(30.0, 15.6), (32.0, 16.2), (36.0, 18.8), (31.0, 18.8)], sheen)
+    // The near wing with its fingers spread at the end.
+    shape(mut c, m, [(15.6, 18.4), (25.0, 18.0), (20.4, 18.0 + up), (11.6, 18.0 + up * 0.92)], black)
+    for i in 0..4 { let t = i.to_f32() / 3.0; c.line(m.at(19.4 - 6.0 * t, 18.0 + up * 0.9), m.at(16.4 - 9.4 * t, 18.0 + up * (1.36 - 0.2 * t)), ui.canvas.StrokeStyle { width: 1.7 * f, ink: ink(black), caps: ui.CAP_ROUND }) }
+    c.line(m.at(16.4, 18.4), m.at(24.0, 18.0), ui.canvas.StrokeStyle { width: 1.0 * f, ink: ui.Color.from_rgb(sheen, 0.8), caps: ui.CAP_ROUND })
+}
