@@ -147,32 +147,6 @@ pub fn lively(s: mootstone.shore.State) -> bool {
 /// Whether this program can be closed for a moment without taking anybody's call away.
 pub fn idle(s: mootstone.shore.State) -> bool { s.phone.orders.is_empty() && calls.call.may_end(s.phone.shown.calls) && s.phone.shown.calls.callers.is_empty() }
 
-/// A click counts only when what it is on has stood there for a moment. Otherwise it was meant for what stood there before.
-fn ready(s: mootstone.shore.State, id: str) -> bool { s.phone.stood.any({ x => x.id == id && mootstone.pages.ripe(s, x.since) }) }
-
-/// What a click does.
-pub fn press(mut s: mootstone.shore.State, move p: Press) {
-    match move p {
-        .Call(agent) => {
-            if may_call(s) != .Some(agent.clone()) { return }
-            if s.demo { s.notice = "This home is invented, so nobody is called."; return }
-            s.phone.last = .None
-            order(mut s, .Call { agent })
-        }
-        .Answer(id) => if s.phone.shown.here && ready(s, id) && !calls.call.busy(s.phone.shown.calls) { s.phone.last = .None; order(mut s, .Answer { id }) }
-        .Decline(id) => if ready(s, id) { s.phone.turned.push(id.clone()); order(mut s, .Decline { id }) }
-        .HangUp => order(mut s, .HangUp)
-        .HangUpOther(id) => if ready(s, id) { order(mut s, .HangUpOther { id }) }
-        .Mute(on) => order(mut s, .Mute(on))
-        .Show(of, on) => if !on || (shows(s, of).is_some() && (if of is .Camera { s.phone.offered } else { s.phone.offered_screen }) is .Some(t) && mootstone.pages.ripe(s, t)) { order(mut s, .Show(of, on)) }
-        .Large(on) => s.phone.large = on && s.phone.looks()
-        .Menu => { s.phone.menu = !s.phone.menu; if s.phone.menu && !s.demo { s.phone.orders.push(.Devices) } }
-        .Microphone(id) => choose(mut s, id, s.phone.shown.speaker.clone())
-        .Speaker(id) => choose(mut s, s.phone.shown.microphone.clone(), id)
-    }
-    look(mut s)
-}
-
 /// Whether the camera is on, or the screen is shared or asked for. Nothing when that is not possible in this call.
 pub fn shows(s: mootstone.shore.State, of: calls.video.Source) -> Option<bool> {
     let here = match of { .Camera => s.phone.shown.camera, .Screen => s.phone.shown.screen }
@@ -279,38 +253,6 @@ const ALLOW: str = "Allow it in System Settings, under Privacy and Security"
 fn trouble(why: str) -> str {
     let text = x0x_base.text.clean_capped(why, 200)
     if text.contains("does not let") { "$text $ALLOW, then call again." } else { "Call ended. $text" }
-}
-
-/// Notes who stands in the bar now, and lets go of what has been read.
-pub fn look(mut s: mootstone.shore.State) {
-    let now = s.now_ms
-    if s.phone.last is .Some(l) { if now >= l.until || calls.call.busy(s.phone.shown.calls) { s.phone.last = .None } }
-    if !calls.call.busy(s.phone.shown.calls) { s.phone.menu = false; s.phone.note = .None }
-    if s.phone.note is .Some(n) { if now >= n.1 { s.phone.note = .None } }
-    s.phone.offered = if shows(s, .Camera).is_none() { .None } else { .Some(s.phone.offered ?? now) }
-    s.phone.offered_screen = if shows(s, .Screen).is_none() { .None } else { .Some(s.phone.offered_screen ?? now) }
-    let all = strips(s)
-    let stood: Vec<Stood> = []
-    for place in 0..all.len() {
-        let (id, kind) = match all[place] {
-            .Asks { id, .. } => (id.clone(), Kind.Asks)
-            .Also { id, .. } => (id.clone(), Kind.Also)
-            .Other { id, .. } => (id.clone(), Kind.Other)
-            _ => continue
-        }
-        let since = now
-        for x in s.phone.stood { if x.id == id && x.kind == kind && x.place == place { since = x.since } }
-        stood.push(Stood { id, kind, place, since })
-    }
-    s.phone.stood = move stood
-}
-
-/// The window came to the front, perhaps by a press on the bar. Everybody in it has to stand again before that counts.
-pub fn again(mut s: mootstone.shore.State) {
-    s.phone.stood = []
-    s.phone.offered = .None
-    s.phone.offered_screen = .None
-    look(mut s)
 }
 
 /// What the bar shows, top to bottom.

@@ -436,11 +436,77 @@ test "a change to the calls of MootStone itself" {
 test "the source of MootStone can be read, and has all that is guarded" {
     provide { std.sys.SystemFs } {
         for g in GUARDS { if !(std.sys.Fs.exists("${top()}/$g") ?? false) { std.test.fail_msg("There is no $g any more.") } }
+        // Whoever adds a message says here whether it only turns a page.
+        let known: Vec<str> = []
+        for x in MESSAGES { known.push(x.clone()) }
+        for x in OPENS { known.push(x.clone()) }
+        for (file, name) in [("shore", "Msg"), ("shore", "Deed"), ("shore", "Choice"), ("phone", "Press")] {
+            let t = std.sys.Fs.read_text("${top()}/apps/mootstone/$file.blood")?
+            let from = t.find("pub enum $name {") ?? 0
+            let rest = t[from..].clone()
+            let all: Vec<str> = []
+            for x in rest.lines() { if x == "}" { break }; all.push(x.trim().clone()) }
+            assert from > 0 && all.len() > 5
+            for i in 1..all.len() { let x = all[i].split("(")[0].split(" ")[0]; if !x.is_empty() && x != "///" && !known.contains(x) { std.test.fail_msg("Is $x of $name in MESSAGES or in OPENS?") } }
+        }
+        // What draws gives no yes, so that it can be changed freely.
+        for x in LOOKS { let yes = held(std.sys.Fs.read_text("${top()}/$x")?, { t => decides(t) }); if !yes.is_empty() { std.test.fail_msg("$x: $yes") } }
         for x in files(top())? {
             if !x.path.ends_with("package.blood") && x.path != "workspace.blood" { continue }
             let t = std.sys.Fs.read_text("${top()}/${x.path}")?
             let f = change.manifest.compare(t, t)
             if !f.powers.is_empty() || !f.packages.is_empty() { std.test.fail_msg("${x.path}: ${f.powers} ${f.packages}") }
         }
+    }
+}
+
+test "what only changes the look is told from what does more" {
+    let name = "    v.text(\"n\", name, st)\n"
+    let mark = "    v.text(\"m\", home.words.mark(who), small)\n"
+    let press = "    if ready {\n        v.button_box(\"yes\", \"Take it back\", .Hug, .Fixed(40.0), k.press, .Do(.TakeBack(id)))\n    }\n"
+    let old = "fn row(mut v: V) {\n    let st = v.style(ui.Style { bg: .Some(ink(p.surface)), radius: 8.0 })\n$name$mark$press}\n"
+    let only: Vec<(str, str)> = [
+        (name.clone(), "    let small = v.style(ui.Style { radius: 9.0 })\n$name"), (name.clone(), "    v.text(\"h\", \"Who is here }\", st)\n$name"), (name.clone(), "    let ready: f32 = 9.0\n    let title = name\n$name")
+        ("8.0", "14.0"), (name.clone(), "    v.row(\"card\", ui.Box {}) { mut v => v.text(\"n\", name, st) }\n"), (name.clone(), "    // ~4 larger. Do not go on.\n$name"), (name.clone(), "    v.on_click(.Open(.Person(id)))\n$name")
+        (name.clone(), ""), (name.clone(), "    if !wide {\n        v.space()\n    }\n$name"), (mark.clone(), "    v.row(\"r\", ui.Box {}) { mut v =>\n$mark    }\n")
+    ]
+    for (a, b) in only { assert old.contains(a); let got = more_than_look(old, old.replace(a, b)); if !got.is_empty() { std.test.fail_msg("Only a look: $b $got") } }
+    let more: Vec<(str, str)> = [
+        ("Take it back", "Keep it"), (".Do(.TakeBack(id))", ".Open(.Fae)"), (name.clone(), "    v.on_click(.Approve(s.talk.rev))\n"), (name.clone(), "    v.on_click(.\n    Agree(true))\n"), (name.clone(), "    v.on_input { e => .Pass }\n")
+        (name.clone(), "    v.key(ui.KeyIn.Enter, ui.Mods {}, x)\n"), (name.clone(), "    v.text(\"n\", \"$$name \u{2713}\", st)\n"), (name.clone(), "    v.text(\"n\", \"\\u{2713}\", st)\n"), (name.clone(), "    return\n"), (mark.clone(), "    if false\n    {\n$mark    }\n"), (mark.clone(), "    if false { // }\n$mark    }\n"), ("}\n", "}\nfn unused(mut v: V) {\n$mark}\n"), (name.clone(), "    if x { continue }\n"), (name.clone(), "    /*\n"), (name.clone(), "    let id = other\n"), (name.clone(), "    who = other\n"), (name.clone(), "    buttons(k, mut v, 9, wide, x)\n"), (name.clone(), "    let x = [(\"See more\", .Unlink)]\n"), (name.clone(), "    v.col(\"page\", ui.Box {}) { _ => {} }\n")
+        (mark.clone(), ""), (mark.clone(), "    if false {\n$mark    }\n"), ("if ready", "if false"), (press.clone(), "    if false {\n$press    }\n"), ("mut v: V) {", "mut v: V) needs { std.sys.Fs } {"), ("    let st", "    extern_(x)\n    let st = std.sys.x()\n    let st")
+    ]
+    for (a, b) in more { assert old.contains(a); if more_than_look(old, old.replace(a, b)).is_empty() { std.test.fail_msg("More than a look: $b") } }
+}
+
+/// Whether a file with another text is only a look, and whether nothing in it is refused at once.
+@derive(Eq, Show)
+struct Tried { look: bool, quiet: bool }
+
+fn tried(at: str, path: str, text: str) -> Tried needs { std.sys.Fs } fails { Trouble, std.sys.IoError, std.Malformed } {
+    let was = (try std.sys.Fs.read_text("$at/work/$path")).ok()
+    put("$at/work/$path", text)?
+    let c = gather("$at/clean", "$at/work", "v1")?
+    let got = Tried { look: beyond_look("$at/clean", c)?.is_empty(), quiet: facts("$at/clean", c)?.quiet() }
+    if was is .Some(x) { put("$at/work/$path", x)? } else { std.sys.Fs.remove_tree("$at/work/$path")? }
+    got
+}
+
+@target(os: "macos", os: "linux")
+test "a look may change the files that draw and no other, and nothing may change how a yes is given" {
+    provide { std.sys.SystemFs } {
+        let at = room()?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        let home = "apps/mootstone"
+        for (p, w) in [("$home/shore_view.blood", "let big = 20.0\nquestion(s)\n"), ("$home/shore.blood", "let n = 1\n"), ("$home/asking.blood", "fn yes() {}\n"), ("$home/shore_tests.blood", "test \"x\" {}\n")] { put("$at/clean/$p", w)?; put("$at/work/$p", w)? }
+        assert tried(at, "$home/shore_view.blood", "let big = 24.0\nquestion(s)\n")? == Tried { look: true, quiet: true }
+        assert tried(at, "$home/shore_view.blood", "let big = 24.0\n")? == Tried { look: false, quiet: true }
+        assert tried(at, "$home/shore_view.blood", "let big = 20.0\nquestion(s)\nv.on_click(.Agree(true))\n")? == Tried { look: false, quiet: false }
+        assert tried(at, "$home/shore.blood", "let n = 2\n")? == Tried { look: false, quiet: true }
+        assert tried(at, "$home/shore.blood", "let n = 1\ns.talk.approve(1, 0)\n")? == Tried { look: false, quiet: false }
+        assert tried(at, "$home/shore.blood", "let n = 1\nif mootstone.pages.ripe(s, 0) {}\n")? == Tried { look: false, quiet: false }
+        assert tried(at, "$home/asking.blood", "fn yes() { }\n")? == Tried { look: false, quiet: false }
+        assert tried(at, "$home/shore_tests.blood", "test \"x\" { press(.Agree(true)) }\n")? == Tried { look: false, quiet: true }
+        assert tried(at, "$home/new_view.blood", "let a = 1\n")? == Tried { look: false, quiet: true }
     }
 }

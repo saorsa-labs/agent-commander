@@ -1,0 +1,183 @@
+/// Whether a change is only about how MootStone looks. Such a change may be tried without anybody reading it first, so
+/// what a control does, the marks that say whom you can trust and what asks you something have to stay as they were.
+///
+/// It compares lines, and proves nothing about what is drawn around them. Whoever shows the changed copy still looks
+/// whether its questions can be seen and answered.
+namespace change
+
+/// The files that draw, and nothing else.
+pub const LOOKS: [str; 7] = [
+    "apps/mootstone/shore_view.blood", "apps/mootstone/phone_view.blood", "apps/mootstone/panel_view.blood", "apps/mootstone/net_view.blood"
+    "apps/mootstone/yours_view.blood", "apps/mootstone/mark.blood", "apps/mootstone/figure.blood"
+]
+
+/// What does more than open a page, wherever it stands. With a bracket it counts only as a call.
+const DOES: [str; 30] = [
+    // Ways to give a message without a click, or to leave out what comes after.
+    "on_input", "on_input_masked", "on_key", "key(", "field(", "text_field", "platform_field", "surface(", "return", "break", "continue", "Send", "Take"
+    // What asks for a yes, what does something, and what warns.
+    "question(", "card(", "answers(", "button(", "buttons(", "beside_message(", "bar(", "cinema(", "warning", "notice"
+    // Whom you can trust, and who wrote.
+    "mark(", "marks", "proof", "waiting", "person_state", "their_fae", "DISABLED"
+]
+/// Every message of the app, everything that a button can do, every choice and everything in a call, but `OPENS`.
+const MESSAGES: [str; 70] = [
+    "Agree", "Approve", "Choose", "Decline", "Do", "Go", "Name", "Phone", "Pick", "Quick", "Quit", "Search", "Sleep", "Tick", "ToFae", "Typed", "Wake", "Woken"
+    "Again", "Allow", "Away", "Changing", "Disallow", "Files", "Gift", "Handing", "LetGo", "LetIn", "Link", "Making", "Model", "NoClaim", "NoGift", "NoNames", "NoOwner", "NoPicture", "NoStep", "Offer", "Panel", "Picture", "Plan", "Put", "ReadGate"
+    "Rename", "Renew", "SaveNames", "Stop", "TakeBack", "TakeStep", "TurnAway", "Unlink", "Version", "Write", "X0x"
+    "Can", "Daily", "Days", "Hand", "What", "Who"
+    "Answer", "Call", "HangUp", "HangUpOther", "Large", "Menu", "Microphone", "Mute", "Show", "Speaker"
+]
+/// The messages that only turn a page or choose what is seen.
+const OPENS: [str; 8] = ["Open", "ToggleWords", "See", "Only", "Seek", "Mark", "NextTheme", "Back"]
+/// What reaches out of the drawing.
+const REACHES: [str; 10] = ["needs", "provide", "extern", "unsafe", "namespace", "sys", "os", "http", "ffi", "process"]
+/// The signs of trust themselves, the way to write any sign by its number, the names by which the question is
+/// found on the page, and remarks that can swallow lines.
+const SIGNS: [str; 10] = ["\u{2713}", "\u{2714}", "\u{2705}", "\u{270e}", "~", "\\u", "\"root\"", "\"page\"", "/*", "*/"]
+
+/// What gives a yes, or decides when it counts. No change may do either, wherever it stands in the app.
+const YES: [str; 19] = [
+    "Approve", "Agree", "approve", "agree", "can_approve", "ripe", "Give", "Answer", "LetIn", "Allow", "Link", "Unlink", "TakeStep"
+    "stood", "offered", "offered_screen", "end_visible", "asked_id", "again("
+]
+
+/// What decides whether the lines in its block are drawn.
+const CONDITIONS: [str; 5] = ["if", "else", "match", "while", "for"]
+
+/// Where a change is more than a look: the file, and the line or `""` for all of it. Nothing when it is only a look.
+pub fn beyond_look(clean: str, c: Change) -> Vec<(str, str)> needs { std.sys.Fs } fails { Trouble } {
+    let olds = before(clean, c)?
+    let out: Vec<(str, str)> = []
+    for i in 0..c.edits.len() {
+        let e = c.edits[i]
+        let old = std.text.from_utf8_slice(olds[i]) ?? ""
+        if !among(LOOKS, e.path) || e.now.is_none() || old.is_empty() { out.push((e.path.clone(), "")); continue }
+        for x in more_than_look(old, e.now ?? "") { out.push((e.path.clone(), x.clone())) }
+    }
+    out
+}
+
+/// The lines that differ and do more than draw, or say whom or what such a line is about.
+fn more_than_look(old: str, new: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for x in held(old, { t => does(t) }) { words(x, mut names) }
+    for x in held(new, { t => does(t) }) { words(x, mut names) }
+    differing(old, new, { t => does(t) || binds(t, names) })
+}
+
+/// Whether a line gives a value to one of these names. Sizes and styles are part of the look.
+fn binds(line: str, names: [str]) -> bool {
+    if line.contains("f32") || line.contains("style") { return false }
+    let at = line.find(" = ") ?? return false
+    let left = line[..at].clone()
+    if !line.starts_with("let ") && left.contains(" ") { return false }
+    let own: Vec<str> = []
+    words(left, mut own)
+    own.any({ x => among(names, x) })
+}
+
+/// Adds the words of a line, each once.
+fn words(line: str, mut out: Vec<str>) {
+    let i: u64 = 0
+    while i < line.len() {
+        if !in_word(line.byte(i)) { i += 1; continue }
+        let from = i
+        while i < line.len() && in_word(line.byte(i)) { i += 1 }
+        if !among(out, line[from..i]) { out.push(line[from..i].clone()) }
+    }
+}
+
+/// Whether a line does more than draw.
+fn does(line: str) -> bool { holds(line, DOES) || gives(line, MESSAGES) || holds(line, REACHES) || decides(line) || SIGNS.any({ s => line.contains(s) }) }
+
+/// Whether a line gives a yes, or decides when one counts: only while the window is in front.
+fn decides(line: str) -> bool { holds(line, YES) || ["s.front", "s.now_ms =", "links.ask", "talk.look"].any({ s => line.contains(s) }) }
+
+/// Whether a file of the app gives a yes in another way than before, or decides about one.
+fn changes_yes(path: str, old: str, new: str) -> bool {
+    path.starts_with("apps/mootstone/") && path.ends_with(".blood") && !path.ends_with("_tests.blood") && !differing(old, new, { t => decides(t) }).is_empty()
+}
+
+/// The lines for which `which` holds and that are in only one of the two texts, or more often in one of them. Where a
+/// line stands does not count, but on what it depends does.
+fn differing(old: str, new: str, which: |str| -> bool) -> Vec<str> {
+    let (a, b) = (held(old, which), held(new, which))
+    let out: Vec<str> = []
+    let (i, j) = (0u64, 0u64)
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] { i += 1; j += 1; continue }
+        if j == b.len() || (i < a.len() && a[i] < b[j]) { out.push(a[i].split("\n")[0].clone()); i += 1 } else { out.push(b[j].split("\n")[0].clone()); j += 1 }
+    }
+    out
+}
+
+/// The lines for which `which` holds, sorted, each with the function and the conditions that it stands in.
+fn held(t: str, which: |str| -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let around: Vec<str> = []
+    let last = ""
+    for x in t.lines() {
+        let x = x.trim()
+        let bare = code(x)
+        // What only a person reads does nothing.
+        if bare.is_empty() { continue }
+        if which(x) && !x.starts_with("//") {
+            let all = x.clone()
+            for o in around { if holds(o, ["fn"]) { all.push("\n${o.split("(")[0]}") } else if holds(o, CONDITIONS) { all.push("\n$o") } }
+            out.push(all)
+        }
+        // The condition can stand on the line before.
+        let opens = if bare.starts_with("{") { "$last $bare" } else { bare.clone() }
+        for b in std.bytes.of_str(bare) { if b == '{' { around.push(opens.clone()) } else if b == '}' { let _ = try around.pop() } }
+        last = bare
+    }
+    out.sort()
+    out
+}
+
+/// A line without what is in quotes and without the remark at its end. The code in a text, `${...}`, is left out as well.
+fn code(line: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '/' && i + 1 < line.len() && line.byte(i + 1) == '/' { out.push(line[from..i]); return out.trim().clone() }
+        // One character in single quotes, which can be a quote or a brace.
+        if b == '\'' && i + 2 < line.len() && line.byte(i + 2) == '\'' { out.push(line[from..i]); i += 3; from = i; continue }
+        if b != '"' { i += 1; continue }
+        out.push(line[from..i])
+        i = past_text(line, i)
+        from = i
+    }
+    out.push(line[from..])
+    out.trim().clone()
+}
+
+/// Whether one of these words stands in the line, and not only as a part of another.
+fn holds(line: str, words: [str]) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        if !in_word(line.byte(i)) { i += 1; continue }
+        let from = i
+        while i < line.len() && in_word(line.byte(i)) { i += 1 }
+        if among(words, line[from..i]) || (i < line.len() && line.byte(i) == '(' && among(words, line[from..i + 1])) { return true }
+    }
+    false
+}
+
+/// Whether the line names one of these after a dot, or at its start, where the dot may be on the line before.
+fn gives(line: str, names: [str]) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        if !in_word(line.byte(i)) { i += 1; continue }
+        let from = i
+        while i < line.len() && in_word(line.byte(i)) { i += 1 }
+        let before = line[..from].trim()
+        if (before.is_empty() || before.ends_with(".")) && among(names, line[from..i]) { return true }
+    }
+    false
+}
+
+fn in_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
