@@ -54,6 +54,14 @@ pub struct Wish {
     /// The look that this very program wears, and whether you have just put it on.
     pub worn: Option<mootstone.bench.Alter> = .None
     pub fresh: bool = false
+    /// This whole program is a look, and not only what draws the loch.
+    pub whole: bool = false
+    /// The one that stopped a moment ago, so that this is MootStone without it.
+    pub fell: str = ""
+    /// The look that is being made ready to run apart, or `""`.
+    pub dressing: str = ""
+    /// A look that runs apart is ready to be started: which, whether you put it on just now, and how.
+    pub dressed: Option<(str, bool, std.Result<std.sys.Command, str>)> = .None
     /// The window hands this on: the look to put on, or `""` for none.
     pub wear: Option<str> = .None
     pub trouble: str = ""
@@ -289,7 +297,7 @@ fn start(mut s: mootstone.shore.State, move w: mootstone.bench.Hand) {
 /// Somebody was found, or the look is there and you have nothing in your hands.
 pub fn look(mut s: mootstone.shore.State) {
     go(mut s)
-    if !works(s) && one(s) is .Some(a) && a.stage is .Ready && a.flaw.is_empty() && free(s) { wear(mut s, a.id) }
+    if !works(s) && one(s) is .Some(a) && a.stage is .Ready && a.flaw.is_empty() && (free(s) || (a.apart && !s.wish.whole && s.wish.open.is_none())) { wear(mut s, a.id) }
 }
 
 fn window(s: mootstone.shore.State) -> ui.Size { s.wish.size ?? ui.Size { w: 1280.0, h: 800.0 } }
@@ -351,7 +359,7 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         }
         .Stop => if works(s) { mootstone.changing.press(mut s, .Stop) }
         .See => if one(s) is .Some(a) && a.stage is .Ready { if idle(s) { wear(mut s, a.id) } else { s.wish.trouble = BUSY } }
-        .Leave => if !works(s) { s.wish.id = ""; s.wish.trouble = "" }
+        .Leave => if !s.wish.fell.is_empty() { s.wish.fell = ""; wear(mut s, "") } else if !works(s) { s.wish.id = ""; s.wish.trouble = "" }
         .Longer => if one(s) is .Some(a) && a.bigger { s.wish.id = ""; mootstone.changing.ask(mut s, a.wish) }
         .Again => if one(s) is .Some(a) && !works(s) { s.wish.id = ""; anew(mut s, a.wish) }
         .PutBack => if s.wish.worn is .Some(a) { if idle(s) { let on = beneath(s, a); wear(mut s, on) } else { s.notice = BUSY } }

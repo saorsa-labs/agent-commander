@@ -11,6 +11,9 @@ struct Pose { ear: Ear, w: f32, h: f32, of: Of }
 @derive(Copy, Eq)
 enum Of { Loch, Question, Card }
 
+/// Not a fault: what such a program draws has to be drawn by the whole of it, and cannot come from a process of its own.
+pub const WHOLE: str = "only as a whole"
+
 /// Two texts that share less than this lie beside each other.
 const TOUCH: f32 = 3.0
 
@@ -119,6 +122,20 @@ fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     mootstone.shore_view.draw(s, mut edit, mut v)
 }
 
+/// Whether the loch of all these can come from a process of its own.
+fn apart(all: [Pose]) -> bool {
+    for x in all {
+        if !(x.of is .Loch) { continue }
+        for (dark, sight) in [(false, mootstone.shore.Sight.Loch), (true, .Loch), (false, .Yours), (false, .Network)] {
+            let s = x.ear.s.clone()
+            s.theme = if dark { .Dark } else { .Light }
+            s.sight = sight
+            if !mootstone.skin.crosses(s, x.w, x.h) { return false }
+        }
+    }
+    true
+}
+
 /// Draws the invented home in several ways, without a window on the screen, and gives what is wrong.
 pub fn over(w: f32, h: f32) -> Vec<str> needs { ui.WindowHost } {
     let all: Vec<Pose> = [posed(w, h, 0, .Loch), posed(1000.0, 700.0, 0, .Loch), posed(740.0, 900.0, 9, .Loch), posed(w, h, 30, .Loch), posed(w, h, 0, .Question), posed(w, h, 0, .Card), posed(760.0, 900.0, 0, .Question)]
@@ -138,6 +155,7 @@ pub fn over(w: f32, h: f32) -> Vec<str> needs { ui.WindowHost } {
         if turns >= all.len() * 4 { break }
     }
     let out: Vec<str> = []
+    if !apart(all) { out.push(WHOLE.clone()) }
     for i in 0..all.len() {
         let ix = r.find_slot(i) ?? { out.push("!it does not draw anything"); continue }
         let leased = r.take_slot(ix)

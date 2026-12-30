@@ -1,0 +1,62 @@
+/// Tests of what may cross, on small drawings.
+namespace sheet
+
+@derive(Eq)
+enum Press { Go, Pay }
+
+struct Plain {}
+
+impl Puts<str, Press> for Plain {
+    fn act(_p: Plain, _a: str) -> Press { .Go }
+    fn pull(_p: Plain, _o: Option<str>, _e: ui.DragEvent) -> Option<Press> { .None }
+    fn roll(_p: Plain, _e: ui.InputEvent) -> ui.Reply<Press> { .Pass }
+}
+
+fn told(draw: |mut ui.View<Press>|) -> std.Result<Vec<u8>, str> {
+    let out: std.Result<Vec<u8>, str> = .Err("nothing")
+    let sc = ui.Scene.open<Press>(1024, 400.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(0u64, mut sh, ui.OutlineText {}, { _, mut v => draw(mut v); out = write(v, 1, { m => if m == .Go { .Some("go") } else { .None } }) })
+    out
+}
+
+/// Why it is refused, on either side, or `""`.
+fn why(draw: |mut ui.View<Press>|) -> str {
+    match told(draw) {
+        .Err(w) => w
+        .Ok(b) => match try read(b, { t => if t == "go" { .Some(t.clone()) } else { .None } }) { .Err(w) => w.what.clone(), .Ok(_) => "" }
+    }
+}
+
+test "small drawings cross, and what belongs to the window does not" {
+    assert why({ mut v => v.text("a", "Hello", v.style(ui.Style {})) }) == ""
+    assert why({ mut v => v.row("r", ui.Box {}) { mut v => v.text("a", "Hello", v.style(ui.Style {})); v.on_click(.Go) } }) == ""
+    // A press that a look may not ask for.
+    assert why({ mut v => v.row("r", ui.Box {}) { mut v => v.on_click(.Pay) } }) != ""
+    // Letters that hide or turn others.
+    assert why({ mut v => v.text("a", "a\u{202E}b", v.style(ui.Style {})) }) != ""
+    // Too big, and with a number that is none.
+    assert why({ mut v => v.text("a", "a", v.style(ui.Style { font: ui.Font { size_pt: 300.0 } })) }) != ""
+    assert why({ mut v => v.col("a", ui.Box { style: v.style(ui.Style { shadow_blur: 5_000.0 }) }) { mut v => {} } }) != ""
+    assert why({ mut v => v.col("a", ui.Box { w: .Fixed(0.0 / 0.0) }) { mut v => {} } }) != ""
+    for pt in [8.0f32, 14.0, 40.0, 72.0] { assert why({ mut v => v.text("a", "a", v.style(ui.Style { font: ui.Font.sized(pt, 0) })) }) == "" }
+    assert why({ mut v => v.text("a", "a", v.style(ui.Style { font: ui.Font { size_pt: 20_000.0, scale: 0.005 } })) }) != ""
+    // Large within large.
+    let big = ui.Style { scale: 4.0 }
+    assert why({ mut v => v.col("a", ui.Box { style: v.style(big) }) { mut v => v.text("b", "b", v.style(ui.Style {})) } }) == ""
+    assert why({ mut v => v.col("a", ui.Box { style: v.style(big) }) { mut v => v.col("b", ui.Box { style: v.style(big) }) { mut v => v.text("c", "c", v.style(ui.Style {})) } } }) != ""
+    // Too many.
+    assert why({ mut v => for i in 0..2_100 { v.text("a$i", "a", v.style(ui.Style {})) } }) != ""
+}
+
+test "something that lies over the window is only a part like any other" {
+    let b = match told({ mut v => v.col("a", ui.Box { w: .Fixed(50.0), h: .Fixed(50.0), style: v.style(ui.Style { overlay: true, vibrancy: true }) }) { mut v => {} } }) { .Ok(b) => b, .Err(_) => return }
+    let s = try { read(b, { _ => Option<str>.None })? } catch { _ => { assert false; return } }
+    for x in s.styles { assert !x.overlay && !x.vibrancy }
+}
+
+test "bytes that are no drawing are refused" {
+    let none: Vec<u8> = []
+    let all: Vec<Vec<u8>> = [none, [1u8], [0u8, 0, 0, 0], [255u8, 255, 255, 255, 1, 255, 255, 255, 255], [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]]
+    for b in all { assert (try read(b.clone(), { _ => Option<str>.None })).is_err() }
+}

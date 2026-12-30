@@ -70,6 +70,8 @@ struct Options {
     changing: str = ""
     /// Go over what this program draws, write that here, and leave.
     look_over: str = ""
+    /// The folder of a changed program whose look is put on this invented home, apart from it.
+    look: str = ""
     /// The look that this program is, and the plain MootStone that it stands in for.
     worn: str = ""
     plain: str = ""
@@ -117,6 +119,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--wake" => out.wake = true
             "--wish" => { out.wish = next; i += 1 }
             "--look-over" => { out.look_over = next; i += 1 }
+            "--look" => { out.look = next; i += 1 }
             // How is only said when it is not the usual.
             "--files" => if next.is_empty() || next.starts_with("--") { out.files = .Some("") } else { out.files = .Some(next.clone()); i += 1 }
             "--yours" => out.sight = .Yours
@@ -459,6 +462,8 @@ const CLOSING_MS: u64 = 8000
 const POSE: u64 = 12
 
 pub fn main() -> u8 needs { std.sys.Host } {
+    // Nothing but a look, before anything of this machine is touched.
+    if std.sys.Env.arg(0) is .Some("--as-look") { return mootstone.skin.answer() }
     let opts = options()
     if opts.help { let _ = try std.sys.Stdio.write_out(HELP); return 0 }
     let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
@@ -498,6 +503,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let start = mootstone.wear.Start { own: own.clone(), plain: itself(opts.plain), args: mootstone.wear.args(args) }
         let size0 = (opts.wide.to_u64(), opts.tall.to_u64())
         if !own.is_empty() && opts.picture.is_empty() {
+            s.wish.whole = !opts.worn.is_empty()
             if !opts.worn.is_empty() {
                 // All of them, because there may be one beneath it to go back to.
                 s.changing.all = mootstone.bench.all(own, "")
@@ -505,7 +511,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 s.wish.fresh = mootstone.wear.read(own).fresh
             } else {
                 match mootstone.wear.first(own, if code is .Some(c) { c.at.clone() } else { "" }) {
-                    .Ok(id) => if mootstone.wear.on(start, id, false, size0, opts.wake) { return 0 } else { s.note(time_of_day(), "Your look did not start, so this is MootStone without it.") }
+                    .Ok(id) => if mootstone.wear.read(own).apart { s.changing.all = mootstone.bench.all(own, ""); mootstone.changing.dress(mut s, id, false) } else if mootstone.wear.on(start, id, false, size0, opts.wake) { return 0 } else { s.note(time_of_day(), "Your look did not start, so this is MootStone without it.") }
                     .Err(why) => if !why.is_empty() { s.note(time_of_day(), why) }
                 }
             }
@@ -516,6 +522,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         s.utc_secs = from_utc()
         s.repaint = true
         if opts.demo { pose(mut s, opts) }
+        if opts.demo && !opts.look.is_empty() {
+            s.changing.all.push(mootstone.bench.Alter { id: "change-look", wish: "A look", called: "A look", quick: true, apart: true, stage: .Ready })
+            s.wish.dressed = .Some(("change-look", opts.picture.is_empty(), mootstone.skin.prepare(opts.look, "${opts.look}-own")))
+        }
         if opts.picture.is_empty() { s.wish.hint = !s.kept.pointed }
         // Then who is really here is asked, and nobody else of this home is real.
         if trial { s.trial = true; s.tools = .None }
@@ -587,6 +597,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // Which of the programs apart runs, by its number.
         let runs_apart: u64 = 0
         let apart = ext_host.nobody()
+        // The look that is worn, when it runs apart.
+        let skin = mootstone.skin.none()
         if !opts.panel.is_empty() && !opts.demo { s.panel = mootstone.panel.from(opts.panel); s.go_to(.Panel); s.jobs.push(.App(.Ready(opts.panel.clone(), s.panel.n))) }
         // 0 is no limit, so a click never waits here.
         let orders = std.sync.Channel.new<mootstone.exchange.Order>(0)
@@ -728,7 +740,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         mootstone.handing.go_on(mut s)
                         s.slow = !opts.demo && unix_now() > heard + SLOW_SECS
                         mootstone.shore.on(mut s, .Tick, mut cmds)
-                    } else { mootstone.shore.on(mut s, move msg, mut cmds) }
+                    } else {
+                        mootstone.shore.on(mut s, move msg, mut cmds)
+                        skin.press(mut s, s.now_ms)
+                    }
                 },
             ) {
                 let .Some(win) = r.window(ui.app.MAIN) else { continue }
@@ -746,6 +761,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if !opts.demo { show(mut s, album, mut slots, mut r) }
                 s.front = win.focused || !opts.picture.is_empty()
                 if opts.picture.is_empty() && mootstone.wish.feel(mut s, if win.focused { desktop.held() } else { .None }, ui.Size { w: win.w, h: win.h }) { r.invalidate(ui.app.MAIN) }
+                if skin.go(mut s, own, ui.Size { w: win.w, h: win.h }, now_ms()) { r.invalidate(ui.app.MAIN) }
+                if skin.waits() { r.wake_now() }
+                r.set_idle_wait_ms(if skin.moves() { mootstone.skin.MOVE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
                 if !opts.demo {
                     if runs_apart != s.panel.n { runs_apart = s.panel.n; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
                     if std.mem.take(mut s.panel.how) is .Some(how) { let _ = apart.end(now_ms()); apart = match move how { .Ok(cmd) => ext_host.start(cmd, now_ms()), .Err(why) => ext_host.never(why) }; r.invalidate(ui.app.MAIN) }
@@ -874,6 +892,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if s.renew && mootstone.about.quiet(s) { break }
                 if std.mem.take(mut s.wish.wear) is .Some(id) {
                     if s.keep { s.keep = false; mootstone.desk.save(own, s.kept) }
+                    // One that runs apart changes nothing but what is drawn, so this window stays.
+                    if opts.worn.is_empty() && id.is_empty() { skin.off(mut s, own); r.invalidate(ui.app.MAIN); continue }
+                    if opts.worn.is_empty() && mootstone.changing.one(s, id) is .Some(a) && a.apart { mootstone.changing.dress(mut s, id, true); r.wake_now(); continue }
                     let now = (win.w.to_u64(), win.h.to_u64())
                     let awake = s.talk.awake()
                     if if id.is_empty() { mootstone.wear.off(start, now, awake) } else { mootstone.wear.on(start, id, true, now, awake) } { left = true; break }
@@ -913,7 +934,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     r.invalidate_all()
                 }
                 s.brisk = s.wake || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || !opts.picture.is_empty() || painted != .Some(want) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || !s.files.busy.is_empty() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
-                if !opts.picture.is_empty() && ticks >= POSE {
+                if !opts.picture.is_empty() && ticks >= POSE && skin.done() {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
                 }
@@ -926,6 +947,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             // macOS takes a closed window off the screen only when it is asked for events again.
             if opts.picture.is_empty() { ui.WindowHost.wait(1) }
             let _ = apart.end(now_ms())
+            (move skin).close(own)
             for c in move beside_it { c.abort() }
             // What you pressed just before the window closed is still handed to x0x, which answers at once unless
             // something is wrong. A command goes on by itself.

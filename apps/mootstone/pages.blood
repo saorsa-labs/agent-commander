@@ -36,6 +36,7 @@ fn alone(h: home.model.Home, p: home.model.Person) -> home.model.Person {
 
 /// The message of a person that you have not read, if there is one.
 pub fn waiting(s: mootstone.shore.State, p: home.model.Person) -> Option<home.act.Line> {
+    if s.far is .Some(f) { return if f.wrote.contains(p.id) { .Some(home.act.Line { id: 0, mine: false, to: "", text: "", at_ms: 0, state: "" }) } else { .None } }
     let .Some(h) = s.home else { return .None }
     home.letters.waiting(alone(h, p), s.talks, s.kept.read, s.kept.since)
 }
@@ -450,6 +451,7 @@ pub fn wrote(mut s: mootstone.shore.State) {
 
 /// Whether something you sent there is still on its way.
 pub fn sending(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
+    if s.far is .Some(f) { return f.sends.contains(t) }
     if s.slips.any({ x => x.open() && x.about == t }) { return true }
     let .Person(id) = t else { return false }
     let .Some(p) = h.who(id) else { return false }

@@ -47,15 +47,22 @@ pub enum Press {
     Keep
 }
 
-pub enum Chore { Look, Drop(str), Lines(str) }
+pub enum Chore {
+    Look
+    Drop(str)
+    Lines(str)
+    /// Makes a look ready to run apart, and says whether it was only just put on.
+    Dress(str, bool)
+}
 
-pub enum Done { All(Vec<mootstone.bench.Alter>), Lines(str, str) }
+pub enum Done { All(Vec<mootstone.bench.Alter>), Lines(str, str), Dressed(str, bool, std.Result<std.sys.Command, str>) }
 
-pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs } {
+pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.Process } {
     match c {
         .Look => {}
         .Drop(id) => mootstone.bench.drop(own, id)
         .Lines(id) => return .Lines(id.clone(), mootstone.bench.lines(own, id))
+        .Dress(id, fresh) => return .Dressed(id.clone(), fresh, mootstone.skin.prepare(mootstone.bench.folder(own, id), std.path.join(own, "changes/apart")))
     }
     .All(mootstone.bench.all(own, busy))
 }
@@ -211,8 +218,13 @@ pub fn found(mut s: mootstone.shore.State, move d: Done) {
             s.changing.all = move all
         }
         .Lines(id, text) => if s.topic is .Changed(at) && at == id { s.changing.lines = .Some((id, text)) }
+        // Whatever was put back meanwhile is not put on any more.
+        .Dressed(id, fresh, how) => if s.wish.dressing == id { s.wish.dressing = ""; s.wish.dressed = .Some((id, fresh, how)) }
     }
 }
+
+/// Makes a look ready to run apart. `fresh` when you put it on just now.
+pub fn dress(mut s: mootstone.shore.State, id: str, fresh: bool) { s.wish.dressing = id.clone(); s.jobs.push(.Change("", .Dress(id.clone(), fresh))) }
 
 /// The changed one was closed, or could not be opened.
 pub fn closed(mut s: mootstone.shore.State, well: bool) {

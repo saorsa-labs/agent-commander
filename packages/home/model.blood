@@ -5,7 +5,7 @@ namespace home.model
 /// is a little late has not gone.
 pub const HERE_SECS: u64 = 900
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum Standing {
     Here
     /// Not heard from for this many seconds.
@@ -17,11 +17,11 @@ pub enum Standing {
 pub fn Standing.here(s: Standing) -> bool { s is .Here }
 
 /// An agent of yours, on one of your machines.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Agent { pub id: str, pub name: str, pub tool: str = "" }
 
 /// One of your machines.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Machine {
     pub id: str
     pub name: str
@@ -36,7 +36,7 @@ pub struct Machine {
 
 /// Somebody you know. In `Home.people` it is a person, and `id` is their user id. In `Home.unlinked` it is one agent
 /// that nobody has proven to be theirs, and `id` is the agent's.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Person {
     pub id: str
     /// As it is drawn, with a piece of the id when somebody else's looks the same.
@@ -75,7 +75,7 @@ pub struct Person {
 pub fn Person.can_get(p: Person) -> bool { p.proven || p.lone }
 
 /// A machine with agents of several people. It belongs to none of them.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Common {
     pub id: str
     pub name: str
@@ -86,7 +86,7 @@ pub struct Common {
 }
 
 /// A share that is in force.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Share {
     pub id: str
     pub person: str
@@ -115,7 +115,7 @@ pub fn Share.door(s: Share) -> str { if s.agents.len() == 1 && s.caps.contains("
 /// They signed the share. Nobody vouches for the name.
 pub fn Share.is_fae(s: Share) -> bool { s.theirs && s.name.lower() == "fae" && !s.door().is_empty() }
 
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Space {
     pub id: str
     pub name: str
@@ -125,7 +125,7 @@ pub struct Space {
 }
 
 /// What the network knows of whose this machine is. Your machines trust each other once each has said it.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Link {
     /// This x0x does not say, because it is too old.
     Unsaid
@@ -171,6 +171,27 @@ pub struct Home {
     places: Map<str, u64> = Map.new<str, u64>()
     /// People who have written to you. They are drawn before others when there is not room for everybody.
     pub wrote: Vec<str> = []
+}
+
+/// Of a home, what is drawn. Nothing else of it is given to a look.
+@derive(Eq, std.Json)
+pub struct Drawn {
+    me: str
+    machines: Vec<Machine>
+    people: Vec<Person>
+    unlinked: Vec<Person>
+    common: Vec<Common>
+    shares: Vec<Share>
+    spaces: Vec<Space>
+    strangers: u64
+    wrote: Vec<str>
+}
+
+pub fn Home.drawn(h: Home) -> Drawn { Drawn { me: h.me.clone(), machines: h.machines.clone(), people: h.people.clone(), unlinked: h.unlinked.clone(), common: h.common.clone(), shares: h.shares.clone(), spaces: h.spaces.clone(), strangers: h.strangers, wrote: h.wrote.clone() } }
+
+pub fn Drawn.home(move d: Drawn) -> Home {
+    let Drawn { me, machines, people, unlinked, common, shares, spaces, strangers, wrote } = move d
+    Home { me, machines, people, unlinked, common, shares, spaces, strangers, wrote }
 }
 
 /// The person or unlinked agent with this id.

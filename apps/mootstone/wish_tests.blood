@@ -237,6 +237,13 @@ test "it is put on by itself only when it is whole and you have nothing in your 
     s.draft.edit("", .Pasted)
     at(mut s, 30)
     assert s.wish.wear is .Some(x) && x == id
+    // One that runs apart takes nothing away, so it does not wait for what you write.
+    s.wish.wear = .None
+    s.wish.id = id.clone()
+    s.draft.edit("Dear Rowan", .Pasted)
+    comes(mut s, { mut a => a.stage = .Ready; a.apart = true })
+    at(mut s, 30)
+    assert s.wish.wear is .Some(x) && x == id
     // Something is wrong with it: it is said, and you decide.
     s = posed()
     s.kept.trusts = ["Writer"]
@@ -284,6 +291,19 @@ test "the way back goes to the look beneath, and not while something is on its w
     s.changing.all = []
     press(mut s, .PutBack)
     assert s.wish.wear is .Some(x) && x == ""
+}
+
+test "a look that stopped can be tried again or left off" {
+    let s = posed()
+    let a = mootstone.bench.Alter { id: "change-2", wish: "Blue names", quick: true, at: "v1", stage: .Ready, apart: true }
+    s.changing.all = [a.clone()]
+    s.wish.fell = a.id.clone()
+    press(mut s, .Leave)
+    assert s.wish.fell.is_empty() && s.wish.wear == .Some("")
+    s.wish.wear = .None
+    s.wish.fell = a.id.clone()
+    press(mut s, .Wear(a.id.clone()))
+    assert s.wish.wear == .Some(a.id)
 }
 
 test "nothing else that is under way is lost by putting a look on" {

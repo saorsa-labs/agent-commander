@@ -1,0 +1,40 @@
+/// Tests of which part of the window a look changes, on the real files that draw.
+namespace change
+
+fn swapped(path: str, from: str, to: str) -> bool needs { std.sys.Fs, std.test.Asserts } fails { Trouble, std.sys.IoError, std.Malformed } {
+    let was = std.sys.Fs.read_text("${top()}/$path")?
+    assert was.contains(from)
+    only_loch(top(), Change { base: "v1", edits: [Edit { path: path.clone(), was: hash(std.bytes.of_str(was).view_of().to_vec()), now: .Some(was.replace(from, to)) }] })?
+}
+
+test "a look that changes only the loch is told from one that changes the page" {
+    provide { std.sys.SystemFs } {
+        let shore = "apps/mootstone/shore_view.blood"
+        // The size of the names on the far bank, the light on the water, a robot, a house, the map.
+        assert swapped(shore, "if f == 1.0 { 21.0 }", "if f == 1.0 { 24.0 }")?
+        assert swapped(shore, "period_ns: 2_600_000_000", "period_ns: 5_600_000_000")?
+        assert swapped("apps/mootstone/net_view.blood", "s.still", "true")?
+        assert swapped(shore, "pub fn page(", "// What it is worth.\nconst NEW: f32 = 2.0\n\npub fn page(")?
+        // The page itself, what it shares with the loch, how the window is put together, and calls.
+        assert !swapped(shore, "pub fn page(", "fn other(")?
+        assert !swapped(shore, "h * 0.54", "h * 0.44")?
+        // The window paints Fae itself, and pulls and rolls the houses.
+        assert !swapped("apps/mootstone/figure.blood", ".Lit => 224", ".Lit => 226")?
+        assert !swapped(shore, "fn pull(", "fn pull (")?
+        assert !swapped("apps/mootstone/phone_view.blood", "f32", "f32 ")?
+        assert !swapped("apps/mootstone/panel_view.blood", "f32", "f32 ")?
+    }
+}
+
+fn of(shore: str, folk: str) -> Vec<str> { seen([("shore_view", shore.clone()), ("folk", folk.clone())], "x = folk.shown(1)\n") }
+
+test "a line is followed to wherever it is used" {
+    let shore = "pub fn page(v: V) {\n    row(v)\n    folk.left(v)\n}\nfn row(v: V) { v.at(2) }\nfn left(v: V) { house(v) }\nfn house(v: V) { 3 }\n"
+    let folk = "pub fn left(v: V) { 4 }\npub fn shown(n: V) { 5 }\nfn robot(v: V) { 6 }\nfn Bend.at(b: Bend) { 7 }\n"
+    let was = of(shore, folk)
+    // The page comes to 2, to the other `left` and to what is asked of a type, and the rest of the app to `shown`.
+    for (a, same) in [("2", false), ("3", true), ("4", false), ("5", false), ("6", true), ("7", false)] {
+        let now = of(shore.replace(a, "9"), folk.replace(a, "9"))
+        if (now == was) != same { std.test.fail_msg("After $a: ${std.text.show(now)}") }
+    }
+}

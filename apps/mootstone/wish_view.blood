@@ -53,7 +53,7 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     let vp = ui.Size { w: v.vp().w, h: v.vp().h }
     let size = mootstone.shore_view.loch_size(vp.w, vp.h)
     if s.wish.over is .Some((on, _)) { light(s, mut v, on.at) }
-    if s.wish.worn is .Some(a) && s.wish.fresh { strip(s, mut v, a, size) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) }
+    if s.wish.worn is .Some(a) && s.wish.fresh { strip(s, mut v, size, "Trying: ${named(a)}", [("back", "Put it back", .PutBack)]) } else if mootstone.changing.one(s, s.wish.fell) is .Some(a) { strip(s, mut v, size, "\"${named(a)}\" stopped.", [("again", "Try again", .Wear(a.id.clone())), ("leave", "Leave it off", .Leave)]) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) }
     if s.wish.open is .Some(b) { light(s, mut v, b.on.at); bubble(s, mut v, b, vp) } else if !s.wish.kept.is_empty() { kept(s, mut v, vp) } else if mootstone.wish.one(s) is .Some(a) { word(s, mut v, a, vp) }
 }
 
@@ -78,15 +78,18 @@ fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.
     }
 }
 
+fn named(a: mootstone.bench.Alter) -> str { x0x_base.text.clean_capped(mootstone.changing.name(a), 34) }
+
 /// At the top while a look is new, so that nobody forgets what they are looking at, or how to go back.
-fn strip(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, a: mootstone.bench.Alter, size: ui.Size) {
+fn strip(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, says: str, does: [(str, str, mootstone.wish.Press)]) {
     let k = inks(s, mut v, false)
-    let name = x0x_base.text.clean_capped(mootstone.changing.name(a), 34)
-    let wide = std.f32.min(196.0 + 7.4 * std.text.char_count(name).to_f32(), size.w - 2.0 * EDGE)
+    let n = std.text.char_count(says)
+    for (_, x, _) in does { n += std.text.char_count(x) + 2 }
+    let wide = std.f32.min(54.0 + 7.4 * n.to_f32(), size.w - 2.0 * EDGE)
     over(s, mut v, "strip", std.f32.max((size.w - wide) / 2.0, EDGE), 54.0, .Fixed(wide), 18.0) { mut v =>
         v.row("in", ui.Box { gap: 12.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(16.0, 7.0) }) { mut v =>
-            v.text("t", "Trying: $name", k.soft)
-            v.button_box("back", "Put it back", .Hug, .Fixed(24.0), k.link, .Do(.Wish(.PutBack)))
+            v.text_box("t", says, .Fill, .Hug, k.soft)
+            for (key, x, what) in does { v.button_box(key, x, .Hug, .Fixed(24.0), k.link, .Do(.Wish(what.clone()))) }
         }
     }
 }
