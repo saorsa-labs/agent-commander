@@ -59,7 +59,7 @@ def main():
     assert [x.name for x in top.iterdir()] == ["MootStone"]
     assert sorted(x.name for x in app.iterdir()) == [f"mootstone{exe}", parts.name]
     print("holds:", ", ".join(f"{x.name} {x.stat().st_size / 1e6:.1f} MB" for x in [app / f"mootstone{exe}", *sorted(parts.iterdir())]))
-    assert {"LICENSE", "NOTICE", f"mootstone-ear{exe}"} <= {x.name for x in parts.iterdir()}
+    assert {"LICENSE", "NOTICE", f"mootstone-ear{exe}", *([] if windows else ["x0x-lend"])} <= {x.name for x in parts.iterdir()}
 
     faults = []
     programs = [app / f"mootstone{exe}", parts / f"mootstone-ear{exe}"]

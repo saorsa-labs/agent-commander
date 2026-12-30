@@ -16,6 +16,10 @@ case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)
         PLATFORM=macos-arm64
         BLOOD_SHA256=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+    Linux-aarch64)
+        PLATFORM=linux-arm64
+        BLOOD_SHA256=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+        WGPU_SHA256=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
     Linux-x86_64)
         PLATFORM=linux-x86_64
         BLOOD_SHA256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
@@ -50,7 +54,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     sudo apt-get update -q
     sudo apt-get install -qy --no-install-recommends clang-19 lld-19 bubblewrap libwayland-dev libfreetype-dev libharfbuzz-dev \
         libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers fonts-dejavu-core
-    fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU_VERSION/wgpu-linux-x86_64-release.zip" "$WGPU_SHA256" "$WORK/wgpu.zip"
+    fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU_VERSION/wgpu-linux-$(uname -m)-release.zip" "$WGPU_SHA256" "$WORK/wgpu.zip"
     unzip -q "$WORK/wgpu.zip" -d "$WORK/wgpu"
     sudo cp -R "$WORK/wgpu/include/." /usr/local/include/
     sudo cp "$WORK/wgpu/lib/libwgpu_native.so" /usr/local/lib/

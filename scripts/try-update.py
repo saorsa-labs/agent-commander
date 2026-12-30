@@ -4,7 +4,7 @@ minute. It downloads nothing, and its key is made for this run only.
 
     python3 scripts/try-update.py
 """
-import os, pathlib, platform, shutil, signal, subprocess, sys, tempfile, time
+import hashlib, os, pathlib, platform, shutil, signal, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
@@ -28,7 +28,7 @@ def folder(top, version, program):
     return at
 
 
-def packed(work, version, program):
+def packed(work, version, program, signer):
     folder(work / "make", version, program)
     if WINDOWS:
         file = work / f"MootStone-{version}-{TARGET}.zip"
@@ -36,8 +36,22 @@ def packed(work, version, program):
     else:
         file = work / f"MootStone-{version}-{TARGET}.tar.gz"
         run("tar", "--format=ustar", "--owner=0", "--group=0", "--numeric-owner", "-C", work / "make", "-czf", file, "MootStone")
-    run(BASH, "scripts/sign-update.sh", (work / "key.pem").as_posix(), file.as_posix(), cwd=ROOT)
+    run(BASH, "scripts/sign-update.sh", signer, file.as_posix(), cwd=ROOT)
     return file
+
+
+def new_key(work):
+    """Makes a key as releases have one, for gpg to use from here on, and gives its fingerprint and its modulus."""
+    home = work / "keys"
+    home.mkdir(mode=0o700)
+    # The gpg that comes with Git for Windows reads paths in its own way.
+    os.environ["GNUPGHOME"] = run(BASH, "-c", 'cygpath -u "$1"', "-", home, capture_output=True, text=True).stdout.strip() if WINDOWS else str(home)
+    gpg = 'gpg --batch --quiet --pinentry-mode loopback --passphrase "" --quick-generate-key "try-update" rsa4096 sign 1d && gpg --batch --export'
+    out = run(BASH, "-c", gpg, stdout=subprocess.PIPE).stdout
+    assert out[0] == 0x99, out[:4]
+    size = int.from_bytes(out[1:3], "big")
+    # Three bytes of header, then the version, when it was made, the kind, and the number of bits before the modulus.
+    return hashlib.sha1(out[:3 + size]).hexdigest().upper(), out[11:523].hex()
 
 
 def main():
@@ -54,9 +68,7 @@ def main():
                 run(sys.executable, "scripts/windows_gui.py", programs[version], cwd=ROOT)
     finally:
         PROBE.write_text(before)
-    run("openssl", "genpkey", "-algorithm", "ed25519", "-out", work / "key.pem")
-    der = run("openssl", "pkey", "-in", work / "key.pem", "-pubout", "-outform", "DER", capture_output=True).stdout
-    key = der[-32:].hex()
+    signer, key = new_key(work)
 
     room = work / "a home with spaces/update"
     room.mkdir(parents=True)
@@ -85,7 +97,7 @@ def main():
 
     start()
     until("0.0.1 tidied")
-    two = packed(work, "0.0.2", programs["0.0.2"])
+    two = packed(work, "0.0.2", programs["0.0.2"], signer)
 
     # Changed on its way.
     bad = work / f"other/{two.name}"
@@ -113,7 +125,7 @@ def main():
     assert (live / "parts-0.0.2/helper").read_text() == "0.0.2"
 
     # One that breaks gives way to the one before, with its parts.
-    start(packed(work, "0.0.3", programs["0.0.3"]), "0.0.3")
+    start(packed(work, "0.0.3", programs["0.0.3"], signer), "0.0.3")
     count = log().count("0.0.2 is well")
     start()
     until("0.0.3 breaks")
@@ -124,7 +136,7 @@ def main():
     assert lies() == beside("0.0.2"), (lies(), log())
 
     # The power fails after one that hangs has come into place, and the next start is much later.
-    start(packed(work, "0.0.4", programs["0.0.4"]), "0.0.4")
+    start(packed(work, "0.0.4", programs["0.0.4"], signer), "0.0.4")
     starter = subprocess.Popen([str(app), str(room), key])
     end = time.time() + 60
     while not (hangs := [l for l in log() if l.startswith("0.0.4 hangs ")]):
