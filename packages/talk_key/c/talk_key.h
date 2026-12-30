@@ -7,7 +7,8 @@
 uint32_t talk_key_possible(void);
 
 // From any thread. It asks for no permission and listens to nothing: it only looks at how things are now.
-// First which keys are down: 1 Command, 2 Shift, 4 Option, 8 Control, and 16 while the system keeps typing secret.
+// First which keys are down: 1 Command, 2 Shift, 4 Option, 8 Control, and 16 while the system keeps typing secret or
+// a mouse button is held.
 // Then how many ordinary keys and mouse buttons went down so far. Never which.
 void talk_key_keys(uint64_t *both, size_t len);
 

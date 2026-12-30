@@ -1,0 +1,194 @@
+/// The whole way from the keys to the words, with a pretended microphone and a few lines of shell for the recogniser.
+namespace mootstone.listener
+
+struct Stage {
+    keys: ear.gesture.Keys = ear.gesture.Keys {}
+    /// How often the keys were looked at.
+    looks: u64 = 0
+    opens: u64 = 0
+    open: bool = false
+    /// Why it does not open, or closes by itself.
+    refuses: str = ""
+    shuts: bool = false
+    may: May = .Yes
+    asked: u64 = 0
+}
+
+priv layer Pretend(move w: std.sync.Shared<std.sync.Mutex<Stage>>): Mic {
+    fn keys() -> ear.gesture.Keys { w.with_mutex({ mut s => s.looks += 1; s.keys }) }
+    fn ask() -> May { w.with_mutex({ mut s => s.asked += 1; s.may.clone() }) }
+    fn open() -> str { w.with_mutex({ mut s => s.opens += 1; s.open = s.refuses.is_empty(); s.refuses.clone() }) }
+    fn take(mut into: [f32]) -> i64 {
+        w.with_mutex({ mut s =>
+            if s.shuts { s.open = false }
+            if !s.open { return -1 }
+            for i in 0..160 { into[i] = 0.25 }
+            160
+        })
+    }
+    fn why() -> str { "The computer went to sleep, so the microphone was closed." }
+    fn close() { w.with_mutex({ mut s => s.open = false }) }
+}
+
+fn press(w: std.sync.Shared<std.sync.Mutex<Stage>>, yes: bool) { w.with_mutex({ mut s => s.keys.cmd = yes; s.keys.opt = yes }) }
+
+fn rest(t: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(t)) }
+
+/// The next news, or `.Over("nothing")` after two seconds without any.
+fn next(news: std.sync.Channel<News>) -> News { try { news.recv_timeout(2_000_000_000)? } catch { _ => .Over("nothing") } }
+
+enum Scene { Words, Command, Refused, Broken, Useless, Off }
+
+/// Runs a scene beside the worker, with a recogniser that is this script.
+fn with(script: str, scene: Scene) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let dir = "/tmp/mootstone-listener-${std.sys.Clock.now()}"
+    assert try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write("$dir/ear.sh", std.bytes.of_str(script))?; true } catch { _ => false }
+    let w = std.sync.Shared.new_mutex<Stage>(Stage {})
+    let orders = std.sync.Channel.new<Order>(0)
+    let news = std.sync.Channel.new<News>(64)
+    scope {
+        let worker = fork { provide { Pretend(move std.sync.Shared.share(w)) } { run(orders, news, -1) } }
+        play(scene, w, orders, news, "$dir/ear.sh")
+        std.sync.Channel.close(orders)
+        let _ = std.tasks.Task.join(move worker)
+    }
+    assert !w.with_mutex({ mut s => s.open })
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move news)
+    std.sync.Shared.release_mutex(move w)
+    let _ = try std.sys.Fs.remove_tree(dir)
+}
+
+/// Reads one part after the other and answers when somebody has finished.
+const GOOD: str = r#"
+exec perl -e '
+  $| = 1; my $n = 0; print "ready\n";
+  sub take { my ($l) = @_; my $b = ""; while (length($b) < $l) { sysread(STDIN, $b, $l - length($b), length($b)) or exit 0 } $b }
+  while (1) {
+    my ($k, $l) = unpack("a V", take(5)); take($l);
+    if ($k eq "B") { $n++; print "part $n one\n" } elsif ($k eq "E") { print "said $n one two\n" }
+  }'
+"#
+
+fn play(scene: Scene, w: std.sync.Shared<std.sync.Mutex<Stage>>, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, move model: str) needs { std.sys.Clock } {
+    match scene {
+        .Words => {
+            // Before it is switched on nobody looks at the keys, and nothing opens.
+            press(w, true)
+            rest(300)
+            assert w.with_mutex({ mut s => s.looks == 0 && s.opens == 0 })
+            let _ = orders.send(.On("/bin/sh", model))
+            // They were held when it was switched on, which is not a wish to speak.
+            rest(700)
+            assert w.with_mutex({ mut s => s.looks > 5 && s.opens == 0 })
+            press(w, false)
+            rest(200)
+            press(w, true)
+            assert next(news) == .Began && w.with_mutex({ mut s => s.open })
+            assert next(news) == .Part("one")
+            rest(300)
+            press(w, false)
+            assert next(news) == .Ended
+            assert next(news) == .Said("one two") && w.with_mutex({ mut s => !s.open && s.opens == 1 })
+            // Twice quickly, and nothing opens for it.
+            for _ in 0..2 { press(w, true); rest(120); press(w, false); rest(120) }
+            assert next(news) == .Twice && w.with_mutex({ mut s => s.opens == 1 })
+        }
+        .Command => {
+            let _ = orders.send(.On("/bin/sh", model))
+            let _ = orders.send(.Behind(true))
+            rest(200)
+            press(w, true)
+            assert next(news) == .Began
+            w.with_mutex({ mut s => s.keys.others += 1 })
+            let last = next(news)
+            if last is .Part(_) { last = next(news) }
+            assert last == .Over("") && w.with_mutex({ mut s => !s.open })
+            press(w, false)
+            rest(300)
+            assert news.try_recv() is .Err(_)
+        }
+        .Refused => {
+            let _ = orders.send(.On("/bin/sh", model))
+            w.with_mutex({ mut s => s.refuses = "There is no microphone." })
+            rest(100)
+            press(w, true)
+            assert next(news) == .Over("There is no microphone.")
+            rest(500)
+            assert w.with_mutex({ mut s => s.opens == 1 })
+            press(w, false)
+            w.with_mutex({ mut s => s.refuses = "" })
+            rest(100)
+            press(w, true)
+            assert next(news) == .Began
+            w.with_mutex({ mut s => s.shuts = true })
+            let last = next(news)
+            if last is .Part(_) { last = next(news) }
+            assert last == .Over("The computer went to sleep, so the microphone was closed.")
+        }
+        .Broken => {
+            let _ = orders.send(.On("/bin/sh", model))
+            rest(100)
+            press(w, true)
+            assert next(news) == .Began
+            assert next(news) == .Over("The part of MootStone that hears you stopped.") && w.with_mutex({ mut s => !s.open })
+        }
+        .Useless => {
+            let _ = orders.send(.On("/bin/sh", model.clone()))
+            assert next(news) == .Broken
+            press(w, true)
+            rest(700)
+            assert w.with_mutex({ mut s => s.opens == 0 }) && news.try_recv() is .Err(_)
+        }
+        .Off => {
+            w.with_mutex({ mut s => s.may = .Asking })
+            let _ = orders.send(.Ask)
+            rest(200)
+            assert w.with_mutex({ mut s => s.asked > 1 }) && news.try_recv() is .Err(_)
+            w.with_mutex({ mut s => s.may = .No("Not allowed.") })
+            assert next(news) == .May(false, "Not allowed.")
+            let _ = orders.send(.On("/bin/sh", model))
+            rest(100)
+            press(w, true)
+            assert next(news) == .Began
+            let _ = orders.send(.Off)
+            let last = next(news)
+            if last is .Part(_) { last = next(news) }
+            assert last == .Over("") && w.with_mutex({ mut s => !s.open })
+        }
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "from holding the keys to the words" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        with(GOOD, .Words)
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a command of another app closes the microphone and nothing of it is told" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        with(GOOD, .Command)
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a microphone that does not open, or closes, and a recogniser that ends are said once" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        with(GOOD, .Refused)
+        with("echo ready\nhead -c 9 > /dev/null\n", .Broken)
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "switched off while you speak it closes at once, and the permission is asked for until it is settled" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        with(GOOD, .Off)
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a model that does not work is told of before anybody speaks, and no key counts after that" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks } { with("echo 'bad 0 no'\nexit 1\n", .Useless) }
+}

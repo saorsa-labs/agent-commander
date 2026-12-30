@@ -18,12 +18,20 @@ pub struct Draft {
     priv typed: u64 = 0
     /// Something was pasted into this box. Undo may bring it back.
     priv pasted_before: bool = false
+    /// Some of it was spoken. That stays so while there is anything left, however much was put right by hand.
+    priv spoken: bool = false
+    /// Something was spoken into this box. Undo may bring it back.
+    priv spoken_before: bool = false
 }
+
+/// How a whole text came about, as Fae is told. What was pasted counts for more than what was spoken.
+@derive(Copy, Eq, Show)
+pub enum Came { Typed, Spoken, Pasted }
 
 pub fn Draft.new() -> Draft { Draft {} }
 
-/// Empties it. A paste is remembered, because undo can bring back what was sent.
-pub fn Draft.clear(mut d: Draft) { d.text = ""; d.typed = 0 }
+/// Empties it. That something was pasted or spoken is remembered, because undo can bring back what was sent.
+pub fn Draft.clear(mut d: Draft) { d.text = ""; d.typed = 0; d.spoken = false }
 
 /// How much of the start of `new` was typed, given that `typed` bytes of the start of `old` were. An edit
 /// after a pasted part leaves the typed start as it is.
@@ -56,7 +64,21 @@ pub fn Draft.edit(mut d: Draft, move text: str, told: Edit) {
     if how is .Pasted { d.pasted_before = true }
     d.typed = if d.pasted_before { typed_start(d.text, text, d.typed, how) } else { text.len() }
     d.text = move text
+    if d.text.trim().is_empty() { d.spoken = false } else if how is .History && d.spoken_before { d.spoken = true }
 }
+
+/// Puts what was said at the end.
+pub fn Draft.speak(mut d: Draft, words: str) {
+    let more = words.trim()
+    if more.is_empty() { return }
+    let with = if d.text.trim().is_empty() || d.text.ends_with(" ") || d.text.ends_with("\n") { "${d.text}$more" } else { "${d.text} $more" }
+    let inserted = with.len() - d.text.len()
+    d.edit(with, .Typed { inserted })
+    d.spoken = true
+    d.spoken_before = true
+}
+
+pub fn Draft.came(d: Draft) -> Came { if d.is_pasted() { .Pasted } else if d.spoken { .Spoken } else { .Typed } }
 
 /// Whether Fae must be told that the text was pasted. A command that was typed up to its first space stays
 /// one if its arguments are pasted, such as an agent's id.

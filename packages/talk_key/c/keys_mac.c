@@ -13,6 +13,9 @@ void talk_key_keys(uint64_t *both, size_t len) {
     pthread_mutex_lock(&one);
     uint64_t secret = IsSecureEventInputEnabled() ? 16 : 0;
     pthread_mutex_unlock(&one);
+    // Whoever drags something and holds keys with it means that, and the press was before anything is counted here.
+    for (uint32_t b = kCGMouseButtonLeft; b <= kCGMouseButtonCenter; b++)
+        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, b)) secret = 16;
     both[0] = (f & kCGEventFlagMaskCommand ? 1 : 0) | (f & kCGEventFlagMaskShift ? 2 : 0) |
               (f & kCGEventFlagMaskAlternate ? 4 : 0) | (f & kCGEventFlagMaskControl ? 8 : 0) | secret;
     both[1] = 0;

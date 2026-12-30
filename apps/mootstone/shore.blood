@@ -102,6 +102,8 @@ pub enum Deed {
     Wish(mootstone.wish.Press)
     /// Something about a file that somebody sent you.
     Files(mootstone.files.Press)
+    /// Something about talking to Fae.
+    Hearing(mootstone.hearing.Press)
     /// Something about models that are lent.
     Model(mootstone.lends.Wish)
     /// Chooses a picture for this thing, or goes back to the drawing.
@@ -375,6 +377,8 @@ pub struct State {
     /// You asked for the new version. The window closes once nothing is on its way.
     pub renew: bool = false
     pub phone: mootstone.phone.Phone = mootstone.phone.Phone {}
+    /// Talking to Fae.
+    pub hearing: mootstone.hearing.Hearing = mootstone.hearing.none()
     /// Files on their way, and messages that have just come.
     pub flights: mootstone.flights.Flights = mootstone.flights.Flights {}
     /// The left side as the look that is worn draws it, in a process of its own.
@@ -508,6 +512,24 @@ fn State.unstow(mut s: State) {
     let whose = s.whose()
     s.draft.clear()
     if s.drafts.find({ d => d.0 == whose }) is .Some(d) { s.draft = d.1.clone() }
+}
+
+/// Turns the box of the open page to your Fae, or back to whom it was for.
+fn State.turn_box(mut s: State) {
+    s.stow()
+    s.to_fae = !s.to_fae
+    s.aside = s.lines
+    s.notice = ""
+    s.unstow()
+}
+
+/// Puts what was said into the box on her page, without going there.
+fn State.put_by(mut s: State, words: str) {
+    let hers = fae_client.draft.Draft.new()
+    if s.drafts.find({ d => d.0 == To.Fae }) is .Some(d) { hers = d.1.clone() }
+    s.drafts.retain({ d => d.0 != To.Fae })
+    hers.speak(words)
+    s.drafts.push((.Fae, move hers))
 }
 
 /// The picture you chose for something, once the window has it.
@@ -651,13 +673,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Do(deed) => mootstone.pages.press(mut s, move deed)
         .Choose(c) => mootstone.pages.choose(mut s, move c)
         .Agree(yes) => mootstone.pages.agree(mut s, yes)
-        .ToFae => {
-            s.stow()
-            s.to_fae = !s.to_fae
-            s.aside = s.lines
-            s.notice = ""
-            s.unstow()
-        }
+        .ToFae => s.turn_box()
         .NextTheme => s.theme = x0x_base.palette.next_pref(s.theme)
         .Name(i, text) => mootstone.naming.typed(mut s, i, move text)
         .Typed(text, how) => { if s.draft.text.is_empty() && s.to() is .Person(_, a) { s.bound = a.clone() }; s.draft.edit(move text, how); s.notice = ""; s.many = .None }
@@ -673,7 +689,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .About(what) => ask_about(mut s, what)
             _ => mootstone.pages.go(mut s)
         }
-        .Quick(i) => { if i < QUICK.len() { let _ = send(mut s, QUICK[i].0, QUICK[i].1, false) } }
+        .Quick(i) => { if i < QUICK.len() { let _ = send(mut s, QUICK[i].0, QUICK[i].1, .Typed) } }
         .Search(kind) => {
             on(mut s, .Only(kind), mut cmds)
             if kind is .Machines {
@@ -732,7 +748,7 @@ fn invented(mut s: State) {
 priv fn ask(mut s: State) {
     let text = s.draft.text.trim()
     if text.is_empty() { return }
-    if send(mut s, text, text, s.draft.is_pasted()) { s.clear() }
+    if send(mut s, text, text, s.draft.came()) { s.clear() }
 }
 
 /// Asks Fae about the open page, from there. Her answer comes there too.
@@ -741,7 +757,7 @@ priv fn ask_about(mut s: State, what: str) {
     if text.is_empty() { return }
     // A command means the same everywhere, and she takes it only as it is.
     let full = if text.starts_with("/") { text.clone() } else { "(About $what) $text" }
-    s.notice = s.talk.ask(full, s.draft.is_pasted())
+    s.notice = s.talk.ask(full, s.draft.came())
     if !s.notice.is_empty() { return }
     s.set_out(text)
     s.say(.You, tidy(text))
@@ -750,10 +766,10 @@ priv fn ask_about(mut s: State, what: str) {
 }
 
 /// Asks Fae `text`, shown on her page as `label`. The page opens, because her answer comes there.
-priv fn send(mut s: State, label: str, text: str, pasted: bool) -> bool {
+priv fn send(mut s: State, label: str, text: str, came: fae_client.draft.Came) -> bool {
     s.go_to(.Fae)
     s.found = .None
-    s.notice = s.talk.ask(text, pasted)
+    s.notice = s.talk.ask(text, came)
     if !s.notice.is_empty() { return false }
     s.set_out(text)
     s.say(.You, tidy(label))
@@ -916,7 +932,7 @@ pub fn names(s: State) -> Vec<Block> {
 pub fn page(s: State) -> Vec<Block> {
     if s.leaf is .Some(l) { return mootstone.skin.pieces(l.log) }
     let out: Vec<Block> = []
-    if s.topic is .Fae { fae(s, mut out); mootstone.watch.fill(s, mut out); mootstone.gift.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
+    if s.topic is .Fae { fae(s, mut out); mootstone.watch.fill(s, mut out); mootstone.gift.fill(s, mut out); mootstone.hearing.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }
     if s.topic is .Can { mootstone.can.fill(s, mut out); return out }
     if s.topic is .Panel { mootstone.panel.fill(s, mut out); return out }

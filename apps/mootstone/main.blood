@@ -34,6 +34,9 @@ struct Options {
     mind_key: str = ""
     /// How the invented home shows the model that Fae needs: `offer`, `going`, `paused` or `failed`.
     gift: str = ""
+    hearing: str = ""
+    /// Another program that turns speech into text than the one beside this app.
+    ear: str = ""
     /// So many people of the invented home have each sent a look.
     boats: u64 = 0
     /// The invented Fae has a question.
@@ -97,7 +100,7 @@ struct Options {
     help: bool = false
 }
 
-const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --flying, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --boats N, --making HOW, --files HOW, --call HOW, --flying, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
+const HELP: str = "MootStone\n\n  --demo            show an invented home; nothing is read from x0x\n  --picture FILE    save a picture of the invented home and leave\n                    with --dark, --words, --question, --open NAME, --share, --can, --gather, --crowd N, --along N, --flying, --about, --name, --restarted, --link HOW,\n                    --models HOW, --gift HOW, --hearing HOW, --boats N, --making HOW, --files HOW, --call HOW, --flying, --sky 2026-06-21T21:30, --pace N, --yours, --network, --people, --agents, --machines, --spaces\n  --size WxH        open the window at this size, such as 480x860\n  --data-dir DIR    read the x0xd that keeps its files in DIR\n  --fae FILE        the Fae to wake, if she is not in a usual place\n  --mind FILE       the language model for Fae, and --runner FILE its llama-server\n  --mind-list URL   another signed list of models to fetch it from, and --mind-key NAME:HEX its key\n  --lend FILE       the x0x-lend to use, if it is not beside this app\n  --ear FILE        the mootstone-ear to use, if it is not beside this app\n  --panel DIR       show the page of the program in DIR, which runs apart in the sandbox\n  --classic         the earlier screen, with its demonstration jobs\n"
 
 priv fn options() -> Options needs { std.sys.Env } {
     let out = Options { dir: x0x_base.places.data_dir(std.os.target(), x0x_base.places.homes()) }
@@ -151,6 +154,8 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--mind-list" => { out.mind_list = next; i += 1 }
             "--mind-key" => { out.mind_key = next; i += 1 }
             "--gift" => { out.gift = next; i += 1 }
+            "--hearing" => { out.hearing = next; i += 1 }
+            "--ear" => { out.ear = next; i += 1 }
             "--boats" => { out.boats = std.num.parse_u64(next) catch { _ => 0 }; i += 1 }
             "--classic" => out.classic = true
             "--help" => out.help = true
@@ -554,7 +559,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let opts = options()
     if opts.help { let _ = try std.sys.Stdio.write_out(HELP); return 0 }
     let cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, desktop.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real(false) } {
+    provide { ui.WindowHost, http.DnsLookup, std.tasks.PoolTasks, http.ClientFetch(cfg), voice_box.Native, picture_box.Native, desktop.Native, talk_key.Native, mootstone.exchange.Box.Real, mootstone.exchange.Eyes.Real(false) } {
         if opts.classic { return classic() }
         if opts.fit {
             let .Some(src) = code_of(opts.source) else { return 1 }
@@ -687,6 +692,27 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move asks)
         let gifts = std.sync.Channel.new<mind.give.Standing>(64)
         defer std.sync.Channel.release(move gifts)
+        // What you say to Fae while you hold two keys, and the model that it takes.
+        let listens = std.sync.Channel.new<mootstone.listener.Order>(0)
+        defer std.sync.Channel.release(move listens)
+        let heard_you = std.sync.Channel.new<mootstone.listener.News>(256)
+        defer std.sync.Channel.release(move heard_you)
+        let wants = std.sync.Channel.new<mind.give.Ask>(8)
+        defer std.sync.Channel.release(move wants)
+        let brings = std.sync.Channel.new<mind.give.Standing>(64)
+        defer std.sync.Channel.release(move brings)
+        let speech = std.path.join(own, "hearing")
+        let copies = mootstone.hearing.others(x0x_base.places.homes().home)
+        if !opts.demo && talk_key.possible() {
+            s.hearing.program = if opts.ear.is_empty() { std.path.join(beside(opts.plain), ear.PROGRAM) } else { opts.ear.clone() }
+            s.hearing.can = !own.is_empty() && (std.sys.Fs.exists(s.hearing.program) ?? false)
+            s.hearing.near = copies.any({ c => (try { std.sys.Fs.lstat(c)?.len } catch { _ => 0 }) == mootstone.hearing.file().size })
+            mootstone.hearing.begin(mut s, .Look)
+        }
+        // Never in the invented home, whatever is pressed there.
+        let hears_here = s.hearing.can && !opts.demo
+        // What stands over the other apps now.
+        let mark: Option<mootstone.hearing.Mark> = .None
         // What is to be made for you, your answers to who makes it, and what they do. 0 is no limit.
         let orders_made = std.sync.Channel.new<mootstone.workshop.Order>(0)
         defer std.sync.Channel.release(move orders_made)
@@ -775,6 +801,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 // A model on this computer is asked while it still writes.
                 provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { mootstone.bench.run(own, around, src, to_change, ends, changed) }
             } }
+            let hearer = fork { if hears_here { provide { mootstone.listener.Mic.Real } { mootstone.listener.run(listens, heard_you, knocks) } } }
+            let bringer = fork { if hears_here && mootstone.hearing.wanted(wants) {
+                provide { http.Client.Reactor(http.ClientReactorConfig {}) } { mind.single.run(mootstone.hearing.file(), speech, copies, wants, brings) }
+            } }
             // The light of the next hour is painted beside the window, so that it never waits for that.
             let painter = fork { loop { let .Ok(of) = try hours.recv() else { break }; if lochs.send((of, loch.paint(of))) is .Err(_) { break } } }
             let caller = fork { if calls_here { mootstone.exchange.run(opts.dir, orders, shown, album, knocks) } }
@@ -821,6 +851,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         let fd: std.os.Fd = std.os.from_raw(hears)
                         let _ = try std.sys.Net.recv_upto(fd, mut std.bytes.Bytes.new(), 64)
                         let _ = std.os.into_raw(move fd)
+                    }
+                    if msg is .Woken || msg is .Tick {
+                        while heard_you.try_recv() is .Ok(n) { mootstone.hearing.hear(mut s, move n) }
+                        while brings.try_recv() is .Ok(how) { mootstone.hearing.got(mut s, how, if how is .Here { mind.single.known(mootstone.hearing.file(), speech, copies) ?? "" } else { "" }) }
+                        if mootstone.hearing.due(mut s) { mootstone.shore.on(mut s, .Go, mut cmds); mootstone.hearing.sent(mut s) }
                     }
                     if msg is .Tick {
                         ticks += 1
@@ -928,9 +963,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 mootstone.guest.back(mut s, own, put)
                 if hung_up(mut s, mut r) { r.invalidate(ui.app.MAIN) }
                 r.set_idle_wait_ms(if skin.moves() { mootstone.skin.MOVE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+                if hears_here {
+                    if talk_key.clicked() { desktop.come(); mootstone.hearing.clicked(mut s); r.invalidate(ui.app.MAIN) }
+                    // At once, so that nothing listens for a moment longer than it is switched on.
+                    mootstone.hearing.turn(mut s)
+                    for a in std.mem.take(mut s.hearing.asks) { let _ = wants.try_send(a) }
+                    for o in move std.mem.take(mut s.hearing.orders) { let _ = listens.send(move o) }
+                    let now = mootstone.hearing.mark(s)
+                    if now != mark {
+                        if now is .Some(m) { talk_key.show(m.look, m.title, m.words, m.hint, s.dark()) } else { talk_key.hide() }
+                        mark = move now
+                    }
+                }
                 if !opts.demo {
                     mootstone.watch.look(mut s)
-                    if attends != mootstone.watch.wakes(s) { attends = !attends; desktop.attend(attends) }
+                    // While its window cannot be seen, macOS would let it look at the keys only now and then.
+                    if attends != (mootstone.watch.wakes(s) || s.hearing.on) { attends = !attends; desktop.attend(attends) }
                     if watched != s.watch.n { watched = s.watch.n; let _ = guard.end(now_ms()); guard = ext_host.nobody() }
                     // The page of the one that keeps watch shows that one, and no second one that keeps the same things.
                     let same = mootstone.watch.on_page(s)
@@ -1114,7 +1162,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     lay(mut s, want, loch.paint(want), mut r)
                     painted = .Some(want)
                 }
-                s.brisk = s.wake || opts.pace > 0 || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || mootstone.flights.lively(s) || !opts.picture.is_empty() || (!later && painted != .Some(want)) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || !s.files.busy.is_empty() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
+                s.brisk = s.wake || mootstone.hearing.lively(s) || opts.pace > 0 || mootstone.wish.lively(s) || s.bank.moving() || (s.topic is .Panel && !(s.panel.stands is .Gone(_))) || mootstone.phone.lively(s) || mootstone.flights.lively(s) || !opts.picture.is_empty() || (!later && painted != .Some(want)) || (s.home.is_none() && s.trouble.is_empty()) || s.talk.busy() || s.talk.asking() || s.card_open() || !s.files.busy.is_empty() || s.making.now.is_some() || s.errand is .Making(_) || s.slips.any({ x => x.open() })
                 if !opts.picture.is_empty() && ticks >= POSE && skin.done() {
                     let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.screenshot(opts.picture) })
                     break
@@ -1122,6 +1170,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
             // Whoever closes the window hangs up. The microphone closes at once, and the program stays until x0x knows.
             if calls_here { let _ = orders.send(.Do(.Quit)) }
+            if mark.is_some() { talk_key.hide() }
+            // Its microphone closes with it.
+            std.tasks.Task.cancel(move hearer)
+            std.tasks.Task.cancel(move bringer)
             // The window goes away before the rest is done, which can take a while when Fae is still sending.
             r.close()
             if !left && !opts.worn.is_empty() { mootstone.wear.closed(own, opts.worn) }
@@ -1217,6 +1269,7 @@ fn pose(mut s: mootstone.shore.State, opts: Options) {
     if opts.can { mootstone.lends.pose(mut s, "none"); s.go_to(.Can) }
     if !opts.models.is_empty() { mootstone.lends.pose(mut s, opts.models) }
     if !opts.gift.is_empty() { mootstone.gift.pose(mut s, opts.gift) }
+    if !opts.hearing.is_empty() { mootstone.hearing.pose(mut s, opts.hearing) }
     s.phone.shown.can = true
     s.phone.shown.here = true
     if !opts.call.is_empty() { mootstone.phone.pose(mut s, opts.call) }

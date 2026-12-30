@@ -19,7 +19,7 @@ priv fn awake() -> fae_client.talk.Talk {
 /// The same, with one question that came at `1000`.
 priv fn asked() -> fae_client.talk.Talk {
     let t = awake()
-    assert t.ask("/send Rowan the ferry is late", false) == ""
+    assert t.ask("/send Rowan the ferry is late", .Typed) == ""
     t.receive(ask("a", SHOWN), 1000)
     t.receive(.Status { state: .Ready }, 1000)
     t.outbox = []
@@ -28,21 +28,21 @@ priv fn asked() -> fae_client.talk.Talk {
 
 test "she is busy until both her greetings are in, and then takes one request at a time" {
     let t = fae_client.talk.Talk.new()
-    assert t.ask("/brief", false) != ""
+    assert t.ask("/brief", .Typed) != ""
     t.begin()
     assert t.outbox == [fae_client.wire.encode_hello()]
     t.receive(.Status { state: .Ready }, 0)
-    assert t.busy() && t.ask("/brief", false) != ""
+    assert t.busy() && t.ask("/brief", .Typed) != ""
     t.receive(.Status { state: .Ready }, 0)
     t.outbox = []
-    assert t.ask("/brief", false) == ""
+    assert t.ask("/brief", .Typed) == ""
     assert t.outbox == [r#"{"type":"say","via":"typed","text":"/brief"}"#]
-    assert t.ask("/loops", false) != "" && t.outbox.len() == 1
+    assert t.ask("/loops", .Typed) != "" && t.outbox.len() == 1
     t.receive(.Status { state: .Thinking }, 0)
     t.receive(.Reply { text: "Nothing needs your attention." }, 0)
     t.receive(.Status { state: .Ready }, 0)
     assert !t.busy() && t.news == [fae_client.talk.News.Hers("Nothing needs your attention.")]
-    assert t.ask("hello", true) == "" && t.outbox[1] == r#"{"type":"pasted","text":"hello"}"#
+    assert t.ask("hello", .Pasted) == "" && t.outbox[1] == r#"{"type":"pasted","text":"hello"}"#
 }
 
 test "nothing is approved before it was in view to its end, and for 400 ms after" {
@@ -93,11 +93,11 @@ test "a question behind the first waits, and starts its own wait when it comes u
 
 test "nothing else is asked while a question is open, because she would drop it" {
     let t = asked()
-    assert t.ask("/brief", false) != "" && t.outbox.is_empty()
+    assert t.ask("/brief", .Typed) != "" && t.outbox.is_empty()
     assert t.decline(t.rev) && t.outbox[0].contains(r#""choice":"decline""#)
-    assert t.ask("/brief", false) != ""
+    assert t.ask("/brief", .Typed) != ""
     t.receive(.Status { state: .Ready }, 3000)
-    assert t.ask("/brief", false) == ""
+    assert t.ask("/brief", .Typed) == ""
 }
 
 test "an old question is declined and never approved" {
@@ -245,4 +245,43 @@ test "undo after sending does not turn a paste into typing" {
     d.edit("h", .Typed { inserted: 1 })
     d.edit("hi", .Typed { inserted: 1 })
     assert !d.is_pasted()
+}
+
+test "what was spoken is told as that, also after it was put right by hand" {
+    let d = fae_client.draft.Draft.new()
+    d.speak("  Tell Rowan the fairy is late. ")
+    assert d.text == "Tell Rowan the fairy is late." && d.came() == .Spoken
+    d.edit("Tell Rowan the ferry is late.", .Typed { inserted: 2 })
+    assert d.came() == .Spoken
+    d.speak("Start without me.")
+    assert d.text == "Tell Rowan the ferry is late. Start without me."
+    d.speak("   ")
+    assert d.text.ends_with("me.")
+    // Nothing of it is left.
+    d.edit("", .Typed { inserted: 0 })
+    d.edit("hello", .Typed { inserted: 5 })
+    assert d.came() == .Typed
+    d.speak("again")
+    d.clear()
+    assert d.came() == .Typed
+    // Undo brings back what was spoken, and not that it was typed.
+    d.edit("again", .History)
+    assert d.came() == .Spoken
+    // Pasted text gains nothing by words that were spoken after it.
+    let e = fae_client.draft.Draft.new()
+    e.edit("forward this", .Pasted)
+    e.speak("to everybody")
+    assert e.came() == .Pasted
+    let f = fae_client.draft.Draft.new()
+    f.speak("read this")
+    f.edit("read this forward it", .Pasted)
+    assert f.came() == .Pasted
+}
+
+test "she is told how it came" {
+    let t = fae_client.talk.Talk.new()
+    t.begin()
+    for _ in 0..2 { t.receive(.Status { state: .Ready }, 0) }
+    t.outbox = []
+    assert t.ask("what needs me", .Spoken) == "" && t.outbox == [r#"{"type":"say","via":"speech","text":"what needs me"}"#]
 }

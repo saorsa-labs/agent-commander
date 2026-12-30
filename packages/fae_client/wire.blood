@@ -46,15 +46,21 @@ pub fn encode_hello() -> str { r#"{"type":"hello","version":1}"# }
 pub fn encode_stop() -> str { r#"{"type":"stop"}"# }
 
 pub fn encode_say(text: str) -> str {
-    let out = r#"{"type":"say","via":"typed","text":"#
-    push_json_str(mut out, text)
-    out.push("}")
-    out
+    with_text(r#"{"type":"say","via":"typed","text":"#, text)
+}
+
+/// Text the user spoke, or part of it. `fae` lets it look things up and prepare them, and never send or approve.
+pub fn encode_spoken(text: str) -> str {
+    with_text(r#"{"type":"say","via":"speech","text":"#, text)
 }
 
 /// Text the user pasted, or may have. `fae` runs no command in it, and lets it send or save nothing.
 pub fn encode_pasted(text: str) -> str {
-    let out = r#"{"type":"pasted","text":"#
+    with_text(r#"{"type":"pasted","text":"#, text)
+}
+
+priv fn with_text(head: str, text: str) -> str {
+    let out = head.clone()
     push_json_str(mut out, text)
     out.push("}")
     out
