@@ -1,0 +1,46 @@
+/// One look all the way: a model on this computer reads and writes, and MootStone lays it over its own code, builds it
+/// apart from everything else and looks it over. It takes minutes, so it is done only when `scripts/try-look.py` asks.
+namespace mootstone.bench
+
+fn asks(k: str) -> str needs { std.sys.Env } { std.sys.Env.var("MOOTSTONE_TRY_$k") ?? "" }
+
+test "a look from a model on this computer comes true" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let home = asks("HOME")
+        if home.is_empty() { return }
+        let near = home.near.Near { door: asks("DOOR"), id: asks("MODEL"), name: "Osprey" }
+        let around = mootstone.desk.Around { homes: x0x_base.places.Homes { home: home.clone(), ..x0x_base.places.homes() }, path: "/usr/bin:/bin", env: [], cc: std.sys.Env.var("BLOOD_CC") ?? "" }
+        let (own, src) = ("$home/own", Source { url: asks("URL"), at: asks("AT") })
+        let wishes: Vec<str> = [w.clone() for w in asks("WISHES").split("|")]
+        let tasks = std.sync.Channel.new<Task>(4)
+        defer std.sync.Channel.release(move tasks)
+        let orders = std.sync.Channel.new<acp.work.Order>(0)
+        defer std.sync.Channel.release(move orders)
+        let tell = std.sync.Channel.new<Told>(64)
+        defer std.sync.Channel.release(move tell)
+        let from = std.sys.Clock.now()
+        let told = ""
+        let last: Option<Alter> = .None
+        scope {
+            let bench = fork { run(own, around, src, tasks, orders, tell) }
+            let _ = tasks.send(.Read(near.clone(), "", 1))
+            for i in 0..wishes.len() { let _ = tasks.send(.Look(Alter { id: "change-${i + 1}", wish: wishes[i].clone(), by: "Osprey", quick: true }, Hand { name: "Osprey", run: [], keeps: "", near: .Some(near.clone()) }, "the loch as a whole", mootstone.quick.View { w: 1280, h: 800, dark: false, crowd: 0 })) }
+            let left = wishes.len()
+            loop {
+                let secs = (std.sys.Clock.now() - from) / 1_000_000_000
+                match try tell.recv() {
+                    .Ok(.Now(a)) => told.push("$secs s ${a.stage}\n")
+                    .Ok(.Over(a)) => { told.push("$secs s ${a.wish}: ${a.stage} after ${a.secs} s, ${a.called} ${a.flaw} ${a.why}\n"); left -= 1; last = .Some(a); if left == 0 { break } }
+                    .Ok(.Unable(x)) => told.push("$secs s $x could not be asked\n")
+                    .Ok(_) => {}
+                    .Err(_) => break
+                }
+            }
+            std.sync.Channel.close(tasks)
+            let _ = bench.join()
+        }
+        std.sys.write_text("$home/told", told)?
+        // It says itself that nobody has seen it yet.
+        assert last is .Some(a) && a.stage is .Ready && a.unseen && !a.guest
+    }
+}

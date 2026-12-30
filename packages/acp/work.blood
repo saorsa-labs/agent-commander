@@ -32,6 +32,8 @@ pub enum Order {
     /// Another piece of work for one that stays, and pictures to look at.
     More { text: str, pictures: Vec<str> }
     Enough
+    /// What is read ahead of a wish is not needed any more, up to that number. It means nothing to one that works.
+    Unread(u64)
 }
 
 pub enum Said {
@@ -138,6 +140,7 @@ pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Sa
                 .Stop => t.stop()
                 .More { text, pictures } => { t.more(text, pictures); answered = false; worked = 0 }
                 .Enough => enough = true
+                .Unread(_) => {}
                 .Answer { n, yes, again: more } => {
                     if yes && more { for a in t.asked { if a.n == n && !a.command.is_empty() { again.push(a.exact.clone()) } } }
                     let _ = t.settle(n, yes)

@@ -1,0 +1,161 @@
+/// Tests of the models on this computer, against pretend servers that speak as llama-server, LM Studio and Ollama do.
+namespace home.near
+
+/// What the pretend server answers, what it was asked, and whether somebody hung up on it.
+struct Desk { says: Vec<(str, u16, str)> = [], saw: Vec<(str, str)> = [], stop: bool = false, silent: bool = false, left: u64 = 0 }
+
+struct Wire { fd: i32, rx: std.bytes.Bytes = std.bytes.Bytes.new(), tx: std.bytes.Bytes = std.bytes.Bytes.new(), done: bool = false }
+
+fn serve(at: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { std.sys.Net, std.tasks.Tasks } {
+    let wires: Vec<Wire> = []
+    let t = http.SocketTransport { listener: 0 }
+    while !std.sync.Shared.with_mutex(desk, { mut d => d.stop }) {
+        let here: std.os.Fd = std.os.from_raw(at)
+        if (try std.sys.Net.accept_nonblocking(here)) is .Ok(fd) { wires.push(Wire { fd: std.os.into_raw(move fd) }) }
+        let _ = std.os.into_raw(move here)
+        std.sync.Shared.with_mutex(desk, { mut d =>
+            for i in 0..wires.len() {
+                if !wires[i].done && t.read(wires[i].fd, mut wires[i].rx) is .Ended | .Failed { wires[i].done = true; wires[i].tx.clear(); d.left += 1 }
+                let all = (wires[i].rx.to_str() ?? "").clone()
+                let Some(end) = part(all) else { continue }
+                if wires[i].done { continue }
+                let path = all.split(" ")[1].clone()
+                let body = all[end..].clone()
+                if !whole(all, body) { continue }
+                if !d.saw.any({ x => x.0 == path && x.1 == body }) || !d.silent { d.saw.push((path.clone(), body)) }
+                if d.silent { continue }
+                wires[i].rx.clear()
+                let (status, said): (u16, str) = if d.says.find({ x => x.0 == path }) is .Some(x) { (x.1, x.2.clone()) } else { (404, "{}") }
+                wires[i].tx.push_str("HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${said.len()}\r\nConnection: close\r\n\r\n$said")
+                wires[i].done = true
+            }
+        })
+        for i in 0..wires.len() {
+            if !wires[i].tx.is_empty() { if t.write(wires[i].fd, wires[i].tx, 0) is .Moved { n } { wires[i].tx.consume(n) } }
+            if wires[i].done && wires[i].tx.is_empty() { t.close(wires[i].fd); wires[i].fd = -1 }
+        }
+        wires.retain({ w => w.fd >= 0 })
+        let _: Option<()> = try std.tasks.sleep(std.time.millis(1))
+    }
+    for w in wires { t.close(w.fd) }
+}
+
+fn part(all: str) -> Option<u64> { try { .Some(all.find("\r\n\r\n")? + 4) } catch { _ => .None } }
+
+fn whole(head: str, body: str) -> bool {
+    for l in head.split("\r\n") { if l.lower().starts_with("content-length:") { return body.len() >= (std.num.parse_u64(l["content-length:".len()..].trim()) ?? 0) } }
+    true
+}
+
+/// Runs this against a pretend server with these answers, and gives what it was asked.
+fn with_desk<T>(says: Vec<(str, u16, str)>, silent: bool, does: (str, std.sync.Shared<std.sync.Mutex<Desk>>) -> T) -> T needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, http.Client } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let port = std.sys.Net.local_port(fd) ?? 0
+    let at = std.os.into_raw(move fd)
+    let desk = std.sync.Shared.new_mutex<Desk>(Desk { says: says.clone(), silent })
+    defer std.sync.Shared.release_mutex(move desk)
+    scope {
+        let server = fork { serve(at, desk) }
+        let r = does("http://127.0.0.1:$port", desk)
+        std.sync.Shared.with_mutex(desk, { mut d => d.stop = true })
+        server.join()
+        r
+    }
+}
+
+const LLAMA: str = "{\"data\":[{\"id\":\"/models/Osprey-30B-Q4.gguf\",\"created\":18446744073709551615,\"meta\":{\"n_ctx_train\":262144}}]}"
+
+fn told(text: str) -> str { std.json.encode(text) }
+
+test "only this computer is asked" {
+    assert door("http://127.0.0.1:8080/v1/") == .Some("http://127.0.0.1:8080") && door(" http://127.0.0.1:1 ") == .Some("http://127.0.0.1:1")
+    for x in ["http://127.0.0.1:0", "http://127.0.0.1", "http://127.0.0.1:80a", "http://127.0.0.1:80@example.org", "https://127.0.0.1:1", "http://192.168.1.4:80", "http://localhost:80", ""] { assert door(x).is_none() }
+}
+
+test "servers say which models they have, each in its own way" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let got = with_desk([("/v1/models", 200, LLAMA), ("/props", 200, "{\"default_generation_settings\":{\"n_ctx\":65536,\"params\":{}},\"total_slots\":1}")], false, { at, _ => one(at) })?
+        assert got.len() == 1 && got[0].name == "Osprey-30B-Q4" && got[0].awake && got[0].room == 65_536 && got[0].kind == .Common
+        // LM Studio names everything that lies on the disk, and in a place of its own what is in memory.
+        let got = with_desk([
+            ("/v1/models", 200, "{\"data\":[{\"id\":\"heron-8b\"},{\"id\":\"osprey-30b\"},{\"id\":\"text-embedding-small\"}]}")
+            ("/api/v0/models", 200, "{\"data\":[{\"id\":\"heron-8b\",\"state\":\"not-loaded\",\"max_context_length\":32768},{\"id\":\"osprey-30b\",\"state\":\"loaded\",\"loaded_context_length\":4096}]}")
+        ], false, { at, _ => one(at) })?
+        assert got.len() == 2 && !got[0].awake && got[1].awake && got[1].room == 4096
+        // Ollama says of what it only passes on where that is. Such a model is not on this computer.
+        let got = with_desk([
+            ("/api/version", 200, "{\"version\":\"0.14.0\"}")
+            ("/api/tags", 200, "{\"models\":[{\"name\":\"heron:8b\",\"modified_at\":\"2026-11-02T10:00:00Z\"},{\"name\":\"osprey:30b\",\"modified_at\":\"2026-12-02T10:00:00Z\"},{\"name\":\"far\",\"remote_host\":\"https://example.org\",\"remote_model\":\"far\"},{\"name\":\"big:cloud\"}]}")
+            ("/api/ps", 200, "{\"models\":[{\"name\":\"heron:8b\"}]}")
+        ], false, { at, _ => one(at) })?
+        assert got.len() == 2 && got[0].kind == .Ollama && got[0].awake && !got[1].awake && got[1].name == "osprey:30b"
+        // Somebody's own server for web pages answers with something else.
+        assert with_desk([("/v1/models", 200, "<html>"), ("/api/version", 200, "[]")], false, { at, _ => one(at) })?.is_empty()
+        assert one("http://127.0.0.1:1").is_empty()
+    }
+}
+
+fn names(all: Vec<Near>) -> str { std.text.join([n.name.clone() for n in all], "") }
+
+test "what is in memory is offered, or what came last, and what wrote here before" {
+    let a = Near { door: "x", id: "a", name: "A", came: "1" }
+    let b = Near { door: "x", id: "b", name: "B", came: "2" }
+    let c = Near { door: "x", id: "c", name: "C", came: "2" }
+    let far = Near { door: "y", id: "d", name: "D", awake: true, room: 4096 }
+    assert names(offered([a.clone(), b.clone(), c.clone(), far.clone()], [], 50_000)) == "B"
+    assert names(offered([a.clone(), b.clone(), c.clone()], ["A"], 50_000)) == "AB"
+    assert names(offered([Near { awake: true, ..a.clone() }, b.clone(), c.clone()], [], 50_000)) == "A"
+    assert names(offered([far.clone()], [], 4_000)) == "D" && offered([far], ["D"], 50_000).is_empty()
+}
+
+test "an answer is put together from its pieces, in both ways of speaking" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let talk = [Line { yours: true, text: "Say \"hello\"." }, Line { yours: false, text: "Hello" }, Line { yours: true, text: "Louder" }]
+        let says = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"HEL\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"LO \u{1f426}\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":40}}\n\ndata: [DONE]\n\n"
+        let (said, body) = with_desk([("/v1/chat/completions", 200, says)], false, { at, d => (try ask(Near { door: at.clone(), id: "osprey", name: "Osprey" }, talk, 100, 50_000), std.sync.Shared.with_mutex(d, { mut d => d.saw[0].1.clone() })) })?
+        assert said == .Ok("HELLO \u{1f426}")
+        assert body.contains("\"model\":\"osprey\"") && body.contains("\"enable_thinking\":false") && body.contains("{\"role\":\"user\",\"content\":\"Say \\\"hello\\\".\"},{\"role\":\"assistant\",\"content\":\"Hello\"}") && body.contains("\"max_tokens\":100")
+        let says = "{\"message\":{\"role\":\"assistant\",\"content\":\"HEL\"},\"done\":false}\n{\"message\":{\"content\":\"LO\"},\"done\":false}\n{\"message\":{\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":2}\n"
+        let (said, body) = with_desk([("/api/chat", 200, says)], false, { at, d => (try ask(Near { door: at.clone(), id: "osprey", name: "Osprey", kind: .Ollama }, talk, 100, 50_000), std.sync.Shared.with_mutex(d, { mut d => d.saw[0].1.clone() })) })?
+        assert said == .Ok("HELLO") && body.contains("\"num_ctx\":50000") && body.contains("\"think\":false")
+        // One that does not stream says all of it at once.
+        assert with_desk([("/v1/chat/completions", 200, "{\"choices\":[{\"message\":{\"content\":\"HELLO\"},\"finish_reason\":\"stop\"}]}")], false, { at, _ => try ask(Near { door: at.clone(), id: "o", name: "O" }, talk, 100, 1) })? == .Ok("HELLO")
+    }
+}
+
+test "what goes wrong there is told apart" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let long = [Line { yours: true, text: "word ".repeat(2_000) }]
+        let done = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"WHY\"}],\"usage\":{\"prompt_tokens\":READ}}\n\ndata: [DONE]\n\n"
+        let all: [(u16, str, Trouble); 7] = [
+            // It cut off most of the question, and says so only in its count.
+            (200, done.replace("WHY", "stop").replace("READ", "900"), .Small)
+            (400, "{\"error\":{\"message\":\"request (55791 tokens) exceeds the available context size (4096 tokens)\"}}", .Small)
+            (200, done.replace("WHY", "length").replace("READ", "2010"), .Long)
+            (401, "{}", .Key), (500, "{}", .Refused(500)), (200, "<html>", .Odd)
+            // It broke off in the middle.
+            (200, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n", .Odd)
+        ]
+        for (status, says, t) in all { assert with_desk([("/v1/chat/completions", status, says.clone())], false, { at, _ => try ask(Near { door: at.clone(), id: "o", name: "O" }, long, 100, 1) })? == .Err(t.clone()) }
+        assert (try ask(Near { door: "http://127.0.0.1:1", id: "o", name: "O" }, long, 100, 1)) == .Err(.Silent)
+        assert (try ask(Near { door: "http://192.168.1.4:80", id: "o", name: "O" }, long, 100, 1)) == .Err(.Silent)
+        // To read ahead it writes one token, and is always cut there.
+        assert with_desk([("/v1/chat/completions", 200, done.replace("WHY", "length").replace("READ", "2010"))], false, { at, _ => try ask(Near { door: at.clone(), id: "o", name: "O" }, long, 1, 1) })? == .Ok("x")
+    }
+}
+
+test "a question that nobody waits for any more is taken back, so that the model stops" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let left = with_desk([], true, { at, d =>
+            scope {
+                let asks = fork { try ask(Near { door: at.clone(), id: "o", name: "O" }, [Line { yours: true, text: "Hello" }], 100, 1) }
+                for _ in 0..2_000 { if std.sync.Shared.with_mutex(d, { mut d => d.saw.len() }) > 0 { break }; let _ = try std.tasks.sleep(std.time.millis(1)) }
+                std.tasks.Task.cancel(move asks)
+            }
+            for _ in 0..2_000 { if std.sync.Shared.with_mutex(d, { mut d => d.left }) > 0 { break }; let _ = try std.tasks.sleep(std.time.millis(1)) }
+            std.sync.Shared.with_mutex(d, { mut d => d.left })
+        })?
+        assert left == 1
+    }
+}

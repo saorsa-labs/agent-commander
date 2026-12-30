@@ -84,7 +84,10 @@ fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.
 
 fn named(a: mootstone.bench.Alter) -> str { x0x_base.text.clean_capped(mootstone.changing.name(a), 34) }
 
-fn trying(a: mootstone.bench.Alter) -> str { "Trying: ${named(a)}${if mootstone.guest.given(a) { ", from ${x0x_base.text.clean_capped(a.from, 20)}" } else { "" }}" }
+fn trying(a: mootstone.bench.Alter) -> str {
+    if mootstone.guest.given(a) { return "Trying: ${named(a)}, from ${x0x_base.text.clean_capped(a.from, 20)}" }
+    "Trying: ${named(a)}${if a.unseen { ". You see it first" } else { "" }}"
+}
 
 /// What the strip says of the look that is worn, and what can be done about it.
 fn about(s: mootstone.shore.State, a: mootstone.bench.Alter) -> (str, Vec<(str, str, mootstone.wish.Press)>) {
@@ -178,10 +181,22 @@ fn bubble(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, b: moot
                         }
                     }
                     if !s.wish.trouble.is_empty() { v.text_box("trouble", s.wish.trouble, .Fill, .Hug, k.warn) } else if b.turn is .Said { v.text_box("said", "Looking for who can do it.", .Fill, .Hug, k.soft) }
+                    by_whom(s, mut v, k)
                     if b.mends.is_empty() { by_itself(s, mut v, k, what) }
                 }
             }
         }
+    }
+}
+
+/// Who writes it, when a model on this computer could.
+fn by_whom(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, k: Inks) {
+    let all = mootstone.wish.writers(s)
+    if !all.any({ h => h.near.is_some() }) { return }
+    let who = x0x_base.text.clean_capped(all[0].name, 26)
+    v.row("by", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("t", if all[0].near.is_some() { "$who, on this computer" } else { "$who writes it" }, .Fill, .Hug, k.soft)
+        if all.len() > 1 { v.button_box("other", "Somebody else", .Hug, .Hug, k.link, .Do(.Wish(.Other))) }
     }
 }
 
@@ -228,11 +243,11 @@ fn word(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, a: mootst
                 let long = s.now_ms.saturating_sub(s.changing.from)
                 v.col("w", ui.Box {}) { mut v =>
                     v.text("t", x0x_base.text.clean_capped(a.wish, 30), k.line)
-                    v.text_box("l", if s.changing.stopping { "Stopping." } else if long < mootstone.wish.LONG_MS { step(a) } else { waits(s, long) }, .Fill, .Hug, k.soft)
+                    v.text_box("l", if s.changing.stopping { "Stopping." } else if long < mootstone.wish.LONG_MS { step(a) } else { waits(s, a.by, long) }, .Fill, .Hug, k.soft)
                 }
                 if !s.changing.stopping { v.button_box("stop", "Stop", .Hug, .Hug, k.link, .Do(.Wish(.Stop))) }
             } else {
-                let (says, can) = mootstone.wish.end(a)
+                let (says, can) = mootstone.wish.end(a, mootstone.changing.pair(s).is_some())
                 v.col("w", ui.Box { gap: 8.0 }) { mut v =>
                     v.text_box("t", x0x_base.text.clean_capped(says, 320), .Fill, .Hug, k.words)
                     if !s.wish.trouble.is_empty() { v.text_box("trouble", s.wish.trouble, .Fill, .Hug, k.warn) }
@@ -246,9 +261,9 @@ fn word(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, a: mootst
 fn step(a: mootstone.bench.Alter) -> str { match a.stage { .Writing => "On it.", .Building => "Putting it together.", _ => "Looking at it." } }
 
 /// After a while: how long it was before, and that nobody has to wait here.
-fn waits(s: mootstone.shore.State, long: u64) -> str {
-    let usual = mootstone.wish.usual(s)
-    if usual == 0 { "It takes a moment. Carry on." } else if long > usual * 1_500 { "Longer than before. Carry on." } else { "Usually ${mootstone.wish.about(usual)} here." }
+fn waits(s: mootstone.shore.State, by: str, long: u64) -> str {
+    let usual = mootstone.wish.usual(s, by)
+    if usual == 0 { if mootstone.wish.is_near(s, by) { "Reading first. It can take minutes." } else { "It takes a moment. Carry on." } } else if long > usual * 1_500 { "Longer than before. Carry on." } else { "Usually ${mootstone.wish.about(usual)} here." }
 }
 
 fn kept(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, vp: ui.Size) {
@@ -257,7 +272,7 @@ fn kept(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, vp: ui.Si
     let (x, y) = beside(r, 80.0, vp)
     over(s, mut v, "kept", x, y, .Fixed(wide(vp)), 20.0) { mut v =>
         v.row("in", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
-            v.text_box("t", "No agent on this computer can do that yet. I have kept your wish for when one can.", .Fill, .Hug, k.words)
+            v.text_box("t", mootstone.wish.nobody(s), .Fill, .Hug, k.words)
             v.button_box("ok", "Close", .Hug, .Hug, k.link, .Do(.Wish(.Close)))
         }
     }

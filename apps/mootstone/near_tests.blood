@@ -1,0 +1,102 @@
+/// Tests of the talk with a model on this computer: what it is told again, and what makes it stop.
+namespace mootstone.near
+
+struct Line { fd: i32, rx: std.bytes.Bytes = std.bytes.Bytes.new(), tx: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// Answers each question with what was said last, and never one that ends with "wait". `left` counts who hung up.
+struct Desk { asked: u64 = 0, left: u64 = 0, stop: bool = false }
+
+fn serve(at: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { std.sys.Net, std.tasks.Tasks } {
+    let lines: Vec<Line> = []
+    let t = http.SocketTransport { listener: 0 }
+    while !std.sync.Shared.with_mutex(desk, { mut d => d.stop }) {
+        let here: std.os.Fd = std.os.from_raw(at)
+        if (try std.sys.Net.accept_nonblocking(here)) is .Ok(fd) { lines.push(Line { fd: std.os.into_raw(move fd) }) }
+        let _ = std.os.into_raw(move here)
+        for i in 0..lines.len() {
+            if t.read(lines[i].fd, mut lines[i].rx) is .Ended | .Failed { t.close(lines[i].fd); lines[i].fd = -1; std.sync.Shared.with_mutex(desk, { mut d => d.left += 1 }); continue }
+            let all = (lines[i].rx.to_str() ?? "").clone()
+            // The question ends with what makes the model not think.
+            if !all.contains("\"enable_thinking\":false}}") { continue }
+            lines[i].rx.clear()
+            std.sync.Shared.with_mutex(desk, { mut d => d.asked += 1 })
+            let said = all.split("\"content\":\"")
+            let last = said[said.len() - 1].split("\"}")[0].clone()
+            if last == "wait" { continue }
+            let body = "{\"choices\":[{\"message\":{\"content\":\"${said.len() - 1} $last\"},\"finish_reason\":\"stop\"}]}"
+            lines[i].tx.push_str("HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body")
+        }
+        for i in 0..lines.len() { if lines[i].fd >= 0 && !lines[i].tx.is_empty() { if t.write(lines[i].fd, lines[i].tx, 0) is .Moved { n } { lines[i].tx.consume(n) } } }
+        lines.retain({ l => l.fd >= 0 })
+        let _: Option<()> = try std.tasks.sleep(std.time.millis(1))
+    }
+    for l in lines { t.close(l.fd) }
+}
+
+/// Until the model was asked so often, or for five seconds.
+fn until(desk: std.sync.Shared<std.sync.Mutex<Desk>>, n: u64) needs { std.tasks.Tasks } { for _ in 0..5_000 { if std.sync.Shared.with_mutex(desk, { mut d => d.asked }) >= n { return }; let _ = try std.tasks.sleep(std.time.millis(1)) } }
+
+test "it is one talk, in which you can say more, and it ends when you stop it" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        let n = home.near.Near { door: "http://127.0.0.1:${std.sys.Net.local_port(fd) ?? 0}", id: "o", name: "Osprey" }
+        let at = std.os.into_raw(move fd)
+        let desk = std.sync.Shared.new_mutex<Desk>(Desk {})
+        let orders = std.sync.Channel.new<acp.work.Order>(8)
+        let says = std.sync.Channel.new<acp.work.Said>(8)
+        scope {
+            let server = fork { serve(at, desk) }
+            let writer = fork { work(n, "Winter", 1, orders, says) }
+            assert (try says.recv()) is .Ok(.Word(x, false)) && x == "1 Winter"
+            // What was meant for one that read ahead means nothing to it.
+            let _ = orders.send(.Unread(9))
+            let _ = orders.send(.More { text: "Snow", pictures: [] })
+            assert (try says.recv()) is .Ok(.Word(x, false)) && x == "3 Snow"
+            let _ = orders.send(.Enough)
+            assert writer.join() is .Ok(.Ok(_))
+            // Nobody waits any more, which is not the same as being stopped.
+            let writer = fork { work(n, "wait", 1, orders, says) }
+            until(desk, 3)
+            let _ = orders.send(.Enough)
+            assert writer.join() is .Ok(.Ok(_))
+            // In the middle of its answer.
+            let writer = fork { work(n, "wait", 1, orders, says) }
+            until(desk, 4)
+            let _ = orders.send(.Stop)
+            assert writer.join() is .Ok(.Err(why)) && why.is_empty()
+            // What reads ahead stops when its number is called, and not for an earlier one.
+            let reader = fork { read(n, "wait", 1, 7, orders) }
+            until(desk, 5)
+            let _ = orders.send(.Unread(6))
+            let _ = try std.tasks.sleep(std.time.millis(150))
+            assert !std.tasks.Task.is_finished(reader)
+            let _ = orders.send(.Unread(7))
+            assert reader.join() is .Ok(.Unread)
+            for _ in 0..2_000 { if std.sync.Shared.with_mutex(desk, { mut d => d.left }) >= 3 { break }; let _ = try std.tasks.sleep(std.time.millis(1)) }
+            assert std.sync.Shared.with_mutex(desk, { mut d => d.left }) >= 3
+            std.sync.Shared.with_mutex(desk, { mut d => d.stop = true })
+            server.join()
+        }
+        assert work(home.near.Near { door: "http://127.0.0.1:1", id: "o", name: "Osprey" }, "Winter", 1, orders, says) is .Err(why) && why.starts_with("Osprey does not answer")
+        std.sync.Channel.release(move orders)
+        std.sync.Channel.release(move says)
+        std.sync.Shared.release_mutex(move desk)
+    }
+}
+
+test "on Linux it is seen whether a battery is being used up" {
+    provide { std.sys.MemFs } {
+        // A desktop has no such folder, or an empty one.
+        assert mains("/p")
+        std.sys.Fs.make_dir_all("/p/mouse")?
+        std.sys.write_text("/p/mouse/scope", "Device\n")?
+        std.sys.write_text("/p/mouse/status", "Discharging\n")?
+        assert mains("/p")
+        std.sys.Fs.make_dir_all("/p/BAT0")?
+        std.sys.write_text("/p/BAT0/status", "Charging\n")?
+        assert mains("/p")
+        std.sys.write_text("/p/BAT0/status", "Discharging\n")?
+        assert !mains("/p")
+    }
+}

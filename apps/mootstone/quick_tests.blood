@@ -43,6 +43,19 @@ test "it is told what you said and what you pointed at, and nothing else of your
     assert look_at(["two lines"], ["before your change", "after your change"]).contains("two lines") && look_at([], ["after your change"]).contains("invented home") && look_at([], []).contains("no picture")
 }
 
+test "a file is shown short, with everything that can be used and nothing of how it is done" {
+    let text = "/// Doc\npub struct A {\n    pub b: u64\n}\npub fn A.c(a: A) -> u64 {\n    let x = 1\n\n    if x == 1 {\n        return x\n    }\n    2\n}\nconst D: u64 = 4\nfn one() -> u64 { 1 }\ntest \"no\" {\n    assert true\n}\npriv fn e() {\n}\n"
+    assert outline(text) == "/// Doc\npub struct A {\n    pub b: u64\n}\npub fn A.c(a: A) -> u64 { .. }\nconst D: u64 = 4\nfn one() -> u64 { 1 }\npriv fn e() { .. }\n"
+}
+
+test "what a model reads ahead is what every wish begins with" {
+    let told = [("packages/home/model.blood", "struct Home {}")]
+    let a = asked("Bigger names", "a house", files(), told)
+    let b = asked("Winter", "the loch", files(), told, .Some(Mended { name: "Blue", wish: "Blue", diff: "+1" }), "before")
+    let first = begins(files(), told)
+    assert a.starts_with(first) && b.starts_with(first) && first.len() > 1_000 && !first.contains("Bigger names")
+}
+
 test "it is told which of its looks has something wrong, and to keep the rest" {
     let q = asked("Two names \"touch\"", "the loch", files(), [], .Some(Mended { name: "Bigger names", wish: "Make the names bigger", diff: "+ let size = 22.0" }))
     // Also when one of the pictures could not be made.
@@ -67,7 +80,7 @@ test "only a look is laid over the code, and the rest is taken back" {
             }
         }
         std.sys.Fs.make_dir_all(folder(own, "change-1"))?
-        let b = Bench { own: own.clone(), around: mootstone.desk.Around { homes: x0x_base.places.Homes { home: own.clone() }, path: "", env: [] }, src: Source { url: "", at: "v1" } }
+        let b = Bench { own: own.clone(), around: mootstone.desk.Around { homes: x0x_base.places.Homes { home: own.clone() }, path: "", env: [] }, src: Source { url: "", at: "v1" }, tools: "$own/.blood/toolchains" }
         let a = Alter { id: "change-1", wish: "Wider" }
         let files = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
         let same = b.lay(mootstone.bench.folder(own, a.id), clean, "a".repeat(40), files)?

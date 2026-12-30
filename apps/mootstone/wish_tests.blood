@@ -37,9 +37,13 @@ fn house(s: mootstone.shore.State) -> (f32, f32) {
 fn say(mut s: mootstone.shore.State, text: str) {
     let (x, y) = house(s)
     press(mut s, .Here(x, y, SIZE))
+    here(mut s)
     press(mut s, .Typed(text.clone()))
     press(mut s, .Say)
 }
+
+/// The models on this computer were looked for, and are the same as before.
+fn here(mut s: mootstone.shore.State) { if s.wish.finds { let all = s.wish.near.clone(); found(mut s, move all) } }
 
 fn looks(s: mootstone.shore.State) -> u64 { let n: u64 = 0; for t in s.changing.tasks { if t is .Look(_, _, _, _) { n += 1 } }; n }
 
@@ -147,7 +151,7 @@ test "with another key, with shift, or outside the window, the keys do not mean 
 
 test "nothing goes to a company before a yes, and the yes is asked once" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     say(mut s, "Make the names bigger")
     assert s.wish.open is .Some(b) && b.turn is .Asks(_) && looks(s) == 0
     // A press that was meant for something else.
@@ -191,7 +195,7 @@ test "what is said is kept when nobody can write it" {
 
 test "the yes is only for the one that was named" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     say(mut s, "Make the names bigger")
     assert s.wish.open is .Some(b) && b.asks == "Writer"
     at(mut s, 5_000)
@@ -209,7 +213,7 @@ test "the yes is only for the one that was named" {
 
 test "a wish that nobody could write is offered again once somebody can" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     let some = s.tools.clone()
     s.tools = .Some([])
     say(mut s, "Make the names bigger")
@@ -226,7 +230,7 @@ test "a wish that nobody could write is offered again once somebody can" {
 
 test "it is put on by itself only when it is whole and you have nothing in your hands" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     s.kept.trusts = ["Writer"]
     say(mut s, "Make the names bigger")
     let id = s.wish.id.clone()
@@ -251,7 +255,7 @@ test "it is put on by itself only when it is whole and you have nothing in your 
     comes(mut s, { mut a => a.stage = .Ready; a.flaw = "Some names run into each other" })
     at(mut s, 60_000)
     assert s.wish.wear.is_none()
-    if one(s) is .Some(a) { assert end(a).0 == "I made it, but some names run into each other. See it anyway?" }
+    if one(s) is .Some(a) { assert end(a, true).0 == "I made it, but some names run into each other. See it anyway?" }
     s.jobs = []
     press(mut s, .See)
     assert s.wish.wear.is_some()
@@ -259,7 +263,7 @@ test "it is put on by itself only when it is whole and you have nothing in your 
 
 test "a stopped one leaves nothing behind, and more than a look goes the long way" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     s.kept.trusts = ["Writer"]
     say(mut s, "Make the names bigger")
     press(mut s, .Stop)
@@ -270,7 +274,7 @@ test "a stopped one leaves nothing behind, and more than a look goes the long wa
     s.kept.trusts = ["Writer"]
     say(mut s, "A joke every morning")
     comes(mut s, { mut a => a.stage = .Failed; a.bigger = true; a.why = "That needs something new to send" })
-    if one(s) is .Some(a) { assert end(a).0.contains("every line is read before you try it") }
+    if one(s) is .Some(a) { assert end(a, true).0.contains("every line is read before you try it"); assert end(a, false).1 == [("Leave it", .Leave)] }
     press(mut s, .Longer)
     // The long way asks for its own yes.
     assert s.wish.id.is_empty() && s.card_open() && looks(s) == 1 && !s.changing.tasks.any({ t => t is .Make(_, _, _) })
@@ -476,8 +480,9 @@ test "after mending, the way back is not the look that was wrong" {
     press(mut s, .Wrong)
     press(mut s, .Gone)
     press(mut s, .Mend)
+    here(mut s)
     assert s.wish.without is .No && s.wish.open is .Some(b) && b.mends == "change-2" && b.text.is_empty()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     press(mut s, .Typed("Two names touch"))
     press(mut s, .Say)
     let .Some(a) = one(s) else { assert false; return }
@@ -489,6 +494,7 @@ test "after mending, the way back is not the look that was wrong" {
     s.wish.worn = .Some(a.clone())
     s.wish.id = ""
     press(mut s, .Mend)
+    here(mut s)
     press(mut s, .Typed("Now they are too small"))
     press(mut s, .Say)
     assert one(s) is .Some(x) && x.on == a.id && beneath(s, x) == "change-1"
@@ -519,6 +525,7 @@ test "a wish that was kept is not lost by mending a look" {
     let s = wearing(apart("change-2", ""), [])
     s.kept.wishes = ["Snow in winter"]
     press(mut s, .Mend)
+    here(mut s)
     assert s.kept.wishes == ["Snow in winter"] && s.wish.open is .Some(b) && b.text.is_empty()
 }
 
@@ -526,6 +533,7 @@ test "what is wrong with a look is not kept for later when nobody can mend it" {
     let s = wearing(apart("change-2", ""), [])
     s.tools = .Some([])
     press(mut s, .Mend)
+    here(mut s)
     press(mut s, .Typed("Two names touch"))
     press(mut s, .Say)
     assert s.kept.wishes.is_empty() && s.wish.open is .Some(b) && b.text == "Two names touch" && s.wish.trouble.contains("take it off")
@@ -542,6 +550,7 @@ test "what you were writing is not lost, and never goes to another look" {
     assert s.kept.wishes == ["Snow in winter", "Red sails"] && s.wish.wear == .Some("")
     s.wish.wear = .None
     press(mut s, .Mend)
+    here(mut s)
     press(mut s, .Typed("Two names touch"))
     press(mut s, .Wear("change-3"))
     assert s.wish.open.is_none()
@@ -591,7 +600,7 @@ test "what rests after an update is made again one after the other, and only whe
     assert looks(s) == 0 && s.wish.open.is_none()
     press(mut s, .Refit)
     assert said_so(mut s) && !s.wish.untold && s.wish.anew == ["change-2", "change-3"]
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     at(mut s, 2_000)
     // The one that writes them is asked for by name, once, as for every other wish.
     assert s.wish.anew == ["change-3"] && s.wish.open is .Some(b) && b.again == "change-2" && b.text == "Green names"
@@ -642,4 +651,170 @@ test "what you put on or off counts everywhere, and what comes by itself does no
     s.alike.from = "Laptop"
     press(mut s, .NotHere)
     assert s.kept.alike.alone && s.kept.alike.told && s.alike.from.is_empty() && s.wish.wear == .Some("") && s.kept.alike.count == n + 2
+}
+
+fn model(name: str) -> home.near.Near { home.near.Near { door: "http://127.0.0.1:8080", id: name.clone(), name: name.clone(), awake: true, room: 65_536 } }
+
+/// The numbers of what is read ahead.
+fn reads(s: mootstone.shore.State) -> Vec<u64> { let out: Vec<u64> = []; for t in s.changing.tasks { if t is .Read(_, _, n) { out.push(n) } }; out }
+
+fn by(s: mootstone.shore.State) -> str { if writer(s) is .Some(w) { w.name.clone() } else { "" } }
+
+test "a model on this computer writes until a company was agreed to, and is one press away after that" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.wish.near = [model("Osprey")]
+    say(mut s, "Make the names bigger")
+    // Nothing leaves this computer, so nothing is asked.
+    assert looks(s) == 1 && works(s) && one(s) is .Some(a) && a.by == "Osprey" && s.kept.trusts.is_empty()
+    // Whoever agreed to a company keeps it.
+    s = posed()
+    s.wish.near = [model("Osprey")]
+    s.kept.trusts = ["Writer"]
+    assert by(s) == "Writer"
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Other)
+    // It is kept for the next time, and nothing was sent by choosing.
+    assert by(s) == "Osprey" && s.kept.writer == "Osprey" && looks(s) == 0
+    press(mut s, .Other)
+    assert by(s) == "Reader" && s.keep && s.wish.open is .Some(b) && b.turn is .Yours
+    // For apps and for more than a look only agents are asked, as before.
+    assert mootstone.changing.pair(s) is .Some((a, b)) && a.near.is_none() && b.near.is_none()
+}
+
+test "one that came to nothing twice goes behind the agents, and at once for the same words" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.wish.near = [model("Osprey")]
+    say(mut s, "Make the names bigger")
+    comes(mut s, { mut a => a.stage = .Failed })
+    press(mut s, .Again)
+    here(mut s)
+    // The other one is of a company, so now you are asked.
+    assert by(s) == "Writer"
+    press(mut s, .Say)
+    assert s.wish.open is .Some(b) && b.turn is .Asks(_) && b.asks == "Writer"
+    press(mut s, .Close)
+    assert by(s) == "Osprey"
+    say(mut s, "Smaller islands")
+    comes(mut s, { mut a => a.stage = .Failed })
+    assert by(s) == "Writer"
+    // It is behind and not gone, for whoever has nobody else.
+    s.tools = .Some([])
+    assert by(s) == "Osprey"
+    // It wants more than a look, which is no fault of its own.
+    s = posed()
+    s.wish.near = [model("Osprey")]
+    hear_unable(mut s, "Osprey")
+    assert by(s) == "Writer"
+}
+
+fn hear_unable(mut s: mootstone.shore.State, who: str) { mootstone.changing.hear(mut s, .Unable(who.clone())) }
+
+test "a model that you chose stays first until it came to nothing twice" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.kept.trusts = ["Writer"]
+    s.kept.writer = "Osprey"
+    s.wish.near = [model("Osprey")]
+    say(mut s, "Make the names bigger")
+    comes(mut s, { mut a => a.stage = .Failed })
+    assert by(s) == "Osprey"
+    say(mut s, "Smaller islands")
+    comes(mut s, { mut a => a.stage = .Failed })
+    assert by(s) == "Writer" && s.kept.writer.is_empty()
+    // And it can be chosen again.
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Other)
+    assert by(s) == "Osprey"
+}
+
+test "looking for models holds up nobody for long, and not at all who asks an agent" {
+    let s = posed()
+    if !can(s) { return }
+    s.tools = .Some([])
+    press(mut s, .Open)
+    press(mut s, .Typed("Winter"))
+    press(mut s, .Say)
+    at(mut s, 30)
+    assert s.wish.open is .Some(b) && b.turn is .Said
+    // No answer comes at all.
+    at(mut s, FIND_MS)
+    assert s.wish.open.is_none() && s.wish.kept == "Winter"
+    s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.kept.trusts = ["Writer"]
+    press(mut s, .Open)
+    press(mut s, .Typed("Winter"))
+    press(mut s, .Say)
+    assert looks(s) == 1 && s.wish.finds
+}
+
+test "a model that has too little room is not asked, and that is said" {
+    let s = posed()
+    if !can(s) { return }
+    s.tools = .Some([])
+    s.wish.near = [home.near.Near { room: 4_096, ..model("Osprey") }]
+    say(mut s, "Make the names bigger")
+    assert looks(s) == 0 && s.kept.wishes == ["Make the names bigger"] && nobody(s).starts_with("Osprey is set to read too little")
+    // Nor is one that is called like an agent, because you could not tell them apart.
+    s = posed()
+    s.wish.near = [model("Writer")]
+    assert !writers(s).any({ h => h.near.is_some() })
+}
+
+test "it reads ahead from the first letter, once, and stops when the bubble is closed" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.wish.near = [model("Osprey")]
+    press(mut s, .Open)
+    // Not before the list is here, and not before you want something.
+    press(mut s, .Typed("Wi"))
+    assert reads(s).is_empty()
+    here(mut s)
+    assert reads(s) == [1]
+    press(mut s, .Typed("Win"))
+    assert reads(s) == [1] && !s.wish.unread
+    press(mut s, .Close)
+    at(mut s, 30)
+    assert s.wish.unread && s.wish.reading.is_none()
+    // The window hands that on.
+    s.wish.unread = false
+    say(mut s, "Winter")
+    assert reads(s) == [1, 2] && looks(s) == 1 && !s.wish.unread
+    // Somebody else was chosen meanwhile, so what it reads is of no use.
+    s = posed()
+    s.wish.near = [model("Osprey")]
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Typed("Winter"))
+    press(mut s, .Other)
+    assert by(s) == "Reader" && s.wish.unread
+    // What it reads is of no use on top of another look.
+    s = posed()
+    s.wish.near = [model("Osprey")]
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Typed("Winter"))
+    s.wish.worn = .Some(apart("change-7", ""))
+    press(mut s, .Say)
+    assert looks(s) == 1 && s.wish.unread
+    // An agent never reads ahead: that would send something before you said it.
+    s = posed()
+    s.kept.trusts = ["Writer"]
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Typed("Winter"))
+    assert reads(s).is_empty()
+}
+
+test "how long it takes is known of each one by itself" {
+    let s = posed()
+    s.changing.all = [
+        mootstone.bench.Alter { id: "a", wish: "A", quick: true, stage: .Ready, by: "Osprey", secs: 200 }
+        mootstone.bench.Alter { id: "b", wish: "B", quick: true, stage: .Ready, by: "Writer", secs: 20 }
+    ]
+    assert usual(s, "Osprey") == 200 && usual(s, "Writer") == 20 && usual(s, "Reader") == 0
 }

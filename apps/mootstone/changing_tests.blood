@@ -41,7 +41,7 @@ fn alter(id: str, stage: mootstone.bench.Stage) -> mootstone.bench.Alter { moots
 
 test "one writes it and another reads it, both behind a fence, and only after a yes" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     wish(mut s, "Emojis in calls")
     // The newest of all has no folder that is known, so no fence can go around it.
     assert terms(s).starts_with("Writer changes a copy") && terms(s).contains("Reader then reads every line") && s.changing.tasks.is_empty()
@@ -93,7 +93,7 @@ test "only one that is ready can be tried or given away, and this app goes on as
 
 test "one from a friend is read before it is built" {
     let s = posed()
-    if !can(s) { return }
+    if mootstone.changing.hands(s).is_empty() { return }
     s.changing.all = [mootstone.bench.Alter { id: "change-given-1", wish: "You can send one.", stage: .Here, from: "Rowan" }]
     s.go_to(.Changed("change-given-1"))
     assert has(blocks(s), "nothing of it has run") && !push(mut s, "Try it")
@@ -153,4 +153,10 @@ test "a change that came is kept once, unread, and what was cut short is not tak
         mootstone.bench.drop(own, "change-9")
         assert mootstone.bench.all(own, "").len() == 1
     }
+}
+
+test "agents are asked where a fence can go around them, and looks are built where they can be shut in" {
+    let s = posed()
+    s.demo = false
+    assert hands(s).is_empty() == !(std.os.target() is .MacOs) && can(s) == !(std.os.target() is .Windows)
 }

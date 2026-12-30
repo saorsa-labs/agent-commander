@@ -1,0 +1,270 @@
+/// Models that run on this computer, and one question to one of them. It gets words and gives words back: it has no
+/// tools, no files and no program of its own here, so there is nothing that it could do.
+///
+/// Only addresses of this computer are asked. Whether a server there hands the words on to somebody is only known
+/// when it says so, as Ollama does, and such a model is left out.
+namespace home.near
+
+/// Where the usual programs that run models listen: llama-server, LM Studio, Ollama and vLLM.
+pub const USUAL: [str; 4] = ["http://127.0.0.1:8080", "http://127.0.0.1:1234", "http://127.0.0.1:11434", "http://127.0.0.1:8000"]
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// It speaks as most servers do.
+    Common
+    /// Ollama is asked in its own way, because only then can it be told how much it has to read.
+    Ollama
+}
+
+@derive(Eq, Show)
+pub struct Near {
+    /// The address of its server, without a path.
+    pub door: str
+    /// What its server calls it. It is not for the screen.
+    pub id: str
+    pub name: str
+    pub kind: Kind = .Common
+    /// It is in memory already, as far as is known.
+    pub awake: bool = false
+    /// How many tokens it can have in mind, or 0 when its server does not say.
+    pub room: u64 = 0
+    /// Among those of one server the one that came last has the greatest.
+    pub came: str = ""
+}
+
+const MOST_SERVERS: u64 = 12
+const MOST_MODELS: u64 = 200
+const MOST_LIST: u64 = 1 << 20
+const LOOK_MS: u64 = 1_000
+
+@derive(std.Json)
+struct Version { version: str }
+@derive(std.Json)
+struct Tags { models: Vec<Tag> = [] }
+@derive(std.Json)
+struct Tag { name: str, modified_at: Option<str>, remote_host: Option<str>, remote_model: Option<str> }
+@derive(std.Json)
+struct Models { data: Vec<Model> }
+@derive(std.Json)
+struct Model { id: str, created: Option<u64>, max_model_len: Option<u64>, status: Option<Status> }
+@derive(std.Json)
+struct Status { value: Option<str> }
+@derive(std.Json)
+struct Studio { data: Vec<Loaded> }
+@derive(std.Json)
+struct Loaded { id: str, state: str, loaded_context_length: Option<u64> }
+@derive(std.Json)
+struct Props { default_generation_settings: Settings }
+@derive(std.Json)
+struct Settings { n_ctx: u64 }
+
+/// The address without its end, when it is one of this computer.
+pub fn door(at: str) -> Option<str> {
+    let a = at.trim().clone()
+    if a.ends_with("/") { a = a[..a.len() - 1].clone() }
+    if a.ends_with("/v1") { a = a[..a.len() - 3].clone() }
+    let start = "http://127.0.0.1:"
+    if !a.starts_with(start) { return .None }
+    let port = std.num.parse_u64(a[start.len()..]) ?? 0
+    if port == 0 || port > 65_535 || a != "$start$port" { .None } else { .Some(a.clone()) }
+}
+
+priv fn get<T: std.Json>(url: str) -> Option<T> needs { http.Client } {
+    let limits = http.ClientTimeout { connect_ms: 500, headers_ms: LOOK_MS, total_ms: LOOK_MS, idle_ms: LOOK_MS }
+    try {
+        let back = http.Client.execute(http.ClientRequest.get(url).with_timeout(limits).with_max_response_bytes(MOST_LIST))?
+        if back.status == 200 { .Some(back.json<T>()?) } else { .None }
+    } catch { _ => .None }
+}
+
+/// Asks the usual servers, and those at the given addresses, for the names of their models. No model is woken by it.
+pub fn look(given: [str]) -> Vec<Near> needs { http.Client, std.tasks.Tasks } {
+    let doors: Vec<str> = [x.clone() for x in USUAL]
+    for x in given { if door(x) is .Some(d) && !doors.contains(d) && doors.len() < MOST_SERVERS { doors.push(d.clone()) } }
+    let out: Vec<Near> = []
+    for all in std.tasks.par_map_dynamic(doors, 1, { d => one(d) }) {
+        // Of two with one name the one in memory counts, because you could not tell them apart.
+        for n in all { if out.find_index({ x => x.name == n.name }) is .Some(i) { if n.awake && !out[i].awake { out[i] = n.clone() } } else { out.push(n.clone()) } }
+    }
+    out
+}
+
+priv fn one(d: str) -> Vec<Near> needs { http.Client } {
+    let out: Vec<Near> = []
+    if get<Version>("$d/api/version").is_some() {
+        let .Some(all) = get<Tags>("$d/api/tags") else { return out }
+        let up = get<Tags>("$d/api/ps") ?? Tags {}
+        for t in all.models {
+            // Its words would go to another computer.
+            if t.remote_host.is_some() || t.remote_model.is_some() || !home.minds.chats(t.name) || out.len() == MOST_MODELS { continue }
+            out.push(Near { door: d.clone(), id: t.name.clone(), name: home.lend.nice(t.name), kind: .Ollama, awake: up.models.any({ x => x.name == t.name }), came: (t.modified_at ?? "").clone() })
+        }
+        return out
+    }
+    let .Some(all) = get<Models>("$d/v1/models") else { return out }
+    let studio = get<Studio>("$d/api/v0/models")
+    let alone = all.data.len() == 1
+    for m in all.data {
+        if !home.minds.chats(m.id) || out.len() == MOST_MODELS { continue }
+        let n = Near { door: d.clone(), id: m.id.clone(), name: home.lend.nice(m.id), awake: alone, room: m.max_model_len ?? 0, came: "${1_000_000_000_000 + std.num.min(m.created ?? 0, 100_000_000_000)}" }
+        if m.status is .Some(x) && x.value is .Some(v) { n.awake = v == "loaded" }
+        if studio is .Some(all) && all.data.find({ x => x.id == m.id }) is .Some(x) { n.awake = x.state == "loaded"; if n.awake { n.room = x.loaded_context_length ?? 0 } }
+        out.push(n)
+    }
+    if out.len() == 1 && out[0].room == 0 && get<Props>("$d/props") is .Some(p) { out[0].room = p.default_generation_settings.n_ctx }
+    out
+}
+
+/// Those of each server that may be asked without waking all of them in turn: what is in memory, or else what came
+/// last. Whatever wrote something here before is always one of them.
+pub fn offered(all: [Near], known: [str], need: u64) -> Vec<Near> {
+    let out: Vec<Near> = []
+    for n in all {
+        if n.room != 0 && n.room < need { continue }
+        let beside = [x.clone() for x in all if x.door == n.door && (x.room == 0 || x.room >= need)]
+        let up = beside.any({ x => x.awake })
+        let last = !up && beside.all({ x => x.id == n.id || x.came < n.came || (x.came == n.came && x.id > n.id) })
+        if n.awake || last || known.any({ x => x == n.name }) { out.push(n.clone()) }
+    }
+    out
+}
+
+// ---- One question
+
+/// What was said, by you or by the model.
+@derive(Eq, Show)
+pub struct Line { pub yours: bool, pub text: str }
+
+@derive(Eq, Show)
+pub enum Trouble {
+    /// Nobody listens there, or not any longer.
+    Silent
+    /// It wants a key, and this has none to give.
+    Key
+    /// It cannot have so much in mind at once.
+    Small
+    /// It wrote and wrote.
+    Long
+    /// It did not take the question, with this number.
+    Refused(u16)
+    /// What came back was no answer.
+    Odd
+}
+
+pub fn Trouble.say(t: Trouble, who: str) -> str {
+    match t {
+        .Silent => "$who does not answer. Is the program that runs it still open?"
+        .Key => "$who asks for a key, and MootStone has none."
+        .Small => "$who cannot read that much at once. The program that runs it may be set to less than it can."
+        .Long => "$who did not come to an end."
+        .Refused(n) => "The program that runs $who did not take the question ($n)."
+        .Odd => "What $who said could not be understood."
+    }
+}
+
+@derive(std.Json)
+struct Message { role: str, content: str }
+@derive(std.Json)
+struct Usage { include_usage: bool }
+@derive(std.Json)
+struct Thinks { enable_thinking: bool }
+@derive(std.Json)
+struct Question { model: str, messages: Vec<Message>, temperature: u64, max_tokens: u64, stream: bool, stream_options: Usage, chat_template_kwargs: Option<Thinks> }
+@derive(std.Json)
+struct Options { num_ctx: u64, num_predict: u64, temperature: u64 }
+@derive(std.Json)
+struct Asked { model: str, messages: Vec<Message>, stream: bool, think: Option<bool>, options: Options }
+
+@derive(std.Json)
+struct Count { prompt_tokens: Option<u64> }
+@derive(std.Json)
+struct Piece { content: Option<str> }
+@derive(std.Json)
+struct Choice { delta: Option<Piece>, message: Option<Piece>, finish_reason: Option<str> }
+/// One line of an answer, in either way of speaking.
+@derive(std.Json)
+struct Part { choices: Option<Vec<Choice>>, usage: Option<Count>, message: Option<Piece>, done: Option<bool>, done_reason: Option<str>, prompt_eval_count: Option<u64>, prompt_eval_cached_count: Option<u64>, remote_host: Option<str> }
+
+const MOST_PART: u64 = 65_536
+const MOST_ANSWER: u64 = 1 << 22
+/// Reading alone can take many minutes on a small computer. Whoever waits decides when it is enough.
+const WAIT_MS: u64 = 3_600_000
+
+/// No text has fewer tokens than that. A server that read fewer has cut something off.
+priv fn least(talk: [Line]) -> u64 { let n: u64 = 0; for l in talk { n += l.text.len() }; n / 6 }
+
+/// Asks, and gives the whole answer. `most` is how many tokens it may write, and `room` how many it needs in all. It
+/// waits as long as it takes, so it belongs on a task of its own, which can be cancelled: the server then stops too.
+/// It needs an `http.Client` that hands over an answer while it is still coming, such as `http.Client.Reactor`.
+pub fn ask(n: Near, talk: [Line], most: u64, room: u64) -> str needs { http.Client } fails { Trouble } {
+    let r = try once(n, talk, most, room, true)
+    // Some servers do not know how to be told not to think.
+    if r is .Err(.Refused(400)) || r is .Err(.Refused(422)) { r = try once(n, talk, most, room, false) }
+    match move r { .Ok(x) => x, .Err(t) => fail t }
+}
+
+priv fn once(n: Near, talk: [Line], most: u64, room: u64, plain: bool) -> str needs { http.Client } fails { Trouble } {
+    if door(n.door) != .Some(n.door.clone()) { fail Trouble.Silent }
+    let messages = [Message { role: if l.yours { "user" } else { "assistant" }, content: l.text.clone() } for l in talk]
+    let (path, body) = match n.kind {
+        .Ollama => ("/api/chat", std.json.encode(Asked { model: n.id.clone(), messages, stream: true, think: if plain { .Some(false) } else { .None }, options: Options { num_ctx: room, num_predict: most, temperature: 0 } }))
+        .Common => ("/v1/chat/completions", std.json.encode(Question { model: n.id.clone(), messages, temperature: 0, max_tokens: most, stream: true, stream_options: Usage { include_usage: true }, chat_template_kwargs: if plain { .Some(Thinks { enable_thinking: false }) } else { .None } }))
+    }
+    let limits = http.ClientTimeout { connect_ms: 3_000, headers_ms: WAIT_MS, total_ms: 0, idle_ms: WAIT_MS }
+    let req = http.ClientRequest.post("${n.door}$path").with_json_body(body).with_timeout(limits).with_max_response_bytes(MOST_ANSWER * 16)
+    let got = try { http.Client.open(req)? } catch { _ => fail Trouble.Silent }
+    let (status, _, handle) = http.OpenedResponse.into_parts(move got)
+    let out = read(mut handle, status)
+    let _ = try http.Client.close_body(move handle)
+    let a = match move out { .Ok(a) => a, .Err(t) => fail t }
+    if a.elsewhere { fail Trouble.Odd }
+    if a.read > 0 && a.read < least(talk) { fail Trouble.Small }
+    if a.cut && most > 1 { fail Trouble.Long }
+    a.text.clone()
+}
+
+struct Answer { text: str = "", read: u64 = 0, cut: bool = false, over: bool = false, elsewhere: bool = false }
+
+priv fn read(mut handle: http.BodyHandle, status: u16) -> std.Result<Answer, Trouble> needs { http.Client } {
+    let a = Answer {}
+    let rest = std.bytes.Bytes.new()
+    loop {
+        let part = try { http.Client.read_body(mut handle, MOST_PART)? } catch { _ => return if a.over { .Ok(move a) } else { .Err(.Silent) } }
+        rest.push_bytes(part.data.view_of())
+        if rest.len() > MOST_ANSWER || a.text.len() > MOST_ANSWER { return .Err(.Long) }
+        if status == 200 {
+            let from: u64 = 0
+            for i in 0..rest.len() { if rest.view_of()[i] == '\n' { hear(rest.view_of()[from..i], mut a); from = i + 1 } }
+            if from > 0 { let more = rest.view_of()[from..].to_vec(); rest.clear(); rest.push_bytes(more.view_of()) }
+        }
+        if part.done { break }
+    }
+    match status {
+        200 => { hear(rest.view_of(), mut a); if a.over { .Ok(move a) } else { .Err(.Odd) } }
+        401 | 403 => .Err(.Key)
+        _ => .Err(if std.text.from_utf8_lossy(rest.view_of()).lower().contains("context") { .Small } else { .Refused(status) })
+    }
+}
+
+/// One line of the answer. What is none is passed over.
+fn hear(line: [u8], mut a: Answer) {
+    let text = std.text.from_utf8_lossy(line)
+    let t = text.trim().clone()
+    if t.starts_with("data:") { t = t["data:".len()..].trim().clone() }
+    if t == "[DONE]" { a.over = true; return }
+    let p = try { std.json.decode<Part>(t)? } catch { _ => return }
+    if p.remote_host.is_some() { a.elsewhere = true }
+    if p.usage is .Some(u) && u.prompt_tokens is .Some(n) { a.read = n }
+    if p.choices is .Some(all) && all.len() > 0 {
+        let c = all[0].clone()
+        for x in [c.delta, c.message] { if x is .Some(x) && x.content is .Some(said) { a.text.push(said) } }
+        if c.finish_reason is .Some(why) { a.over = true; a.cut = why == "length" }
+    }
+    if p.message is .Some(m) && m.content is .Some(said) { a.text.push(said) }
+    if p.done == .Some(true) {
+        a.over = true
+        a.cut = p.done_reason == .Some("length")
+        // Without the second number it is not known how much it had in mind already.
+        if p.prompt_eval_cached_count is .Some(had) { a.read = had.saturating_add(p.prompt_eval_count ?? 0) }
+    }
+}
