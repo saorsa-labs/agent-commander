@@ -1,0 +1,89 @@
+/// A model on this computer that writes a look. It is asked over and over in one talk, as an agent is, and only ever
+/// answers with words. What takes long is not the writing but the reading: about fifty thousand tokens, before the first
+/// word of your wish. So it reads ahead while you still type.
+namespace mootstone.near
+
+/// How much it may write at once. The longest look so far had half of that.
+pub const MOST: u64 = 6_000
+/// How long one answer may take. A small computer needs minutes only to read.
+pub const ANSWER_NS: u64 = 1_800_000_000_000
+const STEP_NS: u64 = 50_000_000
+
+/// How many tokens it needs room for. Code has about one to three letters, so this is on the safe side.
+pub fn room(text: str) -> u64 { text.len() * 2 / 5 + 3 * MOST }
+
+/// What came of asking.
+pub enum End { Said(str), Not(home.near.Trouble), Stopped, Late, Unread }
+
+/// Asks once, and goes on hearing you. When you stop it, the model stops too. What only reads ahead has a number, by
+/// which it is told that it is not needed any more.
+fn once(n: home.near.Near, talk: [home.near.Line], most: u64, need: u64, ahead: Option<u64>, orders: std.sync.Channel<acp.work.Order>) -> End needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + ANSWER_NS
+    scope {
+        let asks = fork { try home.near.ask(n, talk, most, need) }
+        loop {
+            if std.tasks.Task.is_finished(asks) { break }
+            let said: Option<End> = match orders.recv_timeout(STEP_NS) {
+                .Ok(.Stop) | .Ok(.Enough) => .Some(End.Stopped)
+                .Ok(.Unread(upto)) => if ahead is .Some(n) && n <= upto { .Some(End.Unread) } else { .None }
+                _ => if std.tasks.scope_cancelled() { .Some(End.Stopped) } else { .None }
+            }
+            if said is .Some(e) { std.tasks.Task.cancel(move asks); return e }
+            if std.sys.Clock.now() > until { std.tasks.Task.cancel(move asks); return End.Late }
+        }
+        match std.tasks.Task.join(move asks) { .Ok(.Ok(said)) => End.Said(said), .Ok(.Err(t)) => End.Not(t), .Err(_) => End.Stopped }
+    }
+}
+
+/// Has it read what every wish begins with, so that it has that in mind when the wish comes.
+pub fn read(n: home.near.Near, before: str, need: u64, number: u64, orders: std.sync.Channel<acp.work.Order>) -> End needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    once(n, [home.near.Line { yours: true, text: before.clone() }], 1, need, .Some(number), orders)
+}
+
+/// Does as `acp.work.work` does with an agent that stays. `.Ok` when it was told that it is enough, and else why not, in
+/// words for you, or `""` when you stopped it.
+pub fn work(n: home.near.Near, first: str, need: u64, orders: std.sync.Channel<acp.work.Order>, says: std.sync.Channel<acp.work.Said>) -> std.Result<(), str> needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let talk: Vec<home.near.Line> = [home.near.Line { yours: true, text: first.clone() }]
+    loop {
+        let said = match once(n, talk, MOST, need, .None, orders) {
+            .Said(x) => x
+            .Not(t) => return .Err(t.say(n.name))
+            .Stopped | .Unread => return .Err("")
+            .Late => return .Err("${n.name} took too long, so it was stopped.")
+        }
+        // It is asked in words alone, whether it can see or not. So the first who sees the look is you.
+        if says.send(.Word(said.clone(), false)) is .Err(_) { return .Ok(()) }
+        talk.push(home.near.Line { yours: false, text: said.clone() })
+        loop {
+            match try orders.recv() {
+                .Ok(.More { text, .. }) => { talk.push(home.near.Line { yours: true, text: text.clone() }); break }
+                .Ok(.Stop) => return .Err("")
+                .Ok(.Enough) | .Err(_) => return .Ok(())
+                .Ok(_) => {}
+            }
+        }
+    }
+}
+
+/// Whether this computer runs on the mains. When that cannot be known, it is taken to have no battery.
+pub fn plugged() -> bool needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        let cmd = std.sys.command("/usr/bin/pmset")
+        cmd.args = ["-g", "ps"]
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 5_000_000_000
+        return try { !std.sys.Process.run_status(cmd)?.stdout.contains("'Battery Power'") } catch { _ => true }
+    }
+    mains("/sys/class/power_supply")
+}
+
+/// No battery in this folder of Linux is being used up. That of a mouse or a headset does not count.
+fn mains(top: str) -> bool needs { std.sys.Fs } {
+    let drains = false
+    for e in try { std.sys.Fs.list(top)? } catch { _ => return true } {
+        if (std.sys.Fs.read_text("$top/${e.name}/scope") ?? "").trim() == "Device" { continue }
+        if (std.sys.Fs.read_text("$top/${e.name}/status") ?? "").trim() == "Discharging" { drains = true }
+    }
+    !drains
+}

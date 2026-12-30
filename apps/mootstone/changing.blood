@@ -73,8 +73,9 @@ pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.
     .All(mootstone.bench.all(own, busy))
 }
 
-/// The fence that all of it needs is there only on macOS yet.
-pub fn can(s: mootstone.shore.State) -> bool { s.changing.source.is_some() && (s.demo || std.os.target() is .MacOs) }
+/// Whether it can be built apart from your files. There is no such fence for Windows yet, and on Windows a program that
+/// was only just built may not even be started.
+pub fn can(s: mootstone.shore.State) -> bool { s.changing.source.is_some() && (s.demo || !(std.os.target() is .Windows)) }
 
 pub fn one(s: mootstone.shore.State, id: str) -> Option<mootstone.bench.Alter> { if s.changing.all.find({ a => a.id == id }) is .Some(a) { .Some(a.clone()) } else { .None } }
 
@@ -208,6 +209,7 @@ pub fn hear(mut s: mootstone.shore.State, move t: mootstone.bench.Told) {
         .Now(a) => { s.changing.doing = ""; put(mut s, a) }
         .Doing(x) => s.changing.doing = x0x_base.text.clean(x, 120)
         .Came(c) => mootstone.alike.came(mut s, c)
+        .Unable(who) => if !s.wish.unable.contains(who) { s.wish.unable.push(who) }
         .Fitted(why) => {
             s.changing.now = ""
             s.wish.unfit = why.clone()

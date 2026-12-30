@@ -3,7 +3,8 @@
 ///
 /// It is not a sandbox. The agent reads most files and uses the network, both of which it needs, and it is signed in
 /// as its owner. What it may not do is change files elsewhere, read the keys and private data named below, or have other
-/// programs do either for it. Only macOS has one so far.
+/// programs do either for it. An agent has one only on
+/// macOS so far. A compiler, which needs no network and nothing of yours, has one on Linux too.
 namespace acp.fence
 
 pub struct Fence {
@@ -139,8 +140,15 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
 }
 
 /// The words that go before a compiler. It may write only into these two folders, reads nothing else in the home but
-/// its own tools, and reaches nobody.
-pub fn shut(home: str, tools: str, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+/// its own tools, and reaches nobody. `cc` is the C compiler that it was told to use, or `""` for the usual one.
+pub fn shut(home: str, tools: str, work: str, temp: str, cc: str = "") -> Option<Vec<str>> needs { std.sys.Fs } {
+    if std.os.target() is .Linux {
+        let .Some(bwrap) = x0x_base.sandbox.locate_linux_bwrap() else { return .None }
+        let at: Vec<str> = []
+        for x in [home.clone(), tools.clone(), work.clone(), temp.clone()] { let .Some(x) = real(x) else { return .None }; if x == "/" { return .None }; at.push(x) }
+        return .Some(bound(bwrap, at[0], at[1], at[2], at[3], if cc.is_empty() { "" } else { real(cc) ?? return .None }))
+    }
+    if !(std.os.target() is .MacOs) { return .None }
     let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
     for (name, at) in [("HOME", home.clone()), ("TOOLS", tools.clone()), ("WORK", work.clone()), ("TEMP", temp.clone())] {
         let .Some(at) = real(at) else { return .None }
@@ -151,6 +159,36 @@ pub fn shut(home: str, tools: str, work: str, temp: str) -> Option<Vec<str>> nee
     out.push("-p")
     out.push(SHUT.clone())
     .Some(out)
+}
+
+/// The same on Linux, where a place is hidden by laying an empty one over it. What is laid last lies on top.
+fn bound(bwrap: str, home: str, tools: str, work: str, temp: str, cc: str) -> Vec<str> {
+    let out: Vec<str> = [
+        bwrap.clone(), "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL"
+        "--ro-bind", "/", "/", "--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri", "--proc", "/proc"
+        // Programs of yours listen there, and may do what it may not.
+        "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", home.clone()
+        "--ro-bind", tools.clone(), tools.clone()
+    ]
+    if !cc.is_empty() { out.push("--ro-bind"); out.push(cc.clone()); out.push(cc.clone()) }
+    for x in [work.clone(), temp.clone()] { out.push("--bind"); out.push(x.clone()); out.push(x.clone()) }
+    out.push("--chdir")
+    out.push(work.clone())
+    out.push("--")
+    out
+}
+
+/// Why a compiler cannot be shut in here, or `""` when it can. It is found out by doing it.
+pub fn shuts(home: str, tools: str, work: str, temp: str, cc: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
+    let linux = std.os.target() is .Linux
+    let .Some(words) = shut(home, tools, work, temp, cc) else { return if linux && x0x_base.sandbox.locate_linux_bwrap().is_none() { "Looks are built apart from your files with a program called bubblewrap. Install it, and try again." } else { "It cannot be built apart from your files here." } }
+    let args = words[1..].to_vec()
+    for x in ["/bin/sh", "-c", "exit 0"] { args.push(x.clone()) }
+    let cmd = std.sys.Command { program: words[0].clone(), args: move args, cwd: work.clone(), env: .Some(["PATH=/usr/bin:/bin"]), stdout: .Capture, stderr: .Capture, timeout_ns: x0x_base.sandbox.PROBE_TIMEOUT_NS, raw_win_args: .None }
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(r) => if r.status is .Code(0) { "" } else if linux { "This Linux does not let bubblewrap keep a program apart, so no look is built here. Ubuntu needs a profile for it first." } else { "It cannot be built apart from your files here." }
+        .Err(_) => "It cannot be built apart from your files here."
+    }
 }
 
 /// Puts it up, and tries it first: a file in the work can be written, and one beside it neither read nor changed.
@@ -171,4 +209,12 @@ pub fn put_up(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sy
 test "a pattern is for one path, and for any capitals" {
     assert only("/Users/fern/a b(c).d") == "/Users/fern/a\\ b\\(c\\)\\.d" && only("/é/x") == "/é/x"
     assert any_case("bin/[^/]*\\.md") == "[bB][iI][nN]/[^/]*\\.[mM][dD]"
+}
+
+test "on Linux the home is hidden before what may be used is laid over it" {
+    let out = bound("/usr/bin/bwrap", "/home/fern", "/home/fern/.blood/toolchains", "/home/fern/m/code", "/home/fern/m/temp", "/tmp/x/cc")
+    let line = std.text.join(out, " ")
+    assert (line.find("--ro-bind / /") ?? 0) > 0 && (line.find("--ro-bind / /") ?? 0) < (line.find("--tmpfs /tmp") ?? 0) && (line.find("--tmpfs /tmp") ?? 0) < (line.find("--tmpfs /home/fern ") ?? 0) && (line.find("--tmpfs /home/fern ") ?? 0) < (line.find("--ro-bind /home/fern/.blood") ?? 0)
+    assert (line.find("--ro-bind /tmp/x/cc") ?? 0) > (line.find("--tmpfs /tmp") ?? 0) && line.ends_with("--bind /home/fern/m/code /home/fern/m/code --bind /home/fern/m/temp /home/fern/m/temp --chdir /home/fern/m/code --")
+    assert line.contains("--unshare-all") && !line.contains("--share-net") && line.split("--bind ").len() == 3
 }
