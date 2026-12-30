@@ -35,7 +35,7 @@ pub fn loch_size(w: f32, h: f32) -> ui.Size {
 }
 
 /// A page that is about this app, or you, and so about everything.
-fn of_app(t: home.words.Topic) -> bool { match t { .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) | .You => true, _ => false } }
+fn of_app(t: home.words.Topic) -> bool { match t { .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) | .Files | .You => true, _ => false } }
 
 /// Whether `t` has to do with the open page. Everything else stands back while one is open.
 priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
@@ -137,7 +137,7 @@ pub fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, p: ho
     if s.picture(p.id) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, size, .Circle) } else { ui.kit.avatar_initials(mut v, "a", home.names.initials(p.name), size, ink(TINTS[home.names.hue(p.id, TINTS.len())]), ink(0xF9F7F3), .Circle) }
 }
 
-/// Smoke from a chimney, 44 by 44: somebody has written to you and you have not read it yet. The chimney is at
+/// Smoke from a chimney, 44 by 44: somebody has written to you and you have not read it yet, or offers you a file. The chimney is at
 /// the bottom, 12 from the left.
 priv fn smoke(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
     v.canvas("smoke", ui.Size { w: 44.0, h: 44.0 }) { mut c, _ =>
@@ -548,10 +548,11 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
             let clear = row.seen(spot.x, bank)
             let wide = std.f32.min(row.pitch - 4.0, 132.0)
             let letter = mootstone.pages.waiting(s, who).is_some()
-            let call = mootstone.phone.house(s, who.id)
+            let file = mootstone.files.offers(s, who)
+        let call = mootstone.phone.house(s, who.id)
             if !call.is_empty() { v.col_at("call", key, ui.Box { w: .Hug, pad: at(spot.x - 75.0, spot.y - 72.0 + 40.0 * f), style: v.style(ui.Style { opacity: clear }) }) { mut v => mootstone.phone_view.light(mut v, dark, s.still) } }
-            if letter { v.col_at("chimney", key, ui.Box { w: .Hug, pad: at(spot.x - 26.0 * f, spot.y - 44.0 + 3.0 * f), style: v.style(ui.Style { opacity: clear }) }) { mut v => smoke(mut v, dark, s.still) } }
-            seen(s, h, mut v, "person", key, spot.x, spot.y, wide, clear, pitch, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
+            if letter || file { v.col_at("chimney", key, ui.Box { w: .Hug, pad: at(spot.x - 26.0 * f, spot.y - 44.0 + 3.0 * f), style: v.style(ui.Style { opacity: clear }) }) { mut v => smoke(mut v, dark, s.still) } }
+            seen(s, h, mut v, "person", key, spot.x, spot.y, wide, clear, pitch, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else if file { "${who.name} offers you a file. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
                 let of = ui.Size { w: mootstone.folk.HOUSE_W * f, h: mootstone.folk.HOUSE_H * f }
                 v.stack("house", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
                     v.canvas_static("c", of) { mut c => mootstone.folk.house(mut c, mootstone.folk.Pen { f, dark }, who.id, who.standing.here() || !call.is_empty()) }
@@ -569,7 +570,7 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
                     v.text("n", bare, if fits >= big { head } else { v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(std.f32.max(fits, 12.5), SERIF) }) })
                     v.text("m", tail, small)
                 }
-                if !call.is_empty() || letter { v.text("w", if call.is_empty() { "wrote to you" } else { call }, told) } else {
+                if !call.is_empty() || letter || file { v.text("w", if !call.is_empty() { call } else if letter { "wrote to you" } else { "offers you a file" }, told) } else {
                     let now = home.words.person_state(who)
                     v.text("w", if f == 1.0 { now } else { now.replace("last here ", "") }, small)
                 }
@@ -602,11 +603,12 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     if row.right > 0 { farther(s, h, mut v, row, where.horizon, bank, true) }
     if where.post is .Some((x, y)) {
         let wrote = h.unlinked.filter({ p => mootstone.pages.waiting(s, p).is_some() }).len()
+        let files = h.unlinked.filter({ p => mootstone.files.offers(s, p) }).len()
         let many = home.words.count(h.unlinked.len(), "unlinked agent")
-        thing(s, h, mut v, "post", 0, x, y, home.place.POST_W, .Unlinked, if wrote > 0 { "$many. $wrote of them wrote to you." } else { "$many that you know. Nobody has proven whose they are." }) { mut v =>
+        thing(s, h, mut v, "post", 0, x, y, home.place.POST_W, .Unlinked, if wrote > 0 { "$many. $wrote of them wrote to you." } else if files > 0 { "$many. $files of them offer you a file." } else { "$many that you know. Nobody has proven whose they are." }) { mut v =>
             v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => moorings(mut c, dark) }
             v.text("n", "Unlinked agents", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets { top: 6.0 } }))
-            v.text("w", if wrote > 0 { "$wrote wrote to you" } else { "${h.unlinked.len()} you know" }, if wrote > 0 { told } else { small })
+            v.text("w", if wrote > 0 { "$wrote wrote to you" } else if files > 0 { "$files with a file for you" } else { "${h.unlinked.len()} you know" }, if wrote + files > 0 { told } else { small })
         }
     }
     if where.moot is .Some((x, y)) {
@@ -1000,6 +1002,7 @@ priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, wid
         if s.talk.awake() { for i in 0..mootstone.shore.QUICK.len() { all.push((mootstone.shore.QUICK[i].0.clone(), .Quick(i))) } }
         if s.home.is_some() { for x in mootstone.shore.SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
         if s.home.is_some() && mootstone.making.can() { let (name, at) = mootstone.making.pill(s); all.push((name, .Open(at))) }
+        if s.home.is_some() { all.push((mootstone.files.pill(s), .Open(.Files))) }
         if s.home.is_some() && mootstone.changing.can(s) { all.push(("Change MootStone", .Open(if s.changing.now.is_empty() { .Changing } else { .Changed(s.changing.now.clone()) }))) }
     }
     if all.is_empty() { return }
