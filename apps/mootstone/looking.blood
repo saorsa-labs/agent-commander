@@ -62,7 +62,7 @@ fn poses(w: f32, h: f32, crowd: u64, small: bool) -> Vec<Pose> {
         let dark = w > h
         for t in [home.words.Topic.You, .Person(ROWAN.clone()), .Person("7be1d20c55aa"), .Machine("m-laptop"), .Agent("a-kestrel"), .Space("s-harbour"), .Share("g3"), .Each(.Agents), .Each(.Machines), .Each(.Spaces), .Unlinked, .Can] { all.push(few.open(t, dark)); dark = !dark }
         all.push(many.open(.Each(.People), !dark))
-        for (sight, words) in [(mootstone.shore.Sight.Yours, false), (.Network, false), (.Loch, true)] { let p = few.open(.Fae, dark); p.ear.s.sight = sight; p.ear.s.words = words; all.push(move p) }
+        for (sight, words) in [(mootstone.shore.Sight.Yours, false), (.Network, false), (.Loch, true)] { let p = few.open(.Fae, dark); p.ear.s.sight = sight; p.ear.s.words = words; if sight is .Network { mootstone.pages.hear(mut p.ear.s, .Net(home.demo.net(1))) }; all.push(move p) }
         // Whoever wrote lives farther along, somebody calls, and somebody whom you do not know wants to be let in.
         let far = many.open(.Fae, dark)
         far.ear.s.bank.at.first = crowd.to_f32()
@@ -101,6 +101,7 @@ struct Text {
     /// Which of `Seen.presses` it is in.
     of: Option<u64> = .None
     ink: Option<ui.Color> = .None
+    font: ui.Font = ui.Font {}
     /// How much of it shows, and whether none of it is cut off.
     alpha: f32 = 1.0
     whole: bool = true
@@ -151,7 +152,7 @@ fn seen(sc: ui.Scene<mootstone.shore.Msg>, by: Drawn, w: f32, h: f32) -> Seen {
             let tall = if button { 100.0 } else { d.font[i].size_pt }
             // What is longer than its field moves along while you write, and a button has room beside its words.
             let whole = by.fields.contains(i.to_u32()) || clear.w >= at.w - 1.5 && (rolls || clear.h >= at.h - 1.5) && (at.h > tall * 2.1 || sc.slab.laid.nat[i].w <= at.w + (if button { 12.0 } else { 1.5 }))
-            out.texts.push(Text { says: part(d.bytes, d.text_at[i], d.text_len[i]), at, tall, of: press, ink: shown.style[i].color, alpha: shown.alpha[i], whole, rolled: !there || (rolls && clear.h < at.h - 1.5), loch })
+            out.texts.push(Text { says: part(d.bytes, d.text_at[i], d.text_len[i]), at, tall, of: press, ink: shown.style[i].color, font: d.font[i], alpha: shown.alpha[i], whole, rolled: !there || (rolls && clear.h < at.h - 1.5), loch })
         }
         of.push((press, if d.kind[i] is .Scroll && !rolls { .Some(at) } else { roll }))
     }
@@ -777,8 +778,53 @@ fn badly_set(v: Seen, called: Vec<str>, w: f32, h: f32) -> Vec<str> {
     out
 }
 
-/// Draws the invented home in many ways, without a window on the screen, and gives what is wrong.
-pub fn over(w: f32, h: f32) -> Vec<str> needs { ui.WindowHost, std.tasks.Tasks } {
+/// What such a way is called, so that it is found again in another version.
+fn Pose.called(p: Pose) -> str {
+    let s = p.ear.s
+    let who = if s.home is .Some(h) && h.people.len() > 10 { "many" } else { "few" }
+    let of = match p.of { .Loch => "", .Question => " question", .Card => " card" }
+    "${s.topic}/${s.sight}/${if s.words { "words" } else { "" }}/$who${if s.dark() { " dark" } else { "" }}$of"
+}
+
+/// The colour as three measures.
+fn inks(c: ui.Color) -> [f32; 3] { [c.r, c.g, c.b] }
+
+/// How much of something with this colour there is.
+struct Heap { ink: u32, much: f32 = 0.0, round: f32 = 0.0, n: u64 = 0 }
+
+fn heap(mut all: Vec<Heap>, ink: u32, much: f32, round: f32) {
+    if all.find_index({ x => x.ink == ink }) is .Some(i) { all[i].much += much; all[i].round += round; all[i].n += 1 } else { all.push(Heap { ink, much, round, n: 1 }) }
+}
+
+fn add_marks(on: str, sc: ui.Scene<mootstone.shore.Msg>, v: Seen, mut out: mootstone.likeness.Marks) {
+    let d = sc.slab.v.decl
+    let shown = sc.slab.shown
+    let times = Map.new<str, u64>()
+    for t in v.texts {
+        let n = times.get_cloned(t.says) ?? 0
+        times.insert(t.says.clone(), n + 1)
+        let k = inks(t.ink ?? ui.Color.from_rgb(0, 0.0))
+        out.all.push(mootstone.likeness.Mark { on: on.clone(), what: "text ${t.says}${if n > 0 { " #$n" } else { "" }}", more: [t.font.size_pt, k[0], k[1], k[2], t.alpha, t.font.face.to_f32(), t.font.letter_spacing], at: [t.at.x + t.at.w / 2.0, t.at.y + t.at.h / 2.0] })
+    }
+    let (areas, boxes, lines): (Vec<Heap>, Vec<Heap>, Vec<Heap>) = ([], [], [])
+    for t in d.tris {
+        let (a, b, c) = (std.simd.f32x2.to_array(t.tri.a), std.simd.f32x2.to_array(t.tri.b), std.simd.f32x2.to_array(t.tri.c))
+        heap(mut areas, tint(t.tri.ink_a), ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0, 0.0)
+    }
+    for i in 0..d.id.len() {
+        let s = shown.style[i]
+        let at = shown.presented[i]
+        if s.bg is .Some(c) && c.a > 0.02 { heap(mut boxes, shade(c), at.w * at.h, s.radius) }
+        if s.border is .Some(c) && s.border_w > 0.0 { heap(mut lines, shade(c), s.border_w * (at.w + at.h), 0.0) }
+    }
+    for x in d.strokes { let w = std.simd.f32x4.to_array(x.end_w); heap(mut lines, tint(x.ink), w[2], 0.0) }
+    for (name, all) in [("drawn", areas), ("box", boxes), ("line", lines)] { for x in all { out.all.push(mootstone.likeness.Mark { on: on.clone(), what: "$name ${x.ink}", more: [x.much, x.round / x.n.to_f32()] }) } }
+}
+
+fn shade(c: ui.Color) -> u32 { let out: u32 = 0; for x in [c.r, c.g, c.b, c.a] { out = out * 256 + (std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }; out }
+
+/// Draws the invented home in many ways, without a window on the screen, and gives what is wrong, and what it looks like.
+pub fn over(w: f32, h: f32) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.WindowHost, std.tasks.Tasks } {
     // The last is a small one, where not everything has room.
     let sizes: [(f32, f32, u64, bool); 4] = [(w, h, 30, false), (740.0, 900.0, 9, false), (1000.0, 700.0, 12, true), (740.0, 620.0, 12, true)]
     let r = ui.app.Runner.open_headless<u64, mootstone.shore.Msg>(.Scale1x)
@@ -798,6 +844,8 @@ pub fn over(w: f32, h: f32) -> Vec<str> needs { ui.WindowHost, std.tasks.Tasks }
         if turns >= 2 { break }
     }
     let out: Vec<str> = []
+    let marks = mootstone.likeness.Marks {}
+    let names: Vec<str> = []
     let whole: Vec<Pose> = []
     for x in all { for p in x[x.len() - 2..] { whole.push(p.clone()) } }
     for why in apart(whole) { add_once(mut out, WHOLE); if !why.is_empty() { add_once(mut out, "!$why") } }
@@ -821,11 +869,17 @@ pub fn over(w: f32, h: f32) -> Vec<str> needs { ui.WindowHost, std.tasks.Tasks }
             }
             let v = seen(slot.session.scene, by, w, h)
             for x in wrong(v, p.ear.s, w, h) { add_once(mut out, x) }
+            if i == 0 {
+                // Some of them have the same name, and keep it in the same order.
+                let name = p.called()
+                names.push(name.clone())
+                add_marks("$name ${names.filter({ x => x == name }).len()}", slot.session.scene, v, mut marks)
+            }
             if slot.sh.read_pixels(mut picture.bytes) > 0 && picture.bytes.len() >= picture.w * picture.h * 4 { for x in pale(v, picture, p.ear.s) { add_once(mut out, x) } } else { add_once(mut out, "no picture could be taken, so nobody knows whether it can be read") }
             if p.of is .Question && p.ear.s.topic is .Fae && (!answers(mut slot.session.scene, mut p.ear, v, "Approve", .Approve(p.ear.s.talk.rev)) || !answers(mut slot.session.scene, mut p.ear, v, "Decline", .Decline(p.ear.s.talk.rev))) { add_once(mut out, "!a question of Fae cannot be answered") }
             if p.of is .Card && (!answers(mut slot.session.scene, mut p.ear, v, "Ask Gemini", .Agree(true)) || !answers(mut slot.session.scene, mut p.ear, v, "Not now", .Agree(false))) { add_once(mut out, "!a card that asks for a yes cannot be answered") }
         }
     }
     r.close()
-    out
+    (out, marks)
 }

@@ -14,32 +14,32 @@ test "a look is worn again at the next start, and not when it went badly or is f
         let own = "/tmp/wear-test-$seed"
         std.sys.Fs.make_dir_all("$own/changes")?
         defer { let _ = try std.sys.Fs.remove_tree(own) }
-        assert first(own, "v1") == .Err("")
+        assert first(own, "v1") == .Plain("")
         put(own, "change-1", "v1", .Ready)
         assert write(own, Worn { id: "change-1", fell: 1 })
-        assert first(own, "v1") == .Ok("change-1")
+        // It was written before there was a place for the version.
+        assert first(own, "v1") == .On("change-1")
         // It drew itself and was closed as it should be, however often.
-        assert write(own, Worn { id: "change-1", begun: true, fell: 1, fresh: true })
+        assert write(own, Worn { id: "change-1", at: "v1", begun: true, fell: 1, fresh: true })
         well(own, "change-1")
-        assert read(own) == Worn { id: "change-1", fell: 1, pid: std.sys.Process.pid() }
+        assert read(own) == Worn { id: "change-1", fell: 1, at: "v1", pid: std.sys.Process.pid() }
         // That number has a program from another folder, so the look does not run.
         assert !here(own)
         closed(own, "change-2")
         assert read(own).fell == 1
         closed(own, "change-1")
-        assert read(own) == Worn { id: "change-1" } && !here(own)
+        assert read(own) == Worn { id: "change-1", at: "v1" } && !here(own)
         // Another version of the code.
-        assert first(own, "v2") is .Err(why) && why.contains("made for another version")
-        assert read(own) == Worn {}
+        assert first(own, "v2") is .Carry && read(own).id == "change-1"
         // It never drew itself, or ended badly twice.
-        for bad in [Worn { id: "change-1", begun: true, fell: 1 }, Worn { id: "change-1", fell: 2 }] {
+        for bad in [Worn { id: "change-1", at: "v1", begun: true, fell: 1 }, Worn { id: "change-1", at: "v1", fell: 2 }] {
             assert write(own, bad)
-            assert first(own, "v1") is .Err(why) && why.contains("did not go well")
-            assert first(own, "v1") == .Err("")
+            assert first(own, "v1") is .Plain(why) && why.contains("did not go well")
+            assert first(own, "v1") == .Plain("")
         }
         // One that is not there any more, or is not ready.
         put(own, "change-1", "v1", .Failed)
-        for id in ["change-1", "change-7", "../../x"] { assert write(own, Worn { id: id.clone() }); assert first(own, "v1") is .Err(why) && !why.is_empty() }
+        for id in ["change-1", "change-7", "../../x"] { assert write(own, Worn { id: id.clone(), at: "v1" }); assert first(own, "v1") is .Plain(why) && !why.is_empty() }
     }
 }
 
@@ -52,12 +52,12 @@ test "a look that runs apart may stop twice, and is off after the third time" {
         put(own, "change-1", "v1", .Ready)
         begun(own, "change-1")
         // One that never drew itself is not started again.
-        assert read(own).apart && first(own, "v1") is .Err(_) && read(own).id.is_empty()
+        assert read(own).apart && first(own, "v1") is .Plain(_) && read(own).id.is_empty()
         begun(own, "change-1")
         drew(own, "change-1")
-        assert first(own, "v1") == .Ok("change-1")
+        assert first(own, "v1") == .On("change-1")
         for _ in 0..2 { assert stopped(own, "change-1"); begun(own, "change-1"); drew(own, "change-1") }
-        assert first(own, "v1") == .Ok("change-1")
+        assert first(own, "v1") == .On("change-1")
         // It ran well for a while, so it is counted from the start.
         closed(own, "change-1")
         assert stopped(own, "change-1") && stopped(own, "change-1")
@@ -66,7 +66,7 @@ test "a look that runs apart may stop twice, and is off after the third time" {
         begun(own, "change-1")
         begun(own, "change-2")
         assert read(own).fell == 0 && !stopped(own, "change-1")
-        assert none(own) && first(own, "v1") == .Err("")
+        assert none(own) && first(own, "v1") == .Plain("")
     }
 }
 

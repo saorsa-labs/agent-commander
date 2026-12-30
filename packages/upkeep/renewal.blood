@@ -147,6 +147,14 @@ fn vet(h: Home, r: Ready, demand: str) -> upkeep.version.Version needs { std.sys
     v
 }
 
+/// The program of the version that lies ready, when it is what it should be, or nothing.
+pub fn staged(h: Home) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(r) = memo(h.dir).ready else { return .None }
+    let demand = try { upkeep.seal.demand(h.unit.live_path)? } catch { _ => return .None }
+    if (try vet(h, r, demand)) is .Err(_) { return .None }
+    .Some(std.path.join(r.path, h.unit.executable_rel_path))
+}
+
 /// What to do after `begin`.
 @derive(Eq, Show)
 pub enum Begun {

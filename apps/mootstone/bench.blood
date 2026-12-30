@@ -59,6 +59,10 @@ pub struct Alter {
     pub mends: bool = false
     /// Then this is what was there before both, or `""`. The way back goes there.
     pub under: str = ""
+    /// The one that rests and is made once more by this.
+    pub again: str = ""
+    /// What it is known by in every version: the hash of it as it was made.
+    pub rev: str = ""
     /// What is still wrong with it, for those who want to see it anyway.
     pub flaw: str = ""
     /// It asks for more than a look.
@@ -85,6 +89,12 @@ pub enum Task {
     Check(Alter, Hand)
     /// Has a look made: by whom, of what, and how it is looked at.
     Look(Alter, Hand, str, mootstone.quick.View)
+    /// Carries the looks over to this version.
+    Fit
+    /// Makes the looks of another machine ready for this one: the file, the number of the press, and its machine.
+    Come(str, u64, str)
+    /// Has the version that lies ready do that for itself.
+    Ahead(upkeep.renewal.Home, Source)
 }
 
 pub enum Told {
@@ -94,6 +104,10 @@ pub enum Told {
     Doing(str)
     /// The work on it is over.
     Over(Alter)
+    /// What came of those from another machine.
+    Came(Came)
+    /// The looks were carried over, or why not.
+    Fitted(str)
 }
 
 const BLOOD: str = "0.0.26"
@@ -114,7 +128,9 @@ fn good(id: str) -> bool { id.starts_with("change-") && id.len() <= 48 && std.by
 
 fn keep(own: str, a: Alter) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic("${folder(own, a.id)}/alter.json", std.bytes.of_str(std.json.encode(a))) }
 
-fn read(own: str, id: str) -> Option<Alter> needs { std.sys.Fs } { try { .Some(std.json.decode<Alter>(std.sys.Fs.read_text("${folder(own, id)}/alter.json")?)?) } catch { _ => .None } }
+fn read(own: str, id: str) -> Option<Alter> needs { std.sys.Fs } { read_in(folder(own, id)) }
+
+fn read_in(dir: str) -> Option<Alter> needs { std.sys.Fs } { try { .Some(std.json.decode<Alter>(std.sys.Fs.read_text("$dir/alter.json")?)?) } catch { _ => .None } }
 
 /// The newest first. `busy` is the one that is being worked on.
 pub fn all(own: str, busy: str) -> Vec<Alter> needs { std.sys.Fs } {
@@ -133,7 +149,7 @@ pub fn all(own: str, busy: str) -> Vec<Alter> needs { std.sys.Fs } {
     out
 }
 
-pub fn drop(own: str, id: str) needs { std.sys.Fs } { if good(id) && !own.is_empty() { let _ = try std.sys.Fs.remove_tree(folder(own, id)) } }
+pub fn drop(own: str, id: str) needs { std.sys.Fs } { if good(id) && !own.is_empty() { for x in [folder(own, id), "${mootstone.lasting.others(own)}/$id"] { let _ = try std.sys.Fs.remove_tree(x) } } }
 
 /// The change as a file, for somebody else.
 pub fn parcel(own: str, id: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -207,13 +223,34 @@ pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync
     let b = Bench { own: own.clone(), around: around.clone(), src: src.clone() }
     loop {
         let t = try { tasks.recv()? } catch { _ => return }
-        let a = match t { .Make(a, _, _) | .Check(a, _) | .Look(a, _, _, _) => a.clone() }
+        let a = match t {
+            .Make(a, _, _) | .Check(a, _) | .Look(a, _, _, _) => a.clone()
+            .Fit => { let why = try { b.fit()?; "" } catch { x => x.why.clone() }; let _ = tell.send(.Fitted(why)); continue }
+            .Come(path, count, by) => { let c = try { b.come(path, count, by)? } catch { x => Came { count, by: by.clone(), why: if x.why.is_empty() { "It did not work." } else { x.why.clone() } } }; let _ = tell.send(.Came(c)); continue }
+            .Ahead(h, new) => { ahead(own, h, new); continue }
+        }
         let from = std.sys.Clock.now()
         try { b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
         a.secs = (std.sys.Clock.now() - from) / 1_000_000_000
         keep(own, a)
         let _ = tell.send(.Over(a))
     }
+}
+
+/// Carries the looks over, for a version that is not in place yet. `""`, or why not.
+pub fn fit_only(own: str, around: mootstone.desk.Around, src: Source) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let b = Bench { own: own.clone(), around: around.clone(), src: src.clone() }
+    try { b.fit()?; "" } catch { x => x.why.clone() }
+}
+
+/// When it comes to nothing, the new version does it once it has started.
+fn ahead(own: str, h: upkeep.renewal.Home, src: Source) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = upkeep.renewal.staged(h) else { return }
+    let cmd = std.sys.command(program)
+    cmd.args = ["--fit", "--memory", own.clone(), "--source", "${src.url}#${src.at}"]
+    // A wish waits as long as this takes.
+    cmd.timeout_ns = 600_000_000_000
+    let _ = try std.sys.Process.run_status(cmd)
 }
 
 /// Why it cannot go on, or nothing when it was stopped.
@@ -255,7 +292,7 @@ fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.O
     if diff.len() > MOST_READ { a.stage = .Refused; fail Stuck { why: "It is too long for anybody to read it well, so it was not built." } }
     a.stage = .Reading
     b.now(a, tell)
-    let reader = match t { .Make(_, _, r) | .Check(_, r) => r, .Look(_, _, _, _) => return }
+    let reader = match t { .Make(_, _, r) | .Check(_, r) => r, .Look(_, _, _, _) | .Fit | .Come(_, _, _) | .Ahead(_, _) => return }
     let room = "$dir/room"
     let _ = try std.sys.Fs.remove_tree(room)
     if (try std.sys.Fs.make_dir_all(room)) is .Err(_) { fail Stuck { why: "There is no place for it." } }

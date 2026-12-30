@@ -53,6 +53,8 @@ pub enum Chore {
     Lines(str)
     /// Makes a look ready to run apart, and says whether it was only just put on.
     Dress(str, bool)
+    /// You have been told what rests.
+    Told
 }
 
 pub enum Done { All(Vec<mootstone.bench.Alter>), Lines(str, str), Dressed(str, bool, std.Result<std.sys.Command, str>) }
@@ -61,6 +63,7 @@ pub fn chore(own: str, busy: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.
     match c {
         .Look => {}
         .Drop(id) => mootstone.bench.drop(own, id)
+        .Told => mootstone.wear.told(own)
         .Lines(id) => return .Lines(id.clone(), mootstone.bench.lines(own, id))
         .Dress(id, fresh) => return .Dressed(id.clone(), fresh, mootstone.skin.prepare(mootstone.bench.folder(own, id), std.path.join(own, "changes/apart")))
     }
@@ -183,10 +186,12 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
         .Delete => s.changing.dropping = true
         .Keep => s.changing.dropping = false
         .Really(id) => {
-            if !s.changing.dropping || s.changing.now == id || s.changing.tried == id { return }
+            if s.changing.now == FIT || s.changing.now == mootstone.alike.COME { s.notice = "Your looks are being made ready. It can be deleted in a moment."; return }
+            if !s.changing.dropping || s.changing.now == id || mootstone.wish.beneath_it(s, id) || s.changing.tried == id { return }
             s.changing.dropping = false
             s.changing.all.retain({ x => x.id != id })
             if s.wish.id == id { s.wish.id = "" }
+            s.wish.rests.retain({ r => r.id != id })
             if !s.demo { s.jobs.push(.Change(s.changing.now.clone(), .Drop(id))) }
             s.go_to(.Changing)
         }
@@ -197,7 +202,16 @@ pub fn hear(mut s: mootstone.shore.State, move t: mootstone.bench.Told) {
     match move t {
         .Now(a) => { s.changing.doing = ""; put(mut s, a) }
         .Doing(x) => s.changing.doing = x0x_base.text.clean(x, 120)
+        .Came(c) => mootstone.alike.came(mut s, c)
+        .Fitted(why) => {
+            s.changing.now = ""
+            s.wish.unfit = why.clone()
+            // What came of it is on the disk, and the window looks there.
+            s.wish.turned = why.is_empty()
+        }
         .Over(a) => {
+            // It has the name of the one now whose place it took.
+            if !a.again.is_empty() && a.id == a.again { let was = s.changing.now.clone(); s.changing.all.retain({ x => x.id != was }); if s.wish.id == was { s.wish.id = a.id.clone() } }
             s.changing.now = ""
             s.changing.doing = ""
             s.changing.stopping = false
@@ -226,6 +240,19 @@ pub fn found(mut s: mootstone.shore.State, move d: Done) {
 /// Makes a look ready to run apart. `fresh` when you put it on just now.
 pub fn dress(mut s: mootstone.shore.State, id: str, fresh: bool) { s.wish.dressing = id.clone(); s.jobs.push(.Change("", .Dress(id.clone(), fresh))) }
 
+/// What stands for the work of carrying the looks over, in the place of an id.
+pub const FIT: str = "fit"
+
+/// Has the looks carried over to this version.
+pub fn fit(mut s: mootstone.shore.State) {
+    if !s.changing.now.is_empty() || s.changing.source.is_none() { return }
+    s.changing.now = FIT
+    s.changing.from = s.now_ms
+    s.changing.stopping = false
+    s.wish.unfit = ""
+    s.changing.tasks.push(.Fit)
+}
+
 /// The changed one was closed, or could not be opened.
 pub fn closed(mut s: mootstone.shore.State, well: bool) {
     if !well { s.notice = "The changed MootStone could not be opened." }
@@ -236,12 +263,16 @@ pub fn list(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     out.push(.Say("Say what should be different in MootStone, in your own words. One agent changes a copy of its code, and another one reads every line before you try it. How it looks one agent changes alone, and MootStone checks that nothing else is different."))
     if s.changing.all.is_empty() { out.push(.Hint("Try: let us send each other emojis during a video call.")) }
     out.push(.Press([("Change how it looks", .Wish(.Open))]))
+    if mootstone.alike.can(s) && (s.kept.alike.alone || s.changing.all.any({ a => a.quick })) {
+        out.push(.Hint(if s.kept.alike.alone { "This machine keeps its looks to itself." } else { "Your other machines wear the same looks. Each one checks and builds them itself." }))
+        out.push(.Press([if s.kept.alike.alone { ("The same everywhere", .Wish(.Alone(false))) } else { ("Only here", .Wish(.Alone(true))) }]))
+    }
     if !s.kept.trusts.is_empty() {
         out.push(.Hint("${home.model.join([x0x_base.text.clean_capped(x, 30) for x in s.kept.trusts])} may change how it looks without asking again."))
         out.push(.Press([("Ask me each time", .Wish(.AskFirst))]))
     }
     for a in s.changing.all {
-        let line = if s.changing.now == a.id { "being ${doing(a)}" } else if s.wish.worn is .Some(w) && w.id == a.id { "on now" } else { match a.stage { .Here => "from ${a.from}, not read yet", .Ready => if a.from.is_empty() { "ready" } else { "from ${a.from}, ready" }, .Stopped => "stopped", _ => "not used" } }
+        let line = if s.changing.now == a.id { "being ${doing(a)}" } else if s.wish.worn is .Some(w) && w.id == a.id { "on now" } else if s.wish.rests.any({ r => r.id == a.id }) { "resting" } else { match a.stage { .Here => "from ${a.from}, not read yet", .Ready => if a.from.is_empty() { "ready" } else { "from ${a.from}, ready" }, .Stopped => "stopped", _ => "not used" } }
         out.push(.One { name: name(a), line, topic: .Changed(a.id.clone()), tick: "", on: false, wants: a.stage is .Here && s.changing.now != a.id })
     }
 }
@@ -279,17 +310,20 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
     let all: Vec<(str, mootstone.shore.Deed)> = []
     let worn = s.wish.worn is .Some(w) && w.id == a.id
     let old = a.quick && a.stage is .Ready && !mootstone.wish.fits(s, a)
-    if old && !worn { out.push(.Say("This look was made for another version of MootStone. You can ask for it again.")) }
+    let rest = s.wish.rests.find({ r => r.id == id })
+    let below = mootstone.wish.beneath_it(s, id)
+    if below { out.push(.Say("It lies beneath the one that is on.")) }
+    if rest is .Some(r) && !worn { out.push(.Say("It is resting, because it does not go with this MootStone. ${r.why}")); all.push(("Fit it again", .Wish(.RefitOne(id.clone())))) } else if old && !worn { out.push(.Say("This look was made for another version of MootStone. You can ask for it again.")) }
     if worn {
         all.push((if s.wish.without is .No { "Put it back" } else { "Take it off" }, .Wish(.PutBack)))
         if mootstone.wish.compares(s) { all.push((if s.wish.without is .No { "How it was" } else { "Show my look" }, .Wish(.Without))) }
         all.push(("Something is wrong", .Wish(.Wrong)))
     } else if a.stage is .Ready && !old { all.push(if a.quick { ("Put it on", .Wish(.Wear(a.id.clone()))) } else { ("Try it", .Changing(.Try(a.id.clone()))) }) }
     if a.stage is .Here || (!a.from.is_empty() && a.stage is .Failed) { all.push(("Have it read", .Changing(.Check(a.id.clone())))) }
-    if a.from.is_empty() && mootstone.wish.again(s, a) && (old || a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
+    if a.from.is_empty() && mootstone.wish.again(s, a) && ((old && rest.is_none()) || a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
     if gives(a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
     if !a.facts.is_empty() { all.push((if unfolded(s, a.id) { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
-    if !worn { all.push(("Delete", .Changing(.Delete))) }
+    if !worn && !below { all.push(("Delete", .Changing(.Delete))) }
     out.push(.Press(move all))
     if s.changing.lines is .Some((of, text)) && of == id {
         if !a.more.is_empty() { out.push(.Say("${a.by} adds:")); out.push(.Hint(a.more.clone())) }

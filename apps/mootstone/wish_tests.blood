@@ -566,3 +566,80 @@ test "a look that was mended twice still knows what it was made for" {
     assert mootstone.bench.first([two.clone(), three], "change-3") is .Some(x) && x.id == "change-2"
     assert mootstone.bench.first([mootstone.bench.Alter { on: "change-2", mends: true, ..one }, two], "change-2").is_some()
 }
+
+/// Two looks that did not come through to the new version, and one that did.
+fn after() -> mootstone.shore.State {
+    let s = wearing(apart("change-1", ""), [apart("change-2", "change-1"), apart("change-3", "change-1")])
+    s.changing.all[0].called = "Dots by names"
+    s.wish.fresh = false
+    s.wish.untold = true
+    s.wish.rests = [mootstone.lasting.Rest { id: "change-2", why: "MootStone itself was changed at the same place." }, mootstone.lasting.Rest { id: "change-3", why: "It would not look as it did." }]
+    s.jobs = []
+    s
+}
+
+fn said_so(mut s: mootstone.shore.State) -> bool {
+    let got = false
+    for j in move std.mem.take(mut s.jobs) { match move j { .Change(_, .Told) => got = true, other => s.jobs.push(move other) } }
+    got
+}
+
+test "what rests after an update is made again one after the other, and only when you say so" {
+    let s = after()
+    assert news(s) == "2 of your looks are resting. Shall I fit them again?"
+    at(mut s, 1_000)
+    assert looks(s) == 0 && s.wish.open.is_none()
+    press(mut s, .Refit)
+    assert said_so(mut s) && !s.wish.untold && s.wish.anew == ["change-2", "change-3"]
+    if !can(s) { return }
+    at(mut s, 2_000)
+    // The one that writes them is asked for by name, once, as for every other wish.
+    assert s.wish.anew == ["change-3"] && s.wish.open is .Some(b) && b.again == "change-2" && b.text == "Green names"
+    // The second waits until the first is done with.
+    at(mut s, 3_000)
+    assert s.wish.anew == ["change-3"]
+}
+
+test "you can let what rests rest, and have a single one made again later" {
+    let s = after()
+    press(mut s, .Rest)
+    assert said_so(mut s) && !s.wish.untold && s.wish.anew.is_empty() && looks(s) == 0
+    press(mut s, .RefitOne("change-9"))
+    assert s.wish.anew.is_empty()
+    press(mut s, .RefitOne("change-3"))
+    press(mut s, .RefitOne("change-3"))
+    assert s.wish.anew == ["change-3"]
+    s.wish.anew = []
+    s.changing.now = "change-7"
+    press(mut s, .RefitOne("change-3"))
+    assert s.wish.anew.is_empty() && !s.notice.is_empty()
+}
+
+test "a look that another one needs is not deleted from beneath it" {
+    let s = wearing(apart("change-3", "change-2"), [apart("change-1", ""), apart("change-2", "change-1"), apart("change-4", "")])
+    assert beneath_it(s, "change-2") && beneath_it(s, "change-1") && !beneath_it(s, "change-3") && !beneath_it(s, "change-4")
+    // Two that point at each other end somewhere.
+    s.changing.all[0].on = "change-2"
+    assert !beneath_it(s, "change-4")
+}
+
+test "what you put on or off counts everywhere, and what comes by itself does not" {
+    let s = wearing(apart("change-2", ""), [apart("change-1", "")])
+    let n = s.kept.alike.count
+    press(mut s, .Wear("change-1"))
+    assert s.wish.wear == .Some("change-1") && s.kept.alike.count == n + 1
+    s.wish.wear = .None
+    s.wish.dressing = ""
+    press(mut s, .PutBack)
+    assert s.kept.alike.count == n + 2
+    s.wish.wear = .None
+    s.wish.dressing = ""
+    // Taken off on the other machine.
+    s.wish.off = true
+    at(mut s, 1_000)
+    assert !s.wish.off && s.wish.wear == .Some("") && s.kept.alike.count == n + 2
+    s.wish.wear = .None
+    s.alike.from = "Laptop"
+    press(mut s, .NotHere)
+    assert s.kept.alike.alone && s.kept.alike.told && s.alike.from.is_empty() && s.wish.wear == .Some("") && s.kept.alike.count == n + 2
+}
