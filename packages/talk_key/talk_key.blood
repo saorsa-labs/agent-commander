@@ -14,6 +14,7 @@ const WHY_MOST: u64 = 256
 pub shareable extern service Native {
     fn possible() -> u32 = "talk_key_possible"
     fn keys(mut both: [u64]) -> () = "talk_key_keys"
+    fn names(mut hold: [u8], mut send: [u8]) -> u32 = "talk_key_names"
     fn ask(mut why: [u8]) -> i32 = "talk_key_ask"
     fn open(mut why: [u8]) -> i32 = "talk_key_open"
     fn take(mut samples: [f32]) -> i64 = "talk_key_take"
@@ -25,20 +26,37 @@ pub shareable extern service Native {
     fn show(look: u32, title: [u8], words: [u8], hint: [u8], dark: u32) -> () = "talk_key_show"
     fn hide() -> () = "talk_key_hide"
     fn clicked() -> u32 = "talk_key_clicked"
+    fn only_notices() -> u32 = "talk_key_only_notices"
+    fn notice(title: [u8], words: [u8]) -> () = "talk_key_notice"
+    fn notice_end() -> () = "talk_key_notice_end"
+    fn noticed() -> u32 = "talk_key_noticed"
     fn picture(look: u32, title: [u8], words: [u8], hint: [u8], dark: u32, path: [u8]) -> u32 = "talk_key_picture"
 }
 
-/// What is held at this moment.
+/// What is held at this moment. `names` says what our two keys are here.
 @derive(Copy, Eq, Show)
 pub struct Keys {
-    pub cmd: bool = false
-    pub opt: bool = false
-    pub shift: bool = false
-    pub ctrl: bool = false
+    pub one: bool = false
+    pub two: bool = false
+    /// Another of the keys that go with others, so this is meant for something else.
+    pub wrong: bool = false
+    /// What stands for pressing both twice, where there is such a key.
+    pub send: bool = false
     /// Another number than before means that an ordinary key or a mouse button went down since. Which one is never known.
     pub others: u64 = 0
     /// Somebody types a password somewhere, or holds a mouse button.
     pub secret: bool = false
+}
+
+/// What to hold, and what sends.
+@derive(Eq, Show)
+pub enum Names {
+    /// The desktop is asking the person, or has not been asked yet.
+    Unknown
+    /// `send` is `""` where both keys are pressed twice.
+    Ready { hold: str, send: str }
+    /// Why there are none, in words for the person.
+    Refused(str)
 }
 
 @derive(Eq, Show)
@@ -75,13 +93,28 @@ pub enum Permission {
 /// Whether this system can do any of this. Where it cannot, everything here is safe to call and does nothing.
 pub fn possible() -> bool needs { Native } { Native.possible() != 0 }
 
-/// Looks once, from any thread. It asks for no permission, and listens to nothing. Nothing is held where this is not possible.
+/// Looks once, always from the same worker. Nothing is held where this is not possible.
+///
+/// On Windows and Linux the first look begins to count what is pressed, and it ends when nobody has looked for a while. On
+/// some Linux desktops it asks the person once which keys may be used.
 pub fn keys() -> Keys needs { Native } {
     let both: Vec<u64> = [0, 0]
     Native.keys(mut both[0..2])
     let k = both[0]
-    Keys { cmd: k & 1 != 0, shift: k & 2 != 0, opt: k & 4 != 0, ctrl: k & 8 != 0, secret: k & 16 != 0, others: both[1] }
+    Keys { one: k & 1 != 0, wrong: k & 2 != 0, two: k & 4 != 0, secret: k & 16 != 0, send: k & 32 != 0, others: both[1] }
 }
+
+/// How the keys are called here. It never waits. They can change, because some desktops let the person choose.
+pub fn names() -> Names needs { Native } {
+    let (hold, send) = (room(), room())
+    match Native.names(mut hold[0..WHY_MOST], mut send[0..WHY_MOST]) {
+        1 => .Ready { hold: ended(hold), send: ended(send) }
+        2 => .Refused(ended(hold))
+        _ => .Unknown
+    }
+}
+
+priv fn ended(text: Vec<u8>) -> str { read(text, std.bytes.find_byte_opt(text.view_of(), 0) ?? 0) }
 
 /// Settles whether the microphone may be used, and never opens it. The first time the system puts its question to the
 /// person; this does not wait for the answer, so ask again until it is no longer `Asking`.
@@ -143,6 +176,21 @@ pub fn hide() needs { Native } { Native.hide() }
 
 /// True once after the mark was clicked. The click does not bring this app to the front.
 pub fn clicked() -> bool needs { Native } { Native.clicked() != 0 }
+
+/// Whether this desktop lets nothing stand over the other apps without taking the keyboard. Then there are the system's own
+/// notices, with `notice`, `notice_end` and `noticed`. They are for the main thread too.
+pub fn only_notices() -> bool needs { Native } { Native.only_notices() != 0 }
+
+/// Shows a notice in the place of the one before. Both texts are plain text, whatever is in them.
+pub fn notice(title: str, words: str) needs { Native } {
+    let (a, b) = (std.bytes.of_str(title), std.bytes.of_str(words))
+    Native.notice(a.view_of(), b.view_of())
+}
+
+pub fn notice_end() needs { Native } { Native.notice_end() }
+
+/// True once after the notice was clicked.
+pub fn noticed() -> bool needs { Native } { Native.noticed() != 0 }
 
 /// Draws the mark into a PNG at `path`, two pixels for each point, and shows nothing. From any thread. False when no file
 /// was written.

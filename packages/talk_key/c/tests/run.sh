@@ -16,11 +16,12 @@ build address "${SAFE[@]}" &
 build thread -fsanitize=thread &
 build short "${SAFE[@]}" -DLONGEST_MS=3000 &
 build shorts -fsanitize=thread -DLONGEST_MS=3000 &
+/usr/bin/clang -std=c11 -Wall -Wextra -Werror -g -O1 "${SAFE[@]}" tests/mix_test.c -o "$OUT/mix" &
 /usr/bin/clang -std=c11 -fobjc-arc -Wall -Wextra -Werror -g -O1 "${SAFE[@]}" tests/mark_test.m sheet_mac.m \
     -framework AppKit -framework CoreText -framework ImageIO -framework QuartzCore -o "$OUT/mark" &
 wait
 for ONE in device_mac.m mark_mac.m sheet_mac.m; do /usr/bin/clang -std=c11 -fobjc-arc -Wall -Wextra -Werror -c "$ONE" -o "$OUT/$ONE.o"; done
-for ONE in engine.c keys_mac.c stub.c; do /usr/bin/clang -std=c11 -Wall -Wextra -Werror -c "$ONE" -o "$OUT/$ONE.o"; done
+for ONE in engine.c keys_mac.c stub.c mix.c mark_none.c notice_none.c; do /usr/bin/clang -std=c11 -Wall -Wextra -Werror -c "$ONE" -o "$OUT/$ONE.o"; done
 
 # All that the app is made of shares one set of names, so whatever others can see has ours in front. What the compiler
 # makes for blocks and protocols may be there twice.
@@ -32,6 +33,7 @@ if FOREIGN="$(grep -v -E '^_(talk_key_|OBJC_((META)?CLASS|IVAR)_\$_TalkKey)' <<<
 fi
 
 "$OUT/mark"
+"$OUT/mix"
 RUNS=()
 "$OUT/address" sound & RUNS+=($!)
 "$OUT/thread" sound & RUNS+=($!)

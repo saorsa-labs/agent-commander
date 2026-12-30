@@ -1,5 +1,5 @@
-/// Talking to Fae: you hold Command and Option, in any app, and what you say comes into her box as text. Pressed twice,
-/// they send it. She never hears you herself, and nothing is typed anywhere else.
+/// Talking to Fae: you hold two keys, in any app, and what you say comes into her box as text. Pressed twice, they send
+/// it. She never hears you herself, and nothing is typed anywhere else. Which keys they are is for the system to say.
 ///
 /// The keys, the microphone and the recogniser belong to `mootstone.listener`. Here is what the window makes of it.
 namespace mootstone.hearing
@@ -13,7 +13,14 @@ const URL: str = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b
 pub fn file() -> mind.single.File { mind.single.File { url: URL.clone(), name: NAME.clone(), size: SIZE, sha256: SHA256.clone() } }
 
 /// Where Hex keeps the same file. It is only read, so that nobody fetches it twice.
-pub fn others(home: str) -> Vec<str> { if home.is_empty() { [] } else { ["$home/Library/Application Support/hex/models/$NAME"] } }
+pub fn others(os: std.os.Os, h: x0x_base.places.Homes) -> Vec<str> {
+    let at = match os {
+        .MacOs => if h.home.is_empty() { "" } else { "${h.home}/Library/Application Support" }
+        .Windows => h.local_appdata.clone()
+        _ => if !h.xdg_data.is_empty() { h.xdg_data.clone() } else if h.home.is_empty() { "" } else { "${h.home}/.local/share" }
+    }
+    if at.is_empty() { [] } else { ["$at/hex/models/$NAME"] }
+}
 
 /// How long what you said can be sent from behind another app. After that it only waits in her box.
 const FRESH_MS: u64 = 8_000
@@ -79,6 +86,10 @@ pub struct Hearing {
     priv behind: bool = false
     /// It did not work with the model that is here.
     priv broken: bool = false
+    /// This computer cannot do it.
+    priv old: bool = false
+    /// What to hold and what sends, once the listener has asked.
+    priv keys: Option<talk_key.Names> = .None
 }
 
 pub fn none() -> Hearing { Hearing {} }
@@ -147,6 +158,8 @@ pub fn got(mut s: mootstone.shore.State, how: mind.give.Standing, path: str) {
 pub fn hear(mut s: mootstone.shore.State, move n: mootstone.listener.News) {
     let now = s.now_ms
     match move n {
+        .Keys(n) => s.hearing.keys = .Some(move n)
+        .Old => { s.hearing.old = true; unsend(mut s); if s.hearing.speaking() { s.hearing.turn_to(.Quiet, now) } }
         .May(yes, why) => s.hearing.may = .Some(if yes { "" } else { move why })
         .Began => {
             s.hearing.words = ""
@@ -281,7 +294,7 @@ pub fn clicked(mut s: mootstone.shore.State) {
 
 /// Brings everything up to date. Called again and again.
 pub fn turn(mut s: mootstone.shore.State) {
-    let want = s.hearing.can && s.kept.talks && s.hearing.may == .Some("") && !s.hearing.model.is_empty()
+    let want = s.hearing.can && !s.hearing.old && s.kept.talks && s.hearing.may == .Some("") && !s.hearing.model.is_empty()
     let turned = want != s.hearing.on
     if turned {
         s.hearing.on = want
@@ -313,6 +326,17 @@ fn answer(s: mootstone.shore.State) -> str {
     out
 }
 
+/// What to hold. Until it is known, that is what it always is here, or on Linux only "two keys".
+pub fn holds(s: mootstone.shore.State) -> str {
+    match s.hearing.keys {
+        .Some(.Ready { hold, .. }) => hold.clone()
+        _ => match std.os.target() { .MacOs => "Command and Option", .Windows => "Ctrl and left Alt", _ => "two keys" }
+    }
+}
+
+/// What to press to send it.
+fn sends(s: mootstone.shore.State) -> str { if s.hearing.keys is .Some(.Ready { send, .. }) && !send.is_empty() { send.clone() } else { "both twice" } }
+
 /// What is shown over other apps while this window is not in front.
 @derive(Eq, Show)
 pub struct Mark { pub look: talk_key.Look, pub title: str, pub words: str, pub hint: str }
@@ -323,7 +347,7 @@ pub fn mark(s: mootstone.shore.State) -> Option<Mark> {
         .Quiet => .None
         .Listening => .Some(Mark { look: .Listening, title: "To Fae", words: s.hearing.words.clone(), hint: "Let go when you are done" })
         .Writing => .Some(Mark { look: .Writing, title: "To Fae", words: s.hearing.words.clone(), hint: "" })
-        .Words => .Some(Mark { look: .Words, title: "To Fae", words: s.draft.text.clone(), hint: if s.hearing.seen { "Press both keys twice to send" } else { "Click to read all of it" } })
+        .Words => .Some(Mark { look: .Words, title: "To Fae", words: s.draft.text.clone(), hint: if s.hearing.seen { "Press ${sends(s)} to send" } else { "Click to read all of it" } })
         .Sent => .Some(Mark { look: .Writing, title: "Fae", words: if s.talk.awake() { "Thinking" } else { "Waking" }, hint: "" })
         .Answer(t) => .Some(Mark { look: .Answer, title: "Fae", words: t.clone(), hint: "Click to open MootStone" })
         .Trouble(t) => .Some(Mark { look: .Trouble, title: "MootStone", words: t.clone(), hint: "" })
@@ -338,7 +362,7 @@ pub fn line(s: mootstone.shore.State) -> Option<(str, bool)> {
 }
 
 fn offer(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>, later: bool) {
-    out.push(mootstone.gift.say("You can talk to Fae from any app. Set it up once, then hold Command and Option and speak English. ${if s.hearing.near { "What you say stays on this computer." } else { "It takes ${mootstone.gift.gb(SIZE)} GB, and what you say stays on this computer." }}"))
+    out.push(mootstone.gift.say("You can talk to Fae from any app. Set it up once, then hold ${holds(s)} and speak English. ${if s.hearing.near { "What you say stays on this computer." } else { "It takes ${mootstone.gift.gb(SIZE)} GB, and what you say stays on this computer." }}"))
     let does: Vec<(str, mootstone.shore.Deed)> = [("Set it up", .Hearing(.Set))]
     if later { does.push(("Not now", .Hearing(.Later))) }
     out.push(.Press(move does))
@@ -359,7 +383,15 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
         return
     }
     match s.hearing.here {
-        .Here => { if s.hearing.on && !s.kept.spoke { out.push(mootstone.gift.say("Hold Command and Option, and speak. Let go, and press both twice to send it.")) } }
+        .Here if s.hearing.old => { out.push(mootstone.gift.say("The processor of this computer cannot write down what you say.")); out.push(.Press([("Leave it", .Hearing(.Off))])) }
+        .Here => if s.hearing.on {
+            match s.hearing.keys {
+                .Some(.Refused(why)) => { out.push(mootstone.gift.say(why)); out.push(.Press([("Leave it", .Hearing(.Off))])) }
+                .Some(.Unknown) => out.push(mootstone.gift.say("Your desktop is asking which keys you want to hold."))
+                .Some(.Ready { .. }) => if !s.kept.spoke { out.push(mootstone.gift.say("Hold ${holds(s)}, and speak. Let go, and press ${sends(s)} to send it.")) }
+                .None => {}
+            }
+        }
         .Checking => out.push(mootstone.gift.say("Checking what is here."))
         .Fetching { got, size } | .Waiting { got, size } => {
             out.push(mootstone.gift.say(if size == 0 || got == 0 { "Getting ready to hear you." } else { "Fetching what hears you: ${mootstone.gift.gb(got)} of ${mootstone.gift.gb(size)} GB." }))
@@ -382,7 +414,7 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
 /// Where you look for things to do: the way to switch it on again, or off.
 pub fn again(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     if !s.hearing.can || !hers(s) { return }
-    if s.kept.talks { out.push(mootstone.gift.say("Hold Command and Option in any app to talk to Fae, and press both twice to send.")); out.push(.Press([("Switch it off", .Hearing(.Off))])) } else { offer(s, mut out, false) }
+    if s.kept.talks { out.push(mootstone.gift.say("Hold ${holds(s)} in any app to talk to Fae, and press ${sends(s)} to send.")); out.push(.Press([("Switch it off", .Hearing(.Off))])) } else { offer(s, mut out, false) }
 }
 
 /// Waits until something is to be fetched, or at least looked for. Until you said yes, nothing here is even read. False
@@ -399,6 +431,11 @@ pub fn pose(mut s: mootstone.shore.State, how: str) {
     s.hearing.may = .Some(if how == "refused" { "macOS does not let MootStone use the microphone. You can change that in System Settings, under Privacy & Security." } else { "" })
     s.hearing.here = match how { "going" => .Fetching { got: 402_000_000, size: SIZE }, "paused" => .Quiet { got: 402_000_000, size: SIZE }, _ => .Here }
     s.hearing.on = s.hearing.here is .Here
+    s.hearing.keys = .Some(.Ready { hold: "Command and Option", send: "" })
     if how == "listening" { s.hearing.stage = .Listening; s.hearing.words = "Ask Rowan whether the ferry" }
+    if how == "writing" { s.hearing.stage = .Writing; s.hearing.words = "Ask Rowan whether the ferry still goes" }
+    if how == "heard" { s.hearing.stage = .Words; s.hearing.seen = true; s.draft.speak("Ask Rowan whether the ferry still goes at eight.") }
+    if how == "answer" { s.hearing.stage = .Answer("Rowan says that the ferry goes at eight, and again at noon. The wind turns in the afternoon, so the later one may not come back. Do you want me to tell her that you take the first?") }
+    if how == "trouble" { s.hearing.stage = .Trouble("I heard nothing. Is the right microphone chosen?") }
     if how == "words" { s.kept.spoke = true; s.draft.speak("Ask Rowan whether the ferry still goes at eight.") }
 }

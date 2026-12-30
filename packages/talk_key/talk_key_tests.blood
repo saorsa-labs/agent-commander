@@ -9,7 +9,7 @@ priv fn steps(from: u64, n: u64) -> Vec<f32> {
     move made
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "windows")
 test "sound comes out in the order that it was said" {
     provide { Native } {
         pretend(.Allowed)
@@ -43,7 +43,7 @@ test "sound comes out in the order that it was said" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "windows")
 test "when nobody takes it, the newest 4 seconds stay" {
     provide { Native } {
         pretend(.Allowed)
@@ -59,7 +59,7 @@ test "when nobody takes it, the newest 4 seconds stay" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "windows")
 test "opening again starts afresh, and what comes after closing leaves nothing" {
     provide { Native } {
         let some = Vec.filled<f32>(320, 0.0f32)
@@ -76,7 +76,7 @@ test "opening again starts afresh, and what comes after closing leaves nothing" 
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "windows")
 test "only ask puts the question, and only open opens" {
     provide { Native } {
         let some = Vec.filled<f32>(320, 0.0f32)
@@ -97,7 +97,7 @@ test "only ask puts the question, and only open opens" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "windows")
 @timeout(ms: 20000)
 test "nobody takes, so it closes itself and says so" {
     provide { Native, std.sys.Clock.Live } {
@@ -130,7 +130,7 @@ priv fn work() -> u64 needs { Native } {
     got
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "windows")
 test "a worker looks at the keys and listens while this thread asks for clicks" {
     provide { Native, std.tasks.PoolTasks } {
         pretend(.Allowed)
@@ -175,6 +175,17 @@ test "pictures of every look have the size of their words" {
     }
 }
 
+/// Here is a mark that everybody can have.
+@target(os: "macos", os: "windows")
+test "a Mac and Windows need no notices" { provide { Native } { without_notices() } }
+
+priv fn without_notices() needs { Native } {
+    assert !only_notices()
+    notice("Title", "Words")
+    assert !noticed()
+    notice_end()
+}
+
 priv fn says_not_yet() needs { Native } {
     let some = Vec.filled<f32>(320, 0.0f32)
     let no = "Speaking to this app is not possible on this system yet."
@@ -184,11 +195,19 @@ priv fn says_not_yet() needs { Native } {
     show(.Words, "Title", "Words", "Hint", false)
     assert !clicked() && !picture(.Words, "Title", "Words", "Hint", false, "mark.png")
     hide()
+    without_notices()
     close()
 }
 
 @target(os: "linux")
 test "not possible on Linux yet" { provide { Native } { says_not_yet() } }
 
+/// It has a card in its place, which is drawn elsewhere.
 @target(os: "windows")
-test "not possible on Windows yet" { provide { Native } { says_not_yet() } }
+test "Windows has no mark" {
+    provide { Native } {
+        show(.Words, "Title", "Words", "Hint", false)
+        assert !clicked() && !picture(.Words, "Title", "Words", "Hint", false, "mark.png")
+        hide()
+    }
+}

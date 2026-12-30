@@ -117,6 +117,18 @@ test "a model that does not work is told of at once, also when nobody speaks" {
 }
 
 @target(os: "macos", os: "linux")
+test "a processor that is too old is not the fault of the model" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (dir, script) = pretend("echo old\nexit 1\n")
+        let e = ear.Ear.none()
+        assert e.wake("/bin/sh", script, 1_000) == ""
+        assert wait(mut e, 1) == [.Old]
+        (move e).close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+@target(os: "macos", os: "linux")
 test "words that waited for a slow start are not given up the moment it is ready" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
         let (dir, script) = pretend("echo ready\nhead -c 14 > /dev/null\nsleep 0.2\necho 'said 1 at last'\ncat > /dev/null\n")

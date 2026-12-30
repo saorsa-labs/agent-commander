@@ -7,6 +7,8 @@ namespace mootstone.listener
 /// The keys and the microphone. A service, so that a test can put pretended ones there.
 pub shareable service Mic {
     fn keys() -> ear.gesture.Keys
+    /// What our keys are here. It never waits.
+    fn names() -> talk_key.Names
     /// Whether it may be used. Only this lets the system ask you.
     fn ask() -> May
     /// Why it did not open, or `""`.
@@ -18,9 +20,10 @@ pub shareable service Mic {
 }
 
 pub layer Mic.Real: Mic needs { talk_key.Native } {
-    fn keys() -> ear.gesture.Keys { let k = talk_key.keys(); ear.gesture.Keys { cmd: k.cmd, opt: k.opt, shift: k.shift, ctrl: k.ctrl, others: k.others, secret: k.secret } }
+    fn keys() -> ear.gesture.Keys { let k = talk_key.keys(); ear.gesture.Keys { one: k.one, two: k.two, wrong: k.wrong, send: k.send, others: k.others, secret: k.secret } }
+    fn names() -> talk_key.Names { talk_key.names() }
     fn ask() -> May { match talk_key.ask() { .Open => .Yes, .Asking => .Asking, .Refused(why) => .No(why.clone()) } }
-    fn open() -> str { match talk_key.open() { .Open => "", .Asking => "macOS has not had your answer about the microphone yet.", .Refused(why) => why.clone() } }
+    fn open() -> str { match talk_key.open() { .Open => "", .Asking => "The system has not had your answer about the microphone yet.", .Refused(why) => why.clone() } }
     fn take(mut into: [f32]) -> i64 { talk_key.take(mut into) }
     fn why() -> str { talk_key.why() }
     fn close() { talk_key.close() }
@@ -49,6 +52,8 @@ pub enum Order {
 pub enum News {
     /// Whether the microphone may be used, and why not.
     May(bool, str)
+    /// What to hold and what sends, now or from now on.
+    Keys(talk_key.Names)
     /// You are being listened to.
     Began
     Part(str)
@@ -58,8 +63,10 @@ pub enum News {
     Said(str)
     /// It ended without words, and why, or `""` when there is nothing to say about that.
     Over(str)
-    /// You pressed the two keys twice.
+    /// You pressed the two keys twice, or the one that stands for it.
     Twice
+    /// The recogniser needs a newer processor.
+    Old
     /// The recogniser cannot work with this model. It looks at no keys until it is switched on again.
     Broken
 }
@@ -73,6 +80,8 @@ const OFF_MS: u64 = 1_000
 const TAIL_MS: u64 = 160
 /// A quarter of a second of sound.
 const PIECE: u64 = 4_000
+/// How often it asks what the keys are called.
+const NAMES_MS: u64 = 1_000
 
 fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
@@ -85,6 +94,9 @@ struct At {
     until: Option<u64> = .None
     /// The system has not had your answer yet.
     asks: bool = false
+    /// What the window was told last about the keys, and when they were asked for.
+    names: Option<talk_key.Names> = .None
+    named: u64 = 0
 }
 
 /// Runs until it is cancelled, or nobody can order anything any more.
@@ -139,6 +151,11 @@ fn turn(mut at: At, mut hears: ear.Ear, now: u64, mut told: Vec<News>) needs { M
         }
     }
     let .Some((program, model)) = at.on.clone() else { return }
+    if at.names.is_none() || now >= at.named + NAMES_MS {
+        let n = Mic.names()
+        at.named = now
+        if at.names != .Some(n.clone()) { told.push(.Keys(n.clone())); at.names = .Some(move n) }
+    }
     match at.keys.step(Mic.keys(), now, at.behind) {
         .Nothing => {}
         .Twice => told.push(.Twice)
@@ -166,9 +183,16 @@ fn speak(mut at: At, mut hears: ear.Ear, now: u64, mut told: Vec<News>) needs { 
             .Said(t) => told.push(.Said(move t))
             .Failed(why) => give_up(mut at, mut hears, why, mut told)
             // The window looks after the model, and says what there is to say.
-            .Broken => { at.on = .None; if at.open { give_up(mut at, mut hears, "", mut told) }; hears.stop(); told.push(.Broken) }
+            .Old => { switch_off(mut at, mut hears, mut told); told.push(.Old) }
+            .Broken => { switch_off(mut at, mut hears, mut told); told.push(.Broken) }
         }
     }
+}
+
+fn switch_off(mut at: At, mut hears: ear.Ear, mut told: Vec<News>) needs { Mic, std.sys.Process } {
+    at.on = .None
+    if at.open { give_up(mut at, mut hears, "", mut told) }
+    hears.stop()
 }
 
 fn listen(mut at: At, mut hears: ear.Ear, now: u64, mut told: Vec<News>) needs { Mic } {

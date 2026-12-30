@@ -17,6 +17,7 @@ struct Stage {
 priv layer Pretend(move w: std.sync.Shared<std.sync.Mutex<Stage>>): Mic {
     fn keys() -> ear.gesture.Keys { w.with_mutex({ mut s => s.looks += 1; s.keys }) }
     fn ask() -> May { w.with_mutex({ mut s => s.asked += 1; s.may.clone() }) }
+    fn names() -> talk_key.Names { .Ready { hold: "two keys", send: "" } }
     fn open() -> str { w.with_mutex({ mut s => s.opens += 1; s.open = s.refuses.is_empty(); s.refuses.clone() }) }
     fn take(mut into: [f32]) -> i64 {
         w.with_mutex({ mut s =>
@@ -30,12 +31,15 @@ priv layer Pretend(move w: std.sync.Shared<std.sync.Mutex<Stage>>): Mic {
     fn close() { w.with_mutex({ mut s => s.open = false }) }
 }
 
-fn press(w: std.sync.Shared<std.sync.Mutex<Stage>>, yes: bool) { w.with_mutex({ mut s => s.keys.cmd = yes; s.keys.opt = yes }) }
+fn press(w: std.sync.Shared<std.sync.Mutex<Stage>>, yes: bool) { w.with_mutex({ mut s => s.keys.one = yes; s.keys.two = yes }) }
 
 fn rest(t: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(t)) }
 
-/// The next news, or `.Over("nothing")` after two seconds without any.
-fn next(news: std.sync.Channel<News>) -> News { try { news.recv_timeout(2_000_000_000)? } catch { _ => .Over("nothing") } }
+/// The next news, or `.Over("nothing")` after two seconds without any. What the keys are called is always the first.
+fn next(news: std.sync.Channel<News>) -> News {
+    let n: News = try { news.recv_timeout(2_000_000_000)? } catch { _ => .Over("nothing") }
+    if n is .Keys(k) { assert k == .Ready { hold: "two keys", send: "" }; next(news) } else { n }
+}
 
 enum Scene { Words, Command, Refused, Broken, Useless, Off }
 
