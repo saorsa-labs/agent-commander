@@ -1,0 +1,485 @@
+/// One file, fetched from a server on this very machine that breaks off, lies and sends people elsewhere, and written
+/// to a real folder that goes away afterwards. What needs neither has stand-ins.
+namespace mind.single
+
+/// What the server does with one request after another, and what it was asked. The last way goes on for ever.
+struct Host { ways: Vec<Way>, asked: Vec<str> = [], stop: bool = false }
+
+@derive(Copy, Eq)
+enum Way {
+    Well
+    /// Breaks off after so many bytes.
+    Breaks(u64)
+    /// Sends everything, whatever part was asked for.
+    Deaf
+    /// The right number of wrong bytes.
+    Lies
+    /// Sends people to a plain address that is not this machine by number.
+    Elsewhere
+    /// Sends people to another address on this machine.
+    Onward
+}
+
+const SIZE: u64 = 200_000
+
+fn whole() -> str {
+    let out = ""
+    let i: u64 = 0
+    while out.len() < SIZE { out.push("$i,"); i += 1 }
+    out[0..SIZE].clone()
+}
+
+fn wrong() -> str { whole().replace("7", "8") }
+
+fn sum(text: str) -> str { mind.fetch.hex(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
+
+fn wanted(url: str) -> File { File { url: url.clone(), name: "speech.bin", size: SIZE, sha256: sum(whole()) } }
+
+/// What the server says to a request, and how much of it it sends.
+fn answer(way: Way, head: str, port: u16) -> str {
+    let from: u64 = 0
+    for l in head.split("\r\n") { if l.lower().starts_with("range: bytes=") { from = std.num.parse_u64(l["range: bytes=".len()..l.len() - 1]) ?? 0 } }
+    if way is .Elsewhere { return "HTTP/1.1 302 X\r\nLocation: http://localhost:$port/speech\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+    if way is .Onward { return "HTTP/1.1 302 X\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+    if way is .Deaf { from = 0 }
+    let all = if way is .Lies { wrong() } else { whole() }
+    let first = if from > 0 { "206 X\r\nContent-Range: bytes $from-${SIZE - 1}/$SIZE" } else { "200 X" }
+    let top = "HTTP/1.1 $first\r\nContent-Length: ${SIZE - from}\r\nConnection: close\r\n\r\n"
+    let out = "$top${all[from..]}"
+    if way is .Breaks(n) { out[0..top.len() + n].clone() } else { out }
+}
+
+fn serve(at: i32, port: u16, host: std.sync.Shared<std.sync.Mutex<Host>>) needs { std.sys.Net, std.tasks.Tasks } {
+    let door: std.os.Fd = std.os.from_raw(at)
+    while !std.sync.Shared.with_mutex(host, { mut h => h.stop }) {
+        match move (try std.sys.Net.accept_nonblocking(door)) {
+            .Ok(fd) => {
+                let _ = try std.sys.Net.set_nonblocking(fd, false)
+                let rx = std.bytes.Bytes.new()
+                while !(rx.to_str() ?? "").contains("\r\n\r\n") { if (try { std.sys.Net.recv(fd, mut rx)? } catch { _ => 0 }) == 0 { break } }
+                let head = rx.to_str() ?? ""
+                if !head.is_empty() {
+                    let way = std.sync.Shared.with_mutex(host, { mut h =>
+                        h.asked.push(head.clone())
+                        if h.ways.len() > 1 { h.ways.remove(0) ?? .Well } else { h.ways[0] }
+                    })
+                    let _ = try std.sys.Net.send(fd, std.bytes.of_str(answer(way, head, port)).view_of())
+                }
+                std.sys.Net.close_quiet(move fd)
+            }
+            .Err(_) => { let _: Option<()> = try std.tasks.sleep(std.time.millis(1)) }
+        }
+    }
+    std.sys.Net.close_quiet(move door)
+}
+
+/// Runs this against a server that behaves so, with an empty folder.
+fn with_host<T>(ways: Vec<Way>, does: (File, str, std.sync.Shared<std.sync.Mutex<Host>>) -> T) -> T needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("single")?
+    defer t.close_quiet()
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let port = std.sys.Net.local_port(fd) ?? 0
+    let at = std.os.into_raw(move fd)
+    let host = std.sync.Shared.new_mutex<Host>(Host { ways: ways.clone() })
+    defer std.sync.Shared.release_mutex(move host)
+    let own = std.path.join(t.path(), "own")
+    scope {
+        let server = fork { serve(at, port, host) }
+        let r = does(wanted("http://127.0.0.1:$port/speech"), own, host)
+        std.sync.Shared.with_mutex(host, { mut h => h.stop = true })
+        let _ = server.join()
+        r
+    }
+}
+
+/// What each request asked for: the part, or `""` for all of it.
+fn asked(host: std.sync.Shared<std.sync.Mutex<Host>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(host, { mut h =>
+        let out: Vec<str> = []
+        for head in h.asked {
+            let part = ""
+            for l in head.split("\r\n") { if l.lower().starts_with("range: ") { part = l["range: ".len()..].clone() } }
+            out.push(part)
+        }
+        out
+    })
+}
+
+/// Notes what did not hold. Nothing can be asserted while the server runs in a task of its own.
+fn miss(mut bad: Vec<str>, what: str, holds: bool) { if !holds { bad.push(what.clone()) } }
+
+const NET: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+
+fn go(f: File, own: str) -> std.Result<str, mind.fetch.Failed> needs { std.sys.Fs, http.Client } {
+    try bring(f, own, || -> mind.fetch.Room { mind.fetch.Room {} }, |_: u64| -> bool { true }, |_: mind.fetch.Step| -> bool { true })
+}
+
+fn there(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "" } }
+
+/// Exists, also as a link that leads nowhere.
+fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)).is_ok() }
+
+fn put(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")
+    let _ = try std.sys.Fs.write(path, std.bytes.of_str(text))
+}
+
+fn seek(f: File, own: str, others: [str]) -> Option<str> needs { std.sys.Fs } { find(f, own, others, || -> bool { true }) }
+
+/// Whether it had to be read to be found.
+fn is_read(f: File, own: str, others: [str]) -> bool needs { std.sys.Fs } {
+    let looked = false
+    let _ = find(f, own, others, || -> bool { looked = true; true })
+    looked
+}
+
+fn times(path: str, secs: i64) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.set_times(path, .Omit, .At { value: std.time.Timestamp { ns: secs * 1_000_000_000 } })
+}
+
+fn changed(path: str) -> i64 needs { std.sys.Fs } { try { std.sys.Fs.lstat(path)?.modified.ns } catch { _ => -1 } }
+
+test "it is fetched whole, put in its place, and not fetched twice" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Onward, .Well], { f, own, host =>
+            let bad: Vec<str> = []
+            let at = std.path.join(own, "speech.bin")
+            miss(mut bad, "go(f, own) == .Ok(at.clone())", go(f, own) == .Ok(at.clone()))
+            miss(mut bad, "there(at) == whole()", there(at) == whole())
+            miss(mut bad, "!is_there(''at.part')", !is_there("$at.part"))
+            miss(mut bad, "asked(host).len() == 2", asked(host).len() == 2)
+            // It was checked as it came, so nobody has to read it again.
+            miss(mut bad, "known(f, own, []) == .Some(at.clone())", known(f, own, []) == .Some(at.clone()))
+            miss(mut bad, "!is_read(f, own, [])", !is_read(f, own, []))
+            miss(mut bad, "go(f, own) == .Ok(at.clone())", go(f, own) == .Ok(at.clone()))
+            miss(mut bad, "asked(host).len() == 2", asked(host).len() == 2)
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+}
+
+test "it goes on where it was broken off, also in a later run" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Breaks(70_000), .Breaks(30_000), .Well], { f, own, host =>
+            let bad: Vec<str> = []
+            let at = std.path.join(own, "speech.bin")
+            let waits: Vec<u64> = []
+            // Whoever waits says no the second time, as if the app was closed then.
+            let r = try bring(f, own, || -> mind.fetch.Room { mind.fetch.Room {} }, { n: u64 => waits.push(n); waits.len() < 2 }, |_: mind.fetch.Step| -> bool { true })
+            miss(mut bad, "r is .Err(.Stopped)", r is .Err(.Stopped))
+            miss(mut bad, "waits == [1, 2]", waits == [1, 2])
+            miss(mut bad, "begun(f, own) == 100_000", begun(f, own) == 100_000)
+            miss(mut bad, "!is_there(at)", !is_there(at))
+            miss(mut bad, "seek(f, own, []).is_none()", seek(f, own, []).is_none())
+            miss(mut bad, "go(f, own) == .Ok(at.clone())", go(f, own) == .Ok(at.clone()))
+            miss(mut bad, "there(at) == whole()", there(at) == whole())
+            miss(mut bad, "asked(host) == ['', 'bytes=70000-', 'bytes=100000-']", asked(host) == ["", "bytes=70000-", "bytes=100000-"])
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+}
+
+test "a server that sends everything again is right too" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Breaks(70_000), .Deaf], { f, own, host =>
+            let bad: Vec<str> = []
+            let at = std.path.join(own, "speech.bin")
+            miss(mut bad, "go(f, own) == .Ok(at.clone())", go(f, own) == .Ok(at.clone()))
+            miss(mut bad, "there(at) == whole()", there(at) == whole())
+            miss(mut bad, "asked(host) == ['', 'bytes=70000-']", asked(host) == ["", "bytes=70000-"])
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+}
+
+test "wrong bytes are never put in place, and it gives up" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Lies], { f, own, host =>
+            let bad: Vec<str> = []
+            let at = std.path.join(own, "speech.bin")
+            miss(mut bad, "go(f, own) == .Err(.Unreachable)", go(f, own) == .Err(.Unreachable))
+            miss(mut bad, "asked(host).len() == 2", asked(host).len() == 2)
+            miss(mut bad, "!is_there(at)", !is_there(at))
+            miss(mut bad, "begun(f, own) == 0", begun(f, own) == 0)
+            // What lies here from before may be spoilt by nobody's fault, so that is one more.
+            put("$at.part", wrong()[0..50_000].clone())
+            miss(mut bad, "go(f, own) == .Err(.Unreachable)", go(f, own) == .Err(.Unreachable))
+            miss(mut bad, "asked(host).len() == 5", asked(host).len() == 5)
+            miss(mut bad, "!is_there(at)", !is_there(at))
+            miss(mut bad, "seek(f, own, []).is_none()", seek(f, own, []).is_none())
+            bad
+        })?
+        assert wrong_at.is_empty()
+        // It is mended when the server is.
+        let wrong_at = with_host([.Lies, .Well], { f, own, host =>
+            let bad: Vec<str> = []
+            let at = std.path.join(own, "speech.bin")
+            miss(mut bad, "go(f, own) == .Ok(at.clone())", go(f, own) == .Ok(at.clone()))
+            miss(mut bad, "there(at) == whole()", there(at) == whole())
+            miss(mut bad, "asked(host).len() == 2", asked(host).len() == 2)
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+}
+
+test "nobody is sent on to a plain address" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Elsewhere, .Well], { f, own, host =>
+            let bad: Vec<str> = []
+            miss(mut bad, "go(f, own) == .Err(.Unreachable)", go(f, own) == .Err(.Unreachable))
+            miss(mut bad, "asked(host).len() == 1", asked(host).len() == 1)
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+    // From a safe address not even to this machine, and a plain one is never asked to begin with.
+    for (url, to, right) in [("https://a.test/x", "https://b.test/y", true), ("https://a.test/x", "http://b.test/y", false), ("https://a.test/x", "http://127.0.0.1:9/y", false), ("http://a.test/x", "https://b.test/y", false)] {
+        provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+            mind.fetch.serve(url, mind.fetch.headed(302, "Location", to, ""))
+            mind.fetch.serve(to, mind.fetch.ok(whole()))
+            assert go(wanted(url), "/own").is_ok() == right && http.ClientStubCtrl.requests().any({ r => r.url == to }) == right
+            assert url.starts_with("https") || http.ClientStubCtrl.requests().is_empty()
+        }
+    }
+}
+
+test "only one of two fetches it" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Well], { f, own, host =>
+            let bad: Vec<str> = []
+            let second: Option<std.Result<str, mind.fetch.Failed>> = .None
+            let r = try bring(f, own, || -> mind.fetch.Room { mind.fetch.Room {} }, |_: u64| -> bool { true }, { x: mind.fetch.Step =>
+                if x is .Fetching { got, .. } && got > 0 && second.is_none() { second = .Some(go(f, own)) }
+                true
+            })
+            miss(mut bad, "second == .Some(.Err(.Busy))", second == .Some(.Err(.Busy)))
+            miss(mut bad, "r.is_ok()", r.is_ok())
+            miss(mut bad, "asked(host).len() == 1", asked(host).len() == 1)
+            miss(mut bad, "there(std.path.join(own, 'speech.bin')) == whole()", there(std.path.join(own, "speech.bin")) == whole())
+            // Whoever comes later finds it.
+            miss(mut bad, "go(f, own).is_ok()", go(f, own).is_ok())
+            miss(mut bad, "asked(host).len() == 1", asked(host).len() == 1)
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+}
+
+test "a link is not followed, neither where it is written nor where it is found" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+        let wrong_at = with_host([.Well], { f, own, host =>
+            let bad: Vec<str> = []
+            let at = std.path.join(own, "speech.bin")
+            let far = "$own-far"
+            put(far, "theirs")
+            let _ = try std.sys.Fs.make_dir_all(own)
+            let _ = try std.sys.Fs.symlink(far, "$at.part")
+            miss(mut bad, "begun(f, own) == 0", begun(f, own) == 0)
+            miss(mut bad, "go(f, own) == .Err(.Write)", go(f, own) == .Err(.Write))
+            miss(mut bad, "there(far) == 'theirs'", there(far) == "theirs")
+            miss(mut bad, "asked(host).is_empty()", asked(host).is_empty())
+            miss(mut bad, "!is_there(at)", !is_there(at))
+            let _ = try std.sys.Fs.remove("$at.part")
+            // A link to a right copy does not count. It gives way to the file, and what it led to stays.
+            put(far, whole())
+            let _ = try std.sys.Fs.symlink(far, at)
+            miss(mut bad, "seek(f, own, []).is_none()", seek(f, own, []).is_none())
+            miss(mut bad, "seek(f, own, [at.clone()]).is_none()", seek(f, own, [at.clone()]).is_none())
+            miss(mut bad, "go(f, own) == .Ok(at.clone())", go(f, own) == .Ok(at.clone()))
+            miss(mut bad, "asked(host).len() == 1", asked(host).len() == 1)
+            miss(mut bad, "(try ( std.sys.Fs.lstat(at)?.kind is .File ) catch ( _ => false ))", (try { std.sys.Fs.lstat(at)?.kind is .File } catch { _ => false }))
+            miss(mut bad, "there(far) == whole()", there(far) == whole())
+            bad
+        })?
+        assert wrong_at.is_empty()
+    }
+}
+
+test "the copy of another app is used, and stays as it was" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("single")?
+        defer t.close_quiet()
+        let f = wanted("https://a.test/speech")
+        let own = std.path.join(t.path(), "own")
+        let folder = std.path.join(t.path(), "theirs")
+        let far = std.path.join(folder, "model.bin")
+        put(far, whole())
+        times(far, 1_700_000_000)
+        assert known(f, own, [far.clone()]).is_none() && seek(f, own, ["/nowhere/at/all", folder.clone(), far.clone()]) == .Some(far.clone())
+        assert there(far) == whole() && changed(far) == 1_700_000_000_000_000_000 && std.sys.Fs.list(folder)?.len() == 1
+        // It is not read again, and nothing of it was taken over.
+        assert known(f, own, [far.clone()]) == .Some(far.clone()) && !is_read(f, own, [far.clone()]) && !is_there(std.path.join(own, "speech.bin"))
+        // It counts only for as long as it is among those that are asked about.
+        assert seek(f, own, []).is_none()
+        // Another file is wanted, which happens to be as long.
+        let g = wanted("https://a.test/speech")
+        g.sha256 = sum(wrong())
+        assert seek(g, own, [far.clone()]).is_none()
+        // The other app has thrown it away.
+        std.sys.Fs.remove(far)?
+        assert seek(f, own, [far.clone()]).is_none()
+    }
+}
+
+test "a copy with wrong bytes is not used, and one that changed is read again" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("single")?
+        defer t.close_quiet()
+        let f = wanted("https://a.test/speech")
+        let own = std.path.join(t.path(), "own")
+        let bad = std.path.join(t.path(), "bad.bin")
+        let far = std.path.join(t.path(), "far.bin")
+        put(bad, wrong())
+        put(far, whole()[1..].clone())
+        assert seek(f, own, [bad.clone(), far.clone()]).is_none() && there(bad) == wrong()
+        put(far, whole())
+        times(far, 1_700_000_000)
+        assert seek(f, own, [bad.clone(), far.clone()]) == .Some(far.clone()) && !is_read(f, own, [bad.clone(), far.clone()])
+        // The same bytes at another time are read once more.
+        times(far, 1_700_000_001)
+        assert known(f, own, [far.clone()]).is_none() && is_read(f, own, [far.clone()]) && !is_read(f, own, [far.clone()])
+        put(far, wrong())
+        times(far, 1_700_000_002)
+        assert seek(f, own, [far.clone()]).is_none()
+        // Whoever stops it learns nothing, and nothing is remembered.
+        put(far, whole())
+        times(far, 1_700_000_003)
+        assert find(f, own, [far.clone()], || -> bool { false }).is_none() && known(f, own, [far.clone()]).is_none() && seek(f, own, [far.clone()]) == .Some(far.clone())
+        // What was remembered can be spoilt too.
+        put(note(f, own), "{\"path\":")
+        assert known(f, own, [far.clone()]).is_none() && seek(f, own, [far.clone()]) == .Some(far.clone())
+    }
+}
+
+/// With so much free space, and next to no memory.
+fn tight(f: File, free: u64) -> std.Result<str, mind.fetch.Failed> needs { std.sys.Fs, http.Client } {
+    try bring(f, "/own", || -> mind.fetch.Room { mind.fetch.Room { free: .Some(free), memory: .Some(1) } }, |_: u64| -> bool { true }, |_: mind.fetch.Step| -> bool { true })
+}
+
+test "there has to be room, and only for what is missing" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        let f = wanted("https://a.test/speech")
+        assert tight(f, mind.fetch.SPARE + SIZE - 1) == .Err(.Disk { need: mind.fetch.SPARE + SIZE, free: mind.fetch.SPARE + SIZE - 1 }) && http.ClientStubCtrl.requests().is_empty()
+        put("/own/speech.bin.part", whole()[0..150_000].clone())
+        mind.fetch.serve(f.url, mind.fetch.headed(206, "Content-Range", "bytes 150000-199999/200000", whole()[150_000..].clone()))
+        assert tight(f, mind.fetch.SPARE + 50_000) is .Ok(_) && there("/own/speech.bin") == whole()
+    }
+}
+
+test "stopped in the middle it keeps what has come, and goes on from there" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(10_000)) } {
+        let f = wanted("https://a.test/speech")
+        mind.fetch.serve(f.url, mind.fetch.ok(whole()))
+        let r = try bring(f, "/own", || -> mind.fetch.Room { mind.fetch.Room {} }, |_: u64| -> bool { true }, |x: mind.fetch.Step| -> bool { !(x is .Fetching { got, .. } && got >= 50_000) })
+        assert r is .Err(.Stopped) && begun(f, "/own") == 50_000 && http.ClientStubCtrl.open_body_count() == 0 && !is_there("/own/speech.bin")
+        http.ClientStubCtrl.clear_routes()
+        mind.fetch.serve(f.url, mind.fetch.headed(206, "Content-Range", "bytes 50000-199999/200000", whole()[50_000..].clone()))
+        // Also while it is looked at for the last time. Then nothing is fetched again.
+        let r = try bring(f, "/own", || -> mind.fetch.Room { mind.fetch.Room {} }, |_: u64| -> bool { true }, |x: mind.fetch.Step| -> bool { !(x is .Checking { .. }) })
+        assert r is .Err(.Stopped) && begun(f, "/own") == SIZE && !is_there("/own/speech.bin") && http.ClientStubCtrl.requests().len() == 2
+        assert go(f, "/own").is_ok() && http.ClientStubCtrl.requests().len() == 2 && there("/own/speech.bin") == whole()
+        // More than there should be is cut off.
+        std.sys.Fs.remove("/own/speech.bin")?
+        put("/own/speech.bin.part", "${whole()} and more")
+        assert go(f, "/own").is_ok() && http.ClientStubCtrl.requests().len() == 2 && there("/own/speech.bin") == whole()
+    }
+}
+
+/// Runs the worker with these presses, and says how things stood after each change.
+fn played(f: File, others: [str], presses: [mind.give.Ask]) -> Vec<mind.give.Standing> needs { std.sys.Fs, http.Client, std.sys.Process, std.tasks.Tasks } {
+    let asks = std.sync.Channel.new<mind.give.Ask>(8)
+    let tell = std.sync.Channel.new<mind.give.Standing>(64)
+    let out: Vec<mind.give.Standing> = []
+    scope {
+        let t = fork { run(f, "/own", others, asks, tell) }
+        // Each press waits until the one before it has come to an end.
+        for i in 0..presses.len() + 1 {
+            while std.sync.Channel.recv_timeout(tell, 10_000_000_000) is .Ok(x) {
+                let over = !x.going()
+                out.push(x)
+                if over { break }
+            }
+            if i < presses.len() { let _ = asks.send(presses[i]) }
+        }
+        asks.close()
+        let _ = t.join()
+    }
+    while tell.try_recv() is .Ok(x) { out.push(x) }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move tell)
+    out
+}
+
+test "the worker looks by itself, and fetches only when it is asked to" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let f = wanted("https://a.test/speech")
+        mind.fetch.serve(f.url, mind.fetch.ok(whole()))
+        assert played(f, [], [.Look]) == [.Quiet { got: 0, size: SIZE }, .Quiet { got: 0, size: SIZE }] && http.ClientStubCtrl.requests().is_empty()
+        put("/own/speech.bin.part", whole()[0..1_000].clone())
+        assert played(f, [], []) == [.Quiet { got: 1_000, size: SIZE }] && http.ClientStubCtrl.requests().is_empty()
+        let seen = played(f, [], [.Fetch])
+        assert seen[1] == .Fetching { got: 1_000, size: SIZE } && seen.contains(.Checking) && seen[seen.len() - 1] == .Here
+        assert known(f, "/own", []) == .Some("/own/speech.bin") && http.ClientStubCtrl.requests().len() == 1
+        // Now it is here from the start, and pressing once more changes nothing.
+        assert played(f, [], []) == [.Here]
+        let seen = played(f, [], [.Fetch, .Look])
+        assert seen[0] == .Here && seen[seen.len() - 1] == .Here && http.ClientStubCtrl.requests().len() == 1
+    }
+}
+
+test "the worker takes the copy of another app instead of fetching, and says why it could not fetch" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let f = wanted("https://a.test/speech")
+        mind.fetch.serve(f.url, mind.fetch.headed(404, "X", "y", ""))
+        let seen = played(f, ["/far/x"], [.Fetch])
+        assert seen[seen.len() - 1] == .Failed(.Unreachable) && http.ClientStubCtrl.requests().len() == 1
+        put("/far/x", whole())
+        assert played(f, ["/far/x"], [.Fetch]) == [.Checking, .Here, .Fetching { got: 0, size: SIZE }, .Here]
+        assert known(f, "/own", ["/far/x"]) == .Some("/far/x") && http.ClientStubCtrl.requests().len() == 1 && there("/far/x") == whole()
+        // Spoilt without a trace, it is found out only by insisting.
+        let when = changed("/far/x")
+        put("/far/x", wrong())
+        let _ = try std.sys.Fs.set_times("/far/x", .Omit, .At { value: std.time.Timestamp { ns: when } })
+        assert played(f, ["/far/x"], [.Look]) == [.Here, .Here]
+        let seen = played(f, ["/far/x"], [.Again])
+        assert seen[0] == .Here && seen[seen.len() - 1] == .Failed(.Unreachable) && known(f, "/own", ["/far/x"]).is_none()
+    }
+}
+
+test "a pause is heard while it waits for a server, which is not asked again before you say so" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let f = wanted("https://a.test/speech")
+        mind.fetch.serve(f.url, mind.fetch.ok(whole()[0..80_000].clone()))
+        let asks = std.sync.Channel.new<mind.give.Ask>(8)
+        let tell = std.sync.Channel.new<mind.give.Standing>(64)
+        let seen: Vec<mind.give.Standing> = []
+        let requests: u64 = 0
+        scope {
+            let t = fork { run(f, "/own", [], asks, tell) }
+            let _ = asks.send(.Fetch)
+            while std.sync.Channel.recv_timeout(tell, 10_000_000_000) is .Ok(x) {
+                let paused = x is .Quiet { got, .. } && got > 0
+                if x is .Waiting { .. } { let _ = asks.send(.Pause) }
+                seen.push(x)
+                if paused {
+                    requests = http.ClientStubCtrl.requests().len()
+                    http.ClientStubCtrl.clear_routes()
+                    mind.fetch.serve(f.url, mind.fetch.headed(206, "Content-Range", "bytes 80000-199999/200000", whole()[80_000..].clone()))
+                    let _ = asks.send(.Fetch)
+                }
+                if seen[seen.len() - 1] is .Here | .Failed(_) { break }
+            }
+            asks.close()
+            let _ = t.join()
+        }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move tell)
+        assert requests == 1 && seen.contains(.Quiet { got: 80_000, size: SIZE }) && seen[seen.len() - 1] == .Here
+        assert http.ClientStubCtrl.requests().len() == 2 && there("/own/speech.bin") == whole()
+    }
+}
