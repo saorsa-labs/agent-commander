@@ -10,6 +10,8 @@ if ! command -v "$BLOOD" > /dev/null; then
 fi
 
 EXE=""; if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then EXE=.exe; fi
+# Not every Windows has vcruntime140.dll, so that goes into the program. The rest of the C library is part of Windows.
+if [[ -n "$EXE" ]]; then export LINK="-nodefaultlib:msvcrt -nodefaultlib:vcruntime -nodefaultlib:libucrt -defaultlib:libcmt -defaultlib:libvcruntime -defaultlib:ucrt"; fi
 mkdir -p "$ROOT/build"
 cd "$ROOT"
 "$BLOOD" build apps/mootstone -o "build/mootstone$EXE"

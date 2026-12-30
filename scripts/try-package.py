@@ -61,13 +61,16 @@ def main():
     print("holds:", ", ".join(f"{x.name} {x.stat().st_size / 1e6:.1f} MB" for x in [app / f"mootstone{exe}", *sorted(parts.iterdir())]))
     assert {"LICENSE", "NOTICE", f"mootstone-ear{exe}"} <= {x.name for x in parts.iterdir()}
 
+    faults = []
     programs = [app / f"mootstone{exe}", parts / f"mootstone-ear{exe}"]
     if windows:
         for p in programs:
             needs, gui = dlls(p)
             strange = {x for x in needs if x not in SYSTEM and not x.startswith("api-ms-win-")}
-            assert not strange, f"{p.name} needs {strange}, which not every Windows has"
-            assert gui, f"{p.name} would open a console"
+            if strange:
+                faults.append(f"{p.name} needs {strange}, which not every Windows has")
+            if not gui:
+                faults.append(f"{p.name} would open a console")
     else:
         every = [p for p in (*programs, parts / "x0x-lend") if p.exists()]
         for p in every:
@@ -108,6 +111,7 @@ def main():
     if out:
         shutil.copy(picture, out)
     shutil.rmtree(top, ignore_errors=True)
+    assert not faults, faults
     print("ok:", file.name)
 
 
