@@ -1,0 +1,89 @@
+/// Tells you when a machine of yours is back: an app that keeps watch. `needs.json` says that it wants to know your
+/// machines and to have a line on Fae's page.
+namespace watch
+
+@derive(std.Json, Eq, Show)
+pub struct State {
+    pub all: Vec<ext_wire.page.Machine> = []
+    /// The id of the one to watch for, and its name, which is kept for when it is gone.
+    pub of: str = ""
+    pub name: str = ""
+    /// It was away when it was last heard of.
+    pub away: bool = false
+    /// It has come back since, and is still here.
+    pub back: bool = false
+}
+
+/// The kind of machine that was asked for. Another one can be chosen on the page.
+const KIND: str = "laptop"
+
+impl small_app.App for State {
+    fn start() -> State { State {} }
+
+    /// Also called while nobody looks at the page, and at every start. What was remembered from before still counts, so a
+    /// machine that came back while MootStone was closed is noticed too.
+    fn machines(mut s: State, all: [ext_wire.page.Machine]) {
+        s.all = all.to_vec()
+        if s.of.is_empty() {
+            let first = s.all.find({ m => !m.this && m.kind == KIND }) ?? s.all.find({ m => !m.this }) ?? return
+            s.follow(first.clone())
+            return
+        }
+        // One that is no longer yours is not away. There is only nothing to say of it.
+        let .Some(m) = s.all.find({ m => m.id == s.of }) else { s.back = false; return }
+        s.name = m.name.clone()
+        if !m.here { s.away = true; s.back = false } else if s.away { s.away = false; s.back = true }
+    }
+
+    fn press(mut s: State, id: str) { if s.all.find({ m => m.id == id }) is .Some(m) { s.follow(m.clone()) } }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Machine watch")
+        if s.of.is_empty() { page.text("You have no other machine yet. Once you link one, this tells you when it is back."); return page }
+        if s.all.any({ m => m.id == s.of }) {
+            page.big(if s.back { "${s.name} is back" } else if s.away { "${s.name} is away" } else { "${s.name} is here" })
+            page.quiet(if s.away { "You are told as soon as it is back." } else { "When it goes and comes back, you are told." })
+        } else { page.text("${s.name} is not one of your machines now.") }
+        let others = s.all.filter({ m => !m.this })
+        if others.len() > 1 { page.text("Watch for"); for m in others { page.tick(m.id, m.name, m.id == s.of) } }
+        if s.back { page.line("${s.name} is back") }
+        page
+    }
+}
+
+fn State.follow(mut s: State, m: ext_wire.page.Machine) {
+    if s.of == m.id { return }
+    s.of = m.id.clone()
+    s.name = m.name.clone()
+    s.away = !m.here
+    s.back = false
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+fn at(id: str, name: str, kind: str, here: bool) -> ext_wire.page.Machine { ext_wire.page.Machine { id: id.clone(), name: name.clone(), kind: kind.clone(), here, this: id == "a" } }
+
+test "it says that the laptop is back, once, and only after it was away" {
+    let s = State.start()
+    assert State.view(s).wrong().is_none() && State.view(s).line.is_empty()
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("b", "Shed", "box", true), at("c", "Fern's laptop", "laptop", true)])
+    assert s.of == "c" && State.view(s).line.is_empty()
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("b", "Shed", "box", false), at("c", "Fern's laptop", "laptop", false)])
+    assert s.away && State.view(s).line.is_empty()
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("b", "Shed", "box", true), at("c", "Fern's laptop", "laptop", true)])
+    assert State.view(s).line == "Fern's laptop is back" && State.view(s).wrong().is_none()
+    // It goes again, so that it can come back again.
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("c", "Travel book", "laptop", false)])
+    assert State.view(s).line.is_empty() && s.name == "Travel book"
+}
+
+test "another one can be chosen, and one that is no longer yours is not back" {
+    let s = State.start()
+    State.machines(mut s, [at("b", "Shed", "box", false), at("c", "Laptop", "laptop", false)])
+    State.press(mut s, "b")
+    assert s.of == "b" && s.away
+    State.machines(mut s, [at("c", "Laptop", "laptop", true)])
+    assert State.view(s).line.is_empty()
+    State.machines(mut s, [at("b", "Shed", "box", true)])
+    assert State.view(s).line == "Shed is back"
+}

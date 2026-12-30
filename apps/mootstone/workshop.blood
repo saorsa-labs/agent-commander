@@ -29,15 +29,43 @@ pub struct App {
     pub from: str = ""
     /// The hash of the parcel that it came in.
     pub parcel: str = ""
+    /// What it may besides its page, out of `NEEDS`. The list lies beside the program that is opened.
+    pub needs: Vec<str> = []
+    /// When that program was put there, so that another one is noticed.
+    pub stamp: u64 = 0
+    /// Which program it was when it said its name. One that keeps watch cannot call itself something else as it goes.
+    pub named: u64 = 0
+    /// When you chose it to keep watch, in milliseconds since 1970.
+    pub chosen: u64 = 0
+    /// What it had standing on Fae's page last, and since when.
+    pub line: str = ""
+    pub line_at: u64 = 0
 }
+
+/// All that an app can have besides its page: to know which of your own machines are here, and a line on Fae's page.
+pub const NEEDS: [str; 2] = ["machines", "line"]
+/// Where an app says what it needs. It stands beside the program.
+const NEEDED: str = "needs.json"
+/// How much an app that keeps watch may keep.
+pub const MOST_KEPT: u64 = 1_048_576
 
 pub enum Chore {
     Look
     Drop(str)
     /// Takes the last change back.
     Back(str)
-    /// Writes down what an app calls itself.
-    Call(str, str)
+    /// Writes down what an app calls itself, and which program it was.
+    Call(str, str, u64)
+    /// Finds out how to run the app that keeps watch. The number is that of its start.
+    Watch(str, u64)
+    /// Whether it has kept too much by now.
+    Weigh(str, u64)
+    /// You want this one to keep watch.
+    Choose(str, u64)
+    /// What it has standing on Fae's page, and since when.
+    Line(str, str, u64)
+    /// Tells you something through the system: the name of the app, and what it says.
+    Tell(str, str)
     /// Finds out how to run an app, by its id, in the sandbox. The number is that of the page that waits for it.
     Open(str, u64)
     /// The same for a program in any folder.
@@ -47,6 +75,9 @@ pub enum Chore {
 pub enum Done {
     Apps(Vec<App>)
     Ready(u64, std.Result<std.sys.Command, str>)
+    Watch(u64, std.Result<std.sys.Command, str>)
+    Heavy(u64, bool)
+    Nothing
 }
 
 /// Something to be made, or changed, and the program that is to do it.
@@ -71,9 +102,13 @@ pub fn brief(app: App, folder: str, skill: str, fenced: bool) -> str {
         out.push("What it remembers for its owner has to survive the change.\n")
     }
     out.push("It is a small app that opens on a page of MootStone, a desktop app. Write it in Blood ($BLOOD), unless another language is asked for above. Blood is new, so read its skill before you write any: $skill. How such an app is made, with a whole example, is in $GUIDE\n")
+    out.push("Besides its page it can be told which of the owner's own machines are here, also while its page is closed, and have one line on Fae's page, which is how it tells the owner of something. The guide says how, under \"An app that keeps watch\". Use that only when the wish needs it.\n")
     out.push("Work only in this folder: $folder. Test the app, use it once in your mind as its owner would, and leave it as one program, bin/panel, ready to run. ${if fenced { "Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. If something is missing on this computer, stop and say what and why." } else { "If something is missing on this computer, say what and why, and ask before you install it." }} At the end, say in one or two plain sentences what you made, for somebody who does not program.")
     out
 }
+
+/// Writes something down about an app that there is.
+fn note(own: str, id: str, how: |mut App|) needs { std.sys.Fs } { if good(id) && read(own, id) is .Some(x) { let a = x.clone(); how(mut a); keep(own, a) } }
 
 fn made(own: str) -> str { std.path.join(own, "made") }
 
@@ -106,9 +141,38 @@ fn put_up(own: str, id: str) -> bool needs { std.sys.Fs } {
         let done = try std.sys.Fs.write_all(fd, bytes.view_of())
         std.sys.Fs.close(move fd)?
         done?
+        // The list of the one before never stays for the one after it.
+        std.sys.Fs.write_atomic("${stage(own, id)}/$NEEDED", std.bytes.of_str(std.json.encode(needs(folder(own, id)))))?
         std.sys.Fs.rename("$to.new", to)?
         true
     } catch { _ => false }
+}
+
+/// What the app in this folder says that it needs. What there is not is left out.
+fn needs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = try { std.json.decode<Vec<str>>(std.text.from_utf8_slice(std.sys.Fs.read_regular_bounded_nofollow("$dir/$NEEDED", 4_096)?.view_of())?)? } catch { _ => return [] }
+    [x.clone() for x in NEEDS if all.contains(x)]
+}
+
+/// How much is in a folder. It stops counting once that is more than an app may keep.
+fn weight(dir: str, deep: u64) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => [] } {
+        // A name takes room too.
+        sum += 256
+        match try std.sys.Fs.stat("$dir/${e.name}") {
+            .Ok(st) => if st.kind is .Dir { sum += if deep == 0 { MOST_KEPT } else { weight("$dir/${e.name}", deep - 1) } } else { sum += st.len }
+            .Err(_) => {}
+        }
+        if sum > MOST_KEPT { break }
+    }
+    sum
+}
+
+/// Whether an app has kept more than it may.
+fn heavy(own: str, apart: str, id: str) -> bool needs { std.sys.Fs } {
+    let real = try { std.sys.Fs.resolve(stage(own, id))? } catch { _ => return false }
+    weight(std.path.join(apart, ext_host.own_name(real)), 8) > MOST_KEPT
 }
 
 /// Copies the work, so that a change can be taken back. The disk shares what is the same, where it can.
@@ -201,9 +265,12 @@ fn all(own: str) -> Vec<App> needs { std.sys.Fs } {
 fn settle(own: str, mut a: App) needs { std.sys.Fs } {
     a.ready = stands(stage(own, a.id)) || (a.went is .Well && put_up(own, a.id))
     a.back = stands(before(own, a.id)) && a.went is .Well
+    // What a friend gave you is a program that nobody here built, so it gets nothing besides its page.
+    a.needs = if a.from.is_empty() { needs(stage(own, a.id)) } else { [] }
+    a.stamp = match try std.sys.Fs.stat("${stage(own, a.id)}/${ext_host.PROGRAM}") { .Ok(st) => st.modified.ns.to_u64(), .Err(_) => 0 }
 }
 
-pub fn chore(own: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.Process } {
+pub fn chore(own: str, c: Chore, path: str = "") -> Done needs { std.sys.Fs, std.sys.Process } {
     let apart = if own.is_empty() { "" } else { std.path.join(own, "apart") }
     match c {
         .Look => {}
@@ -213,7 +280,12 @@ pub fn chore(own: str, c: Chore) -> Done needs { std.sys.Fs, std.sys.Process } {
             let _ = try std.sys.Fs.remove_tree("${made(own)}/$id")
         }
         .Back(id) => take_back(own, id)
-        .Call(id, called) => if good(id) && read(own, id) is .Some(x) { let a = x.clone(); a.called = called.clone(); keep(own, a) }
+        .Call(id, called, stamp) => note(own, id, { mut a => a.called = called.clone(); a.named = stamp })
+        .Choose(id, at) => note(own, id, { mut a => a.chosen = at })
+        .Line(id, line, at) => note(own, id, { mut a => a.line = line.clone(); a.line_at = at })
+        .Watch(id, n) => return .Watch(n, if !good(id) { .Err("There is no such app.") } else if heavy(own, apart, id) { .Err(mootstone.watch.HEAVY) } else { ext_host.prepare(std.os.target(), stage(own, id), apart) })
+        .Tell(called, what) => { if std.os.target() is .Linux { mootstone.watch.notice(path, called, what) }; return .Nothing }
+        .Weigh(id, n) => return .Heavy(n, good(id) && heavy(own, apart, id))
         .Open(id, n) => return .Ready(n, if good(id) { ext_host.prepare(std.os.target(), stage(own, id), apart) } else { .Err("There is no such app.") })
         .Ready(dir, n) => return .Ready(n, ext_host.prepare(std.os.target(), dir, apart))
     }
@@ -249,6 +321,10 @@ fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Cha
     a.went = match r { .Ok(_) => if up { .Well } else { .Badly }, .Err(.Stopped) => .Stopped, .Err(_) => .Badly }
     a.said = match r { .Ok(said) => mootstone.making.plain(said, 4_000), .Err(why) => mootstone.making.say(why, a.by) }
     settle(own, mut a)
+    // It went on while it was being changed.
+    if read(own, a.id) is .Some(x) { a.called = x.called.clone(); a.named = x.named; a.chosen = x.chosen; a.line = x.line.clone(); a.line_at = x.line_at }
+    // The one that was made last keeps watch, until you choose another.
+    if a.chosen == 0 && a.went is .Well && a.needs.contains("line") { a.chosen = (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
     keep(own, a)
     a
 }

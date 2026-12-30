@@ -95,13 +95,45 @@ test "the example of a small app counts, and remembers when it is opened again" 
     }
 }
 
+fn mine(here: bool) -> Vec<ext_wire.page.Machine> { [ext_wire.page.Machine { id: "a", name: "Desktop", kind: "desktop", here: true, this: true }, ext_wire.page.Machine { id: "b", name: "Laptop", kind: "laptop", here }] }
+
+test "the example that keeps watch says that a machine is back, also when it came back while nobody watched" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        let b = ext_host.bench.make("watch")?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let a = ext_host.bench.begin(b, "watch")?
+        // Nobody looks at its page.
+        a.seen(false)
+        a.know(mine(true))
+        let _ = go_on(mut a, 5_000, { a => texts(a).contains("Laptop is here") })
+        assert texts(a).contains("Laptop is here") && a.line().is_empty()
+        a.know(mine(false))
+        let _ = go_on(mut a, 3_000, { a => texts(a).contains("Laptop is away") })
+        assert texts(a).contains("Laptop is away") && a.line().is_empty()
+        a.know(mine(true))
+        let _ = go_on(mut a, 3_000, { a => !a.line().is_empty() })
+        assert a.line() == "Laptop is back"
+        a.know(mine(false))
+        let _ = go_on(mut a, 3_000, { a => a.line().is_empty() })
+        assert a.line().is_empty()
+        let _ = a.end(ext_host.bench.now())
+        let again = ext_host.bench.begin(b, "watch")?
+        again.seen(false)
+        again.know(mine(true))
+        let _ = go_on(mut again, 5_000, { a => !a.line().is_empty() })
+        assert again.line() == "Laptop is back"
+        let _ = again.end(ext_host.bench.now())
+    }
+}
+
 test "one that ends, or cannot be read, is let go of" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
         ends("crash", { w => w is .Ended })?
         ends("junk", { w => w is .Garbled(_) })?
         ends("huge", { w => w is .Garbled(_) })?
         ends("frame", { w => w is .Garbled(_) })?
-        ends("version", { w => w == .Version(3) })?
+        ends("version", { w => w == .Version(9) })?
         ends("wrong", { w => w is .Unasked })?
     }
 }

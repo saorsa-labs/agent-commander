@@ -1,5 +1,8 @@
 #include "desktop.h"
 #import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 
 int32_t desktop_held(float *out, size_t len) {
     if (len < 3 || !NSThread.isMainThread) return -1;
@@ -42,4 +45,33 @@ uint32_t desktop_down(void) {
         NSEventModifierFlags f = NSEvent.modifierFlags;
         return ((f & NSEventModifierFlagCommand) ? 1u : 0u) | ((f & NSEventModifierFlagShift) ? 2u : 0u) | ((f & NSEventModifierFlagOption) ? 4u : 0u) | ((f & NSEventModifierFlagControl) ? 8u : 0u);
     }
+}
+
+uint32_t desktop_tell(const uint8_t *title, size_t title_len, const uint8_t *words, size_t words_len) {
+    @autoreleasepool {
+        // Outside of an app the centre does not exist, and asking for it ends the program.
+        NSBundle *app = NSBundle.mainBundle;
+        if (!app.bundleIdentifier || ![app.bundlePath.pathExtension isEqualToString:@"app"]) return 0;
+        UNMutableNotificationContent *what = [UNMutableNotificationContent new];
+        NSString *head = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
+        NSString *body = [[NSString alloc] initWithBytes:words length:words_len encoding:NSUTF8StringEncoding];
+        if (!head || !body) return 0;
+        what.title = head;
+        what.body = body;
+        UNUserNotificationCenter *centre = UNUserNotificationCenter.currentNotificationCenter;
+        // Provisional: macOS asks nothing, and shows it without a banner until the person wants more of them.
+        [centre requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionProvisional
+                              completionHandler:^(BOOL granted, NSError *error) {
+            (void)error;
+            if (!granted) return;
+            [centre addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"watch" content:what trigger:nil] withCompletionHandler:nil];
+        }];
+        return 1;
+    }
+}
+
+uint64_t desktop_woke(void) {
+    struct timeval at = {0, 0};
+    size_t len = sizeof at;
+    return sysctlbyname("kern.waketime", &at, &len, NULL, 0) == 0 && at.tv_sec > 0 ? (uint64_t)at.tv_sec : 0;
 }

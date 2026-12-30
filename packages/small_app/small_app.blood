@@ -20,9 +20,12 @@ pub trait App {
     fn enter(mut s: Self, id: str) {}
     /// So many milliseconds have gone by, for a page that asked for `every`. After the page was away it can be many.
     fn beat(mut s: Self, ms: u64) {}
+    /// These are your machines now. Only for an app with `machines` in its `needs.json`: at its start, whenever one comes
+    /// or goes, and also while nobody looks at its page.
+    fn machines(mut s: Self, all: [ext_wire.page.Machine]) {}
 }
 
-pub struct Page { pub title: str, pub parts: Vec<ext_wire.page.Part> = [], pub every: u64 = 0 }
+pub struct Page { pub title: str, pub parts: Vec<ext_wire.page.Part> = [], pub every: u64 = 0, pub line: str = "" }
 
 pub fn Page.new(title: str) -> Page { Page { title: title.clone() } }
 
@@ -61,8 +64,12 @@ pub fn Page.paper(mut p: Page, id: str, value: str, hint: str) { p.parts.push(.F
 /// Asks for a beat about this often while the page is seen, from 200 to 60000 milliseconds.
 pub fn Page.every(mut p: Page, ms: u64) { p.every = ms }
 
+/// What stands on Fae's page now, for as long as it is so. Only for an app with `line` in its `needs.json`. MootStone puts
+/// the name of the app before it and the time behind it, and tells you when it is new.
+pub fn Page.line(mut p: Page, value: str) { p.line = value.clone() }
+
 /// Why MootStone would not show this page, if it would not. For the tests of an app.
-pub fn Page.wrong(p: Page) -> Option<str> { ext_wire.page.wrong(p.title, p.parts, p.every) }
+pub fn Page.wrong(p: Page) -> Option<str> { ext_wire.page.wrong(p.title, p.parts, p.every, p.line) }
 
 /// In the only folder that the app can write to, which is the one it is started in.
 const KEPT: str = "state.json"
@@ -97,6 +104,7 @@ fn talk<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.St
                 .Action { action_id } => small_app.App.press<T>(mut s, action_id)
                 .Square { id, index } => small_app.App.square<T>(mut s, id, index)
                 .Typed { id, text, enter } => { small_app.App.typed<T>(mut s, id, text); if enter { small_app.App.enter<T>(mut s, id) } }
+                .Machines { all } => small_app.App.machines<T>(mut s, all)
                 .Beat { ms } => {
                     small_app.App.beat<T>(mut s, ms)
                     since += ms
@@ -121,8 +129,8 @@ fn show<T: App>(number: u32, s: T) needs { std.sys.Stdio } fails { std.sys.IoErr
     let page = small_app.App.view<T>(s)
     let why = page.wrong() ?? ""
     if why.is_empty() {
-        let Page { title, parts, every } = move page
-        if say(number, .View { title, nodes: move parts, every })? { return }
+        let Page { title, parts, every, line } = move page
+        if say(number, .View { title, nodes: move parts, every, line })? { return }
         why = "too much text"
     }
     // Said on the page itself, because MootStone would end the app and say only that it cannot be read.

@@ -1,0 +1,297 @@
+/// Tests of the app that keeps watch. No program runs here: what one says is handed in.
+namespace mootstone.watch
+
+fn app(id: str, called: str) -> mootstone.workshop.App {
+    mootstone.workshop.App { id: id.clone(), wishes: ["Tell me when my laptop is back"], by: "Plain", went: .Well, said: "It watches.", ready: true, called: called.clone(), needs: ["machines", "line"], stamp: 7, named: 7 }
+}
+
+fn bench() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, clock: "14:10", unix_ms: home.demo.NOW * 1000, now_ms: 1_000_000 }
+    s.take(home.demo.make(), "14:10")
+    read(mut s, 5_000, 0)
+    s.making.apps = [app("app-5", "Machine watch")]
+    look(mut s)
+    s.jobs = []
+    s
+}
+
+fn view(title: str) -> Option<ext_wire.session.View> { .Some(ext_wire.session.View { number: 1, title: title.clone(), nodes: [] }) }
+
+fn says(mut s: mootstone.shore.State, line: str) { hear(mut s, .Up, view("Machine watch"), line) }
+
+fn shown(s: mootstone.shore.State) -> str {
+    let all: Vec<mootstone.shore.Block> = []
+    fill(s, mut all)
+    let out = ""
+    for b in all { match b { .One { name, line, .. } => out.push("$name: $line"), .Press(x) => out.push(" [${x[0].0}]"), _ => {} } }
+    out
+}
+
+test "it runs from the start, one at a time, and the newest one or the one that you chose" {
+    let s = mootstone.shore.State { front: true, unix_ms: 100, now_ms: 1 }
+    look(mut s)
+    assert s.watch.id.is_empty() && s.jobs.is_empty()
+    s.making.apps = [app("app-5", "One")]
+    look(mut s)
+    let n = s.watch.n
+    assert s.watch.id == "app-5" && s.jobs.any({ j => j is .App(.Watch(id, m)) && id == "app-5" && m == n })
+    look(mut s)
+    assert s.watch.n == n
+    // A changed program is another one.
+    s.making.apps[0].stamp = 8
+    look(mut s)
+    assert s.watch.n == n + 1
+    let two = app("app-9", "Two")
+    two.chosen = 1_000
+    let _ = try s.making.apps.insert(0, two)
+    look(mut s)
+    assert s.watch.id == "app-9" && s.record.any({ f => f.text.contains("\"One\" keeps watch no longer") })
+    mootstone.making.press(mut s, .Choose("app-5"))
+    look(mut s)
+    assert s.watch.id == "app-5"
+    // One that is made after that takes over from the one that you chose.
+    let three = app("app-10", "Three")
+    three.chosen = 5_000
+    let _ = try s.making.apps.insert(0, three)
+    look(mut s)
+    assert s.watch.id == "app-10"
+    // What a friend gave you never does, and neither does one without a line.
+    s.making.apps = [app("app-5", "One")]
+    s.making.apps[0].from = "Rowan"
+    look(mut s)
+    assert s.watch.id.is_empty()
+    s.making.apps[0].from = ""
+    s.making.apps[0].needs = ["machines"]
+    look(mut s)
+    assert s.watch.id.is_empty()
+}
+
+test "its line stands on Fae's page with its name and the time, and is told once" {
+    let s = bench()
+    says(mut s, "")
+    assert shown(s).is_empty()
+    s.front = false
+    says(mut s, "Laptop is back")
+    assert shown(s).starts_with("Machine watch: Laptop is back · ")
+    assert s.watch.tell is .Some((a, b)) && a == "Machine watch" && b == "Laptop is back"
+    assert s.jobs.any({ j => j is .App(.Line(_, l, _)) && l == "Laptop is back" })
+    s.watch.tell = .None
+    says(mut s, "Laptop is back")
+    assert s.watch.tell.is_none()
+    // It is not told again when MootStone is opened the next time.
+    let again = mootstone.shore.State { unix_ms: s.unix_ms + 1, now_ms: 5 }
+    again.making.apps = s.making.apps.clone()
+    look(mut again)
+    // It has started, and has not said anything yet.
+    hear(mut again, .Up, .None, "")
+    assert again.watch.line == "Laptop is back"
+    says(mut again, "Laptop is back")
+    assert again.watch.tell.is_none() && again.watch.line == "Laptop is back" && again.watch.at == s.watch.at
+}
+
+test "whoever looks at Fae's page is not told, and in front of another page it stands above the box" {
+    let s = bench()
+    s.go_to(.Fae)
+    says(mut s, "Laptop is back")
+    assert s.watch.tell.is_none() && s.notice.is_empty()
+    let s = bench()
+    s.go_to(.You)
+    says(mut s, "Laptop is back")
+    assert s.watch.tell.is_none() && s.notice == "Machine watch: Laptop is back"
+}
+
+test "one that talks all the time is not followed, and tells you only a few times a day" {
+    let s = bench()
+    s.front = false
+    let (changes, tells) = (0u64, 0u64)
+    let last = ""
+    // Another line every second, for a day.
+    for i in 0..86_400u64 {
+        s.now_ms += 1_000
+        s.unix_ms += 1_000
+        says(mut s, "Line $i")
+        if s.watch.line != last { last = s.watch.line.clone(); changes += 1 }
+        if std.mem.take(mut s.watch.tell).is_some() { tells += 1 }
+        s.jobs = []
+    }
+    assert changes <= 1_440 && tells == TELLS
+    // That it stopped is told all the same.
+    hear(mut s, .Gone(.WontStart("There is no sandbox.")), .None, "")
+    assert s.watch.tell is .Some((_, w)) && w.contains("nobody is watching")
+    mootstone.making.press(mut s, .Again)
+    // What is over goes at once.
+    says(mut s, "")
+    assert s.watch.line.is_empty()
+}
+
+test "one that falls starts again, and rests after three times in a minute, and says so" {
+    let s = bench()
+    s.front = false
+    says(mut s, "Laptop is back")
+    s.watch.tell = .None
+    for i in 0..2 {
+        let n = s.watch.n
+        hear(mut s, .Gone(.Ended), .None, "")
+        assert s.watch.rests.is_none() && shown(s).contains("Laptop is back")
+        hear(mut s, .Gone(.Ended), .None, "")
+        look(mut s)
+        assert s.watch.n == n
+        s.now_ms += AGAIN_MS
+        look(mut s)
+        assert s.watch.n == n + 1
+    }
+    hear(mut s, .Gone(.NoAnswer), .None, "")
+    assert shown(s) == "Machine watch: stopped at 14:10, so nobody is watching [Start it again]"
+    assert s.watch.tell is .Some((_, w)) && w.contains("nobody is watching")
+    s.now_ms += 10_000_000
+    let n = s.watch.n
+    look(mut s)
+    assert s.watch.n == n
+    mootstone.making.press(mut s, .Again)
+    assert s.watch.n == n + 1 && s.watch.rests.is_none()
+    // Now and then is no reason to rest, and one that cannot start at all does not try for ever.
+    for _ in 0..10 { s.now_ms += 40_000; hear(mut s, .Gone(.Ended), .None, ""); s.now_ms += AGAIN_MS; look(mut s) }
+    assert s.watch.rests.is_none()
+    hear(mut s, .Gone(.WontStart("There is no sandbox.")), .None, "")
+    assert s.watch.rests is .Some((_, why)) && why == "There is no sandbox."
+}
+
+test "one that has kept too much is ended" {
+    let s = bench()
+    s.now_ms += MINUTE_MS
+    look(mut s)
+    let n = s.watch.n
+    assert s.jobs.any({ j => j is .App(.Weigh(_, m)) && m == n })
+    mootstone.pages.hear(mut s, .App(.Heavy(n - 1, true)))
+    mootstone.pages.hear(mut s, .App(.Heavy(n, false)))
+    assert s.watch.rests.is_none()
+    mootstone.pages.hear(mut s, .App(.Heavy(n, true)))
+    // The window ends what runs under another number.
+    assert s.watch.rests is .Some((_, why)) && why == HEAVY && s.watch.n == n + 1 && s.watch.how is .Some(.Err(_))
+    // It would only stop again.
+    assert shown(s).contains("nobody is watching") && !shown(s).contains("Start it again")
+    let stood = s.watch.n
+    mootstone.making.press(mut s, .Open("app-5"))
+    assert s.watch.rests.is_some() && s.watch.n == stood
+}
+
+test "it cannot call itself something else as it goes, or like somebody you know" {
+    let s = bench()
+    let .Some(who) = s.home.clone().map({ move h => h.people[0].name.clone() }) else { assert false; return }
+    hear(mut s, .Up, view(who), "Laptop is back")
+    assert shown(s).starts_with("Machine watch: ")
+    // Another program may.
+    s.making.apps[0].stamp = 8
+    look(mut s)
+    hear(mut s, .Up, view("Laptop watch"), "Laptop is back")
+    assert shown(s).starts_with("Laptop watch: ")
+    s.making.apps[0].stamp = 9
+    look(mut s)
+    for name in [who.clone(), "Fae", "MootStone"] { s.making.apps[0].called = name.clone(); assert shown(s).starts_with("Your app: ") }
+}
+
+test "it is told of your own machines and of nobody else's, under ids of its own" {
+    let s = bench()
+    let .Some(h) = s.home else { assert false; return }
+    let .Some(all) = machines(s, s.watch.id) else { assert false; return }
+    assert all.len() == h.machines.len() && all[0].this && all[0].here
+    for i in 0..all.len() { assert all[i].name == h.machines[i].name && all[i].id != h.machines[i].id && all[i].id.len() == 16 && all[i].here == (i == 0 || h.machines[i].standing.here()) }
+    // The ids stay, and are others for another app.
+    assert machines(s, s.watch.id) == .Some(all.clone())
+    s.making.apps = [app("app-6", "Other")]
+    look(mut s)
+    assert machines(s, s.watch.id) is .Some(x) && x[0].id != all[0].id
+    // While x0x does not say, nothing is said to have gone.
+    s.slow = true
+    assert machines(s, s.watch.id).is_none()
+    s.slow = false
+    s.making.apps[0].needs = ["line"]
+    assert machines(s, s.watch.id).is_none()
+}
+
+/// Your laptop as x0x says it is at this time. The other machines are here.
+fn hears(mut s: mootstone.shore.State, now: u64, up: u64, here: bool, woke: u64 = 0) -> Option<bool> {
+    if s.home is .Some(h) {
+        let h = h.clone()
+        h.up = .Some(up)
+        for i in 0..h.machines.len() { h.machines[i].standing = if i != 1 || here { .Here } else { .Quiet(5_000) } }
+        s.take(move h, "14:10")
+    }
+    read(mut s, now, woke)
+    machines(s, s.watch.id).map({ move all => all[1].here })
+}
+
+test "after this computer slept, or x0x started, a machine that was not heard yet is not away" {
+    let s = bench()
+    s.sense = Sense {}
+    let up: u64 = 100_000
+    assert hears(mut s, 1_000, up, true) == .Some(true)
+    // It slept for an hour. Nobody was heard meanwhile, and the laptop only says after eight minutes that it is there.
+    assert hears(mut s, 4_600, up, false) == .Some(true)
+    for t in 0..96u64 { assert hears(mut s, 4_605 + t * 5, up, false) == .Some(true) }
+    assert hears(mut s, 5_085, up, true) == .Some(true)
+    // The next time it does not come, and that is told once it is sure.
+    assert hears(mut s, 9_000, up, false) == .Some(true)
+    for t in 1..132u64 { assert hears(mut s, 9_000 + t * 5, up, false) == .Some(true) }
+    assert hears(mut s, 9_000 + LISTEN_SECS, up, false) == .Some(false)
+    // One that was away stays away, and is back as soon as it is heard.
+    assert hears(mut s, 13_000, up, false) == .Some(false)
+    assert hears(mut s, 13_005, up, true) == .Some(true)
+    // The same when MootStone was only opened after the computer woke.
+    let s = bench()
+    s.sense = Sense {}
+    assert hears(mut s, 20_000, up, false, 19_900).is_none()
+    assert hears(mut s, 20_005, up, true, 19_900) == .Some(true)
+    assert hears(mut s, 20_010, up, false, 19_900) == .Some(true)
+    // A clock that was put back by a day does not make it wait for a day.
+    let s = bench()
+    s.sense = Sense {}
+    assert hears(mut s, 100_000, up, true) == .Some(true)
+    assert hears(mut s, 10_000, up, false) == .Some(true)
+    for t in 1..132u64 { assert hears(mut s, 10_000 + t * 5, up, false) == .Some(true) }
+    assert hears(mut s, 10_000 + LISTEN_SECS, up, false) == .Some(false)
+    // After a start of x0x nothing is known, so nothing is told until all are heard or it has listened long enough.
+    let s = bench()
+    s.sense = Sense {}
+    assert hears(mut s, 1_000, 5, false).is_none()
+    assert hears(mut s, 1_005, 10, true) == .Some(true)
+    let s = bench()
+    s.sense = Sense {}
+    assert hears(mut s, 1_000, LISTEN_SECS - 1, false).is_none()
+    assert hears(mut s, 1_001, LISTEN_SECS, false) == .Some(false)
+}
+
+test "one that does not keep watch still knows your machines on its own page, and one from a friend does not" {
+    let s = bench()
+    let two = app("app-9", "Two")
+    two.needs = ["machines"]
+    s.making.apps.push(two)
+    assert s.watch.id == "app-5" && machines(s, "app-9") is .Some(all) && all.len() > 1
+    s.making.apps[1].from = "Rowan"
+    assert machines(s, "app-9").is_none() && machines(s, "").is_none()
+}
+
+test "its page is the same program, and it cannot be shared" {
+    let s = bench()
+    s.tools = .Some([])
+    mootstone.making.press(mut s, .Open("app-5"))
+    assert on_page(s) && s.topic is .Panel && !s.jobs.any({ j => j is .App(.Open(_, _)) })
+    s.panel.stands = .Up
+    s.panel.shows = view("Machine watch")
+    let page = mootstone.shore.page(s)
+    assert page.any({ b => b is .Hint(t) && t.contains("keeps watch while MootStone is open") }) && !page.any({ b => b is .Press(all) && all.any({ x => x.0 == "Share it" }) })
+    // Another one takes over, and its page does not go on showing one that is ended.
+    let two = app("app-9", "Two")
+    two.chosen = 1_000
+    let _ = try s.making.apps.insert(0, two)
+    look(mut s)
+    assert !s.panel.is_on() && s.topic is .Fae
+}
+
+test "a wish to be told of a machine asks for an app, and other questions go to Fae" {
+    let s = bench()
+    let .Some(h) = s.home else { assert false; return }
+    let other = h.machines[1].name.clone()
+    for yes in ["Tell me when my laptop is back", "please let me know if my server goes away", "tell me as soon as one of my machines is quiet", "Tell me when $other is back"] { if !mootstone.making.awaited(s, yes) { std.test.fail_msg(yes) } }
+    for no in ["Tell me when the picnic is", "tell me about my laptop", "Is my laptop here?", "tell me when Rowan wrote", "my laptop"] { if mootstone.making.awaited(s, no) { std.test.fail_msg(no) } }
+}

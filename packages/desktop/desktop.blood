@@ -12,6 +12,8 @@ pub shareable extern service Native {
     fn bring(pid: u32, part: [u8]) -> u32 = "desktop_bring"
     fn seen() -> u32 = "desktop_seen"
     fn down() -> u32 = "desktop_down"
+    fn tell(title: [u8], words: [u8]) -> u32 = "desktop_tell"
+    fn woke() -> u64 = "desktop_woke"
 }
 
 @derive(Copy, Eq, Show)
@@ -43,6 +45,14 @@ pub fn bring(pid: u32, part: str) -> bool needs { Native } { let of = std.bytes.
 /// Whether any window of this app can be seen: it is not hidden, not in the Dock, and not all behind others. True where
 /// this cannot be known. Only for the thread that draws.
 pub fn seen() -> bool needs { Native } { Native.seen() != 0 }
+
+/// Hands the system a notice without a sound. It asks for no permission: macOS puts such a notice quietly into its list,
+/// with a button to keep or to turn off what comes from this app. The one before it is replaced. False where this cannot
+/// be done, which is also so for a program that is no app on macOS.
+pub fn tell(title: str, words: str) -> bool needs { Native } { let (a, b) = (std.bytes.of_str(title), std.bytes.of_str(words)); Native.tell(a.view_of(), b.view_of()) != 0 }
+
+/// When this computer woke up last, in seconds since 1970. 0 where that is not known, or when it has not slept.
+pub fn woke() -> u64 needs { Native } { Native.woke() }
 
 /// Whether Shift is down at this moment, whichever window has the keyboard, and before there is one. Never where this
 /// cannot be known.

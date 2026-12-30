@@ -240,6 +240,8 @@ pub struct State {
     pub talk: fae_client.talk.Talk = fae_client.talk.Talk.new()
     pub panel: mootstone.panel.Panel = mootstone.panel.Panel {}
     pub making: mootstone.making.Making = mootstone.making.Making {}
+    pub watch: mootstone.watch.Watch = mootstone.watch.Watch {}
+    pub sense: mootstone.watch.Sense = mootstone.watch.Sense {}
     pub changing: mootstone.changing.Changing = mootstone.changing.Changing {}
     pub handing: mootstone.handing.Handing = mootstone.handing.Handing {}
     /// The two pictures of a look that a friend gave you.
@@ -660,7 +662,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Name(i, text) => mootstone.naming.typed(mut s, i, move text)
         .Typed(text, how) => { if s.draft.text.is_empty() && s.to() is .Person(_, a) { s.bound = a.clone() }; s.draft.edit(move text, how); s.notice = ""; s.many = .None }
         .Go => match s.to() {
-            .Fae => if mootstone.making.wished(s.draft.text) && mootstone.making.can() && s.home.is_some() {
+            .Fae => if (mootstone.making.wished(s.draft.text) || mootstone.making.awaited(s, s.draft.text)) && mootstone.making.can() && s.home.is_some() {
                 // She has no hands for it herself, so it goes to where such things are made, and is asked there.
                 let wish = s.draft.text.trim().clone()
                 s.clear()
@@ -914,7 +916,7 @@ pub fn names(s: State) -> Vec<Block> {
 pub fn page(s: State) -> Vec<Block> {
     if s.leaf is .Some(l) { return mootstone.skin.pieces(l.log) }
     let out: Vec<Block> = []
-    if s.topic is .Fae { fae(s, mut out); mootstone.gift.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
+    if s.topic is .Fae { fae(s, mut out); mootstone.watch.fill(s, mut out); mootstone.gift.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }
     if s.topic is .Can { mootstone.can.fill(s, mut out); return out }
     if s.topic is .Panel { mootstone.panel.fill(s, mut out); return out }

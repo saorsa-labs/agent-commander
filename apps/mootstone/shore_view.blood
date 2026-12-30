@@ -926,7 +926,10 @@ fn spoken(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone
         .Held(_, _, _, _) | .Entry(_, _, _) | .Find(_) | .Own => mootstone.piece.draw(s, mut v, b, i)
         .One { tick, .. } if !tick.is_empty() => mootstone.piece.draw(s, mut v, b, i)
         .One { name, line, topic, wants, .. } => v.row_at("one", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            v.row("c", ui.Box { gap: 10.0, align: .Center, style: if wants { k.lit } else { k.plate } }) { mut v =>
+            let box = ui.Box { gap: 10.0, align: .Center }
+            // What an app says among Fae's words is only a line, unless it needs you.
+            if wants { box.style = k.lit } else if !(s.topic is .Fae) { box.style = k.plate } else { box.align = .Baseline }
+            v.row("c", box) { mut v =>
                 v.on_click(.Open(topic.clone()))
                 let who: Option<home.model.Person> = if topic is .Person(id) && s.home is .Some(h) { h.who(id) } else { .None }
                 v.describe(0u8, if who is .Some(p) { "$name, $line. ${p.proof}" } else { "$name, $line" })

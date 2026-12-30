@@ -1,8 +1,9 @@
 /// What a page can hold, what its program is told, and what it answers. Version 2 added the look of a text, the board,
-/// the field, the line with a tick and the beat. A program of version 1 is still understood.
+/// the field, the line with a tick and the beat. Version 3 added your machines and the line on Fae's page. Older programs
+/// are still understood, and are never told what they do not know.
 namespace ext_wire.page
 
-pub const VERSION: u16 = 2
+pub const VERSION: u16 = 3
 pub const OLDEST: u16 = 1
 
 pub const MOST_PARTS: u64 = 256
@@ -14,6 +15,10 @@ pub const MOST_ID: u64 = 64
 pub const MOST_TYPED: u64 = 32_768
 pub const MOST_FIELDS: u64 = 16
 pub const MOST_ACROSS: u64 = 24
+/// What it may have standing on Fae's page.
+pub const MOST_LINE: u64 = 160
+/// How many of your machines it is told of.
+pub const MOST_MACHINES: u64 = 64
 /// The squares of all boards of a page together.
 pub const MOST_SQUARES: u64 = 400
 /// How often a page can be told the time, in milliseconds.
@@ -47,6 +52,21 @@ pub enum Part {
     Tick { id: str, label: str, on: bool = false, away: str = "" }
 }
 
+/// One of your own machines, as a program is told of it. The id is made for this program alone and stays the same when
+/// the machine gets another name.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Machine {
+    pub id: str
+    pub name: str
+    /// What it seems to be, by its name: `laptop`, `desktop` or `box`.
+    pub kind: str = "box"
+    /// It answers now.
+    pub here: bool = false
+    /// It is the one that this runs on.
+    pub this: bool = false
+}
+
 /// What the program is told. It answers each with one word of its own.
 @derive(Eq, Show, std.Json)
 @std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
@@ -61,6 +81,9 @@ pub enum Told {
     Typed { id: str, text: str, enter: bool }
     /// So many milliseconds have gone by since the last beat.
     Beat { ms: u64 }
+    /// Which of your own machines there are, and whether they answer. Only for a program that may know, at its start and
+    /// whenever this changes.
+    Machines { all: Vec<Machine> }
     Stop
 }
 
@@ -68,8 +91,9 @@ pub enum Told {
 @std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
 pub enum Said {
     Ready { version: u16 }
-    /// `every` asks for a beat, in milliseconds. 0 is none.
-    View { title: str, nodes: Vec<Part>, every: u64 = 0 }
+    /// `every` asks for a beat, in milliseconds. 0 is none. `line` is what the program has standing on Fae's page now, if
+    /// it may have anything there.
+    View { title: str, nodes: Vec<Part>, every: u64 = 0, line: str = "" }
     Proposal { summary: str }
     Health { ok: bool }
     Stopped
@@ -83,10 +107,11 @@ fn plain(id: str) -> bool {
 }
 
 /// Why this cannot be shown, if it cannot.
-pub fn wrong(title: str, parts: [Part], every: u64) -> Option<str> {
+pub fn wrong(title: str, parts: [Part], every: u64, line: str) -> Option<str> {
     if title.is_empty() || title.len() > MOST_TITLE { return .Some("a title of the wrong length") }
     if parts.len() > MOST_PARTS { return .Some("too many parts") }
     if every != 0 && (every < SOONEST || every > LATEST) { return .Some("a beat that is too fast or too slow") }
+    if line.len() > MOST_LINE { return .Some("a line that is too long") }
     let ids: Vec<str> = []
     let (squares, fields): (u64, u64) = (0, 0)
     for p in parts {
