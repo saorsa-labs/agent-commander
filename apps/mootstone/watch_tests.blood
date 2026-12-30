@@ -8,7 +8,7 @@ fn app(id: str, called: str) -> mootstone.workshop.App {
 fn bench() -> mootstone.shore.State {
     let s = mootstone.shore.State { front: true, clock: "14:10", unix_ms: home.demo.NOW * 1000, now_ms: 1_000_000 }
     s.take(home.demo.make(), "14:10")
-    read(mut s, 5_000, 0)
+    read(mut s, 5_000, 5_000, 1)
     s.making.apps = [app("app-5", "Machine watch")]
     look(mut s)
     s.jobs = []
@@ -150,8 +150,13 @@ test "one that falls starts again, and rests after three times in a minute, and 
     mootstone.making.press(mut s, .Again)
     assert s.watch.n == n + 1 && s.watch.rests.is_none()
     // Now and then is no reason to rest, and one that cannot start at all does not try for ever.
-    for _ in 0..10 { s.now_ms += 40_000; hear(mut s, .Gone(.Ended), .None, ""); s.now_ms += AGAIN_MS; look(mut s) }
+    s.now_ms += 10_000_000
+    for _ in 0..HOUR_FALLS - 1 { s.now_ms += 40_000; hear(mut s, .Gone(.Ended), .None, ""); s.now_ms += AGAIN_MS; look(mut s) }
     assert s.watch.rests.is_none()
+    // One that falls every minute is of no use.
+    hear(mut s, .Gone(.Ended), .None, "")
+    assert s.watch.rests.is_some()
+    mootstone.making.press(mut s, .Again)
     hear(mut s, .Gone(.WontStart("There is no sandbox.")), .None, "")
     assert s.watch.rests is .Some((_, why)) && why == "There is no sandbox."
 }
@@ -209,56 +214,107 @@ test "it is told of your own machines and of nobody else's, under ids of its own
     assert machines(s, s.watch.id).is_none()
 }
 
-/// Your laptop as x0x says it is at this time. The other machines are here.
-fn hears(mut s: mootstone.shore.State, now: u64, up: u64, here: bool, woke: u64 = 0) -> Option<bool> {
+/// How x0x and this computer stand: when it is, what the clock that only counts says, for how long x0x runs, whether it
+/// is connected with anybody, and when the computer woke.
+struct At { now: u64, count: u64, up: u64 = 100_000, alone: bool = false, woke: u64 = 1 }
+
+fn at(now: u64) -> At { At { now, count: now } }
+
+/// Whether an app is told that your laptop is here, when x0x says this of it. The other machines are here.
+fn hears(mut s: mootstone.shore.State, t: At, here: bool) -> Option<bool> {
     if s.home is .Some(h) {
         let h = h.clone()
-        h.up = .Some(up)
+        h.up = .Some(t.up)
+        h.alone = t.alone
         for i in 0..h.machines.len() { h.machines[i].standing = if i != 1 || here { .Here } else { .Quiet(5_000) } }
         s.take(move h, "14:10")
     }
-    read(mut s, now, woke)
+    read(mut s, t.now, t.count, t.woke)
     machines(s, s.watch.id).map({ move all => all[1].here })
 }
 
-test "after this computer slept, or x0x started, a machine that was not heard yet is not away" {
+fn anew() -> mootstone.shore.State { let s = bench(); s.sense = Sense {}; s }
+
+/// It slept for an hour and woke at 14600, as macOS tells it, and as Linux does, where one clock stood still.
+fn slept(linux: bool, now: u64) -> At { At { now, count: if linux && now >= 14_600 { now - 3_600 } else { now }, woke: if linux { 0 } else if now >= 14_600 { 14_600 } else { 1 } } }
+
+/// The clock of the day was put back by a day, and the time at which the computer woke lies ahead now.
+fn back(now: u64) -> At { At { now, count: now + 90_000, woke: 95_000 } }
+
+test "after a sleep of this computer, a machine that was not heard yet is not away" {
+    for linux in [false, true] {
+        let s = anew()
+        for t in 0..200u64 { assert hears(mut s, slept(linux, 10_000 + t * 5), true) == .Some(true) }
+        // Nobody was heard meanwhile, and the laptop only says after eight minutes that it is there.
+        for t in 0..96u64 { assert hears(mut s, slept(linux, 14_600 + t * 5), false) == .Some(true) }
+        for t in 97..180u64 { assert hears(mut s, slept(linux, 14_600 + t * 5), true) == .Some(true) }
+        // Then it goes, and that is told, because x0x has listened long enough.
+        assert hears(mut s, slept(linux, 14_600 + LISTEN_SECS), false) == .Some(false)
+        assert hears(mut s, slept(linux, 14_605 + LISTEN_SECS), true) == .Some(true)
+    }
+}
+
+test "a time without network is not the going of every machine" {
+    let s = anew()
+    for t in 0..200u64 { assert hears(mut s, at(10_000 + t * 5), true) == .Some(true) }
+    let cut = at(12_000)
+    cut.alone = true
+    assert hears(mut s, cut, false) == .Some(true)
+    // It is connected again, and hears the laptop only later.
+    for t in 1..120u64 { assert hears(mut s, at(12_000 + t * 5), false) == .Some(true) }
+    for t in 120..180u64 { assert hears(mut s, at(12_000 + t * 5), true) == .Some(true) }
+    assert hears(mut s, at(12_000 + LISTEN_SECS), false) == .Some(false)
+    // The same when MootStone is opened without one, and when x0x did not answer for a while.
+    let s = anew()
+    cut.now = 20_000
+    cut.count = 20_000
+    assert hears(mut s, cut, false).is_none() && hears(mut s, at(20_005), false).is_none()
+    let s = anew()
+    assert hears(mut s, at(20_000), true) == .Some(true) && hears(mut s, at(21_200), false) == .Some(true)
+}
+
+test "after a start of MootStone or of x0x, nothing is told until it is sure" {
+    // MootStone was opened after the computer woke.
+    let s = anew()
+    let t = at(20_000)
+    t.woke = 19_900
+    assert hears(mut s, t, false).is_none()
+    t.now += 5
+    t.count += 5
+    assert hears(mut s, t, true) == .Some(true)
+    // Where nobody says when it woke, it may have been just now.
+    let s = anew()
+    let t = at(20_000)
+    t.woke = 0
+    assert hears(mut s, t, false).is_none()
+    // It has been awake for long, and x0x has only just started, or not.
+    let s = anew()
+    let t = at(20_000)
+    t.up = LISTEN_SECS - 1
+    assert hears(mut s, t, false).is_none()
+    t.up = LISTEN_SECS
+    assert hears(mut s, t, false) == .Some(false)
+}
+
+test "a clock of the day that is put right does not make it wait for ever" {
+    let s = anew()
+    assert hears(mut s, at(100_000), true) == .Some(true)
+    assert hears(mut s, back(10_000), false) == .Some(true)
+    for t in 1..180u64 { assert hears(mut s, back(10_000 + t * 5), false) == .Some(true) }
+    assert hears(mut s, back(10_000 + LISTEN_SECS), false) == .Some(false)
+}
+
+test "an older list from the disk does not undo what you chose" {
     let s = bench()
-    s.sense = Sense {}
-    let up: u64 = 100_000
-    assert hears(mut s, 1_000, up, true) == .Some(true)
-    // It slept for an hour. Nobody was heard meanwhile, and the laptop only says after eight minutes that it is there.
-    assert hears(mut s, 4_600, up, false) == .Some(true)
-    for t in 0..96u64 { assert hears(mut s, 4_605 + t * 5, up, false) == .Some(true) }
-    assert hears(mut s, 5_085, up, true) == .Some(true)
-    // The next time it does not come, and that is told once it is sure.
-    assert hears(mut s, 9_000, up, false) == .Some(true)
-    for t in 1..132u64 { assert hears(mut s, 9_000 + t * 5, up, false) == .Some(true) }
-    assert hears(mut s, 9_000 + LISTEN_SECS, up, false) == .Some(false)
-    // One that was away stays away, and is back as soon as it is heard.
-    assert hears(mut s, 13_000, up, false) == .Some(false)
-    assert hears(mut s, 13_005, up, true) == .Some(true)
-    // The same when MootStone was only opened after the computer woke.
-    let s = bench()
-    s.sense = Sense {}
-    assert hears(mut s, 20_000, up, false, 19_900).is_none()
-    assert hears(mut s, 20_005, up, true, 19_900) == .Some(true)
-    assert hears(mut s, 20_010, up, false, 19_900) == .Some(true)
-    // A clock that was put back by a day does not make it wait for a day.
-    let s = bench()
-    s.sense = Sense {}
-    assert hears(mut s, 100_000, up, true) == .Some(true)
-    assert hears(mut s, 10_000, up, false) == .Some(true)
-    for t in 1..132u64 { assert hears(mut s, 10_000 + t * 5, up, false) == .Some(true) }
-    assert hears(mut s, 10_000 + LISTEN_SECS, up, false) == .Some(false)
-    // After a start of x0x nothing is known, so nothing is told until all are heard or it has listened long enough.
-    let s = bench()
-    s.sense = Sense {}
-    assert hears(mut s, 1_000, 5, false).is_none()
-    assert hears(mut s, 1_005, 10, true) == .Some(true)
-    let s = bench()
-    s.sense = Sense {}
-    assert hears(mut s, 1_000, LISTEN_SECS - 1, false).is_none()
-    assert hears(mut s, 1_001, LISTEN_SECS, false) == .Some(false)
+    let two = app("app-9", "Two")
+    two.chosen = 1_000
+    let _ = try s.making.apps.insert(0, two)
+    let old = s.making.apps.clone()
+    mootstone.making.press(mut s, .Choose("app-5"))
+    look(mut s)
+    mootstone.making.found(mut s, move old)
+    look(mut s)
+    assert s.watch.id == "app-5"
 }
 
 test "one that does not keep watch still knows your machines on its own page, and one from a friend does not" {
@@ -292,6 +348,6 @@ test "a wish to be told of a machine asks for an app, and other questions go to 
     let s = bench()
     let .Some(h) = s.home else { assert false; return }
     let other = h.machines[1].name.clone()
-    for yes in ["Tell me when my laptop is back", "please let me know if my server goes away", "tell me as soon as one of my machines is quiet", "Tell me when $other is back"] { if !mootstone.making.awaited(s, yes) { std.test.fail_msg(yes) } }
-    for no in ["Tell me when the picnic is", "tell me about my laptop", "Is my laptop here?", "tell me when Rowan wrote", "my laptop"] { if mootstone.making.awaited(s, no) { std.test.fail_msg(no) } }
+    for yes in ["Tell me when my laptop is back", "please let me know if my server goes away", "tell me as soon as one of my machines is quiet", "Tell me when $other is back", "Tell me when my MacBook is back!"] { if !mootstone.making.awaited(s, yes) { std.test.fail_msg(yes) } }
+    for no in ["Tell me when the picnic is", "tell me about my laptop", "Is my laptop here?", "tell me when Rowan wrote", "my laptop", "tell me if my machine learning course is worth it", "let me know when my server bill is due", "tell me when my macros are done", "tell me when my computer science essay is due on Friday"] { if mootstone.making.awaited(s, no) { std.test.fail_msg(no) } }
 }

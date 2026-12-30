@@ -211,6 +211,10 @@ pub fn wished(text: str) -> bool {
     false
 }
 
+/// What is said of a machine that comes or goes, and what a machine is called.
+const STATES: [str; 12] = ["back", "here", "gone", "away", "quiet", "off", "online", "offline", "up", "down", "awake", "asleep"]
+const THINGS: [str; 9] = ["laptop", "desktop", "computer", "machine", "mac", "macbook", "imac", "pc", "server"]
+
 /// Whether you want to be told when something becomes of a machine of yours, which an app can keep watch for.
 pub fn awaited(s: mootstone.shore.State, text: str) -> bool {
     let t = text.trim().lower()
@@ -218,7 +222,9 @@ pub fn awaited(s: mootstone.shore.State, text: str) -> bool {
     for ask in ["tell me when ", "tell me if ", "tell me as soon as ", "let me know when ", "let me know if ", "let me know as soon as "] {
         if !t.starts_with(ask) { continue }
         let what = t[ask.len()..].clone()
-        for whose in ["my ", "one of my ", "any of my "] { for thing in ["laptop", "desktop", "computer", "machine", "mac", "server"] { if what.starts_with("$whose$thing") { return true } } }
+        let words = what.replace("?", " ").replace("!", " ").replace(".", " ").replace(",", " ").split(" ")
+        if !STATES.any({ x => words.contains(x) }) { return false }
+        for whose in ["my ", "one of my ", "any of my "] { if what.starts_with(whose) { for thing in THINGS { if words.contains(thing) || words.contains("${thing}s") { return true } } } }
         return s.home is .Some(h) && h.machines.any({ m => what.starts_with("${m.name.lower()} ") })
     }
     false
@@ -408,6 +414,8 @@ pub fn found(mut s: mootstone.shore.State, move all: Vec<mootstone.workshop.App>
         let mine = if s.making.now is .Some(w) { w.id == a.id } else { !(a.went is .Begun) && (old is .None || old is .Some(x) && (x.went is .Begun || x.wishes.len() < a.wishes.len())) }
         if mine { all.retain({ x => x.id != a.id }); let _ = try all.insert(0, move a) }
     }
+    // What you chose meanwhile may not be written down yet.
+    for i in 0..all.len() { if app(s, all[i].id) is .Some(x) && x.chosen > all[i].chosen { all[i].chosen = x.chosen } }
     s.making.apps = move all
 }
 

@@ -105,13 +105,13 @@ MootStone opens `bin/panel`. It has to be that one file, ready to run.
 
 | In the list | What it gives |
 |---|---|
-| `"machines"` | `fn machines(mut s: State, all: [ext_wire.page.Machine])` is called with the owner's own machines: at the start, and whenever one comes, goes or gets another name. Each has an `id`, a `name`, a `kind` (`laptop`, `desktop` or `box`, guessed from its name), and whether it is `here` and whether it is `this` one |
+| `"machines"` | `fn machines(mut s: State, all: [ext_wire.page.Machine])` is called with the owner's own machines: soon after the start, and whenever one comes, goes or gets another name. Each has an `id`, a `name`, a `kind` (`laptop`, `desktop` or `box`, guessed from its name), and whether it is `here` and whether it is `this` one |
 | `"line"` | `page.line(words)` in `view` is what stands on Fae's page for as long as it is so, up to 160 bytes. The app then goes on while MootStone is open, also when its page is closed |
 
 - [`examples/watch`](../examples/watch/) is the whole of such an app, made for "tell me when my laptop is back". Take its shape and not its wish: what is watched for, and when the line stands, comes from what the owner asked. "Has one gone quiet" is another app.
 - Say in the line what has happened, in a few words: `Laptop is back`. MootStone puts the name of the app before it and the time behind it, tells the owner when it is new, and takes a new one at most once a minute. Without a call to `page.line` the line is gone, so say nothing while there is nothing to say.
 - The state is kept, and `machines` is called again at every start. Compare with what you remember, so that nothing is told twice and nothing is missed.
-- `here` means that x0x has heard the machine in the last quarter of an hour, so one that slept for five minutes was never away. Nothing is told while x0x itself has not listened for long enough to be sure, such as after this computer slept.
+- `here` means that x0x has heard the machine in the last quarter of an hour, so one that slept for five minutes was never away. After a start of x0x, a sleep of this computer or a time without network, `machines` can be called up to a quarter of an hour late, because only then is it sure who is away. Until it is called, what you remember still stands.
 - You are not told the owner's machines while you write the app. Choose by `kind` or by the name in the wish, and let the owner choose another one on the page. Keep the `id`, because a name can change.
 - There is no beat while the page is closed. Such an app wakes only when a machine comes or goes.
 - The title of the page is its name on Fae's page, and the first one that a program gives itself stays.

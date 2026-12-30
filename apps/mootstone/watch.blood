@@ -6,20 +6,25 @@
 /// name that it cannot change as it goes. One that stopped says so, for its silence would look like good news.
 namespace mootstone.watch
 
-/// It is started again at once, but not more often than this in a minute.
+/// It is started again at once, but not more often than this in a minute, and in an hour.
 const FALLS: u64 = 3
+const HOUR_FALLS: u64 = 10
 const MINUTE_MS: u64 = 60_000
+const HOUR_MS: u64 = 3_600_000
 /// How long it waits before it starts again.
 const AGAIN_MS: u64 = 1_000
 /// How many times in a day it may tell you something while you do something else. Its line still changes.
 const TELLS: u64 = 6
 const DAY_MS: u64 = 86_400_000
-/// Every x0x says at least every ten minutes that it is there. Until this one has listened for that long, a machine that
-/// was not heard may be there all the same: after a start of x0x, and after this computer slept.
-const LISTEN_SECS: u64 = 660
-/// x0x is read every few seconds. After a longer pause than this it, or the computer, has not listened either.
-const PAUSE_SECS: u64 = 60
-pub const HEAVY: str = "It has kept more than it may."
+/// Every x0x says at least every ten minutes that it is there, and one of those words may be lost. Until this one has
+/// listened for that long, a machine that was not heard may be there all the same: after a start of x0x, after this
+/// computer slept, and after it was cut off from the network.
+const LISTEN_SECS: u64 = 900
+/// By how much the clock of the day and the one that counts may drift apart before one of them has jumped.
+const JUMP_SECS: u64 = 60
+/// x0x is read every few seconds. One that did not answer for so long may not have listened either.
+const PAUSE_SECS: u64 = 300
+pub const HEAVY: str = "It has kept more than it may, and cannot go on. Delete it, and have it made again."
 
 pub struct Watch {
     /// Which of your apps it is, or `""`.
@@ -49,22 +54,29 @@ pub struct Watch {
 
 /// What is known of your machines, as far as it is sure.
 pub struct Sense {
-    /// When x0x was read last, and when it paused last, in seconds since 1970.
+    /// How far the clock of the day was ahead of the one that counts, once x0x was read.
+    ahead: Option<i64> = .None
     last: u64 = 0
-    paused: u64 = 0
+    /// Since when x0x has listened without a pause, in seconds since 1970.
+    since: u64 = 0
     /// The ids of your machines, and whether each was there when that was last sure.
     known: Vec<(str, bool)> = []
 }
 
-/// x0x was read at this time, and this computer `woke` then, if that is known.
-pub fn read(mut s: mootstone.shore.State, now: u64, woke: u64) {
+/// x0x was read `now`, in seconds since 1970, when the clock that only counts stood at `count` seconds. This computer
+/// `woke` then, or 0 if the system does not say.
+pub fn read(mut s: mootstone.shore.State, now: u64, count: u64, woke: u64) {
     let .Some(h) = s.home else { return }
-    // A clock that was put back begins anew.
-    if s.sense.last > 0 && (now > s.sense.last + PAUSE_SECS || now < s.sense.last) { s.sense.paused = now }
-    if woke > s.sense.paused { s.sense.paused = std.num.min(woke, now) }
+    // On Linux that clock stands still while the computer sleeps. A clock of the day that was put right looks the same.
+    let ahead = now.to_i64() - count.to_i64()
+    match s.sense.ahead {
+        .None => s.sense.since = if woke > 0 && woke <= now && !h.alone { woke } else { now }
+        .Some(was) => if ahead - was > JUMP_SECS.to_i64() || was - ahead > JUMP_SECS.to_i64() || h.alone || now > s.sense.last + PAUSE_SECS { s.sense.since = now } else if woke > s.sense.since && woke <= now { s.sense.since = woke }
+    }
+    s.sense.ahead = .Some(ahead)
     s.sense.last = now
     // An x0x that does not say for how long it runs is taken as it is.
-    let sure = now >= s.sense.paused + LISTEN_SECS && (h.up ?? LISTEN_SECS) >= LISTEN_SECS
+    let sure = !h.alone && now >= s.sense.since + LISTEN_SECS && (h.up ?? LISTEN_SECS) >= LISTEN_SECS
     let known: Vec<(str, bool)> = []
     for m in h.machines {
         let here = m.this || m.standing.here()
@@ -82,6 +94,9 @@ fn who(s: mootstone.shore.State) -> Option<mootstone.workshop.App> {
     for a in s.making.apps { if may(a) && !(best is .Some(b) && b.chosen >= a.chosen) { best = .Some(a.clone()) } }
     best
 }
+
+/// Whether one is watching now.
+pub fn wakes(s: mootstone.shore.State) -> bool { !s.watch.id.is_empty() && s.watch.rests.is_none() }
 
 /// Its page is the open one, so that both are the same program.
 pub fn on_page(s: mootstone.shore.State) -> bool { !s.panel.id.is_empty() && s.panel.id == s.watch.id }
@@ -177,9 +192,9 @@ pub fn hear(mut s: mootstone.shore.State, stands: ext_wire.session.Stands, shows
         .Starting => {}
         .Gone(why) => {
             let now = s.now_ms
-            s.watch.falls.retain({ t => t + MINUTE_MS > now })
+            s.watch.falls.retain({ t => t + HOUR_MS > now })
             s.watch.falls.push(now)
-            if why is .WontStart(_) || s.watch.falls.len() >= FALLS { rest(mut s, why.say()) } else { s.watch.again = .Some(now + AGAIN_MS) }
+            if why is .WontStart(_) || s.watch.falls.len() >= HOUR_FALLS || s.watch.falls.filter({ t => t + MINUTE_MS > now }).len() >= FALLS { rest(mut s, why.say()) } else { s.watch.again = .Some(now + AGAIN_MS) }
         }
         .Up => {
             // Before its first page it has not said anything yet, also not that there is nothing to say.
@@ -235,7 +250,7 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
 
 /// What is said of this on the pages of the app itself.
 pub fn about(s: mootstone.shore.State, a: mootstone.workshop.App, mut out: Vec<mootstone.shore.Block>) {
-    if !may(a) { return }
+    if !may(a) || s.watch.id.is_empty() { return }
     if a.id != s.watch.id { out.push(.Hint("Another app keeps watch, and for now only one can.")); out.push(.Press([("Let this one watch", .Making(.Choose(a.id.clone())))])); return }
     let .Some((_, why)) = s.watch.rests else { out.push(.Hint("It keeps watch while MootStone is open, and says on Fae's page what it finds.")); return }
     out.push(.Say("Nobody is watching. $why"))

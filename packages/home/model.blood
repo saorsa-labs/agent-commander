@@ -170,6 +170,8 @@ pub struct Home {
     pub missing: Vec<str> = []
     /// For how many seconds x0x has been running, if it says so. At first it has not heard yet who is about.
     pub up: Option<u64> = .None
+    /// It is connected with nobody now, so it hears nobody.
+    pub alone: bool = false
     /// The agents that you marked as known and have not blocked.
     pub contacts: Vec<str> = []
     /// Which machine each agent was last heard from.
@@ -342,7 +344,7 @@ priv fn may_be(raw: home.wire.Raw, agent: str, who: str) -> bool {
 
 /// Turns a reading into the home. `now` is Unix time in seconds. `Home.call` gives it your own names for people.
 pub fn make(raw: home.wire.Raw, now: u64) -> Home {
-    let h = Home { me_id: raw.me.agent_id.clone(), missing: raw.missing.clone(), up: raw.uptime, owner: raw.me.user_id.clone() ?? "", labels: since(raw.version, 72) }
+    let h = Home { me_id: raw.me.agent_id.clone(), missing: raw.missing.clone(), up: raw.uptime, alone: raw.peers == .Some(0), owner: raw.me.user_id.clone() ?? "", labels: since(raw.version, 72) }
     h.link = match raw.me.user_identity_consented { .None => .Unsaid, .Some(told) => if h.owner.is_empty() { .NoOwner } else if told { .Told } else { .Quiet } }
     h.machines = machines(raw, now)
     h.rename([own(raw.me.human_name), own(raw.me.display_name), own(raw.me.machine_name)])

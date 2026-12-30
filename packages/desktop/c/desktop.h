@@ -29,6 +29,9 @@ uint32_t desktop_down(void);
 // so for a program that is no app.
 uint32_t desktop_tell(const uint8_t *title, size_t title_len, const uint8_t *words, size_t words_len);
 
-// When this computer woke up last, in seconds since 1970. 0 when it has not slept since it started, or where this is not
-// known.
+// When this computer woke up last, or started if it has not slept since, in seconds since 1970. 0 where this is not known.
 uint64_t desktop_woke(void);
+
+// While `on` is not 0, the system does not slow this program down when its window cannot be seen. The computer still
+// sleeps when it wants to.
+void desktop_attend(uint32_t on);

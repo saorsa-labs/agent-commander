@@ -71,7 +71,31 @@ uint32_t desktop_tell(const uint8_t *title, size_t title_len, const uint8_t *wor
 }
 
 uint64_t desktop_woke(void) {
-    struct timeval at = {0, 0};
-    size_t len = sizeof at;
-    return sysctlbyname("kern.waketime", &at, &len, NULL, 0) == 0 && at.tv_sec > 0 ? (uint64_t)at.tv_sec : 0;
+    const char *names[] = {"kern.waketime", "kern.boottime"};
+    for (int i = 0; i < 2; i++) {
+        struct timeval at = {0, 0};
+        size_t len = sizeof at;
+        if (sysctlbyname(names[i], &at, &len, NULL, 0) == 0 && at.tv_sec > 0) return (uint64_t)at.tv_sec;
+    }
+    return 0;
+}
+
+void desktop_attend(uint32_t on) {
+    static id<NSObject> held = nil;
+    @autoreleasepool {
+        if (on && !held) {
+            id<NSObject> now = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"An app keeps watch"];
+#if __has_feature(objc_arc)
+            held = now;
+#else
+            held = [now retain];
+#endif
+        } else if (!on && held) {
+            [NSProcessInfo.processInfo endActivity:held];
+#if !__has_feature(objc_arc)
+            [held release];
+#endif
+            held = nil;
+        }
+    }
 }

@@ -27,3 +27,7 @@ uint32_t desktop_tell(const uint8_t *title, size_t title_len, const uint8_t *wor
 uint64_t desktop_woke(void) {
     return 0;
 }
+
+void desktop_attend(uint32_t on) {
+    (void)on;
+}

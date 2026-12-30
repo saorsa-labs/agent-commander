@@ -14,6 +14,7 @@ pub shareable extern service Native {
     fn down() -> u32 = "desktop_down"
     fn tell(title: [u8], words: [u8]) -> u32 = "desktop_tell"
     fn woke() -> u64 = "desktop_woke"
+    fn attend(on: u32) = "desktop_attend"
 }
 
 @derive(Copy, Eq, Show)
@@ -51,8 +52,11 @@ pub fn seen() -> bool needs { Native } { Native.seen() != 0 }
 /// be done, which is also so for a program that is no app on macOS.
 pub fn tell(title: str, words: str) -> bool needs { Native } { let (a, b) = (std.bytes.of_str(title), std.bytes.of_str(words)); Native.tell(a.view_of(), b.view_of()) != 0 }
 
-/// When this computer woke up last, in seconds since 1970. 0 where that is not known, or when it has not slept.
+/// When this computer woke up last, or started if it has not slept since, in seconds since 1970. 0 where that is not known.
 pub fn woke() -> u64 needs { Native } { Native.woke() }
+
+/// Asks the system not to slow this program down while its window cannot be seen. The computer still sleeps as it likes.
+pub fn attend(on: bool) needs { Native } { Native.attend(if on { 1 } else { 0 }) }
 
 /// Whether Shift is down at this moment, whichever window has the keyboard, and before there is one. Never where this
 /// cannot be known.
