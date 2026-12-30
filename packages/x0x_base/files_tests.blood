@@ -76,7 +76,7 @@ test "the list is read as x0x writes it, with fields that this app does not know
         http.ClientStubCtrl.on_get("/files/transfers", 200, "{\"ok\":true,\"later\":{\"a\":1},\"transfers\":[{\"transfer_id\":\"$ID\",\"direction\":\"Receiving\",\"filename\":\"ti\\u202edes.parcel\",\"bytes_transferred\":12,\"status\":\"Complete\",\"error\":null,\"output_path\":\"/x0x/transfers/0f8fad5b_tides.parcel\",\"new\":[1],$row},{\"transfer_id\":\"$ID\",\"direction\":\"Sending\",\"filename\":\"a\",\"bytes_transferred\":0,\"status\":\"Rejected\",\"error\":\"rejected by user\",\"source_path\":\"/tmp/a\",$row},{\"transfer_id\":\"$ID\",\"direction\":\"Sending\",\"filename\":\"b\",\"bytes_transferred\":99,\"status\":\"Resting\",\"error\":null,$row},{\"transfer_id\":\"../x\",\"direction\":\"Sending\",\"filename\":\"c\",\"bytes_transferred\":0,\"status\":\"Pending\",\"error\":null,$row},{\"transfer_id\":\"$ID\",\"direction\":\"Sideways\",\"filename\":\"d\",\"bytes_transferred\":0,\"status\":\"Pending\",\"error\":null,$row}]}")
         let got = list(ep())?
         assert got.len() == 3
-        assert got[0] == Transfer { id: ID, direction: .Receiving, remote: ROWAN, filename: "tides.parcel", size: 12, done: 12, status: .Complete, error: .None, output_path: .Some("/x0x/transfers/0f8fad5b_tides.parcel") }
+        assert got[0] == Transfer { id: ID, direction: .Receiving, remote: ROWAN, filename: "tides.parcel", size: 12, done: 12, status: .Complete, error: .None, output_path: .Some("/x0x/transfers/0f8fad5b_tides.parcel"), at_ms: 1000 }
         assert got[1].status == .Rejected && got[1].error == .Some("rejected by user") && got[1].output_path.is_none()
         assert got[2].status == .Other && got[2].done == 12
     }
@@ -115,4 +115,96 @@ test "a file is taken, or refused, once" {
             assert (try reject(ep(), ID)) is .Err(_)
         }
     }
+}
+
+test "a refusal says what became of it, and one that nobody heard of still holds" {
+    for (status, body, says) in [
+        (404u16, failed("transfer not found"), "does not know this file any more")
+        (400u16, failed("transfer is not pending"), "answered already")
+        (500u16, failed("something else"), "could not do that")
+        (401u16, failed("unauthorized"), "could not do that")
+        (200u16, "{\"ok\":false}", "does not understand")
+        (200u16, "no", "does not understand")
+    ] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/files/reject/$ID", status, body)
+            match try reject(ep(), ID) { .Err(t) => assert t.why.contains(says) && !t.why.contains(SECRET), .Ok(_) => assert false }
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+    // Only x0x's own words for it count, and only with its own number.
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/files/reject/$ID", 400, failed("rejected locally but the peer did not confirm"))
+        assert (try reject(ep(), ID)) is .Err(_)
+    }
+    // Nobody listens.
+    provide { http.Client.Stub(.empty()) } { assert (try reject(ep(), ID)) is .Err(_) }
+}
+
+test "files of strangers are counted, and nothing else of them is read" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/files/requests", 200, "{\"ok\":true,\"count\":2,\"requests\":[{\"filename\":\"a\"},{}]}")
+        assert strangers(ep())? == 2
+    }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/files/requests", 404, "")
+        assert strangers(ep())? == 0
+    }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/files/requests", 200, "no")
+        assert (try strangers(ep())) is .Err(_)
+    }
+}
+
+/// What `listen` tells of this stream, handed over in pieces of `size` bytes.
+fn told(stream: str, size: u64) -> Vec<Word> {
+    let out: Vec<Word> = []
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_chunk_size(size)
+        http.ClientStubCtrl.on_get("/events", 200, stream)
+        let _ = try listen(ep(), { w => out.push(w); true })
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+    out
+}
+
+test "x0x tells by itself when files are different" {
+    let ping = ": ping\n\n"
+    let other = "event: message\ndata: {\"type\":\"message\",\"data\":{\"x\":\"event: file:offer\"}}\n\n"
+    let offer = "event: file:offer\ndata: {\"type\":\"file:offer\",\"data\":{\"filename\":\"a\"}}\n\n"
+    let moved = "event: file:progress\ndata: {}\n\n"
+    let missed = "event: resync\ndata: {\"type\":\"resync\",\"stream\":\"broadcast\"}\n\n"
+    // What is no news of files is no reason to look.
+    assert told("$ping$other$ping", 0) == [.Anew]
+    assert told("$ping$offer", 0) == [.Anew, .Changed]
+    assert told(moved, 0) == [.Anew, .Moved]
+    assert told(missed, 0) == [.Anew, .Anew]
+    // Many at once are one reason to look.
+    assert told("$offer$moved$offer$other", 0) == [.Anew, .Changed]
+    assert told("$moved$offer", 0) == [.Anew, .Changed]
+    assert told("$offer$missed$moved", 0) == [.Anew, .Anew]
+    // Cut anywhere, it says the same.
+    for size in 1..40 { assert told("$other$offer", size) == [.Anew, .Changed] }
+    // One that never came to its end was not said.
+    assert told("event: file:offer\ndata: {}\n", 0) == [.Anew]
+}
+
+test "a stream ends when nobody wants to hear more, and says when there is none" {
+    let offer = "event: file:offer\ndata: {}\n\n"
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_chunk_size(offer.len())
+        http.ClientStubCtrl.on_get("/events", 200, "$offer$offer$offer")
+        let n: u64 = 0
+        assert listen(ep(), { _ => n += 1; n < 2 })?
+        assert n == 2 && http.ClientStubCtrl.open_body_count() == 0
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("Authorization") == .Some("Bearer $SECRET") && sent[0].timeout.total_ms == 0 && sent[0].timeout.idle_ms == QUIET_MS
+    }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/events", 401, failed("unauthorized"))
+        let n: u64 = 0
+        assert (try listen(ep(), { _ => n += 1; true })) is .Err(_)
+        assert n == 0 && http.ClientStubCtrl.open_body_count() == 0
+    }
+    provide { http.Client.Stub(.empty()) } { assert (try listen(ep(), { _ => true })) is .Err(_) }
 }
