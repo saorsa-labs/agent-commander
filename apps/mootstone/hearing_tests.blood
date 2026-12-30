@@ -1,0 +1,426 @@
+namespace mootstone.hearing
+
+fn asleep() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 100_000 }
+    s.take(home.demo.make(), "20:41")
+    s.talk.life = .Asleep
+    s.hearing.can = true
+    s.hearing.program = "/app/mootstone-ear"
+    s
+}
+
+fn wake(mut s: mootstone.shore.State) {
+    s.talk.begin()
+    for _ in 0..2 { s.talk.receive(.Status { state: .Ready }, 0) }
+    s.talk.outbox = []
+    s.wake = false
+}
+
+/// It is set up, and she is awake.
+fn ready() -> mootstone.shore.State {
+    let s = asleep()
+    press(mut s, .Set)
+    hear(mut s, .May(true, ""))
+    got(mut s, .Here, "/models/x.gguf")
+    turn(mut s)
+    wake(mut s)
+    s.hearing.orders = []
+    s
+}
+
+fn says(s: mootstone.shore.State, text: str) -> bool { mootstone.shore.page(s).any({ b => if b is .Say(t) { t.contains(text) } else { false } }) }
+fn does(s: mootstone.shore.State, name: str) -> bool { mootstone.shore.page(s).any({ b => if b is .Press(list) { list.any({ x => x.0 == name }) } else { false } }) }
+
+fn say_it(mut s: mootstone.shore.State, text: str) {
+    hear(mut s, .Began)
+    hear(mut s, .Part(text[0..text.floor_char_boundary(text.len() / 2)].clone()))
+    hear(mut s, .Ended)
+    hear(mut s, .Said(text.clone()))
+}
+
+/// What the window does each time it wakes. True when the button of her box was pressed.
+fn go_on(mut s: mootstone.shore.State, ms: u64) -> bool {
+    s.now_ms += ms
+    let pressed = due(mut s)
+    if pressed {
+        let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+        mootstone.shore.on(mut s, .Go, mut cmds)
+        sent(mut s)
+    }
+    turn(mut s)
+    pressed
+}
+
+test "it is offered once, and nothing is fetched, asked for or looked at before you say yes" {
+    let s = asleep()
+    turn(mut s)
+    assert says(s, "hold Command and Option and speak") && says(s, "It takes 0.7 GB") && does(s, "Set it up") && s.hearing.orders.is_empty() && s.hearing.asks.is_empty()
+    s.hearing.near = true
+    assert !says(s, "0.7 GB") && says(s, "What you say stays on this computer")
+    press(mut s, .Later)
+    turn(mut s)
+    assert !does(s, "Set it up") && s.kept.no_talk && s.keep && s.hearing.orders.is_empty()
+    // It stays where you look for things to do.
+    s.go_to(.Can)
+    assert does(s, "Set it up")
+    s.hearing.can = false
+    assert !does(s, "Set it up")
+}
+
+test "one yes fetches it and settles the microphone, and only with both are the keys looked at" {
+    let s = asleep()
+    press(mut s, .Set)
+    turn(mut s)
+    assert s.kept.talks && s.hearing.asks == [.Fetch] && s.hearing.orders == [.Ask]
+    s.hearing.orders = []
+    got(mut s, .Fetching { got: 300_000_000, size: 731_357_568 }, "")
+    assert says(s, "0.3 of 0.7 GB") && does(s, "Pause")
+    hear(mut s, .May(true, ""))
+    turn(mut s)
+    assert s.hearing.orders.is_empty() && !s.hearing.on
+    let before = s.turns
+    got(mut s, .Here, "/models/x.gguf")
+    turn(mut s)
+    // The page moves to where that is said.
+    assert s.turns == before + 1
+    assert s.hearing.orders == [.On("/app/mootstone-ear", "/models/x.gguf"), .Behind(false)] && says(s, "Let go, and press both twice")
+    s.hearing.orders = []
+    s.front = false
+    turn(mut s)
+    turn(mut s)
+    assert s.hearing.orders == [.Behind(true)]
+    s.hearing.orders = []
+    press(mut s, .Off)
+    turn(mut s)
+    assert s.hearing.orders[0] == .Off && !s.hearing.on && !s.kept.talks
+}
+
+test "a microphone that may not be used is said, and can be asked for again" {
+    let s = asleep()
+    press(mut s, .Set)
+    got(mut s, .Here, "/m")
+    hear(mut s, .May(false, "MootStone may not use the microphone."))
+    turn(mut s)
+    assert !s.hearing.on && says(s, "may not use the microphone") && does(s, "Try again") && does(s, "Leave it")
+    s.hearing.orders = []
+    press(mut s, .Allow)
+    assert s.hearing.orders == [.Ask]
+}
+
+test "pausing holds, also when something is still on its way" {
+    let s = asleep()
+    press(mut s, .Set)
+    got(mut s, .Fetching { got: 300_000_000, size: 731_357_568 }, "")
+    press(mut s, .Pause)
+    got(mut s, .Fetching { got: 305_000_000, size: 731_357_568 }, "")
+    assert s.hearing.here == .Quiet { got: 300_000_000, size: 731_357_568 } && does(s, "Go on") && s.hearing.asks == [.Fetch, .Pause]
+    press(mut s, .Go)
+    assert s.hearing.here.going()
+}
+
+test "what you say comes into her box, and goes to her only when you press twice" {
+    let s = ready()
+    hear(mut s, .Began)
+    assert line(s) == .Some(("", true))
+    hear(mut s, .Part("what needs"))
+    assert line(s) == .Some(("what needs", true)) && mark(s).is_none()
+    hear(mut s, .Ended)
+    hear(mut s, .Said("What needs me?"))
+    assert s.draft.text == "What needs me?" && s.draft.came() == .Spoken && line(s).is_none() && s.kept.spoke
+    assert !go_on(mut s, 200) && s.talk.outbox.is_empty()
+    say_it(mut s, "Today.")
+    hear(mut s, .Twice)
+    assert go_on(mut s, 20) && s.talk.outbox == [r#"{"type":"say","via":"speech","text":"What needs me? Today."}"#] && s.draft.text.is_empty()
+}
+
+test "pressing twice before the words have come sends nothing, because nobody has read them" {
+    for front in [true, false] {
+        let s = ready()
+        s.draft.edit("half a thought", .Typed { inserted: 14 })
+        s.front = front
+        hear(mut s, .Began)
+        hear(mut s, .Ended)
+        hear(mut s, .Twice)
+        assert !go_on(mut s, 20)
+        hear(mut s, .Said("What needs me?"))
+        assert !go_on(mut s, 20) && s.talk.outbox.is_empty() && s.draft.text == "half a thought What needs me?"
+        // All of it is shown now, and it can go.
+        assert front || (mark(s) ?? empty()).words == s.draft.text
+        hear(mut s, .Twice)
+        assert go_on(mut s, 20)
+    }
+}
+
+test "what you go on writing is not sent while she wakes" {
+    let s = ready()
+    s.talk.life = .Asleep
+    s.front = false
+    say_it(mut s, "What needs me?")
+    hear(mut s, .Twice)
+    s.wake = true
+    assert !go_on(mut s, 20)
+    s.front = true
+    s.draft.edit("What needs me? And", .Typed { inserted: 4 })
+    assert !go_on(mut s, 20)
+    wake(mut s)
+    assert !go_on(mut s, 20) && s.talk.outbox.is_empty() && s.draft.text == "What needs me? And"
+}
+
+test "a click on what stands over other apps opens her page and sends nothing" {
+    let s = ready()
+    s.go_to(.Can)
+    s.front = false
+    say_it(mut s, "What needs me?")
+    hear(mut s, .Twice)
+    clicked(mut s)
+    assert !go_on(mut s, 20) && s.topic is .Fae && s.draft.text == "What needs me?" && s.hearing.stage is .Quiet
+    hear(mut s, .Began)
+    clicked(mut s)
+    assert s.hearing.stage is .Listening
+}
+
+test "a model that does not work is said, and only you have it read or fetched again" {
+    let s = ready()
+    s.hearing.asks = []
+    hear(mut s, .Broken)
+    turn(mut s)
+    assert s.hearing.asks.is_empty() && s.hearing.orders == [.Off] && !s.hearing.on && says(s, "cannot hear you") && does(s, "Leave it")
+    // Leaving it and setting it up again begins afresh.
+    let t = s.clone()
+    press(mut t, .Off)
+    press(mut t, .Set)
+    assert !says(t, "cannot hear you")
+    press(mut s, .Go)
+    assert s.hearing.asks == [.Again] && !says(s, "cannot hear you")
+    got(mut s, .Here, "/models/x.gguf")
+    turn(mut s)
+    assert s.hearing.on
+    // A copy that is right and cannot be named is said, too.
+    got(mut s, .Here, "")
+    turn(mut s)
+    assert !s.hearing.on && says(s, "could not be written")
+}
+
+test "behind another app it is sent only while you can see it" {
+    let s = ready()
+    s.front = false
+    hear(mut s, .Began)
+    assert (mark(s) ?? empty()).look == .Listening
+    hear(mut s, .Said("What needs me?"))
+    let m = mark(s) ?? empty()
+    assert m.look == .Words && m.words == "What needs me?" && m.hint.contains("twice")
+    let _ = go_on(mut s, 7_900)
+    assert mark(s).is_some()
+    let _ = go_on(mut s, 200)
+    assert mark(s).is_none()
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20) && s.draft.text == "What needs me?" && s.talk.outbox.is_empty()
+}
+
+test "her answer comes where you are, stays to be read, and goes" {
+    let s = ready()
+    s.front = false
+    say_it(mut s, "What needs me?")
+    hear(mut s, .Twice)
+    assert go_on(mut s, 20)
+    assert (mark(s) ?? empty()).words == "Thinking"
+    let _ = go_on(mut s, 20_000)
+    assert mark(s).is_some()
+    s.talk.news.push(.Hers("Rowan wrote to you."))
+    s.hear()
+    let _ = go_on(mut s, 20)
+    assert mark(s) == .Some(Mark { look: .Answer, title: "Fae", words: "Rowan wrote to you.", hint: "Click to open MootStone" })
+    s.talk.news.push(.Hers("Nothing else."))
+    s.hear()
+    let _ = go_on(mut s, 11_000)
+    assert (mark(s) ?? empty()).words == "Rowan wrote to you.\nNothing else."
+    let _ = go_on(mut s, 11_000)
+    assert mark(s).is_some()
+    let _ = go_on(mut s, 1_100)
+    assert mark(s).is_none()
+}
+
+test "nothing that is pressed twice answers a question of hers" {
+    let s = ready()
+    let shown = "Send DM to Rowan (compartment: dm): The ferry is late."
+    s.talk.receive(.Ask { ask_id: "a", shown, shown_sha256: fae_client.wire.shown_digest(shown) }, s.now_ms)
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 5_000)
+    say_it(mut s, "Yes, send it.")
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 5_000) && s.talk.outbox.is_empty() && s.talk.asking() && s.draft.text == "Yes, send it." && s.notice.contains("waiting for your answer")
+}
+
+test "speaking wakes her, and it goes to her once she is awake" {
+    let s = ready()
+    s.talk.life = .Asleep
+    s.front = false
+    hear(mut s, .Began)
+    assert !s.wake
+    hear(mut s, .Part("what"))
+    assert s.wake
+    hear(mut s, .Said("What needs me?"))
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20) && (mark(s) ?? empty()).words == "Waking"
+    assert !go_on(mut s, 9_000) && mark(s).is_some()
+    wake(mut s)
+    assert go_on(mut s, 20) && s.talk.outbox.len() == 1 && (mark(s) ?? empty()).words == "Thinking"
+}
+
+test "when she does not wake it says so, and your words stay" {
+    let s = ready()
+    s.talk.life = .Asleep
+    s.front = false
+    say_it(mut s, "What needs me?")
+    hear(mut s, .Twice)
+    let _ = go_on(mut s, 20)
+    s.wake = false
+    assert !go_on(mut s, 20) && (mark(s) ?? empty()).look == .Trouble && s.draft.text == "What needs me?"
+    let _ = go_on(mut s, 6_100)
+    assert mark(s).is_none()
+}
+
+test "on another page it is about that page, and a card stays open" {
+    let s = ready()
+    let id = (s.home ?? home.demo.make()).people[0].id.clone()
+    s.go_to(.Person(id.clone()))
+    s.draft.edit("half a letter", .Typed { inserted: 13 })
+    say_it(mut s, "When did we last write?")
+    assert s.topic == .Person(id.clone()) && s.to() is .About(_, _) && s.draft.text == "When did we last write?"
+    s.turn_box()
+    assert s.draft.text == "half a letter"
+    mootstone.pages.press(mut s, .Offer(id.clone(), ""))
+    assert s.card_open()
+    say_it(mut s, "And another thing.")
+    assert s.card_open() && s.draft.text == "half a letter" && s.notice.contains("in Fae's box")
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20)
+    // Behind another app it says where the words are, and not what stands in the other box.
+    s.front = false
+    say_it(mut s, "And more.")
+    let m = mark(s) ?? empty()
+    assert m.words == "What you said is in Fae's box." && m.hint.is_empty()
+    s.front = true
+    s.close_cards()
+    s.go_to(.Fae)
+    assert s.draft.text == "And another thing. And more."
+    // From behind, nobody sees which page is open.
+    s.go_to(.Person(id))
+    s.front = false
+    say_it(mut s, "Hello.")
+    assert s.topic is .Fae && s.draft.text == "And another thing. And more. Hello."
+}
+
+test "a letter to a person is never sent by it" {
+    let s = ready()
+    let id = (s.home ?? home.demo.make()).people[0].id.clone()
+    s.go_to(.Person(id))
+    s.draft.edit("half a letter", .Typed { inserted: 13 })
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20) && s.draft.text == "half a letter" && s.slips.is_empty()
+}
+
+test "a wish for an app goes where apps are made, and still needs your yes there" {
+    // Elsewhere it is a wish like any other, and goes to her.
+    if !mootstone.making.can() { return }
+    let s = ready()
+    // Whoever could make it is still being looked for.
+    s.front = false
+    say_it(mut s, "Make me an app that counts sheep")
+    hear(mut s, .Twice)
+    assert go_on(mut s, 20) && s.topic is .Making && s.making.now.is_none() && s.making.orders.is_empty() && s.talk.outbox.is_empty()
+    assert (mark(s) ?? empty()).words.contains("Say yes in MootStone")
+}
+
+test "what went wrong is said once, and what was not meant for her is not" {
+    let s = ready()
+    hear(mut s, .Began)
+    hear(mut s, .Over(""))
+    assert s.hearing.stage is .Quiet && s.notice.is_empty() && s.draft.text.is_empty()
+    hear(mut s, .Over("The microphone closed itself."))
+    assert s.notice.contains("microphone") && s.hearing.stage is .Quiet
+    s.front = false
+    hear(mut s, .Over("The microphone closed itself."))
+    assert (mark(s) ?? empty()).look == .Trouble
+}
+
+test "signs that cannot be seen do not come into her box" {
+    let s = ready()
+    say_it(mut s, "one\u{202e}two\u{7}")
+    assert !s.draft.text.contains("\u{202e}") && !s.draft.text.contains("\u{7}")
+}
+
+fn empty() -> Mark { Mark { look: .Trouble, title: "", words: "", hint: "" } }
+
+test "what lay in her box from before is not sent from behind another app before it can be read" {
+    let s = ready()
+    let long = "I have been thinking about the ferry, and about whether we should all go together, or some of us a day earlier, so that somebody is there when the rest of us come over with the boxes."
+    s.draft.edit(long.clone(), .Typed { inserted: long.len() })
+    s.front = false
+    say_it(mut s, "Yes.")
+    assert (mark(s) ?? empty()).hint == "Click to read all of it"
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20) && s.talk.outbox.is_empty()
+    s.front = true
+    hear(mut s, .Twice)
+    assert go_on(mut s, 20)
+}
+
+test "at the start it only looks, and fetches nothing unasked" {
+    let s = asleep()
+    s.kept.talks = true
+    begin(mut s, .Look)
+    assert s.hearing.asks == [.Look]
+    got(mut s, .Quiet { got: 0, size: 731_357_568 }, "")
+    assert s.hearing.asks == [.Look] && says(s, "not on this computer. It takes 0.7 GB") && does(s, "Fetch it")
+    got(mut s, .Quiet { got: 300_000_000, size: 731_357_568 }, "")
+    assert s.hearing.asks == [.Look] && says(s, "0.3 of 0.7 GB") && does(s, "Go on")
+    // Hex has it, so you were told of no fetching.
+    let t = asleep()
+    t.hearing.near = true
+    press(mut t, .Set)
+    assert t.hearing.asks == [.Look]
+}
+
+test "while she is busy your window says that it goes to her later" {
+    let s = ready()
+    s.talk.life = .Asleep
+    say_it(mut s, "What needs me?")
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20) && s.notice == SOON
+    // A wish goes to where apps are made once she is awake, and nothing is left to wait for.
+    if mootstone.making.can() {
+        let t = ready()
+        t.talk.life = .Asleep
+        say_it(mut t, "Make me an app that counts sheep")
+        hear(mut t, .Twice)
+        assert !go_on(mut t, 20)
+        wake(mut t)
+        assert go_on(mut t, 20) && t.topic is .Making && t.notice.is_empty()
+    }
+    s.draft.edit("What", .Typed { inserted: 0 })
+    assert !go_on(mut s, 20) && s.notice.is_empty()
+    hear(mut s, .Twice)
+    assert !go_on(mut s, 20) && s.notice == SOON
+    hear(mut s, .Began)
+    assert s.notice.is_empty()
+}
+
+test "her name is put right where she is spoken to, and nowhere else" {
+    for (was, is) in [("Hi Fee, how are you?", "Hi Fae, how are you?"), ("Hey, Faye. What needs me?", "Hey, Fae. What needs me?"), ("Fee, what needs me?", "Fae, what needs me?"), ("Okay Fay", "Okay Fae")] {
+        assert her_name(was) == is
+    }
+    for t in ["", "Fee", "Hi", "Hi ", "Fee is too high", "What is the fee?", "Write to Faye, please.", "Hi Rowan, how are you?", "é Fee, no"] { assert her_name(t) == t }
+}
+
+test "the keys that you speak with do not open what changes a look" {
+    let s = ready()
+    let size = ui.Size { w: 1280.0, h: 800.0 }
+    let held = desktop.Held { cmd: true, opt: true, shift: false, ctrl: false, x: 0.2, y: 0.5, other_ms: 60_000 }
+    for i in 0..40 { s.now_ms += 50; let _ = mootstone.wish.feel(mut s, .Some(held), size); let _ = i }
+    assert s.wish.open.is_none() && s.wish.over.is_none()
+    // Whoever does not speak with them has them for that, as before.
+    s.hearing.on = false
+    for i in 0..40 { s.now_ms += 50; let _ = mootstone.wish.feel(mut s, .Some(held), size); let _ = i }
+    assert s.wish.open.is_some()
+}

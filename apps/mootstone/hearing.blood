@@ -1,0 +1,404 @@
+/// Talking to Fae: you hold Command and Option, in any app, and what you say comes into her box as text. Pressed twice,
+/// they send it. She never hears you herself, and nothing is typed anywhere else.
+///
+/// The keys, the microphone and the recogniser belong to `mootstone.listener`. Here is what the window makes of it.
+namespace mootstone.hearing
+
+/// What turns speech into text: Parakeet Unified by NVIDIA, for English, in the form that Hex uses.
+pub const NAME: str = "parakeet-unified-en-0.6b-Q8_0.gguf"
+const SIZE: u64 = 731_357_568
+const SHA256: str = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795"
+const URL: str = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf"
+
+pub fn file() -> mind.single.File { mind.single.File { url: URL.clone(), name: NAME.clone(), size: SIZE, sha256: SHA256.clone() } }
+
+/// Where Hex keeps the same file. It is only read, so that nobody fetches it twice.
+pub fn others(home: str) -> Vec<str> { if home.is_empty() { [] } else { ["$home/Library/Application Support/hex/models/$NAME"] } }
+
+/// How long what you said can be sent from behind another app. After that it only waits in her box.
+const FRESH_MS: u64 = 8_000
+/// How long her answer stays over other apps: at least this, and longer when there is more to read.
+const READ_MS: u64 = 12_000
+const READ_MOST_MS: u64 = 30_000
+const PER_CHAR_MS: u64 = 50
+const TROUBLE_MS: u64 = 6_000
+/// How long it waits for her to wake, or to finish what she is at.
+const PATIENCE_MS: u64 = 90_000
+/// The most that is kept of what you say at once. Fae takes more.
+const MOST: u64 = 12_000
+/// So much of it is surely seen at once over other apps.
+const SHOWN: u64 = 150
+const SOON: str = "It goes to Fae as soon as she can take it."
+
+@derive(Eq, Show)
+pub enum Stage {
+    Quiet
+    Listening
+    /// You let go, and the last words are being worked out.
+    Writing
+    /// It is in her box.
+    Words
+    /// She has it, or gets it as soon as she can.
+    Sent
+    /// What she said to it.
+    Answer(str)
+    Trouble(str)
+}
+
+/// What you can press.
+@derive(Copy, Eq, Show)
+pub enum Press { Set, Later, Off, Pause, Go, Allow }
+
+pub struct Hearing {
+    /// The program for it is beside this app, and this system has what it needs.
+    pub can: bool = false
+    /// Somebody else's copy of the model seems to be here, so nothing has to be fetched.
+    pub near: bool = false
+    pub here: mind.give.Standing = .Quiet { got: 0, size: 0 }
+    /// Where that program and its model are. The model is `""` until it was found to be right.
+    pub program: str = ""
+    pub model: str = ""
+    /// Whether the microphone may be used: nobody knows yet, or `""`, or why not.
+    pub may: Option<str> = .None
+    priv paused: bool = false
+    /// The keys are being looked at.
+    pub on: bool = false
+    /// What the window hands on.
+    pub asks: Vec<mind.give.Ask> = []
+    pub orders: Vec<mootstone.listener.Order> = []
+    pub stage: Stage = .Quiet
+    /// What has been heard so far.
+    pub words: str = ""
+    priv since: u64 = 0
+    /// You pressed twice, at that time and with that in her box, and it has not gone to her yet.
+    priv send: Option<(u64, str)> = .None
+    /// How many lines there were on her page when it did.
+    priv from: u64 = 0
+    /// You have seen all that is in her box, as far as it is shown over other apps.
+    priv seen: bool = false
+    priv behind: bool = false
+    /// It did not work with the model that is here.
+    priv broken: bool = false
+}
+
+pub fn none() -> Hearing { Hearing {} }
+
+fn Hearing.turn_to(mut h: Hearing, move to: Stage, now: u64) { h.stage = move to; h.since = now }
+
+/// You are speaking, or the last words are being worked out.
+fn Hearing.speaking(h: Hearing) -> bool { h.stage is .Listening || h.stage is .Writing }
+
+/// Whether Fae is there to be talked to.
+fn hers(s: mootstone.shore.State) -> bool { (s.talk.life is .Asleep || s.talk.life is .Awake) && s.fae_off.is_empty() }
+
+/// Whether the window should wake up for this again soon.
+pub fn lively(s: mootstone.shore.State) -> bool { !(s.hearing.stage is .Quiet) || s.hearing.send.is_some() || s.hearing.here.going() }
+
+pub fn press(mut s: mootstone.shore.State, p: Press) {
+    match p {
+        .Set => {
+            s.kept.talks = true
+            s.kept.no_talk = false
+            s.keep = true
+            // A copy that is here already is what you were told of, and not that anything is fetched.
+            begin(mut s, if s.hearing.near { .Look } else { .Fetch })
+            s.go_to(.Fae)
+        }
+        .Later => { s.kept.no_talk = true; s.keep = true }
+        .Off => {
+            s.kept.talks = false
+            s.kept.no_talk = true
+            s.keep = true
+            s.hearing.asks.push(.Pause)
+            s.hearing.broken = false
+            s.hearing.stage = .Quiet
+            unsend(mut s)
+        }
+        .Pause => { s.hearing.asks.push(.Pause); s.hearing.paused = true; let (got, size) = mootstone.gift.so_far(s.hearing.here); s.hearing.here = .Quiet { got, size } }
+        .Go => {
+            let (got, size) = mootstone.gift.so_far(s.hearing.here)
+            s.hearing.paused = false
+            // Something may have become of the file since it was read, so all of it is read once more.
+            s.hearing.asks.push(if s.hearing.broken { .Again } else { .Fetch })
+            s.hearing.broken = false
+            s.hearing.here = .Fetching { got, size }
+        }
+        .Allow => { s.hearing.may = .None; s.hearing.orders.push(.Ask) }
+    }
+}
+
+/// Makes ready what is still missing. When the app starts, if you switched it on earlier, it only looks: what is gone
+/// since is not fetched unasked.
+pub fn begin(mut s: mootstone.shore.State, first: mind.give.Ask) {
+    if !s.hearing.can || !s.kept.talks || s.demo { return }
+    if s.hearing.model.is_empty() { if first is .Look { s.hearing.asks.push(.Look); s.hearing.here = .Checking } else { press(mut s, .Go) } }
+    if s.hearing.may != .Some("") { press(mut s, .Allow) }
+}
+
+/// How the fetching stands. `path` is where the file is, once it is right.
+pub fn got(mut s: mootstone.shore.State, how: mind.give.Standing, path: str) {
+    if s.hearing.paused && how.going() { return }
+    // It was here, and cannot be named only when nothing can be written down next to it.
+    s.hearing.here = if how is .Here && path.is_empty() { .Failed(.Write) } else { how.clone() }
+    if how is .Here { s.hearing.model = path.clone() }
+}
+
+/// What the listener has to say.
+pub fn hear(mut s: mootstone.shore.State, move n: mootstone.listener.News) {
+    let now = s.now_ms
+    match move n {
+        .May(yes, why) => s.hearing.may = .Some(if yes { "" } else { move why })
+        .Began => {
+            s.hearing.words = ""
+            unsend(mut s)
+            s.hearing.turn_to(.Listening, now)
+        }
+        .Part(t) => { if s.hearing.speaking() { s.hearing.words = tidy(t); rouse(mut s) } }
+        .Ended => if s.hearing.stage is .Listening { s.hearing.turn_to(.Writing, now) }
+        .Said(t) => {
+            let text = tidy(t)
+            s.hearing.words = ""
+            if text.is_empty() { unsend(mut s); s.hearing.turn_to(.Quiet, now); return }
+            rouse(mut s)
+            if put(mut s, text) { s.hearing.turn_to(.Words, now) } else { trouble(mut s, "What you said is in Fae's box.") }
+            if !s.kept.spoke { s.kept.spoke = true; s.keep = true }
+        }
+        .Over(why) => {
+            s.hearing.words = ""
+            unsend(mut s)
+            if why.is_empty() { if s.hearing.speaking() { s.hearing.turn_to(.Quiet, now) } } else { trouble(mut s, why) }
+        }
+        .Twice => if sendable(s) { s.hearing.send = .Some((now, s.draft.text.clone())) }
+        .Broken => {
+            s.hearing.broken = true
+            s.hearing.model = ""
+            unsend(mut s)
+            if s.hearing.speaking() { trouble(mut s, "MootStone cannot hear you at the moment.") }
+        }
+    }
+}
+
+/// She takes a moment to wake, so she begins with your first words.
+fn rouse(mut s: mootstone.shore.State) { if s.talk.life is .Asleep && s.fae_off.is_empty() { s.wake = true } }
+
+fn tidy(t: str) -> str { her_name(x0x_base.text.clean_capped(t, MOST).trim()) }
+
+fn sounds(w: str) -> bool { match w { "fee" | "fay" | "faye" | "fey" | "fe" => true, _ => false } }
+fn greets(w: str) -> bool { match w { "hi" | "hey" | "hello" | "ok" | "okay" | "thanks" => true, _ => false } }
+
+/// The word without what ends a sentence or a part of one.
+fn bare(w: str) -> str {
+    let end = w.len()
+    for c in [",", ".", "!", "?"] { end = std.num.min(end, w.find(c) ?? w.len()) }
+    w[..end].clone()
+}
+
+/// Her name sounds like other words, so it is put right where she is spoken to: at the start, or after a greeting.
+/// Anywhere else it may be somebody's name, or a fee.
+pub fn her_name(t: str) -> str {
+    let space = t.find(" ") ?? t.len()
+    let hail = std.text.ascii_lower_str(bare(t[..space]))
+    let greeted = greets(hail) && space < t.len()
+    let from = if greeted { space + 1 } else { 0 }
+    let rest = t[from..]
+    let to = from + (rest.find(" ") ?? rest.len())
+    let word = t[from..to]
+    let name = bare(word)
+    let low = std.text.ascii_lower_str(name)
+    if !sounds(low) || (!greeted && name.len() == word.len()) { return t.clone() }
+    "${t[..from]}Fae${t[from + name.len()..]}"
+}
+
+fn trouble(mut s: mootstone.shore.State, why: str) {
+    if s.front { s.notice = why.clone(); s.hearing.stage = .Quiet } else { s.hearing.turn_to(.Trouble(why.clone()), s.now_ms) }
+}
+
+fn to_her(s: mootstone.shore.State) -> bool { s.to() is .Fae || s.to() is .About(_, _) }
+
+/// Something of yours is open that would close when the page is turned.
+fn at_work(s: mootstone.shore.State) -> bool { s.card_open() || s.naming.is_some() || s.wish.open.is_some() }
+
+/// Puts it into her box. On the page of a person, a machine or a space it is about that, as when you press her there.
+/// False when it lies there without being seen, because the page could not be turned.
+fn put(mut s: mootstone.shore.State, text: str) -> bool {
+    if !to_her(s) && at_work(s) {
+        s.put_by(text)
+        return false
+    }
+    if !to_her(s) && s.front { s.turn_box() }
+    if !to_her(s) || !s.front { s.go_to(.Fae) }
+    // What you have just said you know, and what lay there from before you may not.
+    let alone = s.draft.text.trim().is_empty()
+    s.draft.speak(text)
+    s.hearing.seen = alone || s.draft.text.len() <= SHOWN
+    s.notice = ""
+    true
+}
+
+/// Something is in her box that could go to her from here.
+fn waits(s: mootstone.shore.State) -> bool { to_her(s) && !at_work(s) && !s.draft.text.trim().is_empty() }
+
+/// Whether pressing twice means anything now. In this window it is Enter in her box. Behind another app it counts only
+/// while you can see what would be sent. It never counts for words that are still being worked out.
+fn sendable(s: mootstone.shore.State) -> bool {
+    waits(s) && !s.hearing.speaking() && (s.front || (s.hearing.stage is .Words && s.hearing.seen && s.now_ms < s.hearing.since + FRESH_MS))
+}
+
+/// Nothing waits to go to her any more.
+fn unsend(mut s: mootstone.shore.State) { s.hearing.send = .None; if s.notice == SOON { s.notice = "" } }
+
+/// It does not go to her, and why. Always false.
+fn keep_it(mut s: mootstone.shore.State, why: str) -> bool { unsend(mut s); trouble(mut s, why); false }
+
+/// Whether it is time to send. Only then does the window press the button of her box.
+pub fn due(mut s: mootstone.shore.State) -> bool {
+    let .Some((since, text)) = s.hearing.send.clone() else { return false }
+    // Only what was there when you pressed goes out. Whoever goes on writing has not finished.
+    if !waits(s) || s.draft.text != text { unsend(mut s); return false }
+    if !hers(s) { return keep_it(mut s, if s.fae_off.is_empty() { "Fae is not on this machine." } else { s.fae_off.clone() }) }
+    if s.talk.asking() { return keep_it(mut s, "Fae is waiting for your answer. What you said is in her box.") }
+    if s.talk.awake() && !s.talk.busy() { unsend(mut s); return true }
+    if s.now_ms > since + PATIENCE_MS || (s.talk.life is .Asleep && !s.wake) { return keep_it(mut s, "Fae could not take it yet. What you said is in her box.") }
+    if s.front { s.notice = SOON.clone() }
+    if s.hearing.stage is .Words { s.hearing.turn_to(.Sent, s.now_ms); s.hearing.from = s.lines }
+    false
+}
+
+/// The button was pressed for you. What stayed in the box did not go out, and the page says why.
+pub fn sent(mut s: mootstone.shore.State) {
+    if !s.notice.is_empty() { let why = s.notice.clone(); trouble(mut s, why); return }
+    s.hearing.from = s.lines
+    s.hearing.turn_to(if s.topic is .Making { .Answer("Say yes in MootStone, and it is made.") } else { .Sent }, s.now_ms)
+}
+
+/// You clicked what stands over other apps, and this window comes to the front. A click is
+/// a press like any other, so what you are saying at that moment is dropped.
+pub fn clicked(mut s: mootstone.shore.State) {
+    unsend(mut s)
+    if !s.hearing.speaking() { s.hearing.stage = .Quiet }
+    if s.topic != .Fae && !(s.topic is .Making) { s.go_to(.Fae) }
+}
+
+/// Brings everything up to date. Called again and again.
+pub fn turn(mut s: mootstone.shore.State) {
+    let want = s.hearing.can && s.kept.talks && s.hearing.may == .Some("") && !s.hearing.model.is_empty()
+    let turned = want != s.hearing.on
+    if turned {
+        s.hearing.on = want
+        // Her page says at its end what to do now.
+        if want && !s.kept.spoke && s.topic is .Fae { s.turns += 1 }
+        s.hearing.orders.push(if want { .On(s.hearing.program.clone(), s.hearing.model.clone()) } else { .Off })
+    }
+    // It has to know where the keyboard is from the start.
+    if want && (turned || s.hearing.behind == s.front) { s.hearing.behind = !s.front; s.hearing.orders.push(.Behind(!s.front)) }
+    let long = s.now_ms.saturating_sub(s.hearing.since)
+    match s.hearing.stage.clone() {
+        .Words => if s.hearing.send.is_none() && (s.front || long >= FRESH_MS) { s.hearing.stage = .Quiet }
+        .Sent | .Answer(_) => {
+            let old = if s.hearing.stage is .Answer(t) { t.clone() } else { "" }
+            let said = if s.talk.asking() { "Fae has a question for you." } else { answer(s) }
+            let over = if old.is_empty() { s.hearing.send.is_none() && !s.talk.busy() && !s.wake && long >= FRESH_MS } else { long >= std.num.min(std.num.max(READ_MS, old.len() * PER_CHAR_MS), READ_MOST_MS) }
+            if !said.is_empty() && said != old { s.hearing.turn_to(.Answer(said), s.now_ms) } else if s.front || over { s.hearing.stage = .Quiet }
+        }
+        .Trouble(_) => if s.front || long >= TROUBLE_MS { s.hearing.stage = .Quiet }
+        _ => {}
+    }
+}
+
+/// All that she has said since you sent it.
+fn answer(s: mootstone.shore.State) -> str {
+    let new = std.num.min(s.lines.saturating_sub(s.hearing.from), s.record.len())
+    let out = ""
+    for f in s.record[s.record.len() - new..] { if f.who is .Fae { if !out.is_empty() { out.push("\n") }; out.push(f.text) } }
+    out
+}
+
+/// What is shown over other apps while this window is not in front.
+@derive(Eq, Show)
+pub struct Mark { pub look: talk_key.Look, pub title: str, pub words: str, pub hint: str }
+
+pub fn mark(s: mootstone.shore.State) -> Option<Mark> {
+    if s.front { return .None }
+    match s.hearing.stage {
+        .Quiet => .None
+        .Listening => .Some(Mark { look: .Listening, title: "To Fae", words: s.hearing.words.clone(), hint: "Let go when you are done" })
+        .Writing => .Some(Mark { look: .Writing, title: "To Fae", words: s.hearing.words.clone(), hint: "" })
+        .Words => .Some(Mark { look: .Words, title: "To Fae", words: s.draft.text.clone(), hint: if s.hearing.seen { "Press both keys twice to send" } else { "Click to read all of it" } })
+        .Sent => .Some(Mark { look: .Writing, title: "Fae", words: if s.talk.awake() { "Thinking" } else { "Waking" }, hint: "" })
+        .Answer(t) => .Some(Mark { look: .Answer, title: "Fae", words: t.clone(), hint: "Click to open MootStone" })
+        .Trouble(t) => .Some(Mark { look: .Trouble, title: "MootStone", words: t.clone(), hint: "" })
+    }
+}
+
+/// What stands over the box while you speak in this window, and whether you do: `""` before the first words. Then all of
+/// it while it waits there, because the box has one line only, and you send what you have read.
+pub fn line(s: mootstone.shore.State) -> Option<(str, bool)> {
+    if s.front && s.hearing.speaking() { return .Some((s.hearing.words.clone(), true)) }
+    if s.draft.came() is .Spoken && s.draft.text.len() > 36 { .Some((s.draft.text.clone(), false)) } else { .None }
+}
+
+fn offer(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>, later: bool) {
+    out.push(mootstone.gift.say("You can talk to Fae from any app. Set it up once, then hold Command and Option and speak English. ${if s.hearing.near { "What you say stays on this computer." } else { "It takes ${mootstone.gift.gb(SIZE)} GB, and what you say stays on this computer." }}"))
+    let does: Vec<(str, mootstone.shore.Deed)> = [("Set it up", .Hearing(.Set))]
+    if later { does.push(("Not now", .Hearing(.Later))) }
+    out.push(.Press(move does))
+}
+
+/// On her page. One offer at a time, and nothing once it works and you have used it.
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    if !s.hearing.can || !hers(s) { return }
+    if !s.kept.talks { if !s.kept.no_talk && !(mootstone.gift.offered(s) is .Some(.Fae)) { offer(s, mut out, true) }; return }
+    if s.hearing.may is .Some(why) && !why.is_empty() {
+        out.push(mootstone.gift.say(why))
+        out.push(.Press([("Try again", .Hearing(.Allow)), ("Leave it", .Hearing(.Off))]))
+        return
+    }
+    if s.hearing.broken {
+        out.push(mootstone.gift.say("MootStone cannot hear you, because what writes down your words does not start. Trying again checks its file, and fetches it if it is broken."))
+        out.push(.Press([("Try again", .Hearing(.Go)), ("Leave it", .Hearing(.Off))]))
+        return
+    }
+    match s.hearing.here {
+        .Here => { if s.hearing.on && !s.kept.spoke { out.push(mootstone.gift.say("Hold Command and Option, and speak. Let go, and press both twice to send it.")) } }
+        .Checking => out.push(mootstone.gift.say("Checking what is here."))
+        .Fetching { got, size } | .Waiting { got, size } => {
+            out.push(mootstone.gift.say(if size == 0 || got == 0 { "Getting ready to hear you." } else { "Fetching what hears you: ${mootstone.gift.gb(got)} of ${mootstone.gift.gb(size)} GB." }))
+            if size > 0 && got > 0 { out.push(.Bar(got.to_f32() / size.to_f32())) }
+            out.push(.Press([("Pause", .Hearing(.Pause))]))
+        }
+        .Quiet { got, .. } if got == 0 => {
+            out.push(mootstone.gift.say("What hears you is not on this computer. It takes ${mootstone.gift.gb(SIZE)} GB."))
+            out.push(.Press([("Fetch it", .Hearing(.Go)), ("Leave it", .Hearing(.Off))]))
+        }
+        .Quiet { got, size } => {
+            out.push(mootstone.gift.say("${mootstone.gift.gb(got)} of ${mootstone.gift.gb(if size > 0 { size } else { SIZE })} GB of what hears you are here."))
+            out.push(.Press([("Go on", .Hearing(.Go)), ("Leave it", .Hearing(.Off))]))
+        }
+        .Failed(why) => { out.push(mootstone.gift.say(why.say())); out.push(.Press([("Try again", .Hearing(.Go)), ("Leave it", .Hearing(.Off))])) }
+        .Update(_) => {}
+    }
+}
+
+/// Where you look for things to do: the way to switch it on again, or off.
+pub fn again(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    if !s.hearing.can || !hers(s) { return }
+    if s.kept.talks { out.push(mootstone.gift.say("Hold Command and Option in any app to talk to Fae, and press both twice to send.")); out.push(.Press([("Switch it off", .Hearing(.Off))])) } else { offer(s, mut out, false) }
+}
+
+/// Waits until something is to be fetched, or at least looked for. Until you said yes, nothing here is even read. False
+/// when the app closes first.
+pub fn wanted(asks: std.sync.Channel<mind.give.Ask>) -> bool needs { std.tasks.Tasks } {
+    while asks.len() == 0 { if (try std.tasks.sleep(std.time.millis(250))) is .Err(_) { return false } }
+    true
+}
+
+/// How the invented home shows it.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    s.hearing.can = true
+    s.kept.talks = how != "offer"
+    s.hearing.may = .Some(if how == "refused" { "macOS does not let MootStone use the microphone. You can change that in System Settings, under Privacy & Security." } else { "" })
+    s.hearing.here = match how { "going" => .Fetching { got: 402_000_000, size: SIZE }, "paused" => .Quiet { got: 402_000_000, size: SIZE }, _ => .Here }
+    s.hearing.on = s.hearing.here is .Here
+    if how == "listening" { s.hearing.stage = .Listening; s.hearing.words = "Ask Rowan whether the ferry" }
+    if how == "words" { s.kept.spoke = true; s.draft.speak("Ask Rowan whether the ferry still goes at eight.") }
+}

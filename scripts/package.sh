@@ -27,6 +27,13 @@ if [[ -n "$MIND" && ! -x "$MIND" ]]; then
     exit 1
 fi
 
+# Set EAR to a built `mootstone-ear` to put it beside MootStone. It writes down what you say to Fae, on macOS only.
+EAR="${EAR:-}"
+if [[ -n "$EAR" && ! -x "$EAR" ]]; then
+    echo "error: $EAR is not a program" >&2
+    exit 1
+fi
+
 OS="$(uname -s)"
 if [[ "$OS" != "Darwin" ]]; then
     mkdir -p "$ROOT/dist"
@@ -69,6 +76,10 @@ if [[ -n "$MIND" ]]; then
     install -m 755 "$MIND" "$APP_DIR/Contents/MacOS/llama-server"
     codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/llama-server"
 fi
+if [[ -n "$EAR" ]]; then
+    install -m 755 "$EAR" "$APP_DIR/Contents/MacOS/mootstone-ear"
+    codesign --force --sign - --timestamp=none "$APP_DIR/Contents/MacOS/mootstone-ear"
+fi
 # Made from bundle/icon.svg, which is the mark of mootstone.com on a plate.
 cp "$ROOT/apps/mootstone/bundle/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP_DIR/Contents/Resources/"
@@ -101,7 +112,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>${APP_NAME} uses the microphone only while you are in a call.</string>
+    <string>${APP_NAME} uses the microphone only in a call, and while you hold Command and Option to talk to Fae.</string>
     <key>NSCameraUsageDescription</key>
     <string>${APP_NAME} uses the camera only in a call, after you turn it on there.</string>
 </dict>

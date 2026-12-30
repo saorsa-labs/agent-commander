@@ -103,13 +103,13 @@ pub fn Talk.lose(mut t: Talk, why: str) {
 }
 
 /// Asks Fae something. Returns why not, or `""`.
-pub fn Talk.ask(mut t: Talk, text: str, pasted: bool) -> str {
+pub fn Talk.ask(mut t: Talk, text: str, came: fae_client.draft.Came) -> str {
     if !t.awake() { return "Fae is asleep." }
     // She drops an open question about a note as soon as anything else is asked.
     if !t.cards.is_empty() { return "Fae is waiting for your answer to the question above. Nothing was sent." }
     if t.busy() { return "Fae is still working on the last one. Nothing was sent." }
     if text.len() > fae_client.wire.MAX_TEXT_BYTES { return "That is too long for Fae: ${text.len()} bytes, and she takes ${fae_client.wire.MAX_TEXT_BYTES}. Nothing was sent." }
-    t.outbox.push(if pasted { fae_client.wire.encode_pasted(text) } else { fae_client.wire.encode_say(text) })
+    t.outbox.push(match came { .Pasted => fae_client.wire.encode_pasted(text), .Spoken => fae_client.wire.encode_spoken(text), .Typed => fae_client.wire.encode_say(text) })
     t.outstanding.push(.Say)
     ""
 }

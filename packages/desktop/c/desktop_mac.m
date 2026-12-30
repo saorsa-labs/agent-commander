@@ -32,10 +32,19 @@ uint32_t desktop_bring(uint32_t pid, const uint8_t *part, size_t len) {
     }
 }
 
+void desktop_come(void) {
+    if (!NSThread.isMainThread) return;
+    @autoreleasepool {
+        for (NSWindow *window in NSApp.windows) if (window.isMiniaturized) [window deminiaturize:nil];
+        [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateAllWindows];
+    }
+}
+
 uint32_t desktop_seen(void) {
     if (!NSThread.isMainThread) return 1;
     @autoreleasepool {
-        for (NSWindow *window in NSApp.windows) if (window.occlusionState & NSWindowOcclusionStateVisible) return 1;
+        // The mark that stands over other apps is no window to look at.
+        for (NSWindow *window in NSApp.windows) if (window.canBecomeMainWindow && window.occlusionState & NSWindowOcclusionStateVisible) return 1;
         return 0;
     }
 }

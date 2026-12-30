@@ -1,0 +1,194 @@
+/// The microphone here is always a pretend one, and the mark is only ever drawn into a file: no test records, asks
+/// macOS for anything, or shows a window.
+namespace talk_key
+
+/// Quiet steps, so that each sample is known by its value.
+priv fn steps(from: u64, n: u64) -> Vec<f32> {
+    let made = Vec.with_capacity<f32>(n)
+    for i in from..from + n { made.push((i % 8192).to_f32() / 8192.0) }
+    move made
+}
+
+@target(os: "macos")
+test "sound comes out in the order that it was said" {
+    provide { Native } {
+        pretend(.Allowed)
+        assert open() == .Open && why() == ""
+        let sound = steps(0, 16000)
+        let got: Vec<f32> = []
+        let some = Vec.filled<f32>(700, 0.0f32)
+        assert take(mut some[0..700]) == 0
+        let at = 0u64
+        while at < 16000 {
+            let n = std.num.min(320 + at % 77, 16000 - at)
+            pretend_turn(sound[at..at + n])
+            at += n
+            if at % 3 == 0 { continue }
+            while true {
+                let n = take(mut some[0..700])
+                assert n >= 0
+                if n == 0 { break }
+                for i in 0..n.to_u64() { got.push(some[i]) }
+            }
+        }
+        while true {
+            let n = take(mut some[0..700])
+            if n <= 0 { break }
+            for i in 0..n.to_u64() { got.push(some[i]) }
+        }
+        assert got == sound
+        assert level() > 0.8 && level() <= 1.0
+        close()
+        assert take(mut some[0..700]) == -1 && level() == 0.0 && why() == ""
+    }
+}
+
+@target(os: "macos")
+test "when nobody takes it, the newest 4 seconds stay" {
+    provide { Native } {
+        pretend(.Allowed)
+        assert open() == .Open
+        let old = Vec.filled<f32>(40000, 0.25f32)
+        let new = Vec.filled<f32>(40000, 0.5f32)
+        pretend_turn(old)
+        pretend_turn(new)
+        let all = Vec.filled<f32>(80000, 0.0f32)
+        assert take(mut all[0..80000]) == 65536
+        assert all[0] == 0.25 && all[25535] == 0.25 && all[25536] == 0.5 && all[65535] == 0.5
+        close()
+    }
+}
+
+@target(os: "macos")
+test "opening again starts afresh, and what comes after closing leaves nothing" {
+    provide { Native } {
+        let some = Vec.filled<f32>(320, 0.0f32)
+        pretend(.Allowed)
+        assert open() == .Open
+        pretend_turn(steps(0, 320))
+        assert open() == .Open && take(mut some[0..320]) == 0
+        pretend_turn(steps(0, 320))
+        close()
+        pretend_turn(steps(0, 320))
+        assert open() == .Open && take(mut some[0..320]) == 0
+        close()
+        close()
+    }
+}
+
+@target(os: "macos")
+test "only ask puts the question, and only open opens" {
+    provide { Native } {
+        let some = Vec.filled<f32>(320, 0.0f32)
+        pretend(.NeverAsked)
+        let never = "Nobody has said yet that this app may use the microphone."
+        assert open() == .Refused(never.clone()) && why() == never
+        assert open() == .Refused(never.clone())
+        assert ask() == .Asking && ask() == .Asking
+        assert open() == .Asking && take(mut some[0..320]) == -1
+        pretend(.Allowed)
+        assert ask() == .Open && take(mut some[0..320]) == -1
+        assert open() == .Open && why() == "" && take(mut some[0..320]) == 0
+        close()
+        pretend(.Refused)
+        let no = "The system does not let this app use the microphone."
+        assert ask() == .Refused(no.clone()) && open() == .Refused(no.clone()) && why() == no
+        pretend(.Allowed)
+    }
+}
+
+@target(os: "macos")
+@timeout(ms: 20000)
+test "nobody takes, so it closes itself and says so" {
+    provide { Native, std.sys.Clock.Live } {
+        let some = Vec.filled<f32>(320, 0.0f32)
+        pretend(.Allowed)
+        assert open() == .Open
+        std.sys.Clock.sleep(std.time.millis(1500))
+        assert take(mut some[0..320]) == 0
+        pretend_turn(steps(1, 320))
+        std.sys.Clock.sleep(std.time.millis(2400))
+        assert why() == "Nothing asked for sound for 2 seconds, so the microphone was closed."
+        assert take(mut some[0..320]) == -1 && level() == 0.0
+    }
+}
+
+priv fn work() -> u64 needs { Native } {
+    let some = Vec.filled<f32>(320, 0.0f32)
+    let sound = steps(1, 320)
+    let got = 0u64
+    let before = keys().others
+    for _ in 0..200 {
+        if open() != .Open { return 0 }
+        pretend_turn(sound)
+        got += std.num.max(take(mut some[0..320]), 0).to_u64()
+        let now = keys().others
+        if now < before { return 0 }
+        before = now
+        close()
+    }
+    got
+}
+
+@target(os: "macos")
+test "a worker looks at the keys and listens while this thread asks for clicks" {
+    provide { Native, std.tasks.PoolTasks } {
+        pretend(.Allowed)
+        let got = scope {
+            let worker = fork { work() }
+            for _ in 0..2000 {
+                assert !clicked()
+                assert level() >= 0.0
+            }
+            worker.join_ok()
+        }
+        assert got == 200 * 320 && possible()
+    }
+}
+
+/// The width and the height that a PNG says it has, after making sure that it is one.
+priv fn size_of(file: Vec<u8>) -> (u64, u64) {
+    if file.len() < 2000 || file[1..4] != [80, 78, 71] { return (0, 0) }
+    (file[18].to_u64() * 256 + file[19].to_u64(), file[22].to_u64() * 256 + file[23].to_u64())
+}
+
+@target(os: "macos")
+test "pictures of every look have the size of their words" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let t = std.r#test.TempDir.with_prefix("talk_key")?
+        defer { let _ = try t.close() }
+        let path = std.path.join(t.path(), "mark.png")
+        let long = Vec.filled<str>(90, "harbour")
+        let all: Vec<(Look, str, u64)> = [
+            (.Listening, "", 168), (.Listening, "Is it", 218), (.Writing, "", 168), (.Words, "Is it Thursday?", 168)
+            (.Words, "מה חדש היום?", 168), (.Answer, "It is.", 168), (.Trouble, "There is no microphone.", 168)
+            (.Words, std.text.join(long, " "), 318), (.Answer, std.text.join(long, " "), 318), (.Words, "<b>one</b>\n\n\ntwo", 168)
+        ]
+        for (look, words, tall) in all {
+            for dark in [false, true] {
+                assert picture(look, "Title", words, "Hint", dark, path)
+                assert size_of(std.sys.Fs.read(path)?) == (920, tall)
+            }
+        }
+        assert !picture(.Words, "Title", "Words", "Hint", false, std.path.join(t.path(), "nowhere/mark.png"))
+        assert !picture(.Words, "Title", "Words", "Hint", false, "")
+    }
+}
+
+priv fn says_not_yet() needs { Native } {
+    let some = Vec.filled<f32>(320, 0.0f32)
+    let no = "Speaking to this app is not possible on this system yet."
+    pretend(.Allowed)
+    assert ask() == .Refused(no.clone()) && open() == .Refused(no.clone()) && why() == no
+    assert !possible() && keys() == Keys {} && take(mut some[0..320]) == -1 && level() == 0.0
+    show(.Words, "Title", "Words", "Hint", false)
+    assert !clicked() && !picture(.Words, "Title", "Words", "Hint", false, "mark.png")
+    hide()
+    close()
+}
+
+@target(os: "linux")
+test "not possible on Linux yet" { provide { Native } { says_not_yet() } }
+
+@target(os: "windows")
+test "not possible on Windows yet" { provide { Native } { says_not_yet() } }

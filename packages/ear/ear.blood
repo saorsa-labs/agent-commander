@@ -1,0 +1,167 @@
+/// The program beside this app that turns speech into text, on this computer. It opens no microphone and no connection:
+/// it is handed sound over a pipe and answers in lines. `ear/ear.c` says how.
+namespace ear
+
+/// Its name in the folder of this app.
+pub const PROGRAM: str = "mootstone-ear"
+
+/// How long it may take to load. The first time on a computer takes some seconds.
+const PATIENCE_MS: u64 = 60_000
+/// How long it may think about what was said.
+const ANSWER_MS: u64 = 20_000
+/// It is ended when nobody has spoken for this long, because it holds the model in memory. It is back in half a second.
+const CALM_MS: u64 = 300_000
+/// How much of one line is kept.
+const LINE: u64 = 65_536
+/// How much sound waits for it, in samples: as long as anybody can speak at once.
+const MOST: u64 = 2_200_000
+
+@derive(Eq, Show)
+pub enum Heard {
+    /// All that has been heard so far.
+    Part(str)
+    /// They have finished, and this is what they said. It may be nothing.
+    Said(str)
+    /// It could not be done, and why.
+    Failed(str)
+    /// It cannot work with this model, whether somebody speaks or not.
+    Broken
+}
+
+pub struct Ear {
+    priv kid: Vec<std.sys.IoChild> = []
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv ready: bool = false
+    priv since: u64 = 0
+    /// When it was last needed.
+    priv used: u64 = 0
+    /// The number of what is being said. What it still tells of the one before is not for anybody.
+    priv turn: u32 = 0
+    priv open: bool = false
+    priv ended: Option<u64> = .None
+    /// What it could not be handed yet.
+    priv rest: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Ear.none() -> Ear { Ear {} }
+
+/// Whether something is being said, or worked out.
+pub fn Ear.busy(e: Ear) -> bool { e.open }
+
+pub fn Ear.runs(e: Ear) -> bool { !e.kid.is_empty() }
+
+/// Starts it, if it does not run, with nothing of this app's surroundings. Says why it could not, or `""`.
+pub fn Ear.wake(mut e: Ear, program: str, model: str, now: u64) -> str needs { std.sys.Process } {
+    e.used = now
+    if e.runs() { return "" }
+    let cmd = std.sys.command(program)
+    cmd.args = [model.clone()]
+    cmd.env = .Some([])
+    e.line.clear()
+    e.ready = false
+    e.since = now
+    e.rest = std.bytes.Bytes.new()
+    try { e.kid.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?); "" } catch { _ => "The part of MootStone that hears you could not be started." }
+}
+
+fn Ear.part(mut e: Ear, kind: u8, n: u32) { e.rest.push_byte(kind); e.rest.push_u32_le(n) }
+
+/// Somebody begins to speak.
+pub fn Ear.begin(mut e: Ear, now: u64) {
+    e.turn += 1
+    e.open = true
+    e.ended = .None
+    e.used = now
+    e.part('B', 4)
+    e.rest.push_u32_le(e.turn)
+}
+
+/// 16,000 samples a second.
+pub fn Ear.hand(mut e: Ear, sound: [f32]) {
+    if !e.open || e.ended.is_some() || sound.is_empty() || e.rest.len() > MOST * 4 { return }
+    e.part('S', (sound.len() * 4).to_u32())
+    for x in sound { e.rest.push_u32_le(std.f32.to_bits(x)) }
+}
+
+pub fn Ear.end(mut e: Ear, now: u64) { if e.open { e.ended = .Some(now); e.used = now; e.part('E', 0) } }
+
+/// Forgets it all. Nothing more is told of it.
+pub fn Ear.drop(mut e: Ear) { if e.finish() { e.part('X', 0) } }
+
+/// Ends what is being said. Whether there was anything.
+fn Ear.finish(mut e: Ear) -> bool { let was = e.open; e.open = false; e.ended = .None; was }
+
+/// Hands on what waits and gives back what it has to say, without waiting for either.
+pub fn Ear.look(mut e: Ear, now: u64) -> Vec<Heard> needs { std.sys.Process } {
+    let out: Vec<Heard> = []
+    if !e.runs() { if e.finish() { out.push(.Failed("The part of MootStone that hears you is not there.")) }; return out }
+    let gone = !e.pour()
+    let into = std.bytes.Bytes.new()
+    for _ in 0..16 {
+        if gone { break }
+        into.clear()
+        let n = try { e.kid[0].read_stdout_within(mut into, 0)? } catch { x => { if !(x.kind is .TimedOut) { gone = true }; break } }
+        if n == 0 { gone = true; break }
+        e.line.push_bytes(into.view_of())
+        if e.line.len() > LINE { gone = true }
+    }
+    let from: u64 = 0
+    while std.bytes.find_byte_opt(e.line.view_of()[from..], '\n') is .Some(n) {
+        if e.heard(std.text.from_utf8_lossy(e.line.view_of()[from..from + n]), now) is .Some(h) { out.push(move h) }
+        from += n + 1
+    }
+    e.line.consume(from)
+    // Its error output is of no use to anybody, but a full pipe would hold it up.
+    into.clear()
+    let _ = try e.kid[0].read_stderr_within(mut into, 0)
+    let late = (!e.ready && now > e.since + PATIENCE_MS) || (if e.ready && e.ended is .Some(t) { now > t + ANSWER_MS } else { false })
+    if gone || late {
+        e.stop()
+        if e.finish() { out.push(.Failed(if late { "The part of MootStone that hears you did not answer." } else { "The part of MootStone that hears you stopped." })) }
+    } else if !e.open && now > e.used + CALM_MS { e.stop() }
+    out
+}
+
+/// False when its side is closed.
+fn Ear.pour(mut e: Ear) -> bool {
+    let done: u64 = 0
+    let well = true
+    while done < e.rest.len() {
+        let n = try { e.kid[0].write_some(e.rest.view_of()[done..std.num.min(done + 65_536, e.rest.len())])? } catch { x => { well = x.kind is .WouldBlock || x.kind is .TimedOut; break } }
+        if n == 0 { break }
+        done += n
+    }
+    e.rest.consume(done)
+    well
+}
+
+fn Ear.heard(mut e: Ear, line: str, now: u64) -> Option<Heard> {
+    // The first start can take long, and only from now on can it be slow to answer.
+    if line == "ready" { e.ready = true; if e.ended.is_some() { e.ended = .Some(now) }; return .None }
+    let at = std.text.splitn(line, " ", 3)
+    if at.len() < 3 { return .None }
+    let n = std.num.parse_u32(at[1]) ?? 0
+    let text = at[2].trim().clone()
+    if at[0] == "bad" && n == 0 { let _ = e.finish(); return .Some(.Broken) }
+    if !e.open || n != e.turn { return .None }
+    match at[0] {
+        "part" => if e.ended.is_none() { .Some(.Part(text)) } else { .None }
+        "said" => { let _ = e.finish(); .Some(.Said(text)) }
+        "bad" => { let _ = e.finish(); .Some(.Failed("MootStone could not make out what you said.")) }
+        _ => .None
+    }
+}
+
+/// Closes its input, which ends it, and what it was handed is gone with it.
+pub fn Ear.stop(mut e: Ear) needs { std.sys.Process } {
+    e.ready = false
+    e.line.clear()
+    e.rest = std.bytes.Bytes.new()
+    for c in move std.mem.take(mut e.kid) { c.abort() }
+}
+
+/// The end of it, for good.
+pub fn Ear.close(move e: Ear) needs { std.sys.Process } {
+    let Ear { kid, .. } = move e
+    for c in move kid { c.abort() }
+}

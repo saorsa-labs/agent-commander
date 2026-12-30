@@ -149,46 +149,61 @@ fn fill(m: mind.list.Model, part: str, trial: bool, free: Option<u64>, wait: (u6
     let fd = try { std.sys.Fs.open(part, .ReadWriteCreateNoFollow)? } catch { _ => fail Failed.Write }
     defer std.sys.Fs.close_quiet(move fd)
     let (next, start) = here(fd, m, tell)?
-    let have = length(fd)?
-    if free is .Some(f) && f < m.size - have + SPARE { fail Failed.Disk { need: m.size - have + SPARE, free: f } }
-    let misses: Vec<u64> = []
-    let lies: Vec<u64> = []
-    for _ in m.mirrors { misses.push(0); lies.push(0) }
-    let at: u64 = 0
+    enough(m.size - length(fd)?, free)?
+    let servers = Servers.new(m.mirrors.len())
     for i in next..m.pieces.len() {
         let p = m.pieces[i].clone()
-        // The mirror that all of this piece came from, or nobody when it is mixed or from an earlier start.
-        let from: Option<u64> = .None
-        loop {
-            let got = length(fd)? - start
-            if got < p.size {
-                if got == 0 { from = .Some(at) } else if from != .Some(at) { from = .None }
-                let (answer, afresh) = ask("${m.mirrors[at]}${name(i)}", fd, start, p.size, trial, { n: u64 => tell(.Fetching { got: start + n, size: m.size }) })?
-                if afresh { from = .Some(at) }
-                let now = length(fd)? - start
-                if answer is .Whole { misses[at] = 0 } else {
-                    misses[at] = if answer is .No { TRIES } else if now >= got + PROGRESS { 1 } else { misses[at] + 1 }
-                    if misses[at] < TRIES {
-                        // One second, then two, four and eight.
-                        let secs = 1u64 << (misses[at] - 1)
-                        if !tell(.Waiting(secs)) || !wait(secs) { fail Failed.Stopped }
-                    } else { at = other(at, misses, lies)? }
-                    continue
-                }
-            }
-            if hash(fd, start, p.size, |_: u64| -> bool { true })? == p.sha256 { break }
-            cut(fd, start)?
-            // Only a mirror that sent all of it can be blamed.
-            if from is .Some(who) {
-                lies[who] += 1
-                if lies[who] >= LIES { at = other(who, misses, lies)? }
-            }
-        }
+        let urls: Vec<str> = []
+        for x in m.mirrors { urls.push("$x${name(i)}") }
+        piece(fd, start, p.size, p.sha256, m.size, trial, mut servers, urls, wait, tell, false)?
         start += p.size
     }
     // Every piece was right, so this fails only when the list contradicts itself or the disk does not keep its word.
     if hash(fd, 0, m.size, { n: u64 => tell(.Checking { done: n, size: m.size }) })? != m.sha256 { cut(fd, 0)?; fail Failed.List(.Broken) }
     try { std.sys.Fs.sync(fd, .Stable)? } catch { _ => fail Failed.Write }
+}
+
+/// Whether `rest` more bytes fit on the disk.
+fn enough(rest: u64, free: Option<u64>) fails { Failed } {
+    if free is .Some(f) && f < rest + SPARE { fail Failed.Disk { need: rest + SPARE, free: f } }
+}
+
+/// The one that is asked now, and how each of them has done.
+struct Servers { at: u64, misses: Vec<u64>, lies: Vec<u64> }
+
+fn Servers.new(n: u64) -> Servers { Servers { at: 0, misses: Vec.filled<u64>(n, 0), lies: Vec.filled<u64>(n, 0) } }
+
+/// Brings the `size` bytes from `start` on, of a file of `all` bytes, and goes on until they are right. `urls` says where
+/// each server has them. With `aloud`, `tell` also hears of the last look at them, and can stop it.
+fn piece(fd: std.os.Fd, start: u64, size: u64, sha256: str, all: u64, trial: bool, mut s: Servers, urls: [str], wait: (u64) -> bool, tell: (Step) -> bool, aloud: bool) needs { std.sys.Fs, http.Client } fails { Failed } {
+    // The mirror that all of this piece came from, or nobody when it is mixed or from an earlier start.
+    let from: Option<u64> = .None
+    loop {
+        let got = length(fd)? - start
+        if got < size {
+            let at = s.at
+            if got == 0 { from = .Some(at) } else if from != .Some(at) { from = .None }
+            let (answer, afresh) = ask(urls[at], fd, start, size, trial, { n: u64 => tell(.Fetching { got: start + n, size: all }) })?
+            if afresh { from = .Some(at) }
+            let now = length(fd)? - start
+            if answer is .Whole { s.misses[at] = 0 } else {
+                s.misses[at] = if answer is .No { TRIES } else if now >= got + PROGRESS { 1 } else { s.misses[at] + 1 }
+                if s.misses[at] < TRIES {
+                    // One second, then two, four and eight.
+                    let secs = 1u64 << (s.misses[at] - 1)
+                    if !tell(.Waiting(secs)) || !wait(secs) { fail Failed.Stopped }
+                } else { s.at = other(at, s.misses, s.lies)? }
+                continue
+            }
+        }
+        if hash(fd, start, size, { n: u64 => !aloud || tell(.Checking { done: start + n, size: all }) })? == sha256 { return }
+        cut(fd, start)?
+        // Only a mirror that sent all of it can be blamed.
+        if from is .Some(who) {
+            s.lies[who] += 1
+            if s.lies[who] >= LIES { s.at = other(who, s.misses, s.lies)? }
+        }
+    }
 }
 
 /// The name of a piece on every mirror.

@@ -53,6 +53,30 @@ fn goes(asks: std.sync.Channel<Ask>, mut paused: bool) -> bool needs { std.tasks
     !paused && !std.tasks.scope_cancelled()
 }
 
+/// Waits for so many seconds, or until you press something. In small steps, so that you are not kept waiting.
+fn doze(asks: std.sync.Channel<Ask>, secs: u64) needs { std.tasks.Tasks } {
+    let left = secs * 5
+    while left > 0 && asks.len() == 0 && (try std.tasks.sleep(std.time.millis(200))).is_ok() { left -= 1 }
+}
+
+/// What was told last, so that not every small step is told.
+struct Told { size: u64 = 0, got: u64 = 0, last: u64 = 0 }
+
+/// What there is to tell after this step, if anything.
+fn Told.hear(mut t: Told, x: mind.fetch.Step) -> Option<Standing> {
+    match x {
+        .Fetching { got, size } => {
+            let first = t.size == 0 && size > 0
+            if size > 0 { t.got = got; t.size = size }
+            if first || got < t.last || got - t.last >= STEP || (got == size && size > 0) { t.last = got; return .Some(.Fetching { got: t.got, size: t.size }) }
+            .None
+        }
+        .Checking { done, .. } => if done == 0 { .Some(.Checking) } else { .None }
+        // What comes after this is told at once.
+        .Waiting(_) => { t.last = 0xffff_ffff_ffff_ffff; .Some(.Waiting { got: t.got, size: t.size }) }
+    }
+}
+
 /// Runs until it is cancelled. `tell` hears how things stand whenever that changes.
 pub fn run(src: mind.list.Source, dir: str, asks: std.sync.Channel<Ask>, tell: std.sync.Channel<Standing>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, std.tasks.Tasks } {
     let before = begun(dir)
@@ -68,34 +92,21 @@ pub fn run(src: mind.list.Source, dir: str, asks: std.sync.Channel<Ask>, tell: s
                 continue
             }
         }
-        let got: u64 = 0
-        let size: u64 = 0
-        let told: u64 = 0
+        let told = Told {}
         let paused = false
-        let _ = tell.send(.Fetching { got, size })
+        let _ = tell.send(.Fetching { got: 0, size: 0 })
         let r = try mind.fetch.bring(src, ID, dir, || -> mind.fetch.Room { mind.room.look(dir) }, unix(), again, { secs: u64 =>
-            // In small steps, so that what you press is not kept waiting. It ends this round, and is read at the
-            // start of the next.
-            let left = secs * 5
-            while left > 0 && asks.len() == 0 && (try std.tasks.sleep(std.time.millis(200))).is_ok() { left -= 1 }
+            // What you press ends this round, and is read at the start of the next.
+            doze(asks, secs)
             asks.len() == 0 && !std.tasks.scope_cancelled()
         }, { x: mind.fetch.Step =>
-            match x {
-                .Fetching { got: g, size: n } => {
-                    let first = size == 0 && n > 0
-                    if n > 0 { got = g; size = n }
-                    if first || g < told || g - told >= STEP || (g == n && n > 0) { told = g; let _ = tell.try_send(.Fetching { got, size }) }
-                }
-                .Checking { done, .. } => if done == 0 { let _ = tell.try_send(.Checking) }
-                // What comes after this is told at once.
-                .Waiting(_) => { told = 0xffff_ffff_ffff_ffff; let _ = tell.try_send(.Waiting { got, size }) }
-            }
+            if told.hear(x) is .Some(now) { let _ = tell.try_send(now.clone()) }
             goes(asks, mut paused)
         })
         if !(r is .Err(.Stopped)) { again = false }
         let _ = tell.send(match r {
             .Ok(_) => .Here
-            .Err(.Stopped) => .Quiet { got: begun(dir), size }
+            .Err(.Stopped) => .Quiet { got: begun(dir), size: told.size }
             .Err(e) => .Failed(e)
         })
     }

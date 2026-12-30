@@ -1,0 +1,121 @@
+/// What two keys held together mean. Command and Option, and nothing else with them, for as long as somebody speaks.
+/// Pressed twice quickly, they stand for Enter.
+///
+/// It is told again and again which keys are down, and knows nothing of a system, so all of it can be tried in a test.
+namespace ear.gesture
+
+@derive(Copy, Eq, Show)
+pub struct Keys {
+    pub cmd: bool = false
+    pub opt: bool = false
+    pub shift: bool = false
+    pub ctrl: bool = false
+    /// Changes with every other key and every click.
+    pub others: u64 = 0
+    /// Somebody types a password somewhere, or holds a mouse button.
+    pub secret: bool = false
+}
+
+fn Keys.pair(k: Keys) -> bool { k.cmd && k.opt && !k.shift && !k.ctrl }
+fn Keys.none(k: Keys) -> bool { !k.cmd && !k.opt && !k.shift && !k.ctrl }
+
+@derive(Copy, Eq, Show)
+pub enum Deed {
+    Nothing
+    /// Listen from now on.
+    Begin
+    /// They have finished.
+    End
+    /// It was not meant for us. Forget what was heard.
+    Drop
+    /// Pressed twice.
+    Twice
+}
+
+/// How long they are held before anything listens. Behind another app it is longer, because its own commands use the
+/// same keys.
+const HOLD_MS: u64 = 300
+const HOLD_BEHIND_MS: u64 = 500
+/// A press that is shorter than this is a tap, and the next must follow within `BETWEEN_MS`.
+const TAP_MS: u64 = 300
+const BETWEEN_MS: u64 = 400
+/// Shorter than this, nothing was said.
+const LEAST_MS: u64 = 250
+const MOST_MS: u64 = 120_000
+/// Nobody looked for longer than this: the computer slept, or was too busy to believe what came before.
+const GAP_MS: u64 = 1_500
+
+@derive(Copy, Eq, Show)
+enum At {
+    Rest
+    /// Both are down since then. The number is that of the other keys, and `second` that it follows a tap.
+    Down { since: u64, others: u64, second: bool }
+    Talking { since: u64, others: u64 }
+    /// Tapped, but one of the two is still down.
+    Lifting { since: u64, others: u64, second: bool }
+    /// Tapped once, at that time.
+    Tapped { at: u64, others: u64 }
+    /// Nothing counts until all keys are up.
+    Spoilt
+}
+
+@derive(Copy, Eq, Show)
+pub struct Gesture { priv at: At = .Rest, priv seen: u64 = 0 }
+
+pub fn idle() -> Gesture { Gesture {} }
+
+pub fn Gesture.talking(g: Gesture) -> bool { g.at is .Talking { .. } }
+
+/// Whether it may be ours before long, so whoever looks at the keys looks more often.
+pub fn Gesture.near(g: Gesture) -> bool { !(g.at is .Rest || g.at is .Spoilt) }
+
+/// Stops for a reason that has nothing to do with keys, such as a microphone that closed.
+pub fn Gesture.stop(mut g: Gesture) { g.at = .Spoilt }
+
+/// The one who looks was held up by something else than sleep until now.
+pub fn Gesture.caught_up(mut g: Gesture, now: u64) { g.seen = now }
+
+/// Nothing else was pressed since, or is held with them.
+fn Keys.alone(k: Keys, others: u64) -> bool { k.others == others && !k.shift && !k.ctrl }
+
+/// Where it stands when this press counts for nothing more.
+fn Keys.after(k: Keys) -> At { if k.none() { .Rest } else { .Spoilt } }
+
+pub fn Gesture.step(mut g: Gesture, k: Keys, now: u64, behind: bool) -> Deed {
+    let late = g.seen > 0 && now > g.seen + GAP_MS
+    g.seen = now
+    if late || k.secret {
+        let was = g.talking()
+        g.at = k.after()
+        return if was { .Drop } else { .Nothing }
+    }
+    match g.at {
+        .Rest => { if k.pair() { g.at = .Down { since: now, others: k.others, second: false } } else if k.shift || k.ctrl { g.at = .Spoilt } }
+        .Spoilt => g.at = k.after()
+        .Down { since, others, second } => {
+            if !k.alone(others) { g.at = .Spoilt } else if k.pair() {
+                if now >= since + (if behind { HOLD_BEHIND_MS } else { HOLD_MS }) { g.at = .Talking { since: now, others }; return .Begin }
+            } else if now < since + TAP_MS { return g.lift(k, now, now, others, second) } else { g.at = .Spoilt }
+        }
+        .Lifting { since, others, second } => {
+            if !k.alone(others) || k.pair() { g.at = .Spoilt } else { return g.lift(k, now, since, others, second) }
+        }
+        .Tapped { at, others } => {
+            if !k.alone(others) || (!k.pair() && now > at + BETWEEN_MS) { g.at = k.after() } else if k.pair() { g.at = .Down { since: now, others, second: true } }
+        }
+        .Talking { since, others } => {
+            if !k.alone(others) { g.at = .Spoilt; return .Drop }
+            if !k.pair() { g.at = k.after(); return if now < since + LEAST_MS { .Drop } else { .End } }
+            if now >= since + MOST_MS { g.at = .Spoilt; return .End }
+        }
+    }
+    .Nothing
+}
+
+/// A tap ends when the last of the two is up.
+fn Gesture.lift(mut g: Gesture, k: Keys, now: u64, since: u64, others: u64, second: bool) -> Deed {
+    if !k.none() { g.at = if now < since + TAP_MS { .Lifting { since, others, second } } else { .Spoilt }; return .Nothing }
+    if second { g.at = .Rest; return .Twice }
+    g.at = .Tapped { at: now, others }
+    .Nothing
+}
