@@ -1,0 +1,389 @@
+/// Files that people send you over x0x: who offers one, what is on its way, and what arrived.
+///
+/// x0x says by itself when something is different, and only then is it asked for the list. Nothing is taken before you
+/// say so, and nothing that arrived is ever opened from here. Only files of people and agents you know are shown. The
+/// others are counted, and neither their names nor whose they are is drawn.
+namespace mootstone.files
+
+pub struct Files {
+    /// As x0x listed them last, newest first.
+    pub all: Vec<x0x_base.files.Transfer> = []
+    /// How many files strangers offered, as x0x counts them.
+    pub strangers: u64 = 0
+    /// When x0x was asked for that list. An older one that comes later is not news.
+    pub at: u64 = 0
+    pub read: bool = false
+    /// Why there is no list, when it was asked for.
+    pub trouble: str = ""
+    /// What you answered and x0x has not done yet: its number, and whether you take it.
+    pub busy: Vec<(str, bool)> = []
+    /// Why an answer of yours was not done, by its number.
+    pub why: Vec<(str, str)> = []
+}
+
+@derive(Eq, Show)
+pub enum Press {
+    Take(str)
+    No(str)
+    /// Shows it in its folder.
+    Show(str)
+}
+
+@derive(Eq, Show)
+pub enum Errand { Look, Take(str), No(str) }
+
+/// What x0x said of its files, and when it was asked.
+pub struct Seen {
+    pub at: u64
+    pub all: Vec<x0x_base.files.Transfer>
+    /// `.None` when that was not asked.
+    pub strangers: Option<u64> = .None
+}
+
+pub enum News {
+    Seen(Seen)
+    NoList(str)
+    /// What came of an answer of yours: the number, why it was not done or `""`, and how the files stand after it.
+    Answered(str, str, Option<Seen>)
+    /// A file could not be shown in its folder.
+    NotShown
+}
+
+// ---- Which ones
+
+/// Whether you know this agent: you marked it as known, or it is that of somebody on the far bank.
+fn known(h: home.model.Home, agent: str) -> bool { h.contacts.contains(agent) || h.by_agent(agent).is_some() }
+
+/// A name such as `home.passing.file` makes them.
+fn passing(name: str) -> bool {
+    if !name.starts_with("mootstone-") || !name.ends_with(".app.json") || name.len() != 35 { return false }
+    let id = name[10..26]
+    std.bytes.of_str(id).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') })
+}
+
+/// Whether `mootstone.handing` looks after this one. It takes them by itself, so they are neither shown nor answered here.
+pub fn handed(s: mootstone.shore.State, t: x0x_base.files.Transfer) -> bool {
+    s.kept.gifts.any({ g => (!g.transfer.is_empty() && g.transfer == t.id) || (g.with == t.remote && passing(t.filename)) })
+}
+
+fn waits(t: x0x_base.files.Transfer) -> bool { t.direction is .Receiving && t.status is .Pending }
+
+/// Whether this one is shown, and so can be answered: it is from or for somebody you know, and nobody else looks after it.
+fn visible(s: mootstone.shore.State, h: home.model.Home, t: x0x_base.files.Transfer) -> bool { known(h, t.remote) && !handed(s, t) }
+
+/// The files that are shown.
+fn shown(s: mootstone.shore.State, h: home.model.Home) -> Vec<x0x_base.files.Transfer> { s.files.all.filter({ t => visible(s, h, t) }) }
+
+/// One that is shown, by its number.
+fn one(s: mootstone.shore.State, id: str) -> Option<x0x_base.files.Transfer> {
+    let .Some(h) = s.home else { return .None }
+    if s.files.all.find({ t => t.id == id && visible(s, h, t) }) is .Some(t) { .Some(t.clone()) } else { .None }
+}
+
+/// Whether this person offers you a file that you have not answered.
+pub fn offers(s: mootstone.shore.State, p: home.model.Person) -> bool { s.files.all.any({ t => waits(t) && p.agents.contains(t.remote) && !handed(s, t) }) }
+
+/// How many files wait for your answer.
+fn waiting(s: mootstone.shore.State) -> u64 { if s.home is .Some(h) { shown(s, h).filter({ t => waits(t) }).len() } else { 0 } }
+
+/// How many files strangers offer.
+fn unknown(s: mootstone.shore.State, h: home.model.Home) -> u64 { s.files.strangers + s.files.all.filter({ t => waits(t) && !known(h, t.remote) }).len() }
+
+/// The button that opens the page.
+pub fn pill(s: mootstone.shore.State) -> str { let n = waiting(s); if n == 0 { "Files" } else { "${home.words.count(n, "file")} offered" } }
+
+// ---- What the page says
+
+/// Who is on the other side. Only for somebody you know.
+fn whose(h: home.model.Home, agent: str) -> str {
+    if h.by_agent(agent) is .Some(p) { return p.name.clone() }
+    for m in h.machines {
+        if m.own == agent { return m.name.clone() }
+        for a in m.agents { if a.id == agent { return a.name.clone() } }
+    }
+    "Agent ${home.model.short(agent)}"
+}
+
+/// `640 bytes`, `12 KB`, `3.5 MB`.
+fn size(n: u64) -> str {
+    if n < 1_000 { return home.words.count(n, "byte") }
+    if n < 999_500 { return "${(n + 500) / 1_000} KB" }
+    let (unit, name) = if n < 999_950_000 { (1_000_000u64, "MB") } else { (1_000_000_000u64, "GB") }
+    let tenths = (n + unit / 20) / (unit / 10)
+    "${tenths / 10}.${tenths % 10} $name"
+}
+
+fn part(t: x0x_base.files.Transfer) -> f32 { std.f32.min(t.done.to_f32() / std.num.max(t.size, 1).to_f32(), 1.0) }
+
+/// What the system calls it.
+fn folder(os: std.os.Os) -> str { if os == .MacOs { "Show in Finder" } else { "Show in folder" } }
+
+pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    if !s.files.trouble.is_empty() { out.push(.Say("The files could not be read. ${s.files.trouble}")) }
+    if !s.files.read {
+        if s.files.trouble.is_empty() { out.push(.Hint("Asking x0x.")) }
+        return
+    }
+    let all = shown(s, h)
+    let n = unknown(s, h)
+    if n > 0 { out.push(.Say("${home.words.count(n, "file")} ${if n == 1 { "was" } else { "were" }} offered by somebody you do not know. ${if n == 1 { "It is" } else { "They are" }} only counted here.")) }
+    for t in all { if waits(t) { offer(s, h, t, mut out) } }
+    let first = true
+    for t in all {
+        if !(t.direction is .Receiving) || !(t.status is .InProgress) { continue }
+        if first { out.push(.Head("On the way")); first = false }
+        out.push(.Say("${t.filename}, from ${whose(h, t.remote)}"))
+        out.push(.Bar(part(t)))
+        out.push(.Hint("${size(t.done)} of ${size(t.size)}"))
+    }
+    first = true
+    for t in all {
+        if !(t.direction is .Receiving) || !(t.status is .Complete) { continue }
+        if first { out.push(.Head("Received")); first = false }
+        out.push(.Say("${t.filename}, ${size(t.size)}, from ${whose(h, t.remote)}"))
+        if t.output_path.is_some() { out.push(.Press([(folder(std.os.target()), .Files(.Show(t.id.clone())))])) }
+    }
+    // One that you turned down is over, and is not spoken of again.
+    for t in all { if t.direction is .Receiving && t.status is .Failed { out.push(.Hint("${t.filename} from ${whose(h, t.remote)} did not arrive. They have to send it again.")) } }
+    first = true
+    for t in all {
+        if !(t.direction is .Sending) { continue }
+        if first { out.push(.Head("Sent")); first = false }
+        let who = whose(h, t.remote)
+        out.push(.Say("${t.filename}, ${size(t.size)}, to $who"))
+        if t.status is .InProgress { out.push(.Bar(part(t))) }
+        out.push(.Hint(match t.status { .Pending => "$who has not answered yet.", .InProgress => "It is on its way.", .Complete => "$who has it.", .Rejected => "$who did not want it.", .Failed => "It did not get there.", .Other => "x0x does not say how it stands." }))
+    }
+    if all.is_empty() { out.push(.Say("No files yet. What people you know send you over x0x appears here, and nothing comes before you take it.")) }
+}
+
+/// One that waits for your answer.
+fn offer(s: mootstone.shore.State, h: home.model.Home, t: x0x_base.files.Transfer, mut out: Vec<mootstone.shore.Block>) {
+    let who = whose(h, t.remote)
+    if h.by_agent(t.remote) is .Some(p) { out.push(.One { name: who, line: "offers you a file", topic: .Person(p.id.clone()), tick: "", on: false, wants: true }) } else { out.push(.Say("$who offers you a file.")) }
+    out.push(.Theirs("${t.filename}\n${size(t.size)}", if s.unix_ms > 0 { mootstone.pages.when(s, t.at_ms) } else { "" }))
+    if s.files.busy.find({ b => b.0 == t.id }) is .Some(b) { out.push(.Hint(if b.1 { "Taking it." } else { "Turning it down." })); return }
+    if s.files.why.find({ w => w.0 == t.id }) is .Some(w) { out.push(.Say(w.1.clone())) }
+    out.push(.Press([("Take", .Files(.Take(t.id.clone()))), ("Turn down", .Files(.No(t.id.clone())))]))
+}
+
+// ---- What you press, and what comes of it
+
+/// The page was opened. What x0x tells by itself keeps it right after that.
+pub fn enter(mut s: mootstone.shore.State) {
+    if s.demo { return }
+    if !s.jobs.any({ j => j is .Files(.Look) }) { s.jobs.push(.Files(.Look)) }
+}
+
+pub fn press(mut s: mootstone.shore.State, move p: Press) {
+    match move p {
+        .Take(id) => answer(mut s, id, true)
+        .No(id) => answer(mut s, id, false)
+        .Show(id) => {
+            let .Some(t) = one(s, id) else { return }
+            if !(t.direction is .Receiving) || !(t.status is .Complete) { return }
+            let .Some(path) = t.output_path else { return }
+            if s.demo { s.notice = "This home is invented, so there is no such file."; return }
+            s.notice = ""
+            s.jobs.push(.Reveal(path.clone()))
+        }
+    }
+}
+
+fn answer(mut s: mootstone.shore.State, id: str, yes: bool) {
+    let .Some(t) = one(s, id) else { return }
+    if !waits(t) || s.files.busy.any({ b => b.0 == id }) { return }
+    if s.demo { s.notice = if yes { "This home is invented, so nothing was taken." } else { "This home is invented, so nothing was turned down." }; return }
+    s.files.why.retain({ w => w.0 != id })
+    s.files.busy.push((id.clone(), yes))
+    s.jobs.push(.Files(if yes { .Take(id.clone()) } else { .No(id.clone()) }))
+}
+
+pub fn hear(mut s: mootstone.shore.State, move n: News) {
+    match move n {
+        .Seen(x) => take(mut s, move x)
+        .NoList(why) => s.files.trouble = why
+        .Answered(id, why, seen) => {
+            s.files.busy.retain({ b => b.0 != id })
+            if !why.is_empty() { s.files.why.push((id, why)) }
+            if move seen is .Some(x) { take(mut s, move x) }
+        }
+        .NotShown => s.notice = "The file could not be shown. It may have been moved or deleted."
+    }
+}
+
+fn take(mut s: mootstone.shore.State, move x: Seen) {
+    // Two of them can be on their way at once. What changed after the newer one was asked for is told by x0x again.
+    if x.at < s.files.at { return }
+    let Seen { at, all, strangers } = move x
+    // x0x lists them in no order.
+    all.sort_by({ a, b => if a.at_ms != b.at_ms { b.at_ms.cmp(a.at_ms) } else { a.id.cmp(b.id) } })
+    s.files.why.retain({ w => all.any({ t => t.id == w.0 && waits(t) }) })
+    s.files.all = move all
+    if strangers is .Some(n) { s.files.strangers = n }
+    s.files.at = at
+    s.files.read = true
+    s.files.trouble = ""
+    mootstone.pages.wrote(mut s)
+}
+
+// ---- Done away from the window
+
+fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Reads the list, and with `count` also how many files strangers offered.
+fn look(e: x0x_base.daemon.Endpoint, count: bool) -> Seen needs { std.sys.Clock, http.Client } fails { x0x_base.daemon.Trouble } {
+    let at = ms()
+    let list = x0x_base.files.list(e)?
+    // Without that number the page is still right about everybody you know.
+    Seen { at, all: list, strangers: if count { (try x0x_base.files.strangers(e)).ok() } else { .None } }
+}
+
+/// What came of an answer, with the list as it is after it.
+fn after(e: x0x_base.daemon.Endpoint, id: str, why: str) -> News needs { std.sys.Clock, http.Client } { .Answered(id.clone(), why.clone(), (try look(e, true)).ok()) }
+
+pub fn work(at: Option<x0x_base.daemon.Endpoint>, what: Errand) -> News needs { std.sys.Clock, http.Client } {
+    let away = "x0x does not answer."
+    let .Some(e) = at else { return match what { .Look => .NoList(away), .Take(id) | .No(id) => .Answered(id.clone(), away, .None) } }
+    match what {
+        .Look => try { .Seen(look(e, true)?) } catch { t => .NoList(t.why.clone()) }
+        .Take(id) => after(e, id, try { x0x_base.files.accept(e, id)?; "" } catch { t => t.why.clone() })
+        .No(id) => after(e, id, try { x0x_base.files.reject(e, id)?; "" } catch { t => t.why.clone() })
+    }
+}
+
+/// How long it waits before it listens again once x0x has gone: longer each time, up to the last.
+const FIRST_MS: u64 = 1_000
+const LAST_MS: u64 = 15_000
+
+/// Puts a list where the window finds it. It never waits for the window: a list that was not fetched gives way to the
+/// newer one, which says all that it said. Only the number of strangers' offers is not in every list, so that one stays.
+fn leave(slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, move x: Seen) {
+    slot.with_mutex({ mut old =>
+        if x.strangers.is_none() && old is .Some(o) { x.strangers = o.strangers }
+        old = .Some(move x)
+    })
+}
+
+/// The newest list that the window has not seen.
+pub fn fetch(slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>) -> Option<Seen> { slot.with_mutex({ mut x => x.take() }) }
+
+/// Listens to x0x until it is cancelled. The list is read when x0x begins to talk to us and each time it says that files
+/// are different, and never by the clock. The newest one lies in `slot` until the window fetches it. `knock` is one end of
+/// a pair of sockets: a byte there wakes the window.
+///
+/// The `http.Client` has to hand over an answer while it is still coming: see `x0x_base.files.listen`.
+pub fn watch(dir: str, slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, knock: i32) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, http.Client } {
+    let wait = FIRST_MS
+    loop {
+        let well = try { hark(dir, slot, knock)? } catch { _ => false }
+        if std.tasks.scope_cancelled() { return }
+        if well { wait = FIRST_MS }
+        if (try std.tasks.sleep(std.time.millis(wait.to_i64()))) is .Err(_) { return }
+        wait = std.num.min(wait * 2, LAST_MS)
+    }
+}
+
+/// Listens once, for as long as x0x talks. True when it said anything.
+fn hark(dir: str, slot: std.sync.Shared<std.sync.Mutex<Option<Seen>>>, knock: i32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, http.Client } fails { home.wire.Trouble, x0x_base.daemon.Trouble } {
+    let e = home.wire.find(dir)?.endpoint()
+    // Whoever listens there gets the key only when it is x0x.
+    let _ = x0x_base.daemon.health(e)?
+    x0x_base.files.listen(e, { w =>
+        // Without the list the news would be lost, so it begins anew.
+        match try look(e, !(w is .Moved)) {
+            .Ok(x) => { leave(slot, move x); mootstone.exchange.wake(knock); true }
+            .Err(_) => false
+        }
+    })?
+}
+
+// ---- Showing one in its folder
+
+/// What Explorer needs to know besides what is in `mootstone.faces.NEEDS`: where Windows is, and where your own folders
+/// and settings are. The browser and the window for choosing a picture do not get these.
+pub const NEEDS: [str; 9] = ["SystemRoot", "WINDIR", "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "ProgramData"]
+
+/// The file itself when it lies in x0x's folder for files that arrived, with every link followed. `.None` for whatever is
+/// not there, is no file, or lies anywhere else, however its path is written.
+pub fn arrived(dir: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    if dir.is_empty() || path.contains("\0") || !std.path.is_abs_in(flavor, path) { return .None }
+    // Made plain first: behind `\\?\` a `/../` is only a name, and it would become a way out once the `\\?\` is gone.
+    let root = std.sys.Fs.resolve(std.path.join_in(flavor, plain(flavor, dir), "transfers")) ?? return .None
+    let real = std.sys.Fs.resolve(plain(flavor, path)) ?? return .None
+    if !within(flavor, root, real) { return .None }
+    let kind = try { std.sys.Fs.stat(real)?.kind } catch { _ => return .None }
+    if kind is .File { .Some(real) } else { .None }
+}
+
+/// The path without the `\\?\` that Windows programs may put before one. Explorer does not take it, and a path with it is
+/// not seen to be in the same folder as one without.
+fn plain(flavor: std.path.PathFlavor, path: str) -> str {
+    if !(flavor is .Windows) { return path.clone() }
+    match std.path.parse_win_prefix(path).kind {
+        .VerbatimDrive => path[4..].clone()
+        .VerbatimUnc => "\\\\${path[8..]}"
+        _ => path.clone()
+    }
+}
+
+/// Whether `path` is below `root`. Both are whole paths without links and dots. Windows does not tell capitals from small
+/// letters.
+fn within(flavor: std.path.PathFlavor, root: str, path: str) -> bool {
+    root.len() > 1 && std.path.is_under_in(flavor, path, root)
+}
+
+/// Explorer, by its whole path. By its name alone, another program of that name could be run instead.
+fn explorer(env: Vec<(str, str)>) -> str {
+    let root = if env.find({ e => e.0 == "SystemRoot" }) is .Some(e) && std.path.parse_win_prefix(e.1).kind is .DriveAbs { e.1.clone() } else { "C:\\Windows" }
+    std.path.join_in(.Windows, root, "explorer.exe")
+}
+
+/// How the system is told to show a file in its folder. None of these opens the file.
+fn shower(os: std.os.Os, path: str, env: Vec<(str, str)>) -> std.sys.Command {
+    let (program, args): (str, Vec<str>) = match os {
+        .MacOs => ("/usr/bin/open", ["-R", path.clone()])
+        .Windows => (explorer(env), [])
+        _ => ("/usr/bin/xdg-open", [std.path.parent(path) ?? "/"])
+    }
+    let cmd = x0x_base.ant.build_command(program, move args, env, 20_000_000_000, true)
+    // Explorer reads its words in its own way: the quotes belong around the path alone, or a space or a comma in a name
+    // leads it elsewhere. No name on Windows has a quote in it.
+    if os is .Windows { cmd.raw_win_args = .Some("/select,\"$path\"") }
+    cmd
+}
+
+/// Shows a file that arrived in its folder. False when it is not one, or when the system did not do it.
+pub fn reveal(dir: str, path: str, env: Vec<(str, str)>) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let .Some(real) = arrived(dir, path) else { return false }
+    let os = std.os.target()
+    match try std.sys.Process.run_status(shower(os, real, env)) { .Ok(x) => showed(os, x), .Err(_) => false }
+}
+
+/// Whether the system did it. Explorer ends with 1 also when all went well.
+fn showed(os: std.os.Os, x: std.sys.Output) -> bool {
+    if x.timed_out { return false }
+    x.status is .Code(0) || (os == .Windows && x.status is .Code(1))
+}
+
+// ---- The invented home
+
+/// One that somebody offers, some minutes ago.
+fn invented(now: u64, id: str, from: str, name: str, size: u64, ago: u64) -> x0x_base.files.Transfer {
+    x0x_base.files.Transfer { id: id.clone(), direction: .Receiving, remote: from.clone(), filename: name.clone(), size, done: 0, status: .Pending, error: .None, output_path: .None, at_ms: if now > ago * 60_000 { now - ago * 60_000 } else { 0 } }
+}
+
+/// Fills the page: `none` for an empty one, anything else for one of each.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    let all: Vec<x0x_base.files.Transfer> = []
+    let now = s.unix_ms
+    if how != "none" {
+        all.push(invented(now, "f-1", "a-tam", "Ferry times.pdf", 248_000, 12))
+        all.push(x0x_base.files.Transfer { status: .InProgress, done: 31_400_000, ..invented(now, "f-2", "a-isla", "Harbour photos.zip", 48_600_000, 20) })
+        all.push(x0x_base.files.Transfer { status: .Complete, done: 1_920_000, output_path: .Some("/invented/transfers/Tide table.ods"), ..invented(now, "f-3", "a-rowan", "Tide table.ods", 1_920_000, 95) })
+        all.push(x0x_base.files.Transfer { direction: .Sending, status: .Pending, ..invented(now, "f-4", "a-isla", "Mooring plan.pdf", 640_000, 130) })
+        all.push(invented(now, "f-5", "a-stranger", "never shown", 1, 5))
+    }
+    take(mut s, Seen { at: 0, all, strangers: .Some(0) })
+}
