@@ -9,7 +9,8 @@ void talk_key_keys(uint64_t *both, size_t len) {
     // Apple does not say that this one may be asked from two threads at once.
     static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
     if (len < 2) return;
-    CGEventFlags f = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+    // Another program can keep a key from the session, so the keyboard itself is asked as well.
+    CGEventFlags f = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
     pthread_mutex_lock(&one);
     uint64_t secret = IsSecureEventInputEnabled() ? 16 : 0;
     pthread_mutex_unlock(&one);
@@ -18,7 +19,8 @@ void talk_key_keys(uint64_t *both, size_t len) {
         if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, b)) secret = 16;
     both[0] = (f & kCGEventFlagMaskCommand ? 1 : 0) | (f & kCGEventFlagMaskShift ? 2 : 0) |
               (f & kCGEventFlagMaskAlternate ? 4 : 0) | (f & kCGEventFlagMaskControl ? 8 : 0) | secret;
+    // Only what a person pressed. Dictation programs press a key of their own when Option goes down, so that no menu opens.
     both[1] = 0;
     for (size_t i = 0; i < sizeof pressed / sizeof *pressed; i++)
-        both[1] += CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState, pressed[i]);
+        both[1] += CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, pressed[i]);
 }

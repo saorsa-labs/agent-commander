@@ -181,7 +181,33 @@ pub fn hear(mut s: mootstone.shore.State, move n: mootstone.listener.News) {
 /// She takes a moment to wake, so she begins with your first words.
 fn rouse(mut s: mootstone.shore.State) { if s.talk.life is .Asleep && s.fae_off.is_empty() { s.wake = true } }
 
-fn tidy(t: str) -> str { x0x_base.text.clean_capped(t, MOST).trim().clone() }
+fn tidy(t: str) -> str { her_name(x0x_base.text.clean_capped(t, MOST).trim()) }
+
+fn sounds(w: str) -> bool { match w { "fee" | "fay" | "faye" | "fey" | "fe" => true, _ => false } }
+fn greets(w: str) -> bool { match w { "hi" | "hey" | "hello" | "ok" | "okay" | "thanks" => true, _ => false } }
+
+/// The word without what ends a sentence or a part of one.
+fn bare(w: str) -> str {
+    let end = w.len()
+    for c in [",", ".", "!", "?"] { end = std.num.min(end, w.find(c) ?? w.len()) }
+    w[..end].clone()
+}
+
+/// Her name sounds like other words, so it is put right where she is spoken to: at the start, or after a greeting.
+/// Anywhere else it may be somebody's name, or a fee.
+pub fn her_name(t: str) -> str {
+    let space = t.find(" ") ?? t.len()
+    let hail = std.text.ascii_lower_str(bare(t[..space]))
+    let greeted = greets(hail) && space < t.len()
+    let from = if greeted { space + 1 } else { 0 }
+    let rest = t[from..]
+    let to = from + (rest.find(" ") ?? rest.len())
+    let word = t[from..to]
+    let name = bare(word)
+    let low = std.text.ascii_lower_str(name)
+    if !sounds(low) || (!greeted && name.len() == word.len()) { return t.clone() }
+    "${t[..from]}Fae${t[from + name.len()..]}"
+}
 
 fn trouble(mut s: mootstone.shore.State, why: str) {
     if s.front { s.notice = why.clone(); s.hearing.stage = .Quiet } else { s.hearing.turn_to(.Trouble(why.clone()), s.now_ms) }
@@ -259,6 +285,8 @@ pub fn turn(mut s: mootstone.shore.State) {
     let turned = want != s.hearing.on
     if turned {
         s.hearing.on = want
+        // Her page says at its end what to do now.
+        if want && !s.kept.spoke && s.topic is .Fae { s.turns += 1 }
         s.hearing.orders.push(if want { .On(s.hearing.program.clone(), s.hearing.model.clone()) } else { .Off })
     }
     // It has to know where the keyboard is from the start.
@@ -295,7 +323,7 @@ pub fn mark(s: mootstone.shore.State) -> Option<Mark> {
         .Quiet => .None
         .Listening => .Some(Mark { look: .Listening, title: "To Fae", words: s.hearing.words.clone(), hint: "Let go when you are done" })
         .Writing => .Some(Mark { look: .Writing, title: "To Fae", words: s.hearing.words.clone(), hint: "" })
-        .Words => .Some(Mark { look: .Words, title: "To Fae", words: s.draft.text.clone(), hint: if s.hearing.seen { "Press ⌘⌥ twice to send" } else { "Click to read all of it" } })
+        .Words => .Some(Mark { look: .Words, title: "To Fae", words: s.draft.text.clone(), hint: if s.hearing.seen { "Press both keys twice to send" } else { "Click to read all of it" } })
         .Sent => .Some(Mark { look: .Writing, title: "Fae", words: if s.talk.awake() { "Thinking" } else { "Waking" }, hint: "" })
         .Answer(t) => .Some(Mark { look: .Answer, title: "Fae", words: t.clone(), hint: "Click to open MootStone" })
         .Trouble(t) => .Some(Mark { look: .Trouble, title: "MootStone", words: t.clone(), hint: "" })
@@ -310,7 +338,7 @@ pub fn line(s: mootstone.shore.State) -> Option<(str, bool)> {
 }
 
 fn offer(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>, later: bool) {
-    out.push(mootstone.gift.say("You can talk to Fae from any app: hold ⌘⌥ and speak English. ${if s.hearing.near { "What you say stays on this computer." } else { "It takes ${mootstone.gift.gb(SIZE)} GB, and what you say stays on this computer." }}"))
+    out.push(mootstone.gift.say("You can talk to Fae from any app. Set it up once, then hold Command and Option and speak English. ${if s.hearing.near { "What you say stays on this computer." } else { "It takes ${mootstone.gift.gb(SIZE)} GB, and what you say stays on this computer." }}"))
     let does: Vec<(str, mootstone.shore.Deed)> = [("Set it up", .Hearing(.Set))]
     if later { does.push(("Not now", .Hearing(.Later))) }
     out.push(.Press(move does))
@@ -331,7 +359,7 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
         return
     }
     match s.hearing.here {
-        .Here => { if s.hearing.on && !s.kept.spoke { out.push(mootstone.gift.say("Hold ⌘⌥ and speak. Let go, and press them twice to send it.")) } }
+        .Here => { if s.hearing.on && !s.kept.spoke { out.push(mootstone.gift.say("Hold Command and Option, and speak. Let go, and press both twice to send it.")) } }
         .Checking => out.push(mootstone.gift.say("Checking what is here."))
         .Fetching { got, size } | .Waiting { got, size } => {
             out.push(mootstone.gift.say(if size == 0 || got == 0 { "Getting ready to hear you." } else { "Fetching what hears you: ${mootstone.gift.gb(got)} of ${mootstone.gift.gb(size)} GB." }))
@@ -354,7 +382,7 @@ pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
 /// Where you look for things to do: the way to switch it on again, or off.
 pub fn again(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     if !s.hearing.can || !hers(s) { return }
-    if s.kept.talks { out.push(mootstone.gift.say("Hold ⌘⌥ in any app to talk to Fae, and press them twice to send.")); out.push(.Press([("Switch it off", .Hearing(.Off))])) } else { offer(s, mut out, false) }
+    if s.kept.talks { out.push(mootstone.gift.say("Hold Command and Option in any app to talk to Fae, and press both twice to send.")); out.push(.Press([("Switch it off", .Hearing(.Off))])) } else { offer(s, mut out, false) }
 }
 
 /// Waits until something is to be fetched, or at least looked for. Until you said yes, nothing here is even read. False
