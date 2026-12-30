@@ -1,0 +1,55 @@
+/// Replaces itself as MootStone does, with no window. `scripts/try-update.py` runs it.
+///
+///     probe ROOM KEY            starts as the app does, writes into ROOM/log what happened, and leaves
+///     probe ROOM KEY wait       the same, and stays open for a while
+///     probe ROOM KEY look PYTHON   writes down whether a program that it starts gets a console, and what it is told
+///     probe ROOM KEY ARCHIVE V  takes ARCHIVE and the signature beside it as the version V
+namespace renewal_probe
+
+/// The time, and as many seconds later as ROOM/later says.
+fn unix(room: str) -> u64 needs { std.sys.Clock, std.sys.Fs } {
+    let later = try { std.num.parse_u64(std.sys.Fs.read_text(std.path.join(room, "later")) ?? "0")? } catch { _ => 0 }
+    (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + later
+}
+
+fn note(room: str, what: str) needs { std.sys.Fs } {
+    let at = std.path.join(room, "log")
+    let _ = try std.sys.write_text(at, "${std.sys.Fs.read_text(at) ?? ""}${renewal_probe.version.VERSION} $what\n")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let room = std.sys.Env.arg(0) ?? ""
+    let key = std.sys.Env.arg(1) ?? ""
+    let file = std.sys.Env.arg(2) ?? ""
+    let .Some(now) = upkeep.version.parse(renewal_probe.version.VERSION) else { return 2 }
+    let me = try { std.sys.Process.self_path()? } catch { _ => return 2 }
+    let h = try { upkeep.renewal.at(room, me, now, std.os.target(), [key.clone()])? } catch { e => { note(room, "cannot: ${e.why}"); return 1 } }
+    if file == "look" {
+        let cmd = std.sys.command(std.sys.Env.arg(3) ?? "")
+        cmd.args = ["-c", "import ctypes; print(ctypes.windll.kernel32.GetConsoleWindow())"]
+        let said = try { std.sys.Process.run_status(cmd)?.stdout.trim().clone() } catch { _ => "nothing" }
+        note(room, "console $said path ${(std.sys.Env.var("PATH") ?? "").is_empty()} root ${(std.sys.Env.var("SystemRoot") ?? "").is_empty()}")
+        return 0
+    }
+    if !file.is_empty() && file != "wait" {
+        let bytes = try { std.sys.Fs.read(file)? } catch { _ => return 2 }
+        let signature = try { std.sys.Fs.read("$file.sig")? } catch { _ => return 2 }
+        let target = upkeep.offer.target(std.os.target(), x0x_base.bootstrap.current_arch())
+        let .Some(v) = upkeep.version.parse(std.sys.Env.arg(3) ?? "") else { return 2 }
+        let o = upkeep.offer.Offer { version: v, url: "", size: bytes.len(), sha256: std.enc.hex_32(std.crypto.sha256(bytes.view_of())), target }
+        match try upkeep.renewal.take(h, o, .Signed(signature.clone()), bytes.view_of(), "probe") { .Ok(_) => note(room, "took ${v.say()}"), .Err(e) => { note(room, "refused: ${e.why}"); return 1 } }
+        return 0
+    }
+    let args: Vec<str> = [room.clone(), key.clone()]
+    let first = upkeep.renewal.mend(h, args, unix(room))
+    if first == .Open("") { first = upkeep.renewal.begin(h, args, unix(room)) }
+    match first { .Leave => { note(room, "left"); return 0 }, .Open(why) => if !why.is_empty() { note(room, "says: $why") } }
+    if renewal_probe.version.FAULT == "breaks" { note(room, "breaks"); return 3 }
+    if renewal_probe.version.FAULT == "hangs" { note(room, "hangs ${std.sys.Process.pid()}"); std.sys.Clock.sleep(std.time.seconds(300)); return 3 }
+    note(room, if upkeep.renewal.well(h, unix(room)) { "is new and well" } else { "is well" })
+    // Until its starter has seen that it is well.
+    std.sys.Clock.sleep(std.time.seconds(if file == "wait" { 12 } else { 2 }))
+    upkeep.renewal.tidy(h)
+    note(room, "tidied")
+    0
+}

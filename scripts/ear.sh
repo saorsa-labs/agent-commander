@@ -58,7 +58,8 @@ fi
             "${CC:-cc}" -D_GNU_SOURCE "${HERE[@]}" -c -o out/ear.o
             "${CXX:-c++}" out/ear.o "${LIBS[@]}" -static-libstdc++ -static-libgcc -lm -lpthread -ldl -o "$OUT"
             strip "$OUT" ;;
-        *) clang -DTRANSCRIBE_STATIC -D_CRT_SECURE_NO_WARNINGS -fms-runtime-lib=static "${HERE[@]}" "${LIBS[@]}" -ladvapi32 -o "$OUT" ;;
+        *) clang -DTRANSCRIBE_STATIC -D_CRT_SECURE_NO_WARNINGS -fms-runtime-lib=static "${HERE[@]}" "${LIBS[@]}" -ladvapi32 -o "$OUT"
+            python "$ROOT/scripts/windows_gui.py" "$OUT" ;;
     esac
 } >&2
 echo "$OUT"

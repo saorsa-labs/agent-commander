@@ -34,6 +34,17 @@ test "the newest version that fits is picked, and one from another address is no
     assert upkeep.offer.pick(list, v("0.1.0-pre.3"), "")?.is_none()
 }
 
+fn for_windows(more: str) -> str {
+    let name = "MootStone-0.1.0-pre.5-windows-x64.zip"
+    "[{\"tag_name\":\"v0.1.0-pre.5\",\"assets\":[$more{\"name\":\"$name\",\"browser_download_url\":\"${upkeep.offer.FILES}v0.1.0-pre.5/$name\",\"size\":99,\"digest\":\"sha256:$SUM\"}]}]"
+}
+
+test "on Windows and Linux a version without its signature is not whole yet" {
+    assert upkeep.offer.pick(for_windows(""), v("0.1.0-pre.4"), "windows-x64")?.is_none()
+    let got = upkeep.offer.pick(for_windows("{\"name\":\"MootStone-0.1.0-pre.5-windows-x64.zip.sig\"},"), v("0.1.0-pre.4"), "windows-x64")?
+    assert got is .Some(o) && o.target == "windows-x64"
+}
+
 test "only a demand that names this app, Apple and one developer is followed" {
     let real = "identifier \"com.saorsalabs.mootstone\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345"
     assert upkeep.seal.demand_in("designated => $real\n")? == real

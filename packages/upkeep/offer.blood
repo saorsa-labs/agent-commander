@@ -5,7 +5,7 @@ namespace upkeep.offer
 pub const LIST: str = "https://api.github.com/repos/saorsa-labs/mootstone/releases?per_page=20"
 pub const FILES: str = "https://github.com/saorsa-labs/mootstone/releases/download/"
 pub const LIST_MAX: u64 = 4_194_304
-const FILE_MAX: u64 = 67_108_864
+pub const FILE_MAX: u64 = 67_108_864
 
 @derive(std.Json)
 struct Release { tag_name: str, draft: bool = false, assets: Vec<Asset> = [] }
@@ -20,10 +20,23 @@ pub struct Offer {
     pub size: u64
     /// Tells a broken download from a whole one, and nothing more.
     pub sha256: str
+    /// For which machines it is.
+    pub target: str = ""
 }
 
 /// The part of a file's name that says which machines it is for, or `""` where no version is made yet.
-pub fn target(os: std.os.Os, arch: Option<x0x_base.bootstrap.Arch>) -> str { if os is .MacOs && arch is .Some(.Arm64) { "macos-arm64" } else { "" } }
+pub fn target(os: std.os.Os, arch: Option<x0x_base.bootstrap.Arch>) -> str {
+    match (os, arch) {
+        (.MacOs, .Some(.Arm64)) => "macos-arm64"
+        (.Linux, .Some(.Arm64)) => "linux-arm64"
+        (.Linux, .Some(.X64)) => "linux-x64"
+        (.Windows, .Some(.X64)) => "windows-x64"
+        _ => ""
+    }
+}
+
+/// What the file of a version is called.
+pub fn named(v: upkeep.version.Version, target: str) -> str { "MootStone-${v.say()}-$target.${if target.starts_with("windows-") { "zip" } else { "tar.gz" }}" }
 
 /// The newest version in `list` that may follow `now` on this kind of machine.
 pub fn pick(list: str, now: upkeep.version.Version, target: str) -> Option<Offer> fails { std.json.Bad } {
@@ -34,11 +47,13 @@ pub fn pick(list: str, now: upkeep.version.Version, target: str) -> Option<Offer
         let .Some(v) = upkeep.version.parse(r.tag_name[1..]) else { continue }
         if !upkeep.version.follows(now, v) { continue }
         if best is .Some(b) && b.version.seq() >= v.seq() { continue }
-        let name = "MootStone-${v.say()}-$target.tar.gz"
+        let name = named(v, target)
         let .Some(a) = r.assets.find({ a => a.name == name }) else { continue }
         let sum = a.digest ?? ""
         if a.browser_download_url != "$FILES${r.tag_name}/$name" || a.size == 0 || a.size > FILE_MAX || !sum.starts_with("sha256:") { continue }
-        best = .Some(Offer { version: v, url: a.browser_download_url.clone(), size: a.size, sha256: "${sum["sha256:".len()..]}" })
+        // On Windows and Linux it comes with a signature, or is not whole yet.
+        if !target.starts_with("macos-") && !r.assets.any({ x => x.name == "$name.sig" }) { continue }
+        best = .Some(Offer { version: v, url: a.browser_download_url.clone(), size: a.size, sha256: "${sum["sha256:".len()..]}", target: target.clone() })
     }
     best
 }

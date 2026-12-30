@@ -226,3 +226,24 @@ test "MoveBoardTaskBack moves left and saturates at Backlog" {
     mootstone.model.reduce(mut s, .MoveBoardTaskBack("t-2"))
     assert s.tasks[1].col == .Backlog
 }
+
+test "its own folder lies beside that of x0x, also where Windows says where that is" {
+    assert mootstone.desk.folder(.Windows, x0x_base.places.Homes { appdata: "C:\\Users\\Fern\\AppData\\Roaming" }) == "C:/Users/Fern/AppData/Roaming/MootStone"
+    assert mootstone.desk.folder(.Windows, x0x_base.places.Homes {}).is_empty()
+    assert mootstone.desk.folder(.Linux, x0x_base.places.Homes { home: "/home/fern" }) == "/home/fern/.local/share/MootStone"
+}
+
+test "a way that Windows gave is written with one kind of stroke" {
+    for (from, to) in [("C:\\Users\\Fern\\mootstone.exe", "C:/Users/Fern/mootstone.exe"), ("\\\\?\\C:\\a\\b", "C:/a/b"), ("\\\\?\\UNC\\pc\\a\\b", "//pc/a/b"), ("\\\\pc\\a\\b", "//pc/a/b")] {
+        assert x0x_base.places.slashed(.Windows, from) == to
+    }
+    assert x0x_base.places.slashed(.Linux, "/a\\b") == "/a\\b"
+}
+
+test "its own folder is made where nothing is yet" {
+    provide { std.sys.MemFs } {
+        let own = mootstone.desk.folder(.Linux, x0x_base.places.Homes { home: "/home/fern" })
+        mootstone.desk.save(own, mootstone.desk.Kept { since: 7 })
+        assert mootstone.desk.load(own).since == 7
+    }
+}
