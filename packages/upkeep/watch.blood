@@ -91,7 +91,9 @@ fn once(h: upkeep.renewal.Home, demand: str, asked: bool, later: str, tell: std.
         let _ = tell.send(.Fetching { version: name.clone(), got: 0, size: o.size })
         // Small, so it comes first.
         let proof = if h.os is .MacOs { upkeep.renewal.Proof.Apple(demand.clone()) } else {
-            upkeep.renewal.Proof.Signed(try { x0x_base.fetch.bytes("${o.url}.sig", 64, |_: u64| -> bool { !std.tasks.scope_cancelled() })? } catch { _ => return .Trouble("The signature of MootStone $name could not be fetched.$later") })
+            let signature = try { x0x_base.fetch.bytes("${o.url}.sig", 64, |_: u64| -> bool { !std.tasks.scope_cancelled() })? } catch { _ => return .Trouble("The signature of MootStone $name could not be fetched.$later") }
+            if !upkeep.folder.ours(h.keys, upkeep.offer.named(o.version, o.target), o.sha256, signature.view_of()) { return .Trouble("MootStone $name does not carry the signature of MootStone, so it was not fetched.$later") }
+            upkeep.renewal.Proof.Signed(move signature)
         }
         let file = try { x0x_base.fetch.bytes(o.url, o.size, { got: u64 => { if got >= told + 500_000 { told = got; let _ = tell.try_send(.Fetching { version: name.clone(), got, size: o.size }) }; !std.tasks.scope_cancelled() } })? } catch { _ => return .Trouble("MootStone $name could not be fetched.$later") }
         match try upkeep.renewal.take(h, o, proof, file.view_of(), x0x_base.bootstrap.generate_stage_nonce(h.dir)) {
