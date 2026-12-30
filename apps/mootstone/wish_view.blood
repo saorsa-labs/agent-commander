@@ -53,7 +53,7 @@ pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
     let vp = ui.Size { w: v.vp().w, h: v.vp().h }
     let size = mootstone.shore_view.loch_size(vp.w, vp.h)
     if s.wish.over is .Some((on, _)) { light(s, mut v, on.at) }
-    if s.wish.worn is .Some(a) && s.wish.fresh { strip(s, mut v, size, "Trying: ${named(a)}", [("back", "Put it back", .PutBack)]) } else if mootstone.changing.one(s, s.wish.fell) is .Some(a) { strip(s, mut v, size, "\"${named(a)}\" stopped.", [("again", "Try again", .Wear(a.id.clone())), ("leave", "Leave it off", .Leave)]) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) }
+    if s.wish.worn is .Some(a) && (s.wish.fresh || !(s.wish.without is .No)) { let (says, does) = about(s, a); strip(s, mut v, size, says, does) } else if mootstone.changing.one(s, s.wish.fell) is .Some(a) { strip(s, mut v, size, "\"${named(a)}\" stopped.", [("again", "Try again", .Wear(a.id.clone())), ("leave", "Leave it off", .Leave)]) } else if s.wish.hint && mootstone.wish.can(s) && s.wish.open.is_none() && s.wish.id.is_empty() { hint(s, mut v, size) }
     if s.wish.open is .Some(b) { light(s, mut v, b.on.at); bubble(s, mut v, b, vp) } else if !s.wish.kept.is_empty() { kept(s, mut v, vp) } else if mootstone.wish.one(s) is .Some(a) { word(s, mut v, a, vp) }
 }
 
@@ -80,17 +80,63 @@ fn hint(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.
 
 fn named(a: mootstone.bench.Alter) -> str { x0x_base.text.clean_capped(mootstone.changing.name(a), 34) }
 
+/// What the strip says of the look that is worn, and what can be done about it.
+fn about(s: mootstone.shore.State, a: mootstone.bench.Alter) -> (str, Vec<(str, str, mootstone.wish.Press)>) {
+    // One look may lie on another, and MootStone is shown without any.
+    let more = !a.below().is_empty()
+    match s.wish.without {
+        .Asks => ("This is without your ${if more { "looks" } else { "look" }}. Is the problem gone?", [("gone", "Yes, gone", .Gone), ("same", "No, still there", .Same), ("unsure", "I can't tell", .Keep)])
+        // The one on top goes off, and the others stay.
+        .Look => (if s.wish.whole { "Your look may have done it." } else if more { "Then one of your looks did it." } else { "Then your look did it." }, [("back", if more { "Take off the newest" } else { "Take it off" }, .PutBack), ("mend", if more { "Mend the newest" } else { "Mend it" }, .Mend), ("again", "Leave it on", .Keep)])
+        .Own => ("Then it is MootStone itself, and not your look.", [("again", "Show my look", .Keep)])
+        _ => {
+            let stays = s.wish.without is .Stays
+            let does: Vec<(str, str, mootstone.wish.Press)> = []
+            if mootstone.wish.compares(s) { does.push(("how", if stays { "Show my look" } else { "How it was" }, .Without)) }
+            does.push(("wrong", "Something is wrong", .Wrong))
+            // To put it back could mean the look, for whoever sees MootStone without it.
+            does.push(("back", if stays { "Take it off" } else { "Put it back" }, .PutBack))
+            (if s.wish.without is .No { "Trying: ${named(a)}" } else { "This is how it was" }, move does)
+        }
+    }
+}
+
+/// How the button behaves that shows how it was: as long as it is held, or until the next press.
+fn holds(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(.Do(.Wish(.Hold)))
+        .Up { .. } => .Send(.Do(.Wish(.Let)))
+        .Cancel => .Send(.Do(.Wish(.Keep)))
+        _ => .Pass
+    }
+}
+
 /// At the top while a look is new, so that nobody forgets what they are looking at, or how to go back.
 fn strip(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, says: str, does: [(str, str, mootstone.wish.Press)]) {
     let k = inks(s, mut v, false)
-    let n = std.text.char_count(says)
+    // It keeps its place under the pointer while "How it was" is held.
+    let n = std.num.max(std.text.char_count(says), if s.wish.without is .Held(_) && s.wish.worn is .Some(a) { std.text.char_count("Trying: ${named(a)}") } else { 0 })
     for (_, x, _) in does { n += std.text.char_count(x) + 2 }
-    let wide = std.f32.min(54.0 + 7.4 * n.to_f32(), size.w - 2.0 * EDGE)
+    let (wants, has) = (54.0 + 7.4 * n.to_f32(), size.w - 2.0 * EDGE)
+    let wide = std.f32.min(wants, has)
     over(s, mut v, "strip", std.f32.max((size.w - wide) / 2.0, EDGE), 54.0, .Fixed(wide), 18.0) { mut v =>
-        v.row("in", ui.Box { gap: 12.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(16.0, 7.0) }) { mut v =>
-            v.text_box("t", says, .Fill, .Hug, k.soft)
-            for (key, x, what) in does { v.button_box(key, x, .Hug, .Fixed(24.0), k.link, .Do(.Wish(what.clone()))) }
+        let pad = ui.Insets.xy(16.0, 7.0)
+        // Without room for both, the words stand over what can be done.
+        if wants > has { v.col("in", ui.Box { gap: 4.0, pad }) { mut v => { words(s, mut v, says, k); v.row("does", ui.Box { gap: 12.0, align: .Center }) { mut v => buttons(s, mut v, does, k) } } } } else {
+            v.row("in", ui.Box { gap: 12.0, align: .Center, justify: .SpaceBetween, pad }) { mut v => { words(s, mut v, says, k); buttons(s, mut v, does, k) } }
         }
+    }
+}
+
+fn words(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, says: str, k: Inks) {
+    v.text_box("t", says, .Fill, .Hug, if s.wish.without is .No { k.soft } else { k.warn })
+    v.describe_live_polite()
+}
+
+fn buttons(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, does: [(str, str, mootstone.wish.Press)], k: Inks) {
+    for (key, x, what) in does {
+        v.button_box(key, x, .Hug, .Fixed(24.0), k.link, .Do(.Wish(what.clone())))
+        if what is .Without && !(s.wish.without is .Stays) { v.on_input { move e => holds(e) } }
     }
 }
 
@@ -101,7 +147,7 @@ fn bubble(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, b: moot
     over(s, mut v, "bubble", x, y, .Fixed(wide(vp)), 20.0) { mut v =>
         v.col("in", ui.Box { gap: 12.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
             v.row("head", ui.Box { gap: 8.0, align: .Baseline }) { mut v =>
-                v.text_box("h", if b.turn is .Asks(_) { "May I give this to ${x0x_base.text.clean_capped(b.asks, 30)}?" } else { "What should be different?" }, .Fill, .Hug, k.words)
+                v.text_box("h", if b.turn is .Asks(_) { "May I give this to ${x0x_base.text.clean_capped(b.asks, 30)}?" } else if !b.mends.is_empty() { "What is wrong with it?" } else { "What should be different?" }, .Fill, .Hug, k.words)
                 v.describe_heading()
                 v.button_box("x", "Close", .Hug, .Hug, k.link, .Do(.Wish(.Close)))
             }
@@ -122,11 +168,11 @@ fn bubble(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, b: moot
                         v.row("line", ui.Box { gap: 8.0, align: .Center, style: k.plate }) { mut v =>
                             v.field("wish", "In your own words", b.text, ui.FieldSpec { h: .Fixed(34.0), style: k.field }) { move t => .Do(.Wish(.Typed(move t))) }
                             v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Do(.Wish(.Say)))
-                            if !b.text.trim().is_empty() { v.button_box("say", "Change it", .Hug, .Hug, k.link, .Do(.Wish(.Say))) }
+                            if !b.text.trim().is_empty() { v.button_box("say", if b.mends.is_empty() { "Change it" } else { "Mend it" }, .Hug, .Hug, k.link, .Do(.Wish(.Say))) }
                         }
                     }
                     if !s.wish.trouble.is_empty() { v.text_box("trouble", s.wish.trouble, .Fill, .Hug, k.warn) } else if b.turn is .Said { v.text_box("said", "Looking for who can do it.", .Fill, .Hug, k.soft) }
-                    by_itself(s, mut v, k, what)
+                    if b.mends.is_empty() { by_itself(s, mut v, k, what) }
                 }
             }
         }
@@ -146,7 +192,10 @@ fn by_itself(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, k: I
         }
     } }
     // A look of yours can be taken off here, however long you have had it.
-    if s.wish.worn is .Some(a) { v.button_box("back", "Take off: ${x0x_base.text.clean_capped(mootstone.changing.name(a), 30)}", .Hug, .Fixed(30.0), k.chip, .Do(.Wish(.PutBack))) }
+    if s.wish.worn is .Some(a) { v.row("worn", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.button_box("back", "Take off: ${x0x_base.text.clean_capped(mootstone.changing.name(a), 22)}", .Hug, .Fixed(30.0), k.chip, .Do(.Wish(.PutBack)))
+        v.button_box("wrong", "Something is wrong", .Hug, .Fixed(30.0), k.chip, .Do(.Wish(.Wrong)))
+    } }
 }
 
 fn terms(s: mootstone.shore.State, b: mootstone.wish.Bubble) -> str {

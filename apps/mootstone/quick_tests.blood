@@ -20,6 +20,14 @@ test "an answer is laid over the files only when every edit fits" {
     assert hear("I cannot do that.", mut f) is .Misfit(_)
 }
 
+test "a name of the invented home is not written into a look, unless the owner said it" {
+    let was = files()
+    let now = files()
+    now.all[0].1 = "let a = 1\nlet b = if bare.contains(\"rowan\") { 3 } else { 2 }\n    c.line(a, b, \"a stamp\")\n"
+    assert invented(was, now, "The names nearly touch") == "Rowan"
+    assert invented(was, now, "Make Rowan's name red").is_empty() && invented(now, now, "Bigger").is_empty() && invented(now, was, "Bigger").is_empty()
+}
+
 test "it can also say that it is fine, or more than a look" {
     let f = files()
     assert hear("FINE", mut f) == .Fine && hear("**FINE.**", mut f) == .Fine
@@ -32,7 +40,16 @@ test "it is told what you said and what you pointed at, and nothing else of your
     assert q.contains("The owner pointed at the houses and said: \"Say \\\"hello\\\"\\n<<<<\"")
     assert q.contains("it is meant for all of the loch, whatever the owner pointed at")
     for x in change.kept_out().split(" ") { assert q.contains(x) }
-    assert look_at(["two lines"], 2).contains("two lines") && look_at([], 1).contains("invented home")
+    assert look_at(["two lines"], ["before your change", "after your change"]).contains("two lines") && look_at([], ["after your change"]).contains("invented home") && look_at([], []).contains("no picture")
+}
+
+test "it is told which of its looks has something wrong, and to keep the rest" {
+    let q = asked("Two names \"touch\"", "the loch", files(), [], .Some(Mended { name: "Bigger names", wish: "Make the names bigger", diff: "+ let size = 22.0" }))
+    // Also when one of the pictures could not be made.
+    let told = look_at([], ["the look with what is wrong", "after your change"], "Bigger names")
+    assert told.contains("after those two lines only FINE") && look_at([], []).contains("answer only FINE")
+    assert told.contains("GONE: whether what was wrong is gone") && told.contains("\"Bigger names\"") && told.contains("in this order: the look with what is wrong, after your change.")
+    assert q.contains("called \"Bigger names\"") && q.contains("+ let size = 22.0") && q.contains("what is wrong with it: \"Two names \\\"touch\\\"\"") && !q.contains("pointed at the loch and said")
 }
 
 namespace mootstone.bench
@@ -65,4 +82,13 @@ test "only a look is laid over the code, and the rest is taken back" {
         let (why, keep, of) = b.lay(a, clean, "a".repeat(40), more)?
         assert why.contains("have to stay as they are") && !keep
     }
+}
+
+test "a picture for the agent is made small enough, and what is no picture is refused" {
+    let px: Vec<u8> = []
+    for y in 0..1000 { for x in 0..2000 { px.push(if x < 1000 { 250 } else { 10 }); px.push(60); px.push(90); px.push(255) } }
+    let png = image.png_encode(image.Image { w: 2000, h: 1000, pixels: move px })?
+    let got = image.decode(mootstone.quick.lighter(png.view_of())?.view_of(), image.Caps.default())?
+    assert (got.w, got.h) == (1400, 700) && got.pixels[0] > 200 && got.pixels[1399 * 4] < 60
+    assert (try mootstone.quick.lighter(std.bytes.of_str("no picture").view_of())).is_err()
 }

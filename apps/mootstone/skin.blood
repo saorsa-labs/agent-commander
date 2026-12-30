@@ -304,15 +304,22 @@ fn next(mut held: std.bytes.Bytes, most: u64) -> std.Result<Option<Vec<u8>>, ()>
     .Ok(.Some(move one))
 }
 
-/// Whether the left side and the page, as this program draws them, can be sent and are taken, with every button named as it
-/// is here.
-pub fn crosses(s: mootstone.shore.State, w: f32, h: f32) -> bool {
+/// Why the left side and the page, as this program draws them, cannot come from a process of their own: a fault of a button
+/// or of what is written, or `""` when it only does not fit. Nothing when they can.
+pub fn refused(s: mootstone.shore.State, w: f32, h: f32) -> Option<str> {
     let p = painter()
     let (page, kept) = split(leaf(s))
-    let .Ok(b) = p.answer(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(facts(s)), page: .Some(move page) }) else { return false }
-    let .Ok(x) = try sheet.read(move b, known) else { return false }
-    let c = Cover { sheet: move x, page: move kept }
-    c.wrong().is_empty() && !c.sheet.nodes.any({ n => n.act is .Some(a) && c.says(a) is .Some(t) && t != n.text })
+    let .Ok(b) = p.answer(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(facts(s)), page: .Some(move page) }) else { return .Some("") }
+    let .Ok(x) = try sheet.read(move b, known) else { return .Some("") }
+    Cover { sheet: move x, page: move kept }.fault()
+}
+
+/// The same, of a drawing that was read. It knows a fault by the words `button` and `cannot be read` in what `wrong` says.
+fn Cover.fault(c: Cover) -> Option<str> {
+    let why = c.wrong()
+    if !why.is_empty() { return .Some(if why.contains("button") || why.contains("cannot be read") { why } else { "" }) }
+    if c.sheet.nodes.any({ n => n.act is .Some(a) && c.says(a) is .Some(t) && t != n.text }) { return .Some("A button does not say what it does.") }
+    .None
 }
 
 fn split(l: Option<(Leaf, Kept)>) -> (Vec<Leaf>, Option<Kept>) { if l is .Some(x) { ([x.0.clone()], .Some(x.1.clone())) } else { ([], .None) } }
@@ -343,11 +350,8 @@ pub fn answer() -> u8 needs { std.sys.Stdio } {
 /// A drawing with what the window keeps about the page in it.
 pub struct Cover { pub sheet: sheet.Sheet<Act>, page: Option<Kept> }
 
-/// How light a color is to the eye.
-fn light(c: ui.Color) -> f32 {
-    let part: fn(f32) -> f32 = { x => if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
-    0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
-}
+/// How light a color is to the eye. Colors here are in light, not in the steps of a screen.
+fn light(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
 
 /// How well one can be read on the other, from 1 to 21.
 fn reads(a: ui.Color, b: ui.Color) -> f32 { let (x, y) = (light(a), light(b)); (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05) }
@@ -678,7 +682,7 @@ pub fn Skin.go(mut k: Skin, mut s: mootstone.shore.State, own: str, size: ui.Siz
     }
     let up = k.up
     let new = k.turn(mut s, size, now_ms)
-    if !up && k.up { mootstone.wear.drew(own, k.id); k.since = .Some(now_ms) }
+    if !up && k.up { mootstone.wear.drew(own, k.id); k.since = .Some(now_ms); s.wish.without = .No }
     if k.since is .Some(t) && k.here() && now_ms > t + WELL_MS { k.since = .None; mootstone.wear.closed(own, k.id) }
     if k.id.is_empty() || k.here() { return new }
     // It is over, and not because you wished it.
@@ -696,7 +700,7 @@ pub fn Skin.go(mut k: Skin, mut s: mootstone.shore.State, own: str, size: ui.Siz
 }
 
 /// The window without a look.
-fn bare(mut s: mootstone.shore.State) { s.skin = .None; s.wish.worn = .None; s.wish.fresh = false }
+fn bare(mut s: mootstone.shore.State) { s.skin = .None; s.wish.worn = .None; s.wish.fresh = false; s.wish.without = .No }
 
 /// Takes it off: the next drawing is the plain one.
 pub fn Skin.off(mut k: Skin, mut s: mootstone.shore.State, own: str) needs { std.sys.Fs, std.sys.Process } {
@@ -729,13 +733,14 @@ fn hands(s: mootstone.shore.State, k: Cover, w: f32) -> Hands { Hands { pitch: s
 
 /// The left side: as the look draws it, or as this program does. Nothing of a look reaches beyond its place.
 pub fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+    if !(s.wish.without is .No) { mootstone.shore_view.left(s, mut v, size); return }
     let .Some(k) = s.skin else { mootstone.shore_view.left(s, mut v, size); return }
     let held = v.style(ui.Style { clip_children: true })
     v.stack("skin", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: held }) { mut v => sheet.put(k.sheet, 0, hands(s, k, size.w), pictures(s), mut v) }
 }
 
-/// The look's drawing of the page that is open now. One of another page, or for the other light, is never shown.
-fn paged(s: mootstone.shore.State) -> Option<(view Cover, view Kept, Vec<u64>)> { if s.skin is .Some(k) && k.page is .Some(p) && p.topic == s.topic && p.dark == s.dark() { .Some((k, p, k.sheet.roots())) } else { .None } }
+/// The look's drawing of the page that is open now, unless you look at how it was. One of another page, or for the other light, is never shown.
+fn paged(s: mootstone.shore.State) -> Option<(view Cover, view Kept, Vec<u64>)> { if s.wish.without is .No && s.skin is .Some(k) && k.page is .Some(p) && p.topic == s.topic && p.dark == s.dark() { .Some((k, p, k.sheet.roots())) } else { .None } }
 
 /// What the page stands on.
 pub fn ground(s: mootstone.shore.State) -> ui.Color { if paged(s) is .Some((k, _, r)) && k.sheet.styles[k.sheet.nodes[r[GROUND]].style.to_u64()].bg is .Some(c) { c } else { mootstone.shore_view.floor(s) } }

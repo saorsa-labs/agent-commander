@@ -280,6 +280,8 @@ test "the way back goes to the look beneath, and not while something is on its w
     let s = posed()
     let a = mootstone.bench.Alter { id: "change-3", wish: "Green names", quick: true, at: "v1", stage: .Ready, on: "change-2" }
     s.wish.worn = .Some(a)
+    // This whole program is the look, so another one would have to take its place.
+    s.wish.whole = true
     s.changing.now = "change-4"
     press(mut s, .PutBack)
     assert s.wish.wear.is_none()
@@ -377,17 +379,190 @@ test "the window shows the way back, and what you type goes into the bubble" {
     press(mut s, .Here(x, y, SIZE))
     sc.invalidate()
     let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v) })
-    let shown = [t.says.clone() for t in mootstone.looking.texts(sc)]
+    let shown = [t.says.clone() for t in mootstone.looking.seen(sc, mootstone.looking.Drawn {}, SIZE.w, SIZE.h).texts]
     assert shown.contains("What should be different?") && shown.contains("Close")
     press(mut s, .Close)
     s.wish.worn = .Some(mootstone.bench.Alter { id: "change-3", wish: "Green names", called: "Green names", quick: true, at: "v1", stage: .Ready })
     s.wish.fresh = true
     sc.invalidate()
     let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v) })
-    let .Some(t) = mootstone.looking.texts(sc).find({ t => t.says == "Put it back" }) else { assert false; return }
+    let .Some(t) = mootstone.looking.seen(sc, mootstone.looking.Drawn {}, SIZE.w, SIZE.h).texts.find({ t => t.says == "Put it back" }) else { assert false; return }
     let (x, y) = (t.at.x + t.at.w / 2.0, t.at.y + t.at.h / 2.0)
     put(mut sc, mut s, .Move { x, y })
     put(mut sc, mut s, .Down { x, y })
     put(mut sc, mut s, .Up { x, y })
     assert s.wish.wear is .Some(id) && id.is_empty()
+}
+
+fn apart(id: str, on: str) -> mootstone.bench.Alter { mootstone.bench.Alter { id: id.clone(), wish: "Green names", called: "Green names", quick: true, at: "v1", stage: .Ready, apart: true, on: on.clone() } }
+
+/// One that is worn, over these others.
+fn wearing(a: mootstone.bench.Alter, others: [mootstone.bench.Alter]) -> mootstone.shore.State {
+    let s = posed()
+    s.changing.all = others.to_vec()
+    s.changing.all.push(a.clone())
+    s.wish.worn = .Some(a.clone())
+    s.wish.fresh = true
+    s
+}
+
+test "held it shows how it was until you let go, and pressed it stays until you press again" {
+    let s = wearing(apart("change-2", ""), [])
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, SIZE.w, SIZE.h)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v) })
+    let place: fn(ui.Scene<mootstone.shore.Msg>, str) -> (f32, f32) = { sc, says => if mootstone.looking.seen(sc, mootstone.looking.Drawn {}, SIZE.w, SIZE.h).texts.find({ t => t.says == says }) is .Some(t) { (t.at.x + t.at.w / 2.0, t.at.y + t.at.h / 2.0) } else { (0.0, 0.0) } }
+    let draft = s.draft.text.clone()
+    for (ms, after, down) in [(900u64, false, 200.0f32), (80, true, 200.0), (900, false, 0.0), (80, true, 0.0)] {
+        s.wish.without = .No
+        sc.invalidate()
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v) })
+        let (x, y) = place(sc, "How it was")
+        assert x > 0.0
+        put(mut sc, mut s, .Move { x, y })
+        put(mut sc, mut s, .Down { x, y })
+        assert s.wish.without is .Held(_)
+        sc.invalidate()
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v) })
+        assert mootstone.looking.seen(sc, mootstone.looking.Drawn {}, SIZE.w, SIZE.h).texts.any({ t => t.says == "This is how it was" })
+        s.now_ms += ms
+        // Wherever you let go, also on the button itself.
+        put(mut sc, mut s, .Up { x, y: y + down })
+        assert (s.wish.without is .Stays) == after && (s.wish.without is .No) != after
+        sc.invalidate()
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v) })
+    }
+    let (x, y) = place(sc, "Show my look")
+    assert x > 0.0
+    put(mut sc, mut s, .Move { x, y })
+    put(mut sc, mut s, .Down { x, y })
+    put(mut sc, mut s, .Up { x, y })
+    assert s.wish.without is .No && s.draft.text == draft && s.wish.wear.is_none()
+}
+
+test "when something is wrong, how it was is shown and one question says whose it is" {
+    let s = wearing(apart("change-2", ""), [])
+    press(mut s, .Gone)
+    assert s.wish.without is .No
+    press(mut s, .Wrong)
+    assert s.wish.without is .Asks
+    press(mut s, .Same)
+    assert s.wish.without is .Own
+    press(mut s, .Keep)
+    press(mut s, .Wrong)
+    press(mut s, .Gone)
+    assert s.wish.without is .Look && s.wish.wear.is_none()
+    // Another look that has become ready does not come in between.
+    s.wish.id = "change-5"
+    s.changing.all.push(apart("change-5", "change-2"))
+    at(mut s, 5_000)
+    assert s.wish.wear.is_none()
+    press(mut s, .Keep)
+    at(mut s, 5_000)
+    assert s.wish.wear == .Some("change-5")
+    // A whole program that is the look cannot show how it was.
+    let s = wearing(apart("change-2", ""), [])
+    s.wish.whole = true
+    press(mut s, .Hold)
+    press(mut s, .Without)
+    assert s.wish.without is .No && !compares(s)
+    press(mut s, .Wrong)
+    assert s.wish.without is .Look
+}
+
+test "after mending, the way back is not the look that was wrong" {
+    let s = wearing(apart("change-2", "change-1"), [apart("change-1", "")])
+    s.kept.trusts = ["Writer"]
+    press(mut s, .Wrong)
+    press(mut s, .Gone)
+    press(mut s, .Mend)
+    assert s.wish.without is .No && s.wish.open is .Some(b) && b.mends == "change-2" && b.text.is_empty()
+    if !can(s) { return }
+    press(mut s, .Typed("Two names touch"))
+    press(mut s, .Say)
+    let .Some(a) = one(s) else { assert false; return }
+    assert a.mends && a.on == "change-2" && a.under == "change-1" && a.wish == "Two names touch"
+    comes(mut s, { mut a => a.stage = .Ready; a.apart = true; a.at = "v1" })
+    let .Some(a) = one(s) else { assert false; return }
+    assert beneath(s, a) == "change-1"
+    // Mended once more, it is still that one.
+    s.wish.worn = .Some(a.clone())
+    s.wish.id = ""
+    press(mut s, .Mend)
+    press(mut s, .Typed("Now they are too small"))
+    press(mut s, .Say)
+    assert one(s) is .Some(x) && x.on == a.id && beneath(s, x) == "change-1"
+    // When it fails, the same is asked again of the same look.
+    comes(mut s, { mut a => a.stage = .Failed })
+    press(mut s, .Again)
+    assert s.wish.open is .Some(b) && b.mends == a.id && b.text == "Now they are too small"
+    // Another wish is on top of it, and goes back to it.
+    press(mut s, .Close)
+    say(mut s, "Blue water")
+    assert one(s) is .Some(x) && !x.mends && beneath(s, x) == a.id
+}
+
+test "a look that runs apart is put back at once, whatever is under way" {
+    let s = wearing(apart("change-2", ""), [])
+    s.changing.now = "change-9"
+    s.wish.id = "change-9"
+    s.changing.all.push(mootstone.bench.Alter { id: "change-9", wish: "Blue names", quick: true })
+    for how in [Without.No, .Stays, .Asks, .Look, .Own] {
+        s.wish.without = how
+        press(mut s, .PutBack)
+        // The one that is being made goes on, and is not forgotten.
+        assert std.mem.take(mut s.wish.wear) == .Some("") && works(s) && s.notice.is_empty()
+    }
+}
+
+test "a wish that was kept is not lost by mending a look" {
+    let s = wearing(apart("change-2", ""), [])
+    s.kept.wishes = ["Snow in winter"]
+    press(mut s, .Mend)
+    assert s.kept.wishes == ["Snow in winter"] && s.wish.open is .Some(b) && b.text.is_empty()
+}
+
+test "what is wrong with a look is not kept for later when nobody can mend it" {
+    let s = wearing(apart("change-2", ""), [])
+    s.tools = .Some([])
+    press(mut s, .Mend)
+    press(mut s, .Typed("Two names touch"))
+    press(mut s, .Say)
+    assert s.kept.wishes.is_empty() && s.wish.open is .Some(b) && b.text == "Two names touch" && s.wish.trouble.contains("take it off")
+}
+
+test "what you were writing is not lost, and never goes to another look" {
+    let s = wearing(apart("change-2", ""), [])
+    s.changing.all.push(apart("change-3", ""))
+    s.wish.open = .Some(Bubble { on: middle(s), text: "Snow in winter" })
+    press(mut s, .Wrong)
+    assert s.kept.wishes == ["Snow in winter"] && s.wish.open.is_none() && s.wish.without is .Asks
+    s.wish.open = .Some(Bubble { on: middle(s), text: "Red sails" })
+    press(mut s, .PutBack)
+    assert s.kept.wishes == ["Snow in winter", "Red sails"] && s.wish.wear == .Some("")
+    s.wish.wear = .None
+    press(mut s, .Mend)
+    press(mut s, .Typed("Two names touch"))
+    press(mut s, .Wear("change-3"))
+    assert s.wish.open.is_none()
+}
+
+test "a mend can be asked for again only while the look is worn that it was for" {
+    let s = wearing(apart("change-2", ""), [])
+    let a = mootstone.bench.Alter { on: "change-2", mends: true, stage: .Failed, ..apart("change-4", "") }
+    anew(mut s, a)
+    assert s.wish.open is .Some(b) && b.mends == "change-2"
+    s.wish.open = .None
+    anew(mut s, mootstone.bench.Alter { on: "change-1", ..a.clone() })
+    assert s.wish.open.is_none() && !s.notice.is_empty() && !again(s, mootstone.bench.Alter { on: "change-1", ..a.clone() })
+}
+
+test "a look that was mended twice still knows what it was made for" {
+    let one = mootstone.bench.Alter { id: "change-1", wish: "Bigger names" }
+    let two = mootstone.bench.Alter { id: "change-2", wish: "They touch", on: "change-1", mends: true }
+    let three = mootstone.bench.Alter { id: "change-3", wish: "Not level", on: "change-2", mends: true }
+    assert mootstone.bench.first([one.clone(), two.clone(), three.clone()], "change-3") is .Some(x) && x.wish == "Bigger names"
+    // One that was deleted meanwhile, and two that point at each other.
+    assert mootstone.bench.first([two.clone(), three], "change-3") is .Some(x) && x.id == "change-2"
+    assert mootstone.bench.first([mootstone.bench.Alter { on: "change-2", mends: true, ..one }, two], "change-2").is_some()
 }

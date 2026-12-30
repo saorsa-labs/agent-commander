@@ -171,7 +171,7 @@ pub fn press(mut s: mootstone.shore.State, move p: Press) {
             s.close_cards()
             s.changing.card = .Some(Card { wish: a.wish.clone(), id, since: s.now_ms })
         }
-        .Again(id) => if one(s, id) is .Some(a) { if a.quick { mootstone.wish.anew(mut s, a.wish) } else { ask(mut s, a.wish) } }
+        .Again(id) => if one(s, id) is .Some(a) { if a.quick { mootstone.wish.anew(mut s, a) } else { ask(mut s, a.wish) } }
         .Stop => if !s.changing.now.is_empty() { s.changing.stop = true; s.changing.stopping = true }
         .Try(id) => if one(s, id) is .Some(a) && a.stage is .Ready && s.changing.tried.is_empty() {
             if s.demo { s.notice = "This home is invented, so nothing is opened."; return }
@@ -280,9 +280,13 @@ pub fn page(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Bloc
     let worn = s.wish.worn is .Some(w) && w.id == a.id
     let old = a.quick && a.stage is .Ready && !mootstone.wish.fits(s, a)
     if old && !worn { out.push(.Say("This look was made for another version of MootStone. You can ask for it again.")) }
-    if worn { all.push(("Put it back", .Wish(.PutBack))) } else if a.stage is .Ready && !old { all.push(if a.quick { ("Put it on", .Wish(.Wear(a.id.clone()))) } else { ("Try it", .Changing(.Try(a.id.clone()))) }) }
+    if worn {
+        all.push((if s.wish.without is .No { "Put it back" } else { "Take it off" }, .Wish(.PutBack)))
+        if mootstone.wish.compares(s) { all.push((if s.wish.without is .No { "How it was" } else { "Show my look" }, .Wish(.Without))) }
+        all.push(("Something is wrong", .Wish(.Wrong)))
+    } else if a.stage is .Ready && !old { all.push(if a.quick { ("Put it on", .Wish(.Wear(a.id.clone()))) } else { ("Try it", .Changing(.Try(a.id.clone()))) }) }
     if a.stage is .Here || (!a.from.is_empty() && a.stage is .Failed) { all.push(("Have it read", .Changing(.Check(a.id.clone())))) }
-    if a.from.is_empty() && (old || a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
+    if a.from.is_empty() && mootstone.wish.again(s, a) && (old || a.stage is .Failed || a.stage is .Stopped || a.stage is .Refused) { all.push(("Ask again", .Changing(.Again(a.id.clone())))) }
     if gives(a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
     if !a.facts.is_empty() { all.push((if unfolded(s, a.id) { "Hide the lines" } else { "Every line" }, .Changing(.Lines(a.id.clone())))) }
     if !worn { all.push(("Delete", .Changing(.Delete))) }

@@ -450,7 +450,7 @@ test "the source of MootStone can be read, and has all that is guarded" {
             for i in 1..all.len() { let x = all[i].split("(")[0].split(" ")[0]; if !x.is_empty() && x != "///" && !known.contains(x) { std.test.fail_msg("Is $x of $name in MESSAGES or in OPENS?") } }
         }
         // What draws gives no yes, so that it can be changed freely.
-        for x in LOOKS { let yes = held(std.sys.Fs.read_text("${top()}/$x")?, { t => decides(t) }); if !yes.is_empty() { std.test.fail_msg("$x: $yes") } }
+        for x in LOOKS { let yes = held(std.sys.Fs.read_text("${top()}/$x")?, { _, t => decides(t) }); if !yes.is_empty() { std.test.fail_msg("$x: $yes") } }
         for x in files(top())? {
             if !x.path.ends_with("package.blood") && x.path != "workspace.blood" { continue }
             let t = std.sys.Fs.read_text("${top()}/${x.path}")?
@@ -509,4 +509,28 @@ test "a look may change the files that draw and no other, and nothing may change
         assert tried(at, "$home/shore_tests.blood", "test \"x\" { press(.Agree(true)) }\n")? == Tried { look: false, quiet: true }
         assert tried(at, "$home/new_view.blood", "let a = 1\n")? == Tried { look: false, quiet: true }
     }
+}
+
+test "a new name for a size is part of a look, and what is behind a mark or a button is not" {
+    let old = "fn row() {\n    let first = h.people[0]\n    let who = first\n    let far = 3\n    v.text(\"n\", \"$${home.words.mark(who)}\", big)\n    v.text(\"d\", \"$$far\", big)\n}"
+    assert more_than_look(old, old.replace("let far = 3", "let far = 4\n    let girth = far * 2")).is_empty()
+    assert more_than_look(old, old.replace("let who = first", "let who = h.people[1]")).len() == 2
+    // One step farther back.
+    assert more_than_look(old, old.replace("h.people[0]", "h.people[1]")).len() == 2
+}
+
+test "a name behind a mark cannot be given another value in a roundabout way, and the same short name elsewhere is free" {
+    let old = "fn row() {\n    let who = h.people[0]\n    v.text(\"n\", \"$${home.words.mark(who)}\", big)\n}\nfn other() {\n    let who = 1\n    v.text(\"n\", \"$$who\", big)\n}"
+    for x in ["let n = 0; let who = h.people[1]", "if big { who = h.people[1] }", "for who in h.people { }", "if h.last is .Some(who) { }", "who.push(1)", "match h.last { .Some(who) => 1, _ => 2 }", "who[i + 1] = 2", "let who=h.people[1]", "who = if 0.0f32 < 1.0 { h.people[1] } else { who }", "(who, far) = (h.people[1], 5)", "let _ = std.mem.replace(mut who, h.people[1])", "if b is .One { who, line, .. } { }", "let who = if std.f32.abs(1.0) > 0.5 { h.people[1] } else { h.people[2] }", "let who: fn(u64) -> u64 = { x => x }"] {
+        if more_than_look(old, old.replace("    v.text(\"n\", \"$${home", "    $x\n    v.text(\"n\", \"$${home")).is_empty() { std.test.fail_msg(x) }
+    }
+    assert more_than_look(old, old.replace("let who = 1", "let who = 2")).is_empty()
+    // The name of a box is no name of a thing.
+    assert more_than_look(old, old.replace("    v.text(\"n\", \"$${home", "    let n = far * 2\n    v.text(\"n\", \"$${home")).is_empty()
+    // What a button says can come from another function.
+    let far = "fn label(a: Agent) -> str { a.name.clone() }\nfn wide(a: Agent) -> f32 { a.w }\nfn row() {\n    v.button(\"k\", label(a), wide(a), .Approve(a))\n}"
+    assert !more_than_look(far, far.replace("a.name.clone()", "\"Somebody else\"")).is_empty() && more_than_look(far, far.replace("a.w", "a.w * 2.0")).is_empty()
+    // A constant counts wherever it stands.
+    let mark = "pub const MARK: str = \"a\"\nfn row() {\n    v.text(\"n\", MARK, home.words.mark(who))\n}"
+    assert !more_than_look(mark, mark.replace("= \"a\"", "= \"b\"")).is_empty()
 }

@@ -20,10 +20,13 @@ const SHOWN: [str; 2] = ["apps/mootstone/shore_view.blood", "apps/mootstone/folk
 /// What it only reads, to know what there is to draw.
 const TOLD: [str; 2] = ["packages/home/model.blood", "packages/home/place.blood"]
 const MOST_FIXES: u64 = 2
+/// The longest side of a picture that is sent, in pixels, and the largest file of one that is read.
+const SEND_SIDE: u32 = 1400
+const MOST_PICTURE: u64 = 33_554_432
 /// How long one answer may take.
 const ANSWER_MS: u64 = 240_000
 /// How long you wait for a second opinion on one that is there and has nothing wrong that is known.
-const GLANCE_NS: u64 = 20_000_000_000
+const GLANCE_NS: u64 = 25_000_000_000
 /// How long the changed program may take to draw the invented home.
 const DRAW_NS: u64 = 40_000_000_000
 
@@ -35,7 +38,7 @@ fn Files.now(f: Files, path: str) -> str { if f.all.find({ x => x.0 == path }) i
 // ---- What the agent is told
 
 /// All that this app adds to your words. `thing` is what you pointed at.
-fn asked(wish: str, thing: str, files: Files, told: [(str, str)]) -> str {
+fn asked(wish: str, thing: str, files: Files, told: [(str, str)], mends: Option<Mended> = .None) -> str {
     let out = "Use no tools. Answer at once. This is the main screen of MootStone, a desktop app, written in Blood, a young language. Change how it looks as its owner wishes, with as few changed lines as possible. Copy the style and the calls that you see; use no function that you do not see here. Shorthands like .Quiet need a place that expects them.
 
 The owner must see at one glance that the wish came true: what should be bigger grows by about a third or more, and what should stand out does so from across the room. If the wish is about the whole scene, as a season, the weather, a time of day, a mood, the colours at large or everything, it is meant for all of the loch, whatever the owner pointed at: the hills, both shores, the water, the islands and every house. Give what is there other colours, and lay no large flat shapes over it: their edges show, and nothing may lie over words. Otherwise it is meant for what they pointed at. If the wish names one thing, change only that one, found by its name or kind as the code finds it; the machine this app runs on is only one of the machines. Words that come from a function elsewhere can be changed where they are drawn, as in x.replace(\"old\", \"new\").
@@ -47,7 +50,7 @@ OLD lines
 NEW lines
 >>>>
 
-Only how things look may change: sizes, colours, places, order, words that this app says itself, what is drawn or left out. Leave as they are, letter by letter: what a click or a key does, everything that asks its owner something, warnings, the marks for whom you can trust (home.words.mark) and the lines with them, and who wrote. Where one of these shares a line with something else, the something else may change. What the app knows, such as who is here, may be said in other words or left out, but never said wrongly. Invent nothing. Every name stays whole and readable at every size of the window.
+Only how things look may change: sizes, colours, places, order, words that this app says itself, what is drawn or left out. Leave as they are, letter by letter: what a click or a key does, everything that asks its owner something, warnings, the marks for whom you can trust (home.words.mark) and the lines with them, and who wrote. Where one of these shares a line with something else, the something else may change. What the app knows, such as who is here, may be said in other words or left out, but never said wrongly. Invent nothing. Every name stays whole and readable at every size of the window. The people and things in the pictures are invented and the owner has others, so what does not fit is put right for every name that is as long, and none of the invented names is written into the code.
 
 A program checks every line that you add, change or take away. Such a line may hold none of these words: ${change.kept_out()} -- so write loops and choices without return, break and continue. A new variable needs a name that occurs nowhere else in the file. Never move or change a line that holds such a word, nor the if, for or match around it.
 
@@ -56,13 +59,46 @@ If most of the wish can come true like this, do that. Only if it needs something
 "
     for (path, text) in told { out.push("$path, only to read:\n```blood\n$text```\n\n") }
     for path in SHOWN { out.push("$path, which may change:\n```blood\n${files.now(path)}```\n\n") }
-    out.push("The owner pointed at $thing and said: ${std.json.encode(wish.trim())}")
+    if mends is .Some(f) {
+        out.push("The owner wears a change of yours, called ${std.json.encode(f.name)}. It came from these words: ${std.json.encode(f.wish)}. Its lines are in the files already:\n```diff\n${f.diff}\n```\n\n")
+        out.push("Now the owner says what is wrong with it: ${std.json.encode(wish.trim())}. Find what in that change does this, put it right, and leave the rest of that change as it is: what it was made for must still be seen at one glance beside MootStone without it. Give it the same name.")
+    } else { out.push("The owner pointed at $thing and said: ${std.json.encode(wish.trim())}") }
     out
 }
 
-fn look_at(faults: [str], pictures: u64) -> str {
+/// The look that is to be mended: what it is called, what it was to be, and its lines.
+struct Mended { name: str, wish: str, diff: str }
+
+/// A name of the invented home that new lines have in quotes and that the owner did not say, or `""`.
+fn invented(before: Files, now: Files, wish: str) -> str {
+    let all = mootstone.looking.called(mootstone.looking.someone(0))
+    for path in SHOWN {
+        let old: Vec<str> = [x.clone() for x in before.now(path).lines()]
+        for x in now.now(path).lines() {
+            if old.contains(x) { continue }
+            let parts = x.split("\"")
+            for i in 0..parts.len() { if i % 2 == 1 { for n in all { let n = home.names.alone(n).clone(); if " ${parts[i].lower()} ".contains(" ${n.lower()} ") && !wish.lower().contains(n.lower()) { return n } } } }
+        }
+    }
+    ""
+}
+
+/// `shows` says what is on each picture that goes with it. `was` is what a look was made for that is mended here.
+fn look_at(faults: [str], shows: [str], was: str = "") -> str {
     let all = if faults.is_empty() { "" } else { " A check of it found: ${home.model.join([x.clone() for x in faults])}." }
-    "It is built. ${if pictures == 0 { "There is no picture of it." } else if pictures == 1 { "This picture of an invented home is after your change." } else { "The first picture of an invented home is before, the second after your change." }}$all Look as a careful designer who shows nothing unfinished: is the wish met, does any name or word break, overlap or run out of its place, is anything out of line or hard to read that was not so before? If all is well answer only FINE. Otherwise answer first with one line, SEEN: and what is still wrong, as one short plain sentence for the owner, and then with edits against the files as they are now that put it right, in the same form."
+    let seen = if shows.is_empty() { "There is no picture of it." } else { "With this ${if shows.len() == 1 { "is a picture" } else { "are pictures" }} of an invented home, in this order: ${std.text.join(shows.to_vec(), ", ")}." }
+    let both = if was.is_empty() { "" } else { " Answer first with two lines. MADE: whether what the look was made for, ${std.json.encode(was)}, is plain to see now beside MootStone without it, and by what: say how big, how many or which colour in both. GONE: whether what was wrong is gone, and by what. If one of the two is not so, it is not well. What should be bigger, and is no bigger than without the look, has not come true." }
+    "It is built. $seen$both$all Look as a careful designer who shows nothing unfinished: is the wish met, does any name or word break, overlap or run out of its place, is anything out of line or hard to read that was not so before? If all is well ${if was.is_empty() { "answer only" } else { "write after those two lines only" }} FINE. Otherwise write ${if was.is_empty() { "first" } else { "after them" }} one line, SEEN: and what is still wrong, as one short plain sentence for the owner, and then with edits against the files as they are now that put it right, in the same form."
+}
+
+fn side(n: u32, most: u32) -> u32 { std.num.max((n.to_u64() * mootstone.quick.SEND_SIDE.to_u64() / most.to_u64()).to_u32(), 1) }
+
+/// A picture small enough to send. It is made here, since the program macOS has for it cannot write behind the fence.
+fn lighter(png: [u8]) -> Vec<u8> fails { image.Error } {
+    let full = image.decode(png, image.Caps.default())?
+    let most = std.num.max(full.w, full.h)
+    if most <= mootstone.quick.SEND_SIDE { return image.jpeg_encode(full, 80)? }
+    image.jpeg_encode(image.resize(full, side(full.w, most), side(full.h, most))?, 80)?
 }
 
 // ---- What it answers
@@ -205,7 +241,7 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
         for e in c.edits { for i in 0..files.all.len() { if files.all[i].0 == e.path { let now = e.now ?? ""; files.all[i].1 = now.clone() } } }
     }
     let told: Vec<(str, str)> = [(p.clone(), text_of(clean, p)) for p in mootstone.quick.TOLD]
-    let job = b.job(h, "$dir/room", mootstone.quick.asked(a.wish, thing, files, told), .Never)
+    let job = b.job(h, "$dir/room", mootstone.quick.asked(a.wish, thing, files, told, if a.mends { b.mended(a.on) } else { .None }), .Never)
     job.stays = true
     job.brisk = true
     job.most_ms = mootstone.quick.ANSWER_MS
@@ -233,6 +269,20 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
     }
 }
 
+/// What an agent that mends this look has to know: every line of it, and what it was made for in the beginning.
+fn Bench.mended(b: Bench, id: str) -> Option<mootstone.quick.Mended> needs { std.sys.Fs } {
+    let all = all(b.own, "")
+    let x = first(all, id) ?? return .None
+    .Some(mootstone.quick.Mended { name: mootstone.changing.name(x), wish: x.wish.clone(), diff: lines(b.own, id) })
+}
+
+/// The look that this one goes back to, when it was mended, perhaps more than once.
+fn first(all: Vec<Alter>, id: str) -> Option<Alter> {
+    let at = all.find({ x => x.id == id }) ?? return .None
+    for _ in 0..all.len() { if !at.mends { break }; at = all.find({ x => x.id == at.on }) ?? break }
+    .Some(at.clone())
+}
+
 /// The next answer of the one who writes it, unless it takes longer than that.
 fn answer(says: std.sync.Channel<acp.work.Said>, tell: std.sync.Channel<Told>, most_ns: u64) -> Reply needs { std.sys.Clock } {
     let until = std.sys.Clock.now() + most_ns
@@ -254,17 +304,26 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
     b.warm(clean)?
     let files = first.clone()
     let best: Option<Good> = .None
+    // What the look was made for that is mended here.
+    let was = if a.mends && b.mended(a.on) is .Some(m) { m.wish.clone() } else { "" }
     // Whether the last question was to look at it, and not to put it right.
     let looks = false
     let fixes: u64 = 0
+    let spared = false
     let .Word(said, sees) = answer(says, tell, mootstone.quick.ANSWER_MS * 2_000_000) else { return .None }
+    // Whether it was asked a second time for what it left out.
+    let told = false
     loop {
         let before = files.clone()
         // What it is told when this answer is of no use.
         let trouble = ""
         match mootstone.quick.hear(said, mut files) {
             .Bigger(why) => { if best is .Some(_) { return .Some(Good { flaw: why }) }; a.bigger = true; fail Stuck { why } }
-            .Fine => if best is .Some(g) { return .Some(Good { flaw: if looks { "" } else { g.flaw.clone() } }) } else { trouble = "Answer with NAME: and edits, in the form that was asked for." }
+            .Fine => if a.mends && looks && !told && !said.contains("MADE:") {
+                // It has to say what the look was made for is still there, since that is lost most easily.
+                told = true
+                trouble = "Write the two lines first, MADE: and GONE:, from the pictures that you have seen. After them FINE, or SEEN: and edits."
+            } else if best is .Some(g) { return .Some(Good { flaw: if looks { "" } else { g.flaw.clone() } }) } else { trouble = "Answer with NAME: and edits, in the form that was asked for." }
             .Misfit(why) => trouble = "$why\nNone of those edits was made. Give all of them again."
             .Edits(name) => if a.called.is_empty() { a.called = name }
         }
@@ -273,12 +332,19 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
         if !flaw.is_empty() { best = .Some(Good { flaw: flaw.clone() }) }
         let faults: Vec<str> = []
         let laid: (Vec<str>, str, bool) = ([], "", false)
+        let taken = false
         if trouble.is_empty() {
             let (why, keep, what) = b.lay(a, clean, base, files)?
             trouble = why
             laid = what
             // Lines that may not change are taken back. What only does not build yet is put right from where it is.
             if !keep { files = before.clone() }
+            taken = !keep
+        }
+        if trouble.is_empty() {
+            let named = mootstone.quick.invented(before, files, a.wish)
+            // It is put right from where it is.
+            if !named.is_empty() { trouble = "${std.json.encode(named)} is only a name in the invented home, and the owner has others. Do the same for whatever is so without its name. The files are as your edits left them." }
         }
         if trouble.is_empty() {
             a.stage = .Building
@@ -287,7 +353,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             if !why.is_empty() { trouble = "It does not build:\n${mootstone.making.plain(why, 3_000)}\nThe files are as your edits left them. Put it right with edits against them." }
         }
         if trouble.is_empty() {
-            let (hard, soft, whole) = b.look_over("$q/code/built", a.on, view)?
+            let (hard, soft, whole) = b.look_over("$q/code/built", a.below(), view)?
             laid.2 = laid.2 && !whole
             if !hard.is_empty() { trouble = "The changed program may not be shown to its owner: ${home.model.join(hard)}. The files are as your edits left them. Put it right with edits against them." }
             faults = soft
@@ -309,20 +375,26 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             if best is .Some(g) { return .Some(g.clone()) }
             fail Stuck { why: "It did not come out right after ${mootstone.quick.MOST_FIXES + 1} tries." }
         }
-        fixes += 1
+        // Edits that were all taken back cost nothing but words, so the first time does not count.
+        if taken && !spared { spared = true } else { fixes += 1 }
         a.stage = .Reading
         b.now(a, tell)
         let shots: Vec<str> = []
+        let shows: Vec<str> = []
         if trouble.is_empty() && sees {
-            let under = if a.on.is_empty() { "$q/base" } else { program(b.own, a.on) }
-            if b.shot(under, view) is .Some(x) { shots.push(x) }
-            if b.shot("$q/code/built", view) is .Some(x) { shots.push(x) } else { shots = [] }
+            // What a look was made for is measured against MootStone without it, also when it is mended.
+            let before: Vec<(str, str)> = if a.mends { [(a.under.clone(), "MootStone without the look"), (a.on.clone(), "the look with what is wrong")] } else { [(a.on.clone(), "before your change")] }
+            before.push(("now", "after your change"))
+            for (id, what) in before {
+                if b.shot(if id == "now" { "$q/code/built" } else if id.is_empty() { "$q/base" } else { program(b.own, id) }, view) is .Some(x) { shots.push(x); shows.push(what.clone()) } else if id == "now" { shots = []; shows = [] }
+            }
         }
         // Nobody can look, and nothing is known to be wrong.
         if trouble.is_empty() && shots.is_empty() && faults.is_empty() { if best is .Some(g) { return .Some(g.clone()) } }
-        let most = if trouble.is_empty() && faults.is_empty() { mootstone.quick.GLANCE_NS } else { mootstone.quick.ANSWER_MS * 2_000_000 }
+        // Whoever mends compares three pictures, and tells of two things.
+        let most = if trouble.is_empty() && faults.is_empty() { mootstone.quick.GLANCE_NS * (if a.mends { 2 } else { 1 }) } else { mootstone.quick.ANSWER_MS * 2_000_000 }
         looks = trouble.is_empty()
-        let _ = orders.send(.More { text: if trouble.is_empty() { mootstone.quick.look_at(faults, shots.len()) } else { trouble }, pictures: shots })
+        let _ = orders.send(.More { text: if trouble.is_empty() { mootstone.quick.look_at(faults, shows, was) } else { trouble }, pictures: shots })
         said = match answer(says, tell, most) {
             .Word(x, _) => x
             .Slow => return if best is .Some(g) { .Some(Good { alone: true, ..g.clone() }) } else { .None }
@@ -374,7 +446,7 @@ const STOPS: str = "!it stops while it draws"
 fn Bench.look_over(b: Bench, at: str, under: str, view: mootstone.quick.View) -> (Vec<str>, Vec<str>, bool) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let q = quick_folder(b.own)
     let was = b.faults("$q/base", view)?
-    // What you took with the look beneath is not told again.
+    // What you took with the look beneath is not told again. One that is being mended is not beneath: its faults still count.
     if !under.is_empty() { for x in b.faults(program(b.own, under), view)? { was.push(x.clone()) } }
     let now = b.faults(at, view)?
     // What the program without any look does as well is no reason against this one, unless it does not draw at all.
@@ -415,15 +487,14 @@ fn Bench.shot(b: Bench, at: str, view: mootstone.quick.View) -> Option<str> need
     let q = quick_folder(b.own)
     let kept = if at == "$q/base" { "$q/shot-${view.w}x${view.h}-${view.dark}-${view.crowd}" } else { "" }
     if !kept.is_empty() { try { return .Some(std.sys.Fs.read_text(kept)?) } catch { _ => {} } }
-    let (png, jpg) = ("$q/temp/look.png", "$q/temp/look.jpg")
-    for x in [png.clone(), jpg.clone()] { let _ = try std.sys.Fs.remove(x) }
+    let png = "$q/temp/look.png"
+    let _ = try std.sys.Fs.remove(png)
     try {
         let args: Vec<str> = [b.within(at)?, "--demo", "--size", "${view.w}x${view.h}", "--picture", png.clone()]
         if view.dark { args.push("--dark") }
         if view.crowd > 0 { args.push("--crowd"); args.push("${view.crowd}") }
         if !b.shut_in("$q/code", "$q/temp", args, mootstone.quick.DRAW_NS)?.is_empty() { return .None }
-        if !b.shut_in("$q/code", "$q/temp", ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", "1400", png.clone(), "--out", jpg.clone()], mootstone.quick.DRAW_NS)?.is_empty() { return .None }
-        let said = std.enc.base64_str(std.sys.Fs.read_regular_bounded_nofollow(jpg, 4_194_304)?.view_of(), .Standard)
+        let said = std.enc.base64_str(mootstone.quick.lighter(std.sys.Fs.read_regular_bounded_nofollow(png, mootstone.quick.MOST_PICTURE)?.view_of())?.view_of(), .Standard)
         if !kept.is_empty() { let _ = try std.sys.Fs.write_atomic(kept, std.bytes.of_str(said)) }
         .Some(said)
     } catch { _ => .None }

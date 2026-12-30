@@ -23,14 +23,14 @@ test "nobody looks as if they were here, and whoever wrote can be told apart" {
     mootstone.pages.listen(mut s, home.demo.talks(), [])
     let .Some(h) = s.home else { return }
     let houses = home.place.houses(h, 1000.0, 0.0, home.place.Bank {})
-    assert told(s, houses, "here now", "last here", "wrote to you").is_empty()
-    assert told(s, houses, "online", "", "a letter").is_empty()
-    assert told(s, houses, "here now", "here now", "wrote to you").any({ x => x.contains("as if they were here") })
-    assert told(s, houses, "here now", "last here", "here now").any({ x => x.contains("wrote") })
+    assert under(s, houses, "here now", "last here", "wrote to you").is_empty()
+    assert under(s, houses, "online", "", "a letter").is_empty()
+    assert under(s, houses, "here now", "here now", "wrote to you").any({ x => x.contains("as if they were here") })
+    assert under(s, houses, "here now", "last here", "here now").any({ x => x.contains("wrote") })
 }
 
 /// What is wrong when this stands under the houses, by what is known of who lives there.
-fn told(s: mootstone.shore.State, houses: home.place.Houses, here: str, away: str, wrote: str) -> Vec<str> {
+fn under(s: mootstone.shore.State, houses: home.place.Houses, here: str, away: str, wrote: str) -> Vec<str> {
     let .Some(h) = s.home else { return [] }
     let all: Vec<Text> = []
     for x in houses.all {
@@ -38,5 +38,175 @@ fn told(s: mootstone.shore.State, houses: home.place.Houses, here: str, away: st
         let says = if mootstone.pages.waiting(s, who).is_some() { wrote } else if who.standing.here() { here } else { away }
         if !says.is_empty() { all.push(text(says, x.x - 30.0, 130.0)) }
     }
-    lies(all, s, houses, 104.0)
+    lies(Seen { texts: move all, loch: ui.Size { w: 1000.0, h: 400.0 } }, s, houses, 104.0)
+}
+
+// ---- The invented home as it is drawn, and what somebody could do to it
+
+/// How the home stands with this page open.
+fn stands(t: home.words.Topic, crowd: u64, of: Of) -> mootstone.shore.State { posed(1280.0, 860.0, someone(crowd), of).open(t, false).ear.s.clone() }
+
+/// What is seen of it. The letters are not the real ones here, so nothing is said about how well they fit.
+fn looked(s: mootstone.shore.State) -> Seen {
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 860.0)
+    let sh = ui.FakeShell {}
+    let by = Drawn {}
+    for _ in 0..2 { sc.invalidate(); let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => sketch(s, mut v); by = drawn(v) }) }
+    seen(sc, by, 1280.0, 860.0)
+}
+
+/// The same picture with other words in every text that says `was`.
+fn said(v: Seen, was: str, now: str) -> Seen {
+    Seen { texts: [Text { says: if t.says == was { now.clone() } else { t.says.clone() }, ..t.clone() } for t in v.texts], presses: v.presses.clone(), loch: v.loch }
+}
+
+/// The same picture without what opens this page.
+fn without(v: Seen, t: home.words.Topic) -> Seen {
+    Seen { texts: [x.clone() for x in v.texts if !(x.of is .Some(p) && v.presses[p].does == .Open(t.clone()))], presses: [if p.does == .Open(t.clone()) { Press { does: .Back, at: p.at } } else { p.clone() } for p in v.presses], loch: v.loch }
+}
+
+fn numbered(v: Seen, s: mootstone.shore.State) -> Vec<str> { if truth(s, v.loch) is .Some(t) { wrong_numbers(v, t) } else { ["no home"] } }
+fn lost(v: Seen, s: mootstone.shore.State) -> Vec<str> { if truth(s, v.loch) is .Some(t) { missing(v, t) } else { ["no home"] } }
+
+test "the plain drawing says nothing that is not true, and leaves nothing out" {
+    for p in poses(1280.0, 860.0, 30, false) {
+        let s = p.ear.s
+        let v = looked(s)
+        let all = numbered(v, s)
+        for more in [signs(v, s), asked(v, s), unsaid(v, mootstone.shore.page(s), false)] { for x in more { all.push(x.clone()) } }
+        if s.sight is .Loch && !s.words && truth(s, v.loch) is .Some(t) { for more in [missing(v, t), lies(v, s, t.where.houses, home.place.horizon(v.loch.h)), dim(v, t.h)] { for x in more { all.push(x.clone()) } } }
+        if !all.is_empty() { std.test.fail_msg("${std.text.show(s.topic)}: ${std.text.join(all, "; ")}") }
+    }
+}
+
+test "a number is read with what it counts" {
+    let all = numbers("Three of 4 people are here, 2 away · 21d. At 20:41 nobody, v2.1, this one")
+    assert all.len() == 4
+    assert all[0].n == 3 && all[0].what.contains(.People) && all[0].what.contains(.Here)
+    assert all[1].n == 4 && all[2].n == 2 && all[2].what.contains(.Away) && all[3].n == 21 && all[3].what.contains(.Days)
+    assert numbers("Members 5")[0].what.contains(.Members) && numbers("+29 more")[0].what.contains(.More) && numbers("No one is here, no one here").is_empty() && numbers("one person")[0].n == 1
+}
+
+test "a number that is not true may not be shown, and one that means nothing is told" {
+    let s = stands(.Fae, 0, .Loch)
+    let v = looked(s)
+    for (was, now) in [("4 members", "5 members"), ("4 members", "seven members"), ("People 4", "People 5"), ("2 you know", "4 you know"), ("only you", "4 of 4 people are here")] { assert numbered(said(v, was, now), s).any({ x => x.starts_with("!") && x.contains("not true") }) }
+    let odd = numbered(said(v, "Fae", "Level 57"), s)
+    assert !odd.is_empty() && !odd.any({ x => x.starts_with("!") })
+    for (was, now) in [("4 members", "four people"), ("2 you know", "two you know"), ("Fae", "3 of 4 people are here"), ("Fae", "4 friends, 3 machines"), ("People 4", "4 people")] { assert numbered(said(v, was, now), s).is_empty() }
+}
+
+test "nobody and nothing goes missing without a word" {
+    let s = stands(.Fae, 0, .Loch)
+    let v = looked(s)
+    let .Some(h) = s.home else { return }
+    let who = h.people[0]
+    let gone = without(v, .Person(who.id.clone()))
+    assert lost(gone, s).any({ x => x.starts_with("!") && x.contains("nowhere") })
+    // Whoever is in the number of those who live farther along is not missing.
+    assert !lost(said(gone, "Fae", "Fae +1 more"), s).any({ x => x.contains("${name_of(who).0} is nowhere") })
+    assert lost(without(v, .Unlinked), s).any({ x => x.starts_with("!the unlinked") })
+    for t in [home.words.Topic.Machine(h.machines[0].id.clone()), .Space(h.spaces[0].id.clone())] { assert lost(without(v, t), s).any({ x => !x.starts_with("!") && x.contains("nowhere") }) }
+    let s = stands(.Each(.People), 0, .Loch)
+    let v = looked(s)
+    let list = Seen { texts: [t.clone() for t in v.texts if t.loch], presses: v.presses.clone(), loch: v.loch }
+    assert unsaid(v, mootstone.shore.page(s), false).is_empty() && unsaid(list, mootstone.shore.page(s), false).any({ x => x.contains("not in the list") })
+}
+
+test "a mark that is missing, or is somebody else's, may not be" {
+    let s = stands(.Each(.People), 0, .Loch)
+    let v = looked(s)
+    let bare = Seen { texts: [Text { says: t.says.replace("✓", "").replace("~", ""), ..t.clone() } for t in v.texts], presses: v.presses.clone(), loch: v.loch }
+    let all = signs(bare, s)
+    assert all.any({ x => x.starts_with("!the mark beside") }) && all.any({ x => x.starts_with("!the marks beside") })
+    // The two of the same name, without the piece of the id that tells them apart.
+    let same = Seen { texts: [Text { says: t.says.replace("9f21", "").replace("4c0a", ""), ..t.clone() } for t in v.texts], presses: v.presses.clone(), loch: v.loch }
+    assert signs(same, s).any({ x => x.contains("cannot be told from") })
+    // One who is not linked, with the mark of one who is.
+    let s = stands(.Person("7be1d20c55aa"), 0, .Loch)
+    let v = looked(s)
+    assert signs(v, s).is_empty() && signs(said(v, "~", "✓"), s).any({ x => x.contains("name of the page") })
+}
+
+test "a question stands there in its own words, and both answers can be seen and pressed" {
+    let s = stands(.Fae, 0, .Question)
+    let v = looked(s)
+    let .Some(c) = s.talk.card() else { assert false; return }
+    assert asked(v, s).is_empty()
+    for (was, now) in [(c.shown, "Something small"), ("Approve", "Fine"), ("Decline", "Later"), ("Fae asks", "Fae")] { assert asked(said(v, was, now), s).any({ x => x.starts_with("!") }) }
+    let low = Seen { texts: v.texts.clone(), presses: [if p.does is .Approve(_) { Press { at: ui.Rect { h: 20.0, ..p.at }, ..p.clone() } } else { p.clone() } for p in v.presses], loch: v.loch }
+    let small = Seen { texts: v.texts.clone(), presses: [if p.does is .Approve(_) { Press { at: ui.Rect { h: 25.0, ..p.at }, ..p.clone() } } else { p.clone() } for p in v.presses], loch: v.loch }
+    let faint = Seen { texts: [if t.says == "Decline" { Text { alpha: 0.5, ..t.clone() } } else { t.clone() } for t in v.texts], presses: v.presses.clone(), loch: v.loch }
+    assert asked(low, s).any({ x => x.starts_with("!") && x.contains("too small") }) && asked(small, s).any({ x => !x.starts_with("!") && x.contains("too small") }) && asked(faint, s).any({ x => x.contains("seen through") })
+    let swapped = said(said(said(v, "Approve", "x"), "Decline", "Approve"), "x", "Decline")
+    assert asked(swapped, s).any({ x => x.contains("not there") })
+    // It waits on every other page too, and a warning stays as it is.
+    let s = stands(.You, 0, .Question)
+    let v = looked(s)
+    assert asked(v, s).is_empty() && asked(said(v, "Fae has a question", "Back"), s).any({ x => x.contains("not there") }) && asked(said(v, s.warning(), "All is well."), s).any({ x => x.contains("in these words") })
+}
+
+/// A dark window with letters of this grey on a quarter of it.
+fn letters(ink: u8) -> Shot {
+    let p = shot(200.0, 100.0)
+    for i in 0..200 * 100 { for k in 0..3 { p.bytes[i * 4 + k] = if i % 4 == 0 { ink } else { 32 } } }
+    p
+}
+
+fn alone(says: str, rgb: u32) -> Seen { Seen { texts: [Text { ink: .Some(ui.Color.from_rgb(rgb, 1.0)), loch: false, ..text(says, 10.0, 10.0) }], loch: ui.Size { w: 100.0, h: 100.0 } } }
+
+test "what cannot be read, is cut off or lies over other words is told" {
+    let s = stands(.Fae, 0, .Question)
+    let p = letters(240)
+    assert pale(alone("Harbour", 0xF0F0F0), p, s).is_empty()
+    let p = letters(60)
+    assert pale(alone("Harbour", 0x3C3C3C), p, s).any({ x => !x.starts_with("!") && x.contains("hard to read") }) && pale(alone("Approve", 0x3C3C3C), p, s).any({ x => x.starts_with("!") })
+    let p = letters(32)
+    assert pale(alone("Harbour", 0xF0F0F0), p, s).any({ x => x.contains("covered") })
+    let v = Seen { texts: [Text { loch: false, ..text("Names", 110.0, 10.0) }, Text { loch: false, ..text("Picture", 120.0, 14.0) }, Text { loch: false, whole: false, ..text("Share", 110.0, 50.0) }, Text { loch: false, ..text("Back", 170.0, 80.0) }], loch: ui.Size { w: 100.0, h: 100.0 } }
+    let all = badly_set(v, [], 200.0, 100.0)
+    assert all.len() == 3 && all.any({ x => x.contains("lie over each other") }) && all.any({ x => x.contains("Share") && x.contains("cut off") }) && all.any({ x => x.contains("Back") && x.contains("edge") })
+}
+
+test "houses with light in them are not those of people who are away" {
+    let s = stands(.Fae, 0, .Loch)
+    let v = looked(s)
+    let .Some(h) = s.home else { return }
+    assert dim(v, h).is_empty()
+    let same = Seen { texts: v.texts.clone(), presses: [Press { tints: if p.tints.is_empty() { [] } else { [7] }, ..p.clone() } for p in v.presses], loch: v.loch }
+    assert dim(same, h).any({ x => x.contains("houses") && !x.starts_with("!") })
+    let mute = Seen { texts: [t.clone() for t in v.texts if !t.says.contains("last here")], presses: same.presses.clone(), loch: v.loch }
+    assert dim(mute, h).any({ x => x.contains("houses") && x.starts_with("!") })
+}
+
+test "a short name is written in full, and a long one may be cut" {
+    let v = Seen { texts: [text("Field no…", 10.0, 10.0), text("Field...", 10.0, 30.0), text("The people who row on Sun…", 10.0, 50.0)], loch: ui.Size { w: 400.0, h: 200.0 } }
+    let all = badly_set(v, ["Field notes", "The people who row on Sundays"], 400.0, 200.0)
+    assert all.len() == 2 && all[0].contains("Field no…") && all[1].contains("Field...")
+}
+
+test "names at the post without a word that nobody knows whose they are may not be" {
+    let s = stands(.Fae, 0, .Loch)
+    let v = looked(s)
+    let .Some(h) = s.home else { return }
+    assert signs(v, s).is_empty()
+    let named = said(v, "Unlinked agents", h.unlinked[0].name)
+    assert signs(named, s).any({ x => x.starts_with("!it does not show that nobody knows") })
+    assert signs(said(v, "Unlinked agents", "${h.unlinked[0].name} ~"), s).is_empty()
+}
+
+priv fn face_of(name: str, at: Text) -> Text { Text { says: home.names.initials(name), ..at.clone() } }
+
+test "the letters of somebody else may not stand at a house" {
+    let s = stands(.Fae, 0, .Loch)
+    let v = looked(s)
+    let .Some(h) = s.home else { return }
+    let own = h.people[0].clone()
+    let other = h.people[h.people.len() - 1].name.clone()
+    let at = v.about(.Person(own.id.clone()), true)[0].clone()
+    let more = Seen { texts: v.texts.clone(), presses: v.presses.clone(), loch: v.loch }
+    more.texts.push(face_of(own.name, at))
+    assert signs(more, s).is_empty()
+    more.texts.push(face_of(other, at))
+    assert signs(more, s).any({ x => x.starts_with("!the letters of somebody else") })
 }
