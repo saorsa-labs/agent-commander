@@ -13,7 +13,7 @@ const STEP_NS: u64 = 50_000_000
 pub fn room(text: str) -> u64 { text.len() * 2 / 5 + 3 * MOST }
 
 /// What came of asking.
-pub enum End { Said(str), Not(home.near.Trouble), Stopped, Late, Unread }
+pub enum End { Said(str), Not(home.near.Trouble), Stopped, Enough, Late, Unread }
 
 /// Asks once, and goes on hearing you. When you stop it, the model stops too. What only reads ahead has a number, by
 /// which it is told that it is not needed any more.
@@ -24,7 +24,8 @@ fn once(n: home.near.Near, talk: [home.near.Line], most: u64, need: u64, ahead: 
         loop {
             if std.tasks.Task.is_finished(asks) { break }
             let said: Option<End> = match orders.recv_timeout(STEP_NS) {
-                .Ok(.Stop) | .Ok(.Enough) => .Some(End.Stopped)
+                .Ok(.Stop) | .Err(.Closed) => .Some(End.Stopped)
+                .Ok(.Enough) => .Some(End.Enough)
                 .Ok(.Unread(upto)) => if ahead is .Some(n) && n <= upto { .Some(End.Unread) } else { .None }
                 _ => if std.tasks.scope_cancelled() { .Some(End.Stopped) } else { .None }
             }
@@ -49,6 +50,8 @@ pub fn work(n: home.near.Near, first: str, need: u64, orders: std.sync.Channel<a
             .Said(x) => x
             .Not(t) => return .Err(t.say(n.name))
             .Stopped | .Unread => return .Err("")
+            // Nobody waits for it any more, and why is not for this to say.
+            .Enough => return .Ok(())
             .Late => return .Err("${n.name} took too long, so it was stopped.")
         }
         // It is asked in words alone, whether it can see or not. So the first who sees the look is you.

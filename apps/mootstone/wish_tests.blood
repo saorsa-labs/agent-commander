@@ -712,6 +712,46 @@ test "one that came to nothing twice goes behind the agents, and at once for the
 
 fn hear_unable(mut s: mootstone.shore.State, who: str) { mootstone.changing.hear(mut s, .Unable(who.clone())) }
 
+test "a model that you chose stays first until it came to nothing twice" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.kept.trusts = ["Writer"]
+    s.kept.writer = "Osprey"
+    s.wish.near = [model("Osprey")]
+    say(mut s, "Make the names bigger")
+    comes(mut s, { mut a => a.stage = .Failed })
+    assert by(s) == "Osprey"
+    say(mut s, "Smaller islands")
+    comes(mut s, { mut a => a.stage = .Failed })
+    assert by(s) == "Writer" && s.kept.writer.is_empty()
+    // And it can be chosen again.
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Other)
+    assert by(s) == "Osprey"
+}
+
+test "looking for models holds up nobody for long, and not at all who asks an agent" {
+    let s = posed()
+    if !can(s) { return }
+    s.tools = .Some([])
+    press(mut s, .Open)
+    press(mut s, .Typed("Winter"))
+    press(mut s, .Say)
+    at(mut s, 30)
+    assert s.wish.open is .Some(b) && b.turn is .Said
+    // No answer comes at all.
+    at(mut s, FIND_MS)
+    assert s.wish.open.is_none() && s.wish.kept == "Winter"
+    s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.kept.trusts = ["Writer"]
+    press(mut s, .Open)
+    press(mut s, .Typed("Winter"))
+    press(mut s, .Say)
+    assert looks(s) == 1 && s.wish.finds
+}
+
 test "a model that has too little room is not asked, and that is said" {
     let s = posed()
     if !can(s) { return }
@@ -752,6 +792,15 @@ test "it reads ahead from the first letter, once, and stops when the bubble is c
     press(mut s, .Typed("Winter"))
     press(mut s, .Other)
     assert by(s) == "Reader" && s.wish.unread
+    // What it reads is of no use on top of another look.
+    s = posed()
+    s.wish.near = [model("Osprey")]
+    press(mut s, .Open)
+    here(mut s)
+    press(mut s, .Typed("Winter"))
+    s.wish.worn = .Some(apart("change-7", ""))
+    press(mut s, .Say)
+    assert looks(s) == 1 && s.wish.unread
     // An agent never reads ahead: that would send something before you said it.
     s = posed()
     s.kept.trusts = ["Writer"]

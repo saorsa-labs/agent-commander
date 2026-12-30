@@ -102,7 +102,10 @@ fn outline(text: str) -> str {
     for l in text.lines() {
         if inside { if l == "}" { inside = false }; continue }
         let proves = l.starts_with("test ")
-        if l.ends_with("{") && (proves || l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("priv fn ")) { inside = true; if !proves { out.push(l); out.push(" .. }\n") } } else { out.push(l); out.push("\n") }
+        inside = l.ends_with("{") && (proves || l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("priv fn "))
+        if inside && proves { continue }
+        out.push(l)
+        out.push(if inside { " .. }\n" } else { "\n" })
     }
     out
 }
@@ -243,20 +246,23 @@ fn Bench.warm(b: Bench, clean: str) needs { std.sys.Clock, std.sys.Fs, std.sys.P
     if (try std.sys.Fs.make_dir_all("$q/temp/cache/blood/v1")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
     copy("${b.around.homes.home}/.cache/blood/v1/pkgs", "$q/temp/cache/blood/v1/pkgs")?
     copy(clean, "$q/code")?
-    let why = b.shut_in("$q/code", "$q/temp", ["${b.tools()}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 600_000_000_000)?
+    let why = b.shut_in("$q/code", "$q/temp", ["${b.tools}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 600_000_000_000)?
     if !why.is_empty() { fail Stuck { why: "MootStone could not be built here: ${mootstone.making.plain(why, 300)}" } }
     if (try std.sys.Fs.rename("$q/code/built", "$q/base")) is .Err(_) || (try std.sys.Fs.write_atomic("$q/for", std.bytes.of_str(clean))) is .Err(_) { fail Stuck { why: "There is no place for it." } }
 }
 
 /// Runs something where there is no network and none of your files. `""` when it went well, or what it said.
 fn Bench.shut_in(b: Bench, code: str, temp: str, run: Vec<str>, most_ns: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
-    let .Some(words) = acp.fence.shut(b.around.homes.home, b.tools(), code, temp, b.around.cc) else { fail Stuck { why: "It could not be built apart from your files, so it was not built." } }
+    let .Some(words) = acp.fence.shut(b.around.homes.home, b.tools, code, temp, b.around.cc) else { fail Stuck { why: "It could not be built apart from your files, so it was not built." } }
     let args = words[1..].to_vec()
     for x in run { args.push(x.clone()) }
     let cmd = std.sys.Command { program: words[0].clone(), args: move args, cwd: code.clone(), env: .Some(b.bare(temp)), stdout: .Capture, stderr: .Capture, timeout_ns: most_ns }
     let got = try { std.sys.Process.run_status(cmd)? } catch { _ => return "It did not come to an end." }
     if got.status is .Code(0) { "" } else { let said = got.stderr.trim(); if said.is_empty() { "It stopped." } else { said.replace(b.around.homes.home, "~") } }
 }
+
+/// Every file that a look may change.
+fn looks_of(clean: str) -> mootstone.quick.Files needs { std.sys.Fs } { mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] } }
 
 fn text_of(clean: str, path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("$clean/$path")? } catch { _ => "" } }
 
@@ -279,18 +285,17 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
     a.at = b.src.at.clone()
     let (clean, base) = b.source()?
     // Before anybody reads or writes anything for it.
-    let why = acp.fence.shuts(b.around.homes.home, b.tools(), "$dir/room", "$dir/room", b.around.cc)
+    let why = acp.fence.why_not_shut("${b.tools}/v$BLOOD/blood", b.around.homes.home, b.tools, "$dir/room", "$dir/room", b.around.cc)
     if !why.is_empty() { fail Stuck { why } }
-    let plain = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
+    let plain = looks_of(clean)
     let (files, beneath) = (plain.clone(), plain.clone())
     if !a.on.is_empty() { lie(folder(b.own, a.on), clean, mut files)? }
     if !a.below().is_empty() { lie(folder(b.own, a.below()), clean, mut beneath)? }
     let told = beside(clean, h.near.is_some())
     let first = mootstone.quick.asked(a.wish, thing, files, told, if a.mends { b.mended(a.on) } else { .None }, if good(a.again) { lines(b.own, a.again) } else { "" })
-    let job = b.job(h, "$dir/room", if h.near.is_some() { "" } else { first }, .Never)
-    job.stays = true
-    job.brisk = true
-    job.most_ms = mootstone.quick.ANSWER_MS
+    // The same number as for reading ahead: with another one Ollama would begin anew.
+    let need = mootstone.near.room(mootstone.quick.begins(files, told))
+    let patience = if h.near.is_some() { mootstone.near.ANSWER_NS } else { mootstone.quick.ANSWER_MS * 2_000_000 }
     let says = std.sync.Channel.new<acp.work.Said>(8)
     defer std.sync.Channel.release(move says)
     // Why it ended, or `""` when you stopped it.
@@ -299,9 +304,9 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
     // It ends because this no longer waits for it, and not because you stopped it.
     let dropped = false
     scope {
-        let writer = fork { let r: std.Result<(), str> = if h.near is .Some(n) { mootstone.near.work(n, first, mootstone.near.room(first), orders, says) } else { match acp.work.work(job, orders, says) { .Ok(_) => .Ok(()), .Err(.Stopped) => .Err(""), .Err(why) => .Err(mootstone.making.say(why, h.name)) } }; std.sync.Channel.close(says); r }
+        let writer = fork { let r = b.write(h, "$dir/room", first, need, orders, says); std.sync.Channel.close(says); r }
         // While it writes, the place where it is built is made ready.
-        out = try { b.turns(mut a, view, clean, base, files, if h.near.is_some() { mootstone.near.ANSWER_NS } else { mootstone.quick.ANSWER_MS * 2_000_000 }, orders, says, tell)? }
+        out = try { b.turns(mut a, view, clean, base, files, patience, orders, says, tell)? }
         dropped = out is .Err(_) || (out is .Ok(.Some(g)) && g.alone)
         let _ = orders.send(if dropped { .Stop } else { .Enough })
         end = match writer.join() { .Ok(r) => r, .Err(_) => .Err("${h.name} did not answer.") }
@@ -328,6 +333,16 @@ fn Bench.quick(b: Bench, mut a: Alter, h: Hand, thing: str, view: mootstone.quic
     }
 }
 
+/// Has it written, by a program or by a model on this computer. Why it ended, or `""` when you stopped it.
+fn Bench.write(b: Bench, h: Hand, room: str, first: str, need: u64, orders: std.sync.Channel<acp.work.Order>, says: std.sync.Channel<acp.work.Said>) -> std.Result<(), str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+    if h.near is .Some(n) { return mootstone.near.work(n, first, need, orders, says) }
+    let job = b.job(h, room, first, .Never)
+    job.stays = true
+    job.brisk = true
+    job.most_ms = mootstone.quick.ANSWER_MS
+    match acp.work.work(job, orders, says) { .Ok(_) => .Ok(()), .Err(.Stopped) => .Err(""), .Err(why) => .Err(mootstone.making.say(why, h.name)) }
+}
+
 /// The files that are only to be read. A model on this computer gets them without what goes on inside of each function,
 /// because it reads much slower.
 fn beside(clean: str, short: bool) -> Vec<(str, str)> needs { std.sys.Fs } {
@@ -338,7 +353,7 @@ fn beside(clean: str, short: bool) -> Vec<(str, str)> needs { std.sys.Fs } {
 fn Bench.read_ahead(b: Bench, n: home.near.Near, on: str, number: u64, orders: std.sync.Channel<acp.work.Order>) -> mootstone.near.End needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } fails { Stuck } {
     if b.own.is_empty() || !(on.is_empty() || good(on)) || !mootstone.near.plugged() { return .Unread }
     let (clean, _) = b.source()?
-    let files = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
+    let files = looks_of(clean)
     if !on.is_empty() { lie(folder(b.own, on), clean, mut files)? }
     let before = mootstone.quick.begins(files, beside(clean, true))
     mootstone.near.read(n, before, mootstone.near.room(before), number, orders)
@@ -437,7 +452,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
         if trouble.is_empty() {
             a.stage = .Building
             b.now(a, tell)
-            let why = b.shut_in("$q/code", "$q/temp", ["${b.tools()}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 300_000_000_000)?
+            let why = b.shut_in("$q/code", "$q/temp", ["${b.tools}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 300_000_000_000)?
             if !why.is_empty() { trouble = "It does not build:\n${mootstone.making.plain(why, 3_000)}\nThe files are as your edits left them. Put it right with edits against them." }
         }
         if trouble.is_empty() {
@@ -458,7 +473,7 @@ fn Bench.turns(b: Bench, mut a: Alter, view: mootstone.quick.View, clean: str, b
             best = .Some(Good { flaw: if !faults.is_empty() { faults[0].clone() } else if flaw.is_empty() { "" } else { "Nobody has looked at its last correction yet." } })
             // Faces are seen only in a call, so of them alone there is nothing to look at.
             let only_faces = files.faced([]).all == first.faced([]).all
-            a.blind = !sees && !only_faces
+            a.unseen = !sees && !only_faces
             if (!sees || only_faces) && faults.is_empty() { return .Some(Good { flaw: "" }) }
         }
         if fixes == mootstone.quick.MOST_FIXES {

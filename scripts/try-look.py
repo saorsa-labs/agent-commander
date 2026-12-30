@@ -52,6 +52,10 @@ def main():
     home = pathlib.Path(o.keep or tempfile.mkdtemp(prefix="try-look-")).resolve()
     try:
         # A home of its own, with the compiler where a computer of somebody has it.
+        # Many have a link there, which has to work behind the fence too.
+        if not (home / ".blood").exists():
+            (home / "elsewhere").mkdir(parents=True)
+            (home / ".blood").symlink_to(home / "elsewhere")
         tools = home / ".blood/toolchains" / f"v{VERSION}"
         pkgs = home / ".cache/blood/v1/pkgs"
         if not tools.exists():

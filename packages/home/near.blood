@@ -35,7 +35,7 @@ pub struct Near {
 const MOST_SERVERS: u64 = 12
 const MOST_MODELS: u64 = 200
 const MOST_LIST: u64 = 1 << 20
-const LOOK_MS: u64 = 1_500
+const LOOK_MS: u64 = 1_000
 
 @derive(std.Json)
 struct Version { version: str }
@@ -83,7 +83,8 @@ pub fn look(given: [str]) -> Vec<Near> needs { http.Client, std.tasks.Tasks } {
     for x in given { if door(x) is .Some(d) && !doors.contains(d) && doors.len() < MOST_SERVERS { doors.push(d.clone()) } }
     let out: Vec<Near> = []
     for all in std.tasks.par_map_dynamic(doors, 1, { d => one(d) }) {
-        for n in all { if !out.any({ x => x.name == n.name }) { out.push(n.clone()) } }
+        // Of two with one name the one in memory counts, because you could not tell them apart.
+        for n in all { if out.find_index({ x => x.name == n.name }) is .Some(i) { if n.awake && !out[i].awake { out[i] = n.clone() } } else { out.push(n.clone()) } }
     }
     out
 }
@@ -105,7 +106,7 @@ priv fn one(d: str) -> Vec<Near> needs { http.Client } {
     let alone = all.data.len() == 1
     for m in all.data {
         if !home.minds.chats(m.id) || out.len() == MOST_MODELS { continue }
-        let n = Near { door: d.clone(), id: m.id.clone(), name: home.lend.nice(m.id), awake: alone, room: m.max_model_len ?? 0, came: "${1_000_000_000_000 + (m.created ?? 0)}" }
+        let n = Near { door: d.clone(), id: m.id.clone(), name: home.lend.nice(m.id), awake: alone, room: m.max_model_len ?? 0, came: "${1_000_000_000_000 + std.num.min(m.created ?? 0, 100_000_000_000)}" }
         if m.status is .Some(x) && x.value is .Some(v) { n.awake = v == "loaded" }
         if studio is .Some(all) && all.data.find({ x => x.id == m.id }) is .Some(x) { n.awake = x.state == "loaded"; if n.awake { n.room = x.loaded_context_length ?? 0 } }
         out.push(n)
@@ -198,7 +199,7 @@ priv fn least(talk: [Line]) -> u64 { let n: u64 = 0; for l in talk { n += l.text
 pub fn ask(n: Near, talk: [Line], most: u64, room: u64) -> str needs { http.Client } fails { Trouble } {
     let r = try once(n, talk, most, room, true)
     // Some servers do not know how to be told not to think.
-    if r is .Err(.Refused(_)) { r = try once(n, talk, most, room, false) }
+    if r is .Err(.Refused(400)) || r is .Err(.Refused(422)) { r = try once(n, talk, most, room, false) }
     match move r { .Ok(x) => x, .Err(t) => fail t }
 }
 
@@ -239,7 +240,7 @@ priv fn read(mut handle: http.BodyHandle, status: u16) -> std.Result<Answer, Tro
         if part.done { break }
     }
     match status {
-        200 => { hear(rest.view_of(), mut a); if a.over || a.cut { .Ok(move a) } else { .Err(.Odd) } }
+        200 => { hear(rest.view_of(), mut a); if a.over { .Ok(move a) } else { .Err(.Odd) } }
         401 | 403 => .Err(.Key)
         _ => .Err(if std.text.from_utf8_lossy(rest.view_of()).lower().contains("context") { .Small } else { .Refused(status) })
     }
@@ -264,6 +265,6 @@ fn hear(line: [u8], mut a: Answer) {
         a.over = true
         a.cut = p.done_reason == .Some("length")
         // Without the second number it is not known how much it had in mind already.
-        if p.prompt_eval_cached_count is .Some(had) { a.read = had + (p.prompt_eval_count ?? 0) }
+        if p.prompt_eval_cached_count is .Some(had) { a.read = had.saturating_add(p.prompt_eval_count ?? 0) }
     }
 }

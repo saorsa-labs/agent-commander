@@ -55,21 +55,26 @@ test "it is one talk, in which you can say more, and it ends when you stop it" {
             assert (try says.recv()) is .Ok(.Word(x, false)) && x == "3 Snow"
             let _ = orders.send(.Enough)
             assert writer.join() is .Ok(.Ok(_))
-            // In the middle of its answer.
+            // Nobody waits any more, which is not the same as being stopped.
             let writer = fork { work(n, "wait", 1, orders, says) }
             until(desk, 3)
+            let _ = orders.send(.Enough)
+            assert writer.join() is .Ok(.Ok(_))
+            // In the middle of its answer.
+            let writer = fork { work(n, "wait", 1, orders, says) }
+            until(desk, 4)
             let _ = orders.send(.Stop)
             assert writer.join() is .Ok(.Err(why)) && why.is_empty()
             // What reads ahead stops when its number is called, and not for an earlier one.
             let reader = fork { read(n, "wait", 1, 7, orders) }
-            until(desk, 4)
+            until(desk, 5)
             let _ = orders.send(.Unread(6))
             let _ = try std.tasks.sleep(std.time.millis(150))
             assert !std.tasks.Task.is_finished(reader)
             let _ = orders.send(.Unread(7))
             assert reader.join() is .Ok(.Unread)
-            for _ in 0..2_000 { if std.sync.Shared.with_mutex(desk, { mut d => d.left }) >= 2 { break }; let _ = try std.tasks.sleep(std.time.millis(1)) }
-            assert std.sync.Shared.with_mutex(desk, { mut d => d.left }) >= 2
+            for _ in 0..2_000 { if std.sync.Shared.with_mutex(desk, { mut d => d.left }) >= 3 { break }; let _ = try std.tasks.sleep(std.time.millis(1)) }
+            assert std.sync.Shared.with_mutex(desk, { mut d => d.left }) >= 3
             std.sync.Shared.with_mutex(desk, { mut d => d.stop = true })
             server.join()
         }

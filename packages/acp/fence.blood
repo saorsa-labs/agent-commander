@@ -140,36 +140,31 @@ fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs 
 }
 
 /// The words that go before a compiler. It may write only into these two folders, reads nothing else in the home but
-/// its own tools, and reaches nobody. `cc` is the C compiler that it was told to use, or `""` for the usual one.
+/// its own tools, and reaches nobody. `cc` is the C compiler that it was told to use, or `""`. One without a
+/// folder is found as always.
 pub fn shut(home: str, tools: str, work: str, temp: str, cc: str = "") -> Option<Vec<str>> needs { std.sys.Fs } {
+    // Where they really are, in this order.
+    let at: Vec<str> = []
+    for x in [home.clone(), tools.clone(), work.clone(), temp.clone()] { let .Some(x) = real(x) else { return .None }; if x == "/" { return .None }; at.push(x) }
     if std.os.target() is .Linux {
         let .Some(bwrap) = x0x_base.sandbox.locate_linux_bwrap() else { return .None }
-        let at: Vec<str> = []
-        for x in [home.clone(), tools.clone(), work.clone(), temp.clone()] { let .Some(x) = real(x) else { return .None }; if x == "/" { return .None }; at.push(x) }
-        return .Some(bound(bwrap, at[0], at[1], at[2], at[3], if cc.is_empty() { "" } else { real(cc) ?? return .None }))
+        return .Some(bound(bwrap, at[1], at[2], at[3], if cc.contains("/") { real(cc) ?? return .None } else { "" }))
     }
     if !(std.os.target() is .MacOs) { return .None }
-    let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
-    for (name, at) in [("HOME", home.clone()), ("TOOLS", tools.clone()), ("WORK", work.clone()), ("TEMP", temp.clone())] {
-        let .Some(at) = real(at) else { return .None }
-        if at == "/" { return .None }
-        out.push("-D")
-        out.push("$name=$at")
-    }
+    let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC, "-D", "HOME=${at[0]}", "-D", "TOOLS=${at[1]}", "-D", "WORK=${at[2]}", "-D", "TEMP=${at[3]}"]
     out.push("-p")
     out.push(SHUT.clone())
     .Some(out)
 }
 
-/// The same on Linux, where a place is hidden by laying an empty one over it. What is laid last lies on top.
-fn bound(bwrap: str, home: str, tools: str, work: str, temp: str, cc: str) -> Vec<str> {
-    let out: Vec<str> = [
-        bwrap.clone(), "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL"
-        "--ro-bind", "/", "/", "--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri", "--proc", "/proc"
-        // Programs of yours listen there, and may do what it may not.
-        "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", home.clone()
-        "--ro-bind", tools.clone(), tools.clone()
-    ]
+/// The same on Linux, where only what is laid in there can be seen at all.
+fn bound(bwrap: str, tools: str, work: str, temp: str, cc: str) -> Vec<str> {
+    let out: Vec<str> = [bwrap.clone(), "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
+    // Compilers, what they link, the settings of the system, and what says which screen there is.
+    for x in ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/nix/store", "/sys", "/var/cache/fontconfig"] { out.push("--ro-bind-try"); out.push(x.clone()); out.push(x.clone()) }
+    for x in ["--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind"] { out.push(x.clone()) }
+    out.push(tools.clone())
+    out.push(tools.clone())
     if !cc.is_empty() { out.push("--ro-bind"); out.push(cc.clone()); out.push(cc.clone()) }
     for x in [work.clone(), temp.clone()] { out.push("--bind"); out.push(x.clone()); out.push(x.clone()) }
     out.push("--chdir")
@@ -178,17 +173,19 @@ fn bound(bwrap: str, home: str, tools: str, work: str, temp: str, cc: str) -> Ve
     out
 }
 
-/// Why a compiler cannot be shut in here, or `""` when it can. It is found out by doing it.
-pub fn shuts(home: str, tools: str, work: str, temp: str, cc: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
+const APART: str = "It cannot be built apart from your files here."
+
+/// Why this program, which lies among the tools, cannot be shut in here, or `""` when it can. It is found out by doing it.
+pub fn why_not_shut(program: str, home: str, tools: str, work: str, temp: str, cc: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
     let linux = std.os.target() is .Linux
-    let .Some(words) = shut(home, tools, work, temp, cc) else { return if linux && x0x_base.sandbox.locate_linux_bwrap().is_none() { "Looks are built apart from your files with a program called bubblewrap. Install it, and try again." } else { "It cannot be built apart from your files here." } }
+    if linux && x0x_base.sandbox.locate_linux_bwrap().is_none() { return "Looks are built apart from your files with a program called bubblewrap. Install it, and try again." }
+    let .Some(words) = shut(home, tools, work, temp, cc) else { return APART }
     let args = words[1..].to_vec()
-    for x in ["/bin/sh", "-c", "exit 0"] { args.push(x.clone()) }
+    for x in ["/bin/sh", "-c", "test -x \"$$1\"", "sh"] { args.push(x.clone()) }
+    args.push(program.clone())
     let cmd = std.sys.Command { program: words[0].clone(), args: move args, cwd: work.clone(), env: .Some(["PATH=/usr/bin:/bin"]), stdout: .Capture, stderr: .Capture, timeout_ns: x0x_base.sandbox.PROBE_TIMEOUT_NS, raw_win_args: .None }
-    match try std.sys.Process.run_status(cmd) {
-        .Ok(r) => if r.status is .Code(0) { "" } else if linux { "This Linux does not let bubblewrap keep a program apart, so no look is built here. Ubuntu needs a profile for it first." } else { "It cannot be built apart from your files here." }
-        .Err(_) => "It cannot be built apart from your files here."
-    }
+    let r = try { std.sys.Process.run_status(cmd)? } catch { _ => return APART }
+    if r.status is .Code(0) { "" } else if linux { "Bubblewrap cannot keep a program apart here, so no look is built. It is too old, or Ubuntu needs a profile for it first." } else { APART }
 }
 
 /// Puts it up, and tries it first: a file in the work can be written, and one beside it neither read nor changed.
@@ -211,10 +208,10 @@ test "a pattern is for one path, and for any capitals" {
     assert any_case("bin/[^/]*\\.md") == "[bB][iI][nN]/[^/]*\\.[mM][dD]"
 }
 
-test "on Linux the home is hidden before what may be used is laid over it" {
-    let out = bound("/usr/bin/bwrap", "/home/fern", "/home/fern/.blood/toolchains", "/home/fern/m/code", "/home/fern/m/temp", "/tmp/x/cc")
-    let line = std.text.join(out, " ")
-    assert (line.find("--ro-bind / /") ?? 0) > 0 && (line.find("--ro-bind / /") ?? 0) < (line.find("--tmpfs /tmp") ?? 0) && (line.find("--tmpfs /tmp") ?? 0) < (line.find("--tmpfs /home/fern ") ?? 0) && (line.find("--tmpfs /home/fern ") ?? 0) < (line.find("--ro-bind /home/fern/.blood") ?? 0)
-    assert (line.find("--ro-bind /tmp/x/cc") ?? 0) > (line.find("--tmpfs /tmp") ?? 0) && line.ends_with("--bind /home/fern/m/code /home/fern/m/code --bind /home/fern/m/temp /home/fern/m/temp --chdir /home/fern/m/code --")
-    assert line.contains("--unshare-all") && !line.contains("--share-net") && line.split("--bind ").len() == 3
+test "on Linux a compiler sees the system, its tools and its two folders, and nothing of the home" {
+    let line = std.text.join(bound("/usr/bin/bwrap", "/home/fern/.blood/toolchains", "/home/fern/m/code", "/home/fern/m/temp", "/tmp/x/cc"), " ")
+    assert line.contains("--unshare-all") && !line.contains("--share-net") && !line.contains(" / ") && !line.contains(" /home ") && !line.contains(" /home/fern ") && !line.contains("/run")
+    // What is laid last lies on top.
+    assert (line.find("--ro-bind /tmp/x/cc") ?? 0) > (line.find("--tmpfs /tmp") ?? 9_999)
+    assert line.ends_with("--bind /home/fern/m/code /home/fern/m/code --bind /home/fern/m/temp /home/fern/m/temp --chdir /home/fern/m/code --") && line.split("--bind ").len() == 3
 }

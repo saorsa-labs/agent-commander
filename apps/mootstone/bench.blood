@@ -72,7 +72,7 @@ pub struct Alter {
     /// What is still wrong with it, for those who want to see it anyway.
     pub flaw: str = ""
     /// Whoever wrote it did not see it.
-    pub blind: bool = false
+    pub unseen: bool = false
     /// It asks for more than a look.
     pub bigger: bool = false
     /// Which code it is for, and how long it took.
@@ -238,11 +238,11 @@ pub fn verdict(said: str) -> (bool, str) {
 
 /// Does one after another, until the channel closes.
 pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync.Channel<Task>, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
-    let b = Bench { own: own.clone(), around: around.clone(), src: src.clone() }
     // You stopped what waits behind a model that only read ahead.
     let stopped = false
     loop {
         let t = try { tasks.recv()? } catch { _ => return }
+        let b = bench(own, around, src)
         let a = match t {
             .Make(a, _, _) | .Check(a, _) | .Look(a, _, _, _) | .Guest(a, _) => a.clone()
             .Fit => { let why = try { b.fit()?; "" } catch { x => x.why.clone() }; let _ = tell.send(.Fitted(why)); continue }
@@ -254,7 +254,8 @@ pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync
             }
         }
         let from = std.sys.Clock.now()
-        try { if std.mem.replace(mut stopped, false) { fail Stuck { why: "" } }; b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() || a.guest { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
+        let ends = std.mem.replace(mut stopped, false) && t is .Look(_, _, _, _)
+        try { if ends { fail Stuck { why: "" } }; b.go(t, mut a, orders, tell)? } catch { x => { let why = x.why.clone(); a.stage = if why.is_empty() { if a.from.is_empty() || a.guest { .Stopped } else { .Here } } else if a.stage is .Refused { .Refused } else { .Failed }; a.why = why } }
         a.secs = (std.sys.Clock.now() - from) / 1_000_000_000
         keep(own, a)
         let _ = tell.send(.Over(a))
@@ -263,7 +264,7 @@ pub fn run(own: str, around: mootstone.desk.Around, src: Source, tasks: std.sync
 
 /// Carries the looks over, for a version that is not in place yet. `""`, or why not.
 pub fn fit_only(own: str, around: mootstone.desk.Around, src: Source) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let b = Bench { own: own.clone(), around: around.clone(), src: src.clone() }
+    let b = bench(own, around, src)
     try { b.fit()?; "" } catch { x => x.why.clone() }
 }
 
@@ -280,7 +281,16 @@ fn ahead(own: str, h: upkeep.renewal.Home, src: Source) needs { std.sys.Fs, std.
 /// Why it cannot go on, or nothing when it was stopped.
 pub struct Stuck { pub why: str }
 
-struct Bench { own: str, around: mootstone.desk.Around, src: Source }
+struct Bench { own: str, around: mootstone.desk.Around, src: Source, tools: str }
+
+/// With the places where things really are, because behind a fence there may be no link to them.
+fn bench(own: str, around: mootstone.desk.Around, src: Source) -> Bench needs { std.sys.Fs } {
+    if !own.is_empty() { let _ = try std.sys.Fs.create_dir_mode(own, 0o700) }
+    let tools = "${around.homes.home}/.blood/toolchains"
+    let around = around.clone()
+    if around.cc.contains("/") { around.cc = std.sys.Fs.resolve(around.cc) ?? around.cc.clone() }
+    Bench { own: std.sys.Fs.resolve(own) ?? own.clone(), around: move around, src: src.clone(), tools: std.sys.Fs.resolve(tools) ?? tools }
+}
 
 fn Bench.go(b: Bench, t: Task, mut a: Alter, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } fails { Stuck } {
     if t is .Look(_, h, thing, view) { b.quick(mut a, h, thing, view, orders, tell)?; return }
@@ -340,8 +350,6 @@ fn stopped(orders: std.sync.Channel<acp.work.Order>) -> bool { orders.try_recv()
 
 fn Bench.now(b: Bench, a: Alter, tell: std.sync.Channel<Told>) needs { std.sys.Fs } { keep(b.own, a); let _ = tell.send(.Now(a.clone())) }
 
-fn Bench.tools(b: Bench) -> str { "${b.around.homes.home}/.blood/toolchains" }
-
 /// All that a program knows of its surroundings while it is shut in.
 fn Bench.bare(b: Bench, temp: str) -> Vec<str> {
     let out: Vec<str> = ["HOME=$temp", "TMPDIR=$temp", "XDG_CACHE_HOME=$temp/cache", "PATH=/usr/bin:/bin"]
@@ -349,7 +357,7 @@ fn Bench.bare(b: Bench, temp: str) -> Vec<str> {
     out
 }
 
-fn Bench.skill(b: Bench) -> str { "${b.tools()}/v$BLOOD/share/skill/SKILL.md" }
+fn Bench.skill(b: Bench) -> str { "${b.tools}/v$BLOOD/share/skill/SKILL.md" }
 
 fn Bench.job(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave) -> acp.work.Job needs { std.sys.Fs } {
     acp.work.Job {
@@ -357,7 +365,7 @@ fn Bench.job(b: Bench, h: Hand, dir: str, prompt: str, leave: acp.work.Leave) ->
         path: local_discovery.tools.path(std.os.target(), b.around.path, b.around.homes.home, b.around.homes.appdata)
         cwd: dir.clone()
         prompt: prompt.clone()
-        reads: [b.tools()]
+        reads: [b.tools.clone()]
         fence: .Some(acp.fence.Fence { home: b.around.homes.home.clone(), own: b.own.clone(), keeps: h.keeps.clone(), narrow: leave is .Never, helper: acp.fence.is_antigravity(h.run) })
         leave
     }
@@ -396,7 +404,7 @@ fn apples() -> bool needs { std.sys.Fs, std.sys.Process } {
 }
 
 /// Whether MootStone can be put together on this computer.
-fn Bench.can_build(b: Bench) -> bool needs { std.sys.Fs, std.sys.Process } { mootstone.lasting.there("${b.tools()}/v$BLOOD/blood") && apples() }
+fn Bench.can_build(b: Bench) -> bool needs { std.sys.Fs, std.sys.Process } { mootstone.lasting.there("${b.tools}/v$BLOOD/blood") && apples() }
 
 /// Where the untouched code of this version is kept, once it was fetched.
 fn clean_at(own: str, src: Source) -> str { "${top(own)}/source/${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${src.url} ${src.at}").view_of()))[..16]}" }
@@ -412,7 +420,7 @@ fn Bench.source(b: Bench) -> (str, str) needs { std.sys.Fs, std.sys.Process } fa
         let _ = try std.sys.Fs.remove_tree(part)
         if !did(git(["clone", "-q", "--depth", "1", "--branch", b.src.at.clone(), "--", b.src.url.clone(), part.clone()], store)) { let _ = try std.sys.Fs.remove_tree(part); fail Stuck { why: "The code of this version could not be fetched." } }
         // The packages that it uses too, while the network may be used.
-        let cmd = std.sys.command("${b.tools()}/v$BLOOD/blood")
+        let cmd = std.sys.command("${b.tools}/v$BLOOD/blood")
         cmd.args = ["pkg", "fetch"]
         cmd.timeout_ns = FETCH_NS
         cmd.cwd = part.clone()
@@ -450,9 +458,9 @@ fn Bench.build(b: Bench, clean: str, c: change.Change, dir: str) needs { std.sys
     try { change.lay(code, c)? } catch { x => fail Stuck { why: x.why.clone() } }
     if (try std.sys.Fs.make_dir_all("$temp/cache/blood/v1")) is .Err(_) || (try std.sys.Fs.make_dir_all("$dir/bin")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
     copy("${b.around.homes.home}/.cache/blood/v1/pkgs", "$temp/cache/blood/v1/pkgs")?
-    let .Some(words) = acp.fence.shut(b.around.homes.home, b.tools(), code, temp, b.around.cc) else { fail Stuck { why: "It could not be built apart from your files, so it was not built." } }
+    let .Some(words) = acp.fence.shut(b.around.homes.home, b.tools, code, temp, b.around.cc) else { fail Stuck { why: "It could not be built apart from your files, so it was not built." } }
     let cmd = std.sys.Command { program: words[0].clone(), args: words[1..].to_vec(), cwd: code.clone(), env: .Some(b.bare(temp)), stdout: .Capture, stderr: .Capture, timeout_ns: 600_000_000_000 }
-    for x in ["${b.tools()}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$code/built"] { cmd.args.push(x.clone()) }
+    for x in ["${b.tools}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$code/built"] { cmd.args.push(x.clone()) }
     let got = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Stuck { why: "It could not be built." } }
     if !(got.status is .Code(0)) { fail Stuck { why: "It does not build: ${mootstone.making.plain(got.stderr.trim(), 400)}" } }
     if (try std.sys.Fs.rename("$code/built", "$dir/$PROGRAM")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
