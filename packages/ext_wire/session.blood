@@ -11,6 +11,8 @@ pub const START_MS: u64 = 5_000
 pub const ANSWER_MS: u64 = 2_000
 /// How often it is asked what it shows. One that hangs is noticed by this.
 pub const EVERY_MS: u64 = 1_000
+/// The same while nobody looks at its page.
+pub const UNSEEN_MS: u64 = 10_000
 /// It may propose something, or say how it is, without being asked, but not more often than this in a minute.
 pub const UNASKED: u64 = 4
 
@@ -103,6 +105,14 @@ pub struct Session {
     /// How often it wants a beat, and when it had the last one.
     priv every: u64 = 0
     priv beat: u64 = 0
+    /// The version that it speaks.
+    priv speaks: u16 = 0
+    /// The machines that it was told of last.
+    priv knows: Option<Vec<ext_wire.page.Machine>> = .None
+    /// The machines that it may know of now. None when it may not, or while nobody knows.
+    pub machines: Option<Vec<ext_wire.page.Machine>> = .None
+    /// What it has to say on Fae's page. Whether it may is not judged here.
+    pub line: str = ""
     pub stands: Stands = .Starting
     pub view: Option<View> = .None
     pub fields: Vec<Written> = []
@@ -127,6 +137,7 @@ pub fn Session.end(mut s: Session, move why: Why) {
     s.out = []
     s.waiting = []
     s.fields = []
+    s.line = ""
 }
 
 fn Session.ask(mut s: Session, message: ext_wire.page.Told, what: Asked, until: u64) {
@@ -174,10 +185,12 @@ fn Session.weigh(mut s: Session, number: u32, h: ext_wire.page.Said, now: u64) {
         (.Hello, .Ready { version }) => {
             if version < ext_wire.page.OLDEST || version > ext_wire.page.VERSION { s.end(.Version(version)); return }
             s.stands = .Up
+            s.speaks = version
             s.due = now
         }
-        (.View, .View { title, nodes, every }) => {
-            if ext_wire.page.wrong(title, nodes, every) is .Some(why) { s.end(.Garbled(why)); return }
+        (.View, .View { title, nodes, every, line }) => {
+            if ext_wire.page.wrong(title, nodes, every, line) is .Some(why) { s.end(.Garbled(why)); return }
+            s.line = line.clone()
             s.fill(nodes, acted)
             if s.every == 0 { s.beat = now }
             s.every = every
@@ -186,7 +199,7 @@ fn Session.weigh(mut s: Session, number: u32, h: ext_wire.page.Said, now: u64) {
                 s.views += 1
                 s.view = .Some(View { number: s.views, title: title.clone(), nodes: nodes.clone() })
             }
-            s.due = now + EVERY_MS
+            s.due = now + if s.seen { EVERY_MS } else { UNSEEN_MS }
         }
         (.Stop, .Stopped) => s.end(.Stopped)
         _ => s.end(.Unasked)
@@ -219,7 +232,7 @@ pub fn Session.tick(mut s: Session, now: u64) {
     s.next(now)
 }
 
-/// Tells it the next thing, if it listens: what you did, what you typed, the beat, and otherwise it is asked what it shows.
+/// Tells it the next thing, if it listens: what you did, your machines, what you typed, the beat, and otherwise it is asked what it shows.
 fn Session.next(mut s: Session, now: u64) {
     if !s.free() { return }
     if !s.waiting.is_empty() {
@@ -229,8 +242,12 @@ fn Session.next(mut s: Session, now: u64) {
         for m in move first { s.ask(m, .View, now + ANSWER_MS) }
         return
     }
+    // Before the first look, if they are known by then.
+    if s.speaks >= 3 && s.machines is .Some(all) && s.knows != s.machines { let all = all.clone(); s.knows = .Some(all.clone()); s.ask(.Machines { all }, .View, now + ANSWER_MS); return }
     for i in 0..s.fields.len() { if s.fields[i].since is .Some(t) && now >= t + TYPED_MS { let m = s.told(i); s.ask(m, .View, now + ANSWER_MS); return } }
     if s.seen && s.every > 0 && now >= s.beat + s.every { let ms = now - s.beat; s.beat = now; s.ask(.Beat { ms }, .View, now + ANSWER_MS); return }
+    // Whoever opens the page does not wait for the slow round.
+    if s.seen { s.due = std.num.min(s.due, now + EVERY_MS) }
     if now >= s.due { s.ask(.Render, .View, now + ANSWER_MS) }
 }
 

@@ -205,6 +205,16 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_00
 
 priv fn unix_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
 
+/// Starts a program of its own, or says why it cannot be started.
+priv fn started(move how: std.Result<std.sys.Command, str>) -> ext_host.Apart needs { std.sys.Clock, std.sys.Process } { match move how { .Ok(cmd) => ext_host.start(cmd, now_ms()), .Err(why) => ext_host.never(why) } }
+
+/// Lets it say what it has to say. True when there is something new to draw.
+priv fn went_on(mut a: ext_host.Apart, called: str) -> bool needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !a.turn(now_ms()) { return false }
+    if a.stands() is .Gone(why) { std.sys.Stdio.eprintln("$called: ${why.say()} ${x0x_base.text.clean(a.complained(), 1_500)}") }
+    true
+}
+
 /// The time of day here, such as `09:12`.
 priv fn time_of_day() -> str needs { std.sys.Clock } {
     try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%H:%M") } catch { _ => "--:--" }
@@ -500,6 +510,17 @@ priv fn put_back(mut s: mootstone.shore.State, move f: mootstone.wear.First) -> 
     .On(id.clone())
 }
 
+/// Hands on what you did on the page of a program apart.
+fn pass_on(mut a: ext_host.Apart, t: mootstone.panel.Touch) needs { std.sys.Clock, std.sys.Process } {
+    match t {
+        .Press(id) => { let _ = a.press(id, now_ms()) }
+        .Square(id, i) => { let _ = a.square(id, i, now_ms()) }
+        .Wrote(id, text) => a.write(id, text, now_ms())
+        .Enter(id) => a.enter(id, now_ms())
+        .Paper(_, _) => {}
+    }
+}
+
 /// Hands the two pictures of a friend's look to the graphics card, in the place of those before.
 priv fn hung_up(mut s: mootstone.shore.State, mut r: ui.app.Runner<ui.app.Main, mootstone.shore.Msg>) -> bool needs { std.tasks.Tasks, ui.WindowHost } {
     let .Some((id, all)) = std.mem.take(mut s.guest.came) else { return false }
@@ -692,8 +713,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // Which of the programs apart runs, by its number.
         let runs_apart: u64 = 0
         let apart = ext_host.nobody()
+        // The one that keeps watch, and the number of its start.
+        let guard = ext_host.nobody()
+        let attends = false
+        let watched: u64 = 0
         // The look that is worn, when it runs apart.
         let skin = mootstone.skin.none()
+        // One of your small apps may keep watch, so they are looked for at once.
+        if !opts.demo && mootstone.making.can() { s.making.read = true; s.jobs.push(.App(.Look)) }
         if !opts.panel.is_empty() && !opts.demo { s.panel = mootstone.panel.from(opts.panel); s.go_to(.Panel); s.jobs.push(.App(.Ready(opts.panel.clone(), s.panel.n))) }
         // 0 is no limit, so a click never waits here.
         let orders = std.sync.Channel.new<mootstone.exchange.Order>(0)
@@ -802,7 +829,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         resting = true
                         while feed.try_recv() is .Ok(got) {
                             match move got {
-                                .Home(h) => { heard = unix_now(); gone = 0; s.x0x = .Fine; s.take(move h, time_of_day()) }
+                                .Home(h) => { heard = unix_now(); gone = 0; s.x0x = .Fine; s.take(move h, time_of_day()); mootstone.watch.read(mut s, heard, now_ms() / 1_000, desktop.woke()) }
                                 .Trouble(why) => {
                                     s.fail(why.say(), time_of_day())
                                     gone = if why is .Absent || why is .Silent { gone + 1 } else { 0 }
@@ -902,28 +929,30 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if hung_up(mut s, mut r) { r.invalidate(ui.app.MAIN) }
                 r.set_idle_wait_ms(if skin.moves() { mootstone.skin.MOVE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
                 if !opts.demo {
-                    if runs_apart != s.panel.n { runs_apart = s.panel.n; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
-                    if std.mem.take(mut s.panel.how) is .Some(how) { let _ = apart.end(now_ms()); apart = match move how { .Ok(cmd) => ext_host.start(cmd, now_ms()), .Err(why) => ext_host.never(why) }; r.invalidate(ui.app.MAIN) }
+                    mootstone.watch.look(mut s)
+                    if attends != mootstone.watch.wakes(s) { attends = !attends; desktop.attend(attends) }
+                    if watched != s.watch.n { watched = s.watch.n; let _ = guard.end(now_ms()); guard = ext_host.nobody() }
+                    // The page of the one that keeps watch shows that one, and no second one that keeps the same things.
+                    let same = mootstone.watch.on_page(s)
+                    let page = if same { 0 } else { s.panel.n }
+                    if runs_apart != page { runs_apart = page; let _ = apart.end(now_ms()); apart = ext_host.nobody() }
+                    if std.mem.take(mut s.watch.how) is .Some(how) { let _ = guard.end(now_ms()); guard = started(move how) }
+                    if mootstone.watch.machines(s, s.watch.id) is .Some(all) { guard.know(move all) }
+                    guard.seen(same && mootstone.panel.seen(s))
+                    if std.mem.take(mut s.panel.how) is .Some(how) { if !same { let _ = apart.end(now_ms()); apart = started(move how); r.invalidate(ui.app.MAIN) } }
+                    if !same && mootstone.watch.machines(s, s.panel.id) is .Some(all) { apart.know(move all) }
                     apart.seen(mootstone.panel.seen(s))
                     if s.panel.copied is .Some(text) { let _ = ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text); s.panel.copied = .None }
                     if s.panel.paste {
                         s.panel.paste = false
                         if ui.engine.host_clipboard_read(r.window_handle(ui.app.MAIN)) is .Some(text) { let id = s.panel.paper.id.clone(); mootstone.panel.touch(mut s, .Paper(move id, .Put(text.clone()))); r.invalidate(ui.app.MAIN) }
                     }
-                    for t in mootstone.panel.take(mut s) {
-                        match t {
-                            .Press(id) => { let _ = apart.press(id, now_ms()) }
-                            .Square(id, i) => { let _ = apart.square(id, i, now_ms()) }
-                            .Wrote(id, text) => apart.write(id, text, now_ms())
-                            .Enter(id) => apart.enter(id, now_ms())
-                            .Paper(_, _) => {}
-                        }
-                    }
-                    if apart.turn(now_ms()) {
-                        r.invalidate(ui.app.MAIN)
-                        if apart.stands() is .Gone(why) { std.sys.Stdio.eprintln("${s.panel.name}: ${why.say()} ${x0x_base.text.clean(apart.complained(), 1_500)}") }
-                    }
-                    mootstone.panel.hear(mut s, apart.stands(), apart.shows.clone(), apart.fields())
+                    for t in mootstone.panel.take(mut s) { if same { pass_on(mut guard, t) } else { pass_on(mut apart, t) } }
+                    if went_on(mut guard, "The app that keeps watch") { r.invalidate(ui.app.MAIN) }
+                    if went_on(mut apart, s.panel.name) { r.invalidate(ui.app.MAIN) }
+                    if same { mootstone.panel.hear(mut s, guard.stands(), guard.shows.clone(), guard.fields()) } else { mootstone.panel.hear(mut s, apart.stands(), apart.shows.clone(), apart.fields()) }
+                    mootstone.watch.hear(mut s, guard.stands(), guard.shows, guard.line())
+                    if std.mem.take(mut s.watch.tell) is .Some((called, what)) { if !desktop.tell(called, what) { s.jobs.push(.App(.Tell(called, what))) } }
                 }
                 let loading = thinks.stands is .Loading
                 let running = loading || thinks.stands is .Ready(_)
@@ -1099,6 +1128,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             // macOS takes a closed window off the screen only when it is asked for events again.
             if opts.picture.is_empty() { ui.WindowHost.wait(1) }
             let _ = apart.end(now_ms())
+            let _ = guard.end(now_ms())
             (move skin).close(own)
             for c in move beside_it { c.abort() }
             // What you pressed just before the window closed is still handed to x0x, which answers at once unless

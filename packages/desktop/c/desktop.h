@@ -23,3 +23,15 @@ uint32_t desktop_seen(void);
 // Which of the keys that go with others are down now, as in desktop_held, with or without a window. 0 where this
 // cannot be known. It asks for no permission.
 uint32_t desktop_down(void);
+
+// Hands the system a notice without a sound, in the place of the one before. It asks for no permission: on macOS such a
+// notice goes quietly into the list of notices. 1 when it was handed on, and 0 where this cannot be done, which is also
+// so for a program that is no app.
+uint32_t desktop_tell(const uint8_t *title, size_t title_len, const uint8_t *words, size_t words_len);
+
+// When this computer woke up last, or started if it has not slept since, in seconds since 1970. 0 where this is not known.
+uint64_t desktop_woke(void);
+
+// While `on` is not 0, the system does not slow this program down when its window cannot be seen. The computer still
+// sleeps when it wants to.
+void desktop_attend(uint32_t on);

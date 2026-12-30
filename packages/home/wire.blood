@@ -156,6 +156,7 @@ pub struct Raw {
     /// Which x0x this is, and for how long it has been running.
     pub version: str = ""
     pub uptime: Option<u64> = .None
+    pub peers: Option<u64> = .None
     /// Which start of x0x this is, and what it said of owners that still stands. `home.proof` fills them in.
     pub run: u64 = 0
     pub proofs: Vec<home.proof.Proof> = []
@@ -242,7 +243,7 @@ pub fn read(d: Door, last: Option<Raw>) -> Raw needs { http.Client } fails { Tro
     if last is .Some(l) { if l.me.agent_id == me.agent_id { was = l.clone() } }
     // Without an owner x0x may keep no shares at all, and then it says that it is not ready to answer.
     let owned = me.user_id.is_some()
-    let raw = Raw { me: move me, version: who.version ?? "", uptime: who.uptime_secs }
+    let raw = Raw { me: move me, version: who.version ?? "", uptime: who.uptime_secs, peers: who.peers }
     match try get<Machines>(d, "/owner/machines") { .Ok(x) => raw.machines = move x.machines, .Err(t) => if missed(mut raw, t, "your other machines") { raw.machines = move was.machines } }
     match try get<Roster>(d, "/owner/agents") { .Ok(x) => raw.roster = move x.agents, .Err(t) => if missed(mut raw, t, "your agents") { raw.roster = move was.roster } }
     match try get<Harnesses>(d, "/owner/harnesses") { .Ok(x) => raw.harnesses = move x.harnesses, .Err(t) => if missed(mut raw, t, "the agents on this machine") { raw.harnesses = move was.harnesses } }

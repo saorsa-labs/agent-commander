@@ -18,3 +18,16 @@ uint32_t desktop_seen(void) {
 uint32_t desktop_down(void) {
     return 0;
 }
+
+uint32_t desktop_tell(const uint8_t *title, size_t title_len, const uint8_t *words, size_t words_len) {
+    (void)title, (void)title_len, (void)words, (void)words_len;
+    return 0;
+}
+
+uint64_t desktop_woke(void) {
+    return 0;
+}
+
+void desktop_attend(uint32_t on) {
+    (void)on;
+}

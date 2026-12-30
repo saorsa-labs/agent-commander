@@ -8,11 +8,12 @@ Blood is young, and it is not Rust, Go or Zig, though it looks a little like the
 
 - its skill: `share/skill/SKILL.md` in the toolchain (`~/.blood/toolchains/v0.0.26/`), or in <https://github.com/anomalyco/blood>
 - `blood guide`, `blood guide std`, `blood guide traps`
-- the five examples, each a whole app of one file with its tests. Begin with the one that is most like what was asked for:
+- the six examples, each a whole app of one file with its tests. Begin with the one that is most like what was asked for:
   - [`examples/noughts`](../examples/noughts/noughts.blood): a game on a board, against the computer
   - [`examples/shopping`](../examples/shopping/shopping.blood): a list to add to and tick off
   - [`examples/notes`](../examples/notes/notes.blood): a list, and a large box to write in
   - [`examples/timer`](../examples/timer/timer.blood): a page with a clock
+  - [`examples/watch`](../examples/watch/watch.blood): an app that keeps watch, and tells the owner something
   - [`examples/tally`](../examples/tally/tally.blood): only texts and buttons
 
 Blood needs clang, which on a Mac comes with Apple's command line tools. If either is missing, tell the owner what is needed and why, and ask before you install it.
@@ -93,6 +94,31 @@ MootStone opens `bin/panel`. It has to be that one file, ready to run.
 - `Page.wrong()` says why MootStone would not show a page. Test it for every state that you can think of.
 - An answer has to come within two seconds. The state is kept after everything that the owner does, in `state.json`, which nothing else should write.
 - When you change an app that is in use, give each new field of the state a default (`pub notes: Vec<str> = []`). Without one, what was kept can no longer be read, and the app starts empty.
+
+## An app that keeps watch
+
+"Tell me when my laptop is back" is such a wish. An app can do two things besides its page, and says so in a file `needs.json` next to `package.blood`:
+
+```json
+["machines", "line"]
+```
+
+| In the list | What it gives |
+|---|---|
+| `"machines"` | `fn machines(mut s: State, all: [ext_wire.page.Machine])` is called with the owner's own machines: soon after the start, and whenever one comes, goes or gets another name. Each has an `id`, a `name`, a `kind` (`laptop`, `desktop` or `box`, guessed from its name), and whether it is `here` and whether it is `this` one |
+| `"line"` | `page.line(words)` in `view` is what stands on Fae's page for as long as it is so, up to 160 bytes. The app then goes on while MootStone is open, also when its page is closed |
+
+- [`examples/watch`](../examples/watch/) is the whole of such an app, made for "tell me when my laptop is back". Take its shape and not its wish: what is watched for, and when the line stands, comes from what the owner asked. "Has one gone quiet" is another app.
+- Say in the line what has happened, in a few words: `Laptop is back`. MootStone puts the name of the app before it and the time behind it, tells the owner when it is new, and takes a new one at most once a minute. Without a call to `page.line` the line is gone, so say nothing while there is nothing to say.
+- The state is kept, and `machines` is called again at every start. Compare with what you remember, so that nothing is told twice and nothing is missed.
+- `here` means that x0x has heard the machine in the last quarter of an hour, so one that slept for five minutes was never away. After a start of x0x, a sleep of this computer or a time without network, `machines` can be called up to a quarter of an hour late, because only then is it sure who is away. Until it is called, what you remember still stands.
+- You are not told the owner's machines while you write the app. Choose by `kind` or by the name in the wish, and let the owner choose another one on the page. Keep the `id`, because a name can change.
+- There is no beat while the page is closed. Such an app wakes only when a machine comes or goes.
+- The title of the page is its name on Fae's page, and the first one that a program gives itself stays.
+- For now one app keeps watch at a time, it may keep 1 MB, and it cannot be shared.
+- Leave `needs.json` out when the wish does not need it.
+
+## What there is not
 
 There is no picture, no sound, no keys for a game, no network and no date or time of day. If the wish needs one of them, make the nearest thing that is still good, and say at the end what is different. Chance can come from what the owner does: count the beats or mix the squares that were pressed into a number in the state.
 

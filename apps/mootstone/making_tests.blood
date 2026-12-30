@@ -207,7 +207,7 @@ test "an app is opened at once, and its page tells the rest" {
     assert s.panel.how is .Some(.Err(_))
     // What it calls itself is its name from then on.
     mootstone.panel.hear(mut s, .Up, .Some(ext_wire.session.View { number: 1, title: "Boats", nodes: [] }), [])
-    assert title(s) is .Some(t) && t.0 == "Boats" && mootstone.making.name(s.making.apps[0]) == "Boats" && s.jobs.any({ j => j is .App(.Call(_, c)) && c == "Boats" })
+    assert title(s) is .Some(t) && t.0 == "Boats" && mootstone.making.name(s.making.apps[0]) == "Boats" && s.jobs.any({ j => j is .App(.Call(_, c, _)) && c == "Boats" })
     press(mut s, .Do(.Making(.About("app-1"))))
     assert says(page(s), "It counts.") && offers(s) == ["Open it", "Share it", "Delete"]
     // It is still running, so it goes on where it was.
@@ -368,8 +368,28 @@ test "it is made in a folder of its own, kept, found again and deleted" {
         }
         let taken = mootstone.workshop.chore(own, .Back("app-1"))
         assert taken is .Apps(l) && l.any({ a => a.id == "app-1" && a.ready && !a.back && a.wishes.len() == 1 && a.went is .Well })
-        let _ = mootstone.workshop.chore(own, .Call("app-1", "Boats"))
+        let _ = mootstone.workshop.chore(own, .Call("app-1", "Boats", 0))
         assert mootstone.workshop.chore(own, .Look) is .Apps(l) && l.any({ a => a.called == "Boats" })
+        // What it needs is read beside the program that is opened, and only what there is. What a friend gave gets nothing.
+        let list = "${mootstone.workshop.stage(own, "app-1")}/needs.json"
+        std.sys.Fs.write_atomic(list, std.bytes.of_str("[\"line\", \"network\", \"machines\"]"))?
+        assert mootstone.workshop.chore(own, .Look) is .Apps(l) && l.any({ a => a.id == "app-1" && a.needs == ["machines", "line"] && a.stamp > 0 })
+        let _ = mootstone.workshop.chore(own, .Line("app-1", "Laptop is back", 5))
+        let _ = mootstone.workshop.chore(own, .Choose("app-1", 9))
+        let app = "$own/made/app-1/app.json"
+        let kept = std.sys.Fs.read_text(app)?
+        std.sys.Fs.write_atomic(app, std.bytes.of_str(kept.replace("\"from\":\"\"", "\"from\":\"Rowan\"")))?
+        assert mootstone.workshop.chore(own, .Look) is .Apps(l) && l.any({ a => a.from == "Rowan" && a.needs.is_empty() && a.line == "Laptop is back" && a.chosen == 9 })
+        std.sys.Fs.write_atomic(app, std.bytes.of_str(kept))?
+        // One that kept too much is not started.
+        assert mootstone.workshop.chore(own, .Weigh("app-1", 4)) is .Heavy(4, false)
+        let own_folder = "$own/apart/${ext_host.own_name(std.sys.Fs.resolve(mootstone.workshop.stage(own, "app-1"))?)}"
+        std.sys.Fs.make_dir_all("$own_folder/deep")?
+        let much: Vec<u8> = []
+        for _ in 0..mootstone.workshop.MOST_KEPT { much.push('a') }
+        std.sys.Fs.write_atomic("$own_folder/deep/much", much.view_of())?
+        assert mootstone.workshop.chore(own, .Weigh("app-1", 4)) is .Heavy(4, true)
+        assert mootstone.workshop.chore(own, .Watch("app-1", 5)) is .Watch(5, .Err(_))
         let _ = mootstone.workshop.chore(own, .Drop("../made"))
         let left = mootstone.workshop.chore(own, .Drop("app-1"))
         assert left is .Apps(l) && l.len() == 1 && !(std.sys.Fs.exists("$own/made/app-1")?)
