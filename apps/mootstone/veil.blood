@@ -252,6 +252,13 @@ fn Line.with(l: Line, m: Line) -> bool { m.does == l.does && far(l.at, m.at) < N
 
 fn does(v: mootstone.looking.Seen, t: mootstone.looking.Text) -> Option<mootstone.shore.Msg> { if t.of is .Some(p) { .Some(v.presses[p].does.clone()) } else { .None } }
 
+/// The first letters of a name, which are there however short it is cut.
+fn begins(name: str) -> str {
+    let (out, n) = ("", 0u64)
+    for c in name.chars() { if n < 3 { std.text.push_scalar(mut out, c); n += 1 } }
+    "${out.trim()}"
+}
+
 /// Whom a press is about, when it is about a person.
 fn whom(m: Option<mootstone.shore.Msg>) -> str { match m { .Some(.Open(.Person(id))) => id.clone(), .Some(.Open(.FaeOf(id))) => id.clone(), _ => "" } }
 
@@ -348,8 +355,13 @@ pub fn Judge.over(mut j: Judge, mut c: mootstone.skin.Cover, said: Vec<(u64, Sai
         let whole = st.rotation == 0.0 && (st.scale == 0.0 || st.scale == 1.0) && st.font.letter_spacing > -0.8 && l.at.h > pt * 0.9
         if pt < 9.0 || !whole || (st.color ?? ui.Color.clear()).a < 0.6 { return .Err("What people go by can hardly be seen.") }
     }
+    // What stands beneath a plane is no name, even when somebody is called like the beginning of it.
+    let under = [x.under() for x in mootstone.flights.planes(s)]
     for p in v.presses {
         let .Open(.Person(id)) = p.does else { continue }
+        // A plane from somebody farther along the bank has no name beside it in MootStone's own drawing either.
+        let first = if h.who(id) is .Some(who) { begins(who.name) } else { "" }
+        if own.presses.any({ o => o.does == p.does }) && !own.texts.any({ t => does(own, t) == .Some(p.does.clone()) && t.says.contains(first) && !under.contains(t.says) }) { continue }
         // The piece of an id is no name yet. It takes the beginning of what this person is called.
         let least = if h.who(id) is .Some(x) { std.num.min(letters(home.names.alone(x.name)), ENOUGH) } else { 1 }
         let .Some(name) = all.find({ l => l.does == .Some(p.does.clone()) && l.alpha > 0.2 && l.said.names.any({ x => x.id == id && x.from == 0 && x.n >= least }) }) else { return .Err("A house has no name.") }
