@@ -31,24 +31,59 @@ test "stones stay on the water and apart, at every window size" {
             let p = place(h, w, t)
             assert inside(p, w)
             assert apart(p)
-            assert p.shares.len() <= MAX_SHARES && p.people.len() <= MAX_PEOPLE
-            assert p.more == h.people.len() + h.machines.len() + h.spaces.len() + h.shares.len() - p.people.len() - p.machines.len() - p.spaces.len() - p.shares.len()
+            assert p.shares.len() <= MAX_SHARES && p.houses.all.len() + p.houses.left + p.houses.right == h.people.len()
+            assert p.more == h.machines.len() + h.spaces.len() + h.shares.len() - p.machines.len() - p.spaces.len() - p.shares.len()
         }
     }
 }
 
-test "a crowd keeps the people you share with" {
+fn crowd(n: u64) -> home.model.Home {
     let h = home.demo.make()
-    for i in 0..30 { h.people.push(home.model.Person { id: "z$i", name: "Zed $i", standing: .Here }) }
-    let p = place(h, 735.0, 800.0)
-    assert p.people.len() == MAX_PEOPLE
-    assert p.people.any({ s => h.people[s.at].name == "Rowan" }) && p.people.any({ s => h.people[s.at].name == "Tam" })
-    assert p.more == 28
+    for i in h.people.len()..n { h.people.push(home.model.Person { id: "z$i", name: "Zed $i", standing: .Here }) }
+    h
+}
+fn names(h: home.model.Home, o: Houses) -> Vec<str> { [h.people[s.at].name.clone() for s in o.all] }
+
+fn of(n: u64) -> Houses { houses(crowd(n), 735.0, 200.0, Bank {}) }
+
+test "houses become smaller before anybody is left out" {
+    assert of(5).scale == 1.0 && of(6).scale == 0.84 && of(6).all.len() == 6
+    // Everybody keeps their place while they fit.
+    assert names(crowd(6), of(6)) == [p.name.clone() for p in crowd(6).people]
+    let many = of(30)
+    assert many.scale == 0.71 && many.all.len() == many.fit && many.right == 30 - many.fit && many.left == 0
+}
+
+test "a crowd starts with the people you share with, or as it was lined up" {
+    let h = crowd(30)
+    let first = names(h, place(h, 735.0, 800.0).houses)
+    assert first[0] == "Rowan" && first.contains("Tam")
+    let lined = names(h, houses(h, 735.0, 200.0, Bank { order: ["z20", "gone", "z7"] }))
+    assert lined[..3] == ["Zed 20", "Zed 7", "Rowan"]
+}
+
+test "the bank can be walked from one end to the other, and no farther" {
+    let h = crowd(30)
+    for w in [375.0f32, 735.0, 1100.0] {
+        let seen: Vec<u64> = []
+        let o = houses(h, w, 200.0, Bank {})
+        for step in 0..32 {
+            let at = houses(h, w, 200.0, Bank { first: step.to_f32() })
+            assert at.all.len() == o.fit && at.left + at.right + o.fit == 30
+            for s in at.all { assert at.seen(s.x, w) == 1.0; if !seen.contains(s.at) { seen.push(s.at) } }
+            for i in 1..at.all.len() { assert at.all[i].x - at.all[i - 1].x >= 100.0 }
+        }
+        assert seen.len() == 30
+        assert houses(h, w, 200.0, Bank { first: 999.0 }).right == 0
+        // On the way from one place to the next, those at the ends dissolve.
+        let half = houses(h, w, 200.0, Bank { first: 3.5 })
+        assert half.seen(half.all[0].x, w) < 0.6
+    }
 }
 
 test "an empty home places nothing" {
     let p = place(home.model.Home {}, 735.0, 800.0)
-    assert p.people.is_empty() && p.machines.is_empty() && p.shares.is_empty() && p.more == 0
+    assert p.houses.all.is_empty() && p.machines.is_empty() && p.shares.is_empty() && p.more == 0
 }
 
 test "names, machines and what stands on them never overlap" {
@@ -62,15 +97,15 @@ test "names, machines and what stands on them never overlap" {
     for w in [375.0f32, 460.0, 600.0, 735.0, 1100.0] {
         for t in [320.0f32, 464.0, 640.0, 800.0] {
             let p = place(h, w, t)
-            for i in 1..p.people.len() { assert p.people[i].x - p.people[i - 1].x >= 132.0 }
-            for m in p.machines { assert m.x + 64.0 <= boat_x(w) - 36.0 }
-            // Your Fae is over your boat, and no stone is behind her.
-            assert boat_x(w) + 48.0 <= w && fae_y(t) > p.horizon
-            for s in p.shares { assert std.f32.abs(s.x - boat_x(w)) >= STONE_W / 2.0 + 48.0 || s.y + STONE_H <= fae_y(t) }
-            for i in 1..p.machines.len() { assert p.machines[i].x - p.machines[i - 1].x >= 128.0 }
+            for i in 1..p.houses.all.len() { assert p.houses.all[i].x - p.houses.all[i - 1].x >= p.houses.pitch - 0.5 && p.houses.pitch >= 100.0 }
+            for m in p.machines { assert m.x + 55.0 <= yours_x(w) - 48.0 }
+            // Your Fae is over your house, and no stone is behind her.
+            assert yours_x(w) + 48.0 <= w && fae_y(t) > p.horizon
+            for s in p.shares { assert std.f32.abs(s.x - yours_x(w)) >= STONE_W / 2.0 + 48.0 || s.y + STONE_H <= fae_y(t) }
+            for i in 1..p.machines.len() { assert p.machines[i].x - p.machines[i - 1].x >= std.f32.max(110.0, p.seats.to_f32() * CREW_W) }
             for m in p.machines {
-                let top = m.y - 48.0 - 36.0 * std.num.min(h.machines[m.at].agents.len(), p.rows).to_f32()
-                for s in p.shares { assert std.f32.abs(s.x - m.x) >= STONE_W / 2.0 + 64.0 || s.y + STONE_H <= top }
+                let top = m.y - p.tall(h.machines[m.at].agents.len())
+                for s in p.shares { assert std.f32.abs(s.x - m.x) >= STONE_W / 2.0 + 55.0 || s.y + STONE_H <= top }
             }
         }
     }
@@ -106,7 +141,7 @@ test "the mooring post stands on the bank only when there are unlinked agents, c
     for w in [375.0f32, 460.0, 600.0, 735.0, 1100.0] {
         let p = place(h, w, 640.0)
         let .Some((x, y)) = p.post else { assert false; return }
-        assert x + POST_W / 2.0 <= w && y == p.people[0].y
-        for s in p.people { assert s.x + 66.0 <= x - POST_W / 2.0 + 12.0 }
+        assert x + POST_W / 2.0 <= w && y == p.horizon - 37.0
+        for s in p.houses.all { assert s.x + 66.0 <= x - POST_W / 2.0 + 12.0 }
     }
 }

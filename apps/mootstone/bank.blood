@@ -1,0 +1,122 @@
+/// Walking along the far bank, when more people live there than fit on it. They are lined up once and then keep their
+/// places, so that nobody moves under the pointer: whoever waits for an answer, then those you last wrote with, those
+/// you share with, and whoever was here last.
+namespace mootstone.bank
+
+@derive(Eq, Show)
+pub enum Step {
+    /// The bank is held and pulled, by this many houses since it was taken.
+    Grab
+    Pull(f32)
+    Let
+    /// Rolled with two fingers or a wheel.
+    Roll(f32)
+    /// As far as can be seen, to the right or to the left.
+    Page(bool)
+    /// To where this person lives.
+    To(str)
+}
+
+pub struct Walk {
+    pub at: home.place.Bank = home.place.Bank {}
+    /// Where it stood when it last came to rest. What lies on the water is placed by it.
+    pub rest: f32 = 0.0
+    /// How many houses there is room for. The window says so.
+    pub fit: u64 = 4
+    /// They were lined up after the letters had been read.
+    lined: bool = false
+    grip: Option<f32> = .None
+    moved: u64 = 0
+}
+
+pub fn Walk.moving(w: Walk) -> bool { w.at.first != w.rest }
+/// The bank goes on beyond what can be seen of it.
+pub fn mootstone.shore.State.crowded(s: mootstone.shore.State) -> bool { s.home is .Some(h) && h.people.len() > s.bank.fit }
+/// It follows the hand, and glides only when nobody holds it.
+pub fn Walk.held(w: Walk) -> bool { w.grip.is_some() }
+
+const FAR: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+priv fn within(s: mootstone.shore.State, x: f32) -> f32 {
+    let n: u64 = if s.home is .Some(h) { h.people.len() } else { 0 }
+    std.f32.clamp(x, 0.0, if n > s.bank.fit { (n - s.bank.fit).to_f32() } else { 0.0 })
+}
+
+priv fn stop(mut s: mootstone.shore.State, x: f32) {
+    let to = within(s, std.f32.round(x))
+    s.bank.at.first = to
+    s.bank.rest = to
+}
+
+/// How many seconds ago somebody was last heard.
+priv fn ago(p: home.model.Person) -> u64 { match p.standing { .Here => 0, .Quiet(secs) => secs, .Unheard => FAR } }
+
+/// The last time that you or they wrote. 0 when nobody has.
+priv fn spoke(s: mootstone.shore.State, p: home.model.Person) -> u64 {
+    let last: u64 = 0
+    for t in s.talks { if p.agents.contains(t.agent) { for l in t.lines { last = std.num.max(last, l.came()) } } }
+    last
+}
+
+/// Lines everybody up anew, unless you are looking farther along: then nobody moves under your hand.
+pub fn refresh(mut s: mootstone.shore.State) { if s.bank.at.first == 0.0 && !s.bank.held() { line_up(mut s) } }
+
+/// So many houses have room now. When there is more room than before, the last of them stays at the end.
+pub fn fitted(mut s: mootstone.shore.State, fit: u64) {
+    if fit == s.bank.fit { return }
+    s.bank.fit = fit
+    s.bank.at.first = within(s, s.bank.at.first)
+    s.bank.rest = within(s, s.bank.rest)
+}
+
+/// Lines everybody up anew, and goes back to the first of them.
+pub fn line_up(mut s: mootstone.shore.State) {
+    let .Some(h) = s.home else { return }
+    let all: Vec<(bool, u64, (bool, u64), u64)> = []
+    for i in 0..h.people.len() {
+        let p = h.people[i]
+        all.push((mootstone.pages.waiting(s, p).is_none(), FAR - spoke(s, p), (!h.shares.any({ x => x.person == p.id }), ago(p)), i))
+    }
+    all.sort()
+    s.bank.at.order = [h.people[x.3].id.clone() for x in all]
+    stop(mut s, 0.0)
+}
+
+pub fn step(mut s: mootstone.shore.State, x: Step) {
+    match x {
+        .Grab => s.bank.grip = .Some(s.bank.at.first)
+        .Pull(by) => { if s.bank.grip is .Some(from) { s.bank.at.first = within(s, from + by) } }
+        .Let => release(mut s)
+        .Roll(by) => { s.bank.at.first = within(s, s.bank.at.first + by); s.bank.moved = s.now_ms }
+        .Page(right) => {
+            // One of them stays in sight, so that you know where you are.
+            let far = std.num.max(s.bank.fit, 2).to_f32() - 1.0
+            stop(mut s, s.bank.at.first + (if right { far } else { -far }))
+        }
+        .To(id) => bring(mut s, id)
+    }
+}
+
+/// Nobody holds it any more. It comes to rest at a whole house.
+pub fn release(mut s: mootstone.shore.State) {
+    if s.bank.grip.is_none() { return }
+    s.bank.grip = .None
+    stop(mut s, s.bank.at.first)
+}
+
+/// Brings the house of this person into view, if it is not.
+pub fn bring(mut s: mootstone.shore.State, id: str) {
+    let .Some(h) = s.home else { return }
+    if h.people.len() <= s.bank.fit { return }
+    let line = home.place.along(h, s.bank.at.order)
+    let .Some(i) = line.find_index({ x => h.people[x].id == id }) else { return }
+    let i = i.to_f32()
+    let last = s.bank.rest + s.bank.fit.to_f32() - 1.0
+    if i < s.bank.rest { stop(mut s, i) } else if i > last { stop(mut s, s.bank.rest + i - last) }
+}
+
+/// Lets the bank come to rest at a whole house once nobody has moved it for a moment.
+pub fn settle(mut s: mootstone.shore.State) {
+    if !s.bank.lined && !s.talks.is_empty() { s.bank.lined = true; if s.topic is .Fae { refresh(mut s) } }
+    if s.bank.moving() && !s.bank.held() && s.now_ms >= s.bank.moved + 160 { stop(mut s, s.bank.at.first) }
+}
