@@ -1,0 +1,166 @@
+/// Two keys held in any app, a voice, and a small mark that shows what was heard.
+///
+/// Three parts that know nothing of each other but the line of the mark, which moves with the microphone: `keys` looks
+/// at which keys are held, the microphone gives sound for a recogniser, and `show` puts the mark on the screen.
+///
+/// Call `keys` and the microphone from a worker, and `show`, `hide` and `clicked` from the main thread. Both at once is fine.
+namespace talk_key
+
+/// Samples in a second, of one channel.
+pub const RATE: u64 = 16000
+
+const WHY_MOST: u64 = 256
+
+pub shareable extern service Native {
+    fn possible() -> u32 = "talk_key_possible"
+    fn keys(mut both: [u64]) -> () = "talk_key_keys"
+    fn ask(mut why: [u8]) -> i32 = "talk_key_ask"
+    fn open(mut why: [u8]) -> i32 = "talk_key_open"
+    fn take(mut samples: [f32]) -> i64 = "talk_key_take"
+    fn close() -> () = "talk_key_close"
+    fn why(mut text: [u8]) -> u64 = "talk_key_why"
+    fn level() -> f32 = "talk_key_level"
+    fn pretend(stands: u32) -> () = "talk_key_pretend"
+    fn pretend_turn(samples: [f32]) -> () = "talk_key_pretend_turn"
+    fn show(look: u32, title: [u8], words: [u8], hint: [u8], dark: u32) -> () = "talk_key_show"
+    fn hide() -> () = "talk_key_hide"
+    fn clicked() -> u32 = "talk_key_clicked"
+    fn picture(look: u32, title: [u8], words: [u8], hint: [u8], dark: u32, path: [u8]) -> u32 = "talk_key_picture"
+}
+
+/// What is held at this moment.
+@derive(Copy, Eq, Show)
+pub struct Keys {
+    pub cmd: bool = false
+    pub opt: bool = false
+    pub shift: bool = false
+    pub ctrl: bool = false
+    /// Another number than before means that an ordinary key or a mouse button went down since. Which one is never known.
+    pub others: u64 = 0
+    /// Somebody types a password somewhere.
+    pub secret: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Opening {
+    Open
+    /// The system has put its question to the person, who has not answered yet.
+    Asking
+    /// Why not, in words for the person.
+    Refused(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Look {
+    /// A line that moves with the microphone. Words may already be there.
+    Listening
+    /// The line comes to rest.
+    Writing
+    /// What was heard. The start is cut when it is long.
+    Words
+    /// What Fae says. The end is cut when it is long.
+    Answer
+    Trouble
+}
+
+/// How the permission of a pretend microphone stands.
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    NeverAsked
+    Asking
+    Allowed
+    Refused
+}
+
+/// Whether this system can do any of this. Where it cannot, everything here is safe to call and does nothing.
+pub fn possible() -> bool needs { Native } { Native.possible() != 0 }
+
+/// Looks once, from any thread. It asks for no permission, and listens to nothing. Nothing is held where this is not possible.
+pub fn keys() -> Keys needs { Native } {
+    let both: Vec<u64> = [0, 0]
+    Native.keys(mut both[0..2])
+    let k = both[0]
+    Keys { cmd: k & 1 != 0, shift: k & 2 != 0, opt: k & 4 != 0, ctrl: k & 8 != 0, secret: k & 16 != 0, others: both[1] }
+}
+
+/// Settles whether the microphone may be used, and never opens it. The first time the system puts its question to the
+/// person; this does not wait for the answer, so ask again until it is no longer `Asking`.
+pub fn ask() -> Opening needs { Native } {
+    let why = room()
+    let said = Native.ask(mut why[0..WHY_MOST])
+    opening(said, why)
+}
+
+/// Opens the microphone that the system uses, for sound only in one direction: nothing else gets quieter. It never makes
+/// the system ask: before `ask` was called and answered, it is refused.
+///
+/// When it is open already it starts afresh. It closes itself, and `why` says why, when nobody has called `take` for 2
+/// seconds, when the computer goes to sleep, when its screen is locked, and after 130 seconds.
+pub fn open() -> Opening needs { Native } {
+    let why = room()
+    let said = Native.open(mut why[0..WHY_MOST])
+    opening(said, why)
+}
+
+/// Moves the oldest samples that are waiting into `samples`, and says how many: 0 when there are none yet, and -1 when the
+/// microphone is closed. This is also the sign of life that keeps it open. Of what nobody takes, the last 4 seconds stay.
+///
+/// The end of a word is up to 20 ms late, so go on a little after the keys were let go, and close then.
+pub fn take(mut samples: [f32]) -> i64 needs { Native } { Native.take(mut samples) }
+
+/// Safe at any time and from anywhere. Once it returns, nothing records, and what was not taken is wiped.
+pub fn close() needs { Native } { Native.close() }
+
+/// Why it did not open or closed itself, in words for the person. Else empty.
+pub fn why() -> str needs { Native } {
+    let text = room()
+    let len = Native.why(mut text[0..WHY_MOST])
+    read(text, len)
+}
+
+/// How loud it is, from 0 to 1, in steps that the ear takes for even.
+pub fn level() -> f32 needs { Native } { Native.level() }
+
+/// From now on, and for as long as this program runs, the microphone is a pretend one: no device is touched, and the
+/// system asks nobody. Say it again to answer the question. There is no way back, so no test gets to a real one by mistake.
+pub fn pretend(stands: Permission) needs { Native } {
+    Native.pretend(match stands { .NeverAsked => 0, .Asking => 1, .Allowed => 2, .Refused => 3 })
+}
+
+/// One turn of the audio thread of a pretend microphone: it hears this. Of any length.
+pub fn pretend_turn(samples: [f32]) needs { Native } { Native.pretend_turn(samples) }
+
+/// Shows the mark at the bottom of the screen that has the pointer, above everything and on every space, or changes what
+/// is on it. It never takes the keyboard. Saying the same again costs little. The three texts are plain text, whatever is in them.
+///
+/// Only for the main thread, as are `hide` and `clicked`; from any other they do nothing.
+pub fn show(look: Look, title: str, words: str, hint: str, dark: bool) needs { Native } {
+    let (a, b, c) = (std.bytes.of_str(title), std.bytes.of_str(words), std.bytes.of_str(hint))
+    Native.show(number(look), a.view_of(), b.view_of(), c.view_of(), if dark { 1 } else { 0 })
+}
+
+pub fn hide() needs { Native } { Native.hide() }
+
+/// True once after the mark was clicked. The click does not bring this app to the front.
+pub fn clicked() -> bool needs { Native } { Native.clicked() != 0 }
+
+/// Draws the mark into a PNG at `path`, two pixels for each point, and shows nothing. From any thread. False when no file
+/// was written.
+pub fn picture(look: Look, title: str, words: str, hint: str, dark: bool, path: str) -> bool needs { Native } {
+    let (a, b, c, p) = (std.bytes.of_str(title), std.bytes.of_str(words), std.bytes.of_str(hint), std.bytes.of_str(path))
+    Native.picture(number(look), a.view_of(), b.view_of(), c.view_of(), if dark { 1 } else { 0 }, p.view_of()) != 0
+}
+
+priv fn number(look: Look) -> u32 { match look { .Listening => 0, .Writing => 1, .Words => 2, .Answer => 3, .Trouble => 4 } }
+
+priv fn room() -> Vec<u8> { std.bytes.Bytes.zeroed(WHY_MOST).into_vec() }
+
+priv fn opening(said: i32, why: Vec<u8>) -> Opening {
+    if said == 1 { return .Open }
+    if said == 2 { return .Asking }
+    .Refused(read(why, if said < 0 { (0 - said).to_u64() } else { 0 }))
+}
+
+priv fn read(text: Vec<u8>, len: u64) -> str {
+    std.bytes.to_str(text[0..std.num.min(len, text.len())]) ?? ""
+}
