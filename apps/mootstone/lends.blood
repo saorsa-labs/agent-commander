@@ -122,10 +122,13 @@ pub fn hear(mut s: mootstone.shore.State, move b: home.lend.Book) {
 /// say so.
 pub fn done(mut s: mootstone.shore.State, key: str) {
     let .Some(b) = book(s) else { return }
-    let must = if key == LET { true } else if key == STOP { !b.loans.is_empty() } else if !b.loans.is_empty() && b.loans.all({ l => (l.offer ?? l.id) == key }) { serves(b) } else { return }
+    let must = if key == LET { true } else if key == STOP { !b.loans.is_empty() } else if !b.loans.is_empty() && b.loans.all({ l => (l.offer ?? l.id) == key }) && b.own is .Some(x) { x.on } else { return }
     if s.kept.lends != must { s.kept.lends = must; s.keep = true }
-    if (key == LET || key == STOP) && std.mem.take(mut s.lends.book) is .Some(b) {
-        b.own = .Some(home.lend.Own { on: key == LET, open: key == LET, problem: .None })
+    if key == LET || key == STOP {
+        let on = key == LET
+        b.own = .Some(home.lend.Own { on, open: on, problem: .None })
+        // It has just answered.
+        if on { b.runs = true }
         s.lends.book = .Some(move b)
     }
 }
