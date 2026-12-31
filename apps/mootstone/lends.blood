@@ -110,6 +110,8 @@ pub fn hear(mut s: mootstone.shore.State, move b: home.lend.Book) {
     // It has to run for either. What it does not say changes nothing.
     if b.runs && b.own is .Some(x) { let must = x.on || !b.loans.is_empty(); if s.kept.lends != must { s.kept.lends = must; s.keep = true } }
     if b.ways is .Some(w) && w.on && !(s.home is .Some(h) && h.link is .NoOwner) { s.lends.wanted = false }
+    // When it runs and does not say, what it said last still counts, so that the way to stop it stays.
+    if b.runs && b.own.is_none() && s.lends.book is .Some(old) { b.own = old.own.clone() }
     s.lends.book = .Some(move b)
     // The page says now how it stands.
     s.slips.retain({ x => !(x.sort is .Model && (x.key == LET || x.key == STOP) && x.stage is .Done) })
@@ -122,6 +124,10 @@ pub fn done(mut s: mootstone.shore.State, key: str) {
     let .Some(b) = book(s) else { return }
     let must = if key == LET { true } else if key == STOP { !b.loans.is_empty() } else if !b.loans.is_empty() && b.loans.all({ l => (l.offer ?? l.id) == key }) { serves(b) } else { return }
     if s.kept.lends != must { s.kept.lends = must; s.keep = true }
+    if (key == LET || key == STOP) && std.mem.take(mut s.lends.book) is .Some(b) {
+        b.own = .Some(home.lend.Own { on: key == LET, open: key == LET, problem: .None })
+        s.lends.book = .Some(move b)
+    }
 }
 
 // ---- Names

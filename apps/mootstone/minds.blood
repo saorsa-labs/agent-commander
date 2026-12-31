@@ -10,9 +10,8 @@ enum Last { Has, Quiet, Odd, Here(str) }
 pub struct Shelf {
     /// No answer has come yet.
     pub asked: bool = false
-    /// The machine that was asked last, and when.
-    pub of: str = ""
-    pub at_ms: u64 = 0
+    /// When each machine was asked last.
+    times: Map<str, u64> = Map.new<str, u64>()
     heard: Vec<Heard> = []
 }
 
@@ -27,11 +26,10 @@ pub fn look(mut s: mootstone.shore.State) {
     let .Some(h) = s.home else { return }
     let .Machine(id) = s.topic else { return }
     // Without a link it would not let this machine in.
-    if !(h.link is .Told) || (s.minds.of == id && s.now_ms < s.minds.at_ms + EVERY_MS) { return }
+    if !(h.link is .Told) || (s.minds.times.lookup(id) is .Some(at) && s.now_ms < at + EVERY_MS) { return }
     let .Some(m) = h.machines.find({ m => m.id == id && !m.this && !m.own.is_empty() }) else { return }
     s.minds.asked = true
-    s.minds.of = id.clone()
-    s.minds.at_ms = s.now_ms
+    s.minds.times.insert(id.clone(), s.now_ms)
     s.jobs.push(.Minds(m.clone()))
 }
 
