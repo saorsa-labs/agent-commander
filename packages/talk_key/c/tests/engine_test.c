@@ -48,7 +48,7 @@ static bool wait_closed(int ms) {
 
 static _Atomic(const char *) permission, refuses;
 static _Atomic uint32_t ticket;
-static _Atomic int running, playing, begun, health, asked, refusals, silent, allowed_takes_ms, start_takes_ms;
+static _Atomic int running, playing, begun, entered, health, asked, refusals, silent, allowed_takes_ms, start_takes_ms;
 
 // Threads here end by themselves, so whoever waits for one looks at what it counts down last.
 static void wait_for(_Atomic int *left) {
@@ -68,6 +68,7 @@ static void audio_thread(void) {
 
 static const char *fake_allowed(bool may_ask) {
     if (may_ask) atomic_fetch_add(&asked, 1);
+    atomic_store(&entered, 1);
     rest_ms((uint32_t)atomic_load(&allowed_takes_ms));
     return atomic_load(&permission);
 }
@@ -76,6 +77,7 @@ static const char *fake_start(uint32_t t) {
     const char *no = atomic_load(&refuses);
     if (no) return no;
     if (atomic_load(&refusals) > 0 && atomic_fetch_sub(&refusals, 1) > 0) return talk_key_not_started;
+    atomic_store(&entered, 2);
     rest_ms((uint32_t)atomic_load(&start_takes_ms));
     atomic_store(&ticket, t);
     atomic_fetch_add(&begun, 1);
@@ -171,14 +173,20 @@ static void open_elsewhere(void) {
     atomic_store(&opening, 0);
 }
 
+// Opens on another thread, and is back when the device is being asked (1) or started (2). A busy machine takes its time.
+static void open_until(int step) {
+    atomic_store(&entered, 0);
+    CHECK(apart(open_elsewhere));
+    while (atomic_load(&entered) != step) rest_ms(1);
+}
+
 // Somebody lets go while the microphone is still opening.
 static void let_go(void) {
     static float some[10];
     int before = atomic_load(&begun);
     atomic_store(&allowed_takes_ms, 200);
     atomic_store(&opening, 1);
-    CHECK(apart(open_elsewhere));
-    rest_ms(50);
+    open_until(1);
     talk_key_close();
     wait_for(&opening);
     CHECK(atomic_load(&said) < 0 && why_is("closed before it was open") && atomic_load(&begun) == before && talk_key_take(some, 10) == -1);
@@ -186,8 +194,7 @@ static void let_go(void) {
 
     atomic_store(&start_takes_ms, 200);
     atomic_store(&opening, 1);
-    CHECK(apart(open_elsewhere));
-    rest_ms(50);
+    open_until(2);
     talk_key_close();
     CHECK(!atomic_load(&running) && !left_behind());
     wait_for(&opening);
