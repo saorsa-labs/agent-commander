@@ -84,4 +84,6 @@ PROFILE
     sudo apparmor_parser -r /etc/apparmor.d/bwrap-ci
 fi
 
+# On Windows Blood unpacks a zip with the `tar` that comes with Windows. The one of Git, which is first here, cannot.
+if [[ "$EXT" == zip ]]; then PATH="/c/Windows/System32:$PATH"; fi
 "$BLOOD" pkg fetch
