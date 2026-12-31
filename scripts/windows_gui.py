@@ -1,6 +1,6 @@
 """Marks a Windows program as one with windows, so that no black console opens with it.
 
-Blood 0.0.26 only makes console programs. Usage: windows_gui.py FILE.exe
+Blood 0.0.28 only makes console programs. Usage: windows_gui.py FILE.exe
 """
 import struct
 import sys

@@ -6,7 +6,7 @@ This is for whoever writes the app, which is usually a coding agent. A small app
 
 Blood is young, and it is not Rust, Go or Zig, though it looks a little like them. Read how it is written first:
 
-- its skill: `share/skill/SKILL.md` in the toolchain (`~/.blood/toolchains/v0.0.26/`), or in <https://github.com/anomalyco/blood>
+- its skill: `share/skill/SKILL.md` in the toolchain (`~/.blood/toolchains/v0.0.28/`), or in <https://github.com/anomalyco/blood>
 - `blood guide`, `blood guide std`, `blood guide traps`
 - the six examples, each a whole app of one file with its tests. Begin with the one that is most like what was asked for:
   - [`examples/noughts`](../examples/noughts/noughts.blood): a game on a board, against the computer

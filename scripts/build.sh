@@ -2,10 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BLOOD="${BLOOD:-$HOME/.blood/toolchains/v0.0.26/blood}"
+BLOOD="${BLOOD:-$HOME/.blood/toolchains/v0.0.28/blood}"
 
 if ! command -v "$BLOOD" > /dev/null; then
-    echo "error: Blood 0.0.26 not found at $BLOOD" >&2
+    echo "error: Blood 0.0.28 not found at $BLOOD" >&2
     exit 1
 fi
 

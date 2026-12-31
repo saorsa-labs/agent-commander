@@ -681,7 +681,7 @@ fn play(scene: Scene, mut t: Two, c: Ways, o: std.sync.Shared<std.sync.Mutex<Ord
     assert t.until(c, { t => mootstone.phone.strips(t.fern.s).is_empty() && mootstone.phone.may_call(t.fern.s) == .Some(ROWAN) })
 }
 
-fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, voice_box.Native, picture_box.Native, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
+fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, tls.Tls, voice_box.Native, picture_box.Native, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
     let doors: [i32; 2] = [0, 0]
     let dirs = ["/fern", "/rowan"]
     for side in 0..2 {
@@ -757,7 +757,7 @@ fn stage(scene: Scene, move first: Orders) needs { std.sys.Fs, http.HostLookup, 
 
 @target(os: "macos")
 test "two windows talk: a tone goes out and comes back, is muted, and ends" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Talk, move Orders {})?
         stage(.Quit, move Orders {})?
         stage(.Hushed, move Orders {})?
@@ -767,7 +767,7 @@ test "two windows talk: a tone goes out and comes back, is muted, and ends" {
 
 @target(os: "macos")
 test "without a click here, or without a socket, nothing listens: declined, elsewhere, an old x0x, one without voice" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Declined, move Orders {})?
         stage(.Stranger, move Orders {})?
         stage(.Elsewhere, move Orders {})?
@@ -777,7 +777,7 @@ test "without a click here, or without a socket, nothing listens: declined, else
 
 @target(os: "macos")
 test "a call in trouble lets go of the microphone: the socket breaks, x0x takes the call away, the box falls shut" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Broken, move Orders {})?
         stage(.Withdrawn, move Orders {})?
         stage(.Fell, move Orders {})?
@@ -786,7 +786,7 @@ test "a call in trouble lets go of the microphone: the socket breaks, x0x takes 
 
 @target(os: "macos")
 test "a microphone that the system asks about, or refuses, is not left open" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Asked, move Orders {})?
         stage(.Slow, move Orders {})?
         stage(.Refused, move Orders {})?
@@ -796,7 +796,7 @@ test "a microphone that the system asks about, or refuses, is not left open" {
 
 @target(os: "macos")
 test "x0x that cannot deliver holds up neither a new call nor the end of the program, and without a voice box nobody answers" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Crowded, move Orders { unlisted: 4 })?
         stage(.Undelivered, move Orders {})?
         stage(.Unable, move Orders {})?
@@ -805,7 +805,7 @@ test "x0x that cannot deliver holds up neither a new call nor the end of the pro
 
 @target(os: "macos")
 test "two windows see each other: made-up pictures as H.264, off at first, on by a click, and off again" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Seen, move Orders { version: "0.72.0" })?
     }
 }
@@ -813,14 +813,14 @@ test "two windows see each other: made-up pictures as H.264, off at first, on by
 @target(os: "macos")
 @timeout(ms: 120000)
 test "pictures get lost and their sockets break, and the sound goes on" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Blind, move Orders { version: "0.72.0", skips: 25 })?
     }
 }
 
 @target(os: "macos")
 test "a camera that the system refuses, or behind a window that does not answer, is off" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Dark, move Orders { version: "0.72.0" })?
         stage(.Stuck, move Orders { version: "0.72.0" })?
     }
@@ -829,21 +829,21 @@ test "a camera that the system refuses, or behind a window that does not answer,
 // Its device is pretended, and all else of it is what a real call uses.
 @target(os: "macos")
 test "the camera of this computer goes on with a click, and off by itself" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Shutter, move Orders { version: "0.72.0" })?
     }
 }
 
 @target(os: "macos")
 test "one shares a window and then a whole screen, the other is seen, and it ends with a click, a broken socket and the call" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Shared, move Orders { version: "0.72.0" })?
     }
 }
 
 @target(os: "macos")
 test "a screen on which nothing changes stays shared, and one behind a window that does not answer does not" {
-    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, voice_box.Native, picture_box.Native, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
         stage(.Desk, move Orders { version: "0.72.0" })?
     }
 }
