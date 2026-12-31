@@ -1,0 +1,1325 @@
+/// What a model on one of your own machines gets to make a small app with. `scripts/kit.py` writes this file.
+namespace mootstone.kit
+
+/// How such an app is made.
+pub const GUIDE: str = r#"# Making a small app for MootStone
+
+This is for whoever writes the app, which is usually a coding agent. A small app is a program of its own that fills one page of MootStone with texts, buttons, boards and fields to write in. MootStone starts it in a sandbox: it has no network, and can write only to one folder of its own.
+
+`my_app.blood` has the state, which is all that the app remembers, and what happens to it:
+
+```blood
+namespace my_app
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub pressed: u64 }
+
+impl small_app.App for State {
+    fn start() -> State { State { pressed: 0 } }
+    fn press(mut s: State, id: str) { if id == "more" { s.pressed += 1 } }
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Counter")
+        page.text("Pressed ${s.pressed} times.")
+        page.button("more", "Once more")
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "counts" {
+    let s = State.start()
+    State.press(mut s, "more")
+    assert s.pressed == 1 && State.view(s).wrong().is_none()
+}
+```
+
+Then, in that folder:
+
+```sh
+blood pkg lock
+blood test
+blood build --release -o bin/panel
+```
+
+MootStone opens `bin/panel`. It has to be that one file, ready to run.
+
+## What a page can hold
+
+`view` builds the page from the state, from top to bottom, every time that something has happened.
+
+| Call | What it is | What happens to the state |
+|---|---|---|
+| `page.text(words)` | a sentence. `page.big` is for what matters most, such as a score, and `page.quiet` for what matters least | |
+| `page.button(id, label)` | a button. Those that follow each other stand side by side, and one or two after a field stand next to it | `press(id)` |
+| `page.tick(id, label, on, away)` | one line of a list with a tick, for things to do or to buy. `away` can be left out; with it there is a small cross at the end | `press(id)`, or `press(away)` for the cross |
+| `page.board(id, across)`, then `page.square(label, look, still)` for each | equal squares, so many in a row, for games, calendars and pixel pictures. The look is `.Plain`, `.Quiet` (empty), `.Accent` (teal), `.Warm` (rose), `.Blue`, `.Green`, `.Gold`, `.Purple` or `.Dark`, and MootStone chooses the shade. A still one cannot be pressed | `square(id, index)`, counted from 0 |
+| `page.field(id, value, hint)` | one line to type in | `typed(id, text)`, and `enter(id)` for the Enter key |
+| `page.paper(id, value, hint)` | a box with many lines, for notes and other longer text | `typed(id, text)` |
+| `page.every(ms)` | asks for a beat, from 200 to 60000 milliseconds. Only while something moves, and only while the page is seen | `beat(ms)`, with the time that has really gone by |
+
+- Keep what `typed` hands you in the state, and show it in the same field again. To empty a field after Enter or a button, put `""` in the state.
+- What was typed always arrives before the button that was pressed after it.
+- Ids are one word of letters, digits and `.` `_` `:` `-`, and no two on a page are the same.
+- At most: 256 parts, 24 squares in a row and 400 on a page, 16 fields with 32 KiB each, 4,096 bytes in a text and 128 in a label.
+- `Page.wrong()` says why MootStone would not show a page. Test it for every state that you can think of.
+- An answer has to come within two seconds. The state is kept after everything that the owner does, in `state.json`, which nothing else should write.
+- When you change an app that is in use, give each new field of the state a default (`pub notes: Vec<str> = []`). Without one, what was kept can no longer be read, and the app starts empty.
+
+## An app that keeps watch
+
+"Tell me when my laptop is back" is such a wish. An app can do two things besides its page, and says so in a file `needs.json` next to `package.blood`:
+
+```json
+["machines", "line"]
+```
+
+| In the list | What it gives |
+|---|---|
+| `"machines"` | `fn machines(mut s: State, all: [ext_wire.page.Machine])` is called with the owner's own machines: soon after the start, and whenever one comes, goes or gets another name. Each has an `id`, a `name`, a `kind` (`laptop`, `desktop` or `box`, guessed from its name), and whether it is `here` and whether it is `this` one |
+| `"line"` | `page.line(words)` in `view` is what stands on Fae's page for as long as it is so, up to 160 bytes. The app then goes on while MootStone is open, also when its page is closed |
+
+- [`examples/watch`](../examples/watch/) is the whole of such an app, made for "tell me when my laptop is back". Take its shape and not its wish: what is watched for, and when the line stands, comes from what the owner asked. "Has one gone quiet" is another app.
+- Say in the line what has happened, in a few words: `Laptop is back`. MootStone puts the name of the app before it and the time behind it, tells the owner when it is new, and takes a new one at most once a minute. Without a call to `page.line` the line is gone, so say nothing while there is nothing to say.
+- The state is kept, and `machines` is called again at every start. Compare with what you remember, so that nothing is told twice and nothing is missed.
+- `here` means that x0x has heard the machine in the last quarter of an hour, so one that slept for five minutes was never away. After a start of x0x, a sleep of this computer or a time without network, `machines` can be called up to a quarter of an hour late, because only then is it sure who is away. Until it is called, what you remember still stands.
+- You are not told the owner's machines while you write the app. Choose by `kind` or by the name in the wish, and let the owner choose another one on the page. Keep the `id`, because a name can change.
+- There is no beat while the page is closed. Such an app wakes only when a machine comes or goes.
+- The title of the page is its name on Fae's page, and the first one that a program gives itself stays.
+- For now one app keeps watch at a time, it may keep 1 MB, and it cannot be shared.
+- Leave `needs.json` out when the wish does not need it.
+
+## What there is not
+
+There is no picture, no sound, no keys for a game, no network and no date or time of day. If the wish needs one of them, make the nearest thing that is still good, and say at the end what is different. Chance can come from what the owner does: count the beats or mix the squares that were pressed into a number in the state.
+
+## Make it good
+
+Finish it as you would like to find it. Before you are done, go through it once as the owner would, from the first page on:
+
+- **A board** says what is what with its colours, and has a sign or a letter only where a colour is not enough.
+- **A game** is one that can be played: somebody to play against, or a goal. It says whose turn it is, ends by itself, shows the winning squares, counts the score and offers another round.
+- **A list** has a field with one button next to it, is added to with Enter too, and holds one `tick` for each thing.
+- **A tool** starts with something sensible already chosen, and shows its answer at once.
+- What cannot be done now is not offered. What cannot be undone is asked twice.
+- The first page is never empty: a hint in a field says what to do.
+
+## In another language
+
+Any language will do that gives one program for this computer. It has to speak the pipe that [`packages/ext_wire`](../packages/ext_wire/) describes: `frame.blood` says how the pieces are cut, and `page.blood` what is in them.
+
+## Write for people
+
+Whoever uses the app may never have programmed. Use plain words, sentence case, and the fewest buttons that do the job. Never show an error of the program itself.
+"#
+
+/// The app that it begins with.
+pub const START: str = r#"namespace my_app
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub pressed: u64 }
+
+impl small_app.App for State {
+    fn start() -> State { State { pressed: 0 } }
+    fn press(mut s: State, id: str) { if id == "more" { s.pressed += 1 } }
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Counter")
+        page.text("Pressed ${s.pressed} times.")
+        page.button("more", "Once more")
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "counts" {
+    let s = State.start()
+    State.press(mut s, "more")
+    assert s.pressed == 1 && State.view(s).wrong().is_none()
+}
+"#
+
+/// The packages that every such app uses.
+pub const PARTS: [(str, str); 7] = [
+    (r#"small_app/package.blood"#, r#"Package {
+    name: "small_app"
+    version: "0.2.0"
+    // The pipe to MootStone, and one file for what the app remembers.
+    caps: [.Fs, .Stdio]
+    deps: [
+        // By name only, because apps in other repositories use this package, and those cannot follow a path.
+        Dep { name: "ext_wire" }
+    ]
+}
+"#)
+    (r#"small_app/small_app.blood"#, r#"/// All that a small app needs to stand on a page of MootStone. The app says what it remembers, what a press does
+/// and what it shows. This does the rest: it talks with MootStone, and keeps what the app remembers in a file.
+///
+///     pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<my_app.State>() }
+namespace small_app
+
+/// What the app remembers, which is also all that lasts until it is opened again. Only `start` and `view` have to be
+/// there. Leave out what the app has no use for.
+pub trait App {
+    /// At the very first, and whenever what was kept cannot be read any more.
+    fn start() -> Self
+    fn view(s: Self) -> small_app.Page
+    /// The button with this id was pressed.
+    fn press(mut s: Self, id: str) {}
+    /// A square of a board was pressed. They are counted from 0, row after row.
+    fn square(mut s: Self, id: str, index: u64) {}
+    /// This stands in a field now. Remember it, and show it in the same field again.
+    fn typed(mut s: Self, id: str, text: str) {}
+    /// Enter was pressed in a field with one line. What stands in it was handed to `typed` just before.
+    fn enter(mut s: Self, id: str) {}
+    /// So many milliseconds have gone by, for a page that asked for `every`. After the page was away it can be many.
+    fn beat(mut s: Self, ms: u64) {}
+    /// These are your machines now. Only for an app with `machines` in its `needs.json`: at its start, whenever one comes
+    /// or goes, and also while nobody looks at its page.
+    fn machines(mut s: Self, all: [ext_wire.page.Machine]) {}
+}
+
+pub struct Page { pub title: str, pub parts: Vec<ext_wire.page.Part> = [], pub every: u64 = 0, pub line: str = "" }
+
+pub fn Page.new(title: str) -> Page { Page { title: title.clone() } }
+
+pub fn Page.text(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone() }) }
+/// For what matters most on the page, such as a score or the time that is left.
+pub fn Page.big(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone(), look: .Big }) }
+pub fn Page.quiet(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone(), look: .Quiet }) }
+
+/// One line of a list with a tick, for things to buy or to do. Pressing it calls `press` with `id`. With `away` it also
+/// has a small cross at its end, which calls `press` with that.
+pub fn Page.tick(mut p: Page, id: str, label: str, on: bool, away: str = "") { p.parts.push(.Tick { id: id.clone(), label: label.clone(), on, away: away.clone() }) }
+
+/// Buttons that follow each other stand side by side, and one or two that follow a field stand next to it. The id is one word without spaces, and no two are the same.
+pub fn Page.button(mut p: Page, id: str, label: str) { p.parts.push(.Button { action_id: id.clone(), label: label.clone() }) }
+
+/// Begins a board with so many squares in a row. `square` adds to it.
+pub fn Page.board(mut p: Page, id: str, across: u64) { p.parts.push(.Board { id: id.clone(), across, squares: [] }) }
+
+/// The next square of the board that was begun last. A still one cannot be pressed.
+pub fn Page.square(mut p: Page, label: str, look: ext_wire.page.Look, still: bool) {
+    match move (try p.parts.pop()) {
+        .Ok(.Board { id, across, squares }) => {
+            squares.push(ext_wire.page.Square { label: label.clone(), look, still })
+            p.parts.push(.Board { id, across, squares })
+        }
+        .Ok(other) => p.parts.push(other)
+        .Err(_) => {}
+    }
+}
+
+/// One line to type in. The hint stands there while it is empty.
+pub fn Page.field(mut p: Page, id: str, value: str, hint: str) { p.parts.push(.Field { id: id.clone(), value: value.clone(), hint: hint.clone() }) }
+/// The same with many lines, for notes and other longer text.
+pub fn Page.paper(mut p: Page, id: str, value: str, hint: str) { p.parts.push(.Field { id: id.clone(), value: value.clone(), hint: hint.clone(), tall: true }) }
+
+/// Asks for a beat about this often while the page is seen, from 200 to 60000 milliseconds.
+pub fn Page.every(mut p: Page, ms: u64) { p.every = ms }
+
+/// What stands on Fae's page now, for as long as it is so. Only for an app with `line` in its `needs.json`. MootStone puts
+/// the name of the app before it and the time behind it, and tells you when it is new.
+pub fn Page.line(mut p: Page, value: str) { p.line = value.clone() }
+
+/// Why MootStone would not show this page, if it would not. For the tests of an app.
+pub fn Page.wrong(p: Page) -> Option<str> { ext_wire.page.wrong(p.title, p.parts, p.every, p.line) }
+
+/// In the only folder that the app can write to, which is the one it is started in.
+const KEPT: str = "state.json"
+
+/// What the app remembers from before.
+fn recall<T: App + std.Json + std.Storable>() -> T needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(KEPT) ?? ""
+    if text.is_empty() { return small_app.App.start<T>() }
+    try { std.json.decode<T>(text)? } catch { _ => {
+        // A change of the app that cannot read it any more is a mistake, so what was there is kept beside it.
+        let _ = try std.sys.Fs.write_atomic("$KEPT.old", std.bytes.of_str(text))
+        small_app.App.start<T>()
+    } }
+}
+
+/// Runs the app until MootStone ends it.
+pub fn run<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.Stdio } { try { talk<T>()? } catch { _ => 1 } }
+
+fn talk<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, ext_wire.frame.Broken, ext_wire.words.Unclear } {
+    let s = recall<T>()
+    let joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_TO)
+    let into = std.bytes.Bytes.new()
+    // How long the beats have changed it since it was kept.
+    let since: u64 = 0
+    loop {
+        into.clear()
+        if std.sys.Stdio.read_in(mut into)? == 0 { return 0 }
+        for p in joiner.feed(into.view_of())? {
+            match ext_wire.words.read_told(p.body)? {
+                .Hello { .. } => { let _ = say(p.number, .Ready { version: ext_wire.page.VERSION })?; continue }
+                .Render => { show(p.number, s)?; continue }
+                .Action { action_id } => small_app.App.press<T>(mut s, action_id)
+                .Square { id, index } => small_app.App.square<T>(mut s, id, index)
+                .Typed { id, text, enter } => { small_app.App.typed<T>(mut s, id, text); if enter { small_app.App.enter<T>(mut s, id) } }
+                .Machines { all } => small_app.App.machines<T>(mut s, all)
+                .Beat { ms } => {
+                    small_app.App.beat<T>(mut s, ms)
+                    since += ms
+                    if since < KEEP_MS { show(p.number, s)?; continue }
+                }
+                .Stop => { if since > 0 { keep<T>(s) }; let _ = say(p.number, .Stopped)?; return 0 }
+            }
+            since = 0
+            keep<T>(s)
+            show(p.number, s)?
+        }
+    }
+}
+
+/// Beats come often, so what they change is kept only this often, and at the end.
+const KEEP_MS: u64 = 10_000
+
+/// A full disk loses only what comes after the app is closed.
+fn keep<T: std.Json>(s: T) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(KEPT, std.bytes.of_str(std.json.encode(s))) }
+
+fn show<T: App>(number: u32, s: T) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let page = small_app.App.view<T>(s)
+    let why = page.wrong() ?? ""
+    if why.is_empty() {
+        let Page { title, parts, every, line } = move page
+        if say(number, .View { title, nodes: move parts, every, line })? { return }
+        why = "too much text"
+    }
+    // Said on the page itself, because MootStone would end the app and say only that it cannot be read.
+    let _ = say(number, .View { title: "This app has a mistake", nodes: [.Text { value: "Its page cannot be shown: $why." }] })?
+}
+
+/// False when it is too long to be said.
+fn say(number: u32, what: ext_wire.page.Said) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(b) = ext_wire.frame.cut(number, ext_wire.words.write_said(what), ext_wire.frame.MOST_FROM) else { return false }
+    std.sys.Stdio.write_out(b)?
+    true
+}
+"#)
+    (r#"ext_wire/frame.blood"#, r#"/// How MootStone and a program that runs apart from it cut their words into pieces on a pipe.
+///
+/// A piece is a head of 12 bytes and a body. The head says how the body is written, but nothing here looks into it,
+/// so another way of writing can come later.
+///
+///     "MS"  version  format  number (4 bytes)  length (4 bytes)  body
+///
+/// Numbers are written with the largest byte first. An answer carries the number of what it answers, and what was
+/// not asked for carries 0.
+namespace ext_wire.frame
+
+pub const HEAD: u64 = 12
+pub const VERSION: u8 = 1
+pub const JSON: u8 = 1
+
+/// The largest body that a program apart may send.
+pub const MOST_FROM: u64 = 262_144
+/// The largest body that it is sent. A full field fits, however it has to be written.
+pub const MOST_TO: u64 = 262_144
+
+@derive(Eq, Show)
+pub struct Piece {
+    pub number: u32
+    pub body: Vec<u8>
+}
+
+/// Why nothing more is read. There is no way back: where the next piece would start is not known.
+@derive(Eq, Show)
+pub enum Broken {
+    NotOurs
+    Version(u8)
+    Format(u8)
+    Empty
+    TooLong(u64)
+}
+
+fn put(mut out: Vec<u8>, n: u32) { for by in [24u32, 16, 8, 0] { out.push(((n >> by) & 255).to_u8()) } }
+
+fn get(from: [u8], at: u64) -> u32 {
+    let n: u32 = 0
+    for i in 0..4 { n = (n << 8) | from[at + i].to_u32() }
+    n
+}
+
+/// One piece as bytes, or nothing when the body is empty or longer than `most`.
+pub fn cut(number: u32, body: [u8], most: u64) -> Option<Vec<u8>> {
+    if body.len() == 0 || body.len() > most { return .None }
+    let out: Vec<u8> = ['M', 'S', VERSION, JSON]
+    put(mut out, number)
+    put(mut out, body.len().to_u32())
+    for b in body { out.push(b) }
+    .Some(out)
+}
+
+/// Puts pieces together again from whatever part of them has come.
+pub struct Joiner {
+    priv held: Vec<u8> = []
+    priv most: u64
+}
+
+pub fn Joiner.new(most: u64) -> Joiner { Joiner { most } }
+
+/// How much is waiting for its rest. Never more than one piece and what came with its end.
+pub fn Joiner.waiting(j: Joiner) -> u64 { j.held.len() }
+
+/// Takes in what came and returns the pieces that are whole now. A head is judged as soon as it is there, so
+/// nobody waits for the body of a bad one, and no body longer than the limit is gathered.
+pub fn Joiner.feed(mut j: Joiner, chunk: [u8]) -> Vec<Piece> fails { Broken } {
+    let out: Vec<Piece> = []
+    for b in chunk { j.held.push(b) }
+    let at: u64 = 0
+    loop {
+        let left = j.held.len() - at
+        if left >= 1 && j.held[at] != 'M' || left >= 2 && j.held[at + 1] != 'S' { fail Broken.NotOurs }
+        if left >= 3 && j.held[at + 2] != VERSION { fail Broken.Version(j.held[at + 2]) }
+        if left >= 4 && j.held[at + 3] != JSON { fail Broken.Format(j.held[at + 3]) }
+        if left < HEAD { break }
+        let len = get(j.held, at + 8).to_u64()
+        if len == 0 { fail Broken.Empty }
+        if len > j.most { fail Broken.TooLong(len) }
+        if left < HEAD + len { break }
+        let from = at + HEAD
+        out.push(Piece { number: get(j.held, at + 4), body: j.held[from..from + len].to_vec() })
+        at = from + len
+    }
+    if at > 0 { j.held = j.held[at..].to_vec() }
+    out
+}
+"#)
+    (r#"ext_wire/package.blood"#, r#"Package {
+    name: "ext_wire"
+    version: "0.2.0"
+    // Both sides of the pipe use this, so it can do nothing but turn words into bytes and back.
+    caps: []
+}
+"#)
+    (r#"ext_wire/page.blood"#, r#"/// What a page can hold, what its program is told, and what it answers. Version 2 added the look of a text, the board,
+/// the field, the line with a tick and the beat. Version 3 added your machines and the line on Fae's page. Older programs
+/// are still understood, and are never told what they do not know.
+namespace ext_wire.page
+
+pub const VERSION: u16 = 3
+pub const OLDEST: u16 = 1
+
+pub const MOST_PARTS: u64 = 256
+pub const MOST_TITLE: u64 = 128
+pub const MOST_TEXT: u64 = 4_096
+pub const MOST_LABEL: u64 = 128
+pub const MOST_ID: u64 = 64
+/// What a field can hold.
+pub const MOST_TYPED: u64 = 32_768
+pub const MOST_FIELDS: u64 = 16
+pub const MOST_ACROSS: u64 = 24
+/// What it may have standing on Fae's page.
+pub const MOST_LINE: u64 = 160
+/// How many of your machines it is told of.
+pub const MOST_MACHINES: u64 = 64
+/// The squares of all boards of a page together.
+pub const MOST_SQUARES: u64 = 400
+/// How often a page can be told the time, in milliseconds.
+pub const SOONEST: u64 = 200
+pub const LATEST: u64 = 60_000
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Look { Plain, Big, Quiet, Accent, Warm, Blue, Green, Gold, Purple, Dark }
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Square {
+    pub label: str = ""
+    pub look: Look = .Plain
+    /// It cannot be pressed.
+    pub still: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Part {
+    Text { value: str, look: Look = .Plain }
+    Button { action_id: str, label: str }
+    /// Equal squares, `across` in a row.
+    Board { id: str, across: u64, squares: Vec<Square> }
+    /// One line to type in, or several when it is tall.
+    Field { id: str, value: str, hint: str = "", tall: bool = false }
+    /// One thing of a list, with a tick. Pressing it is like pressing a button of this name. `away`, when there is one,
+    /// names a small button at its end that takes it off the list.
+    Tick { id: str, label: str, on: bool = false, away: str = "" }
+}
+
+/// One of your own machines, as a program is told of it. The id is made for this program alone and stays the same when
+/// the machine gets another name.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Machine {
+    pub id: str
+    pub name: str
+    /// What it seems to be, by its name: `laptop`, `desktop` or `box`.
+    pub kind: str = "box"
+    /// It answers now.
+    pub here: bool = false
+    /// It is the one that this runs on.
+    pub this: bool = false
+}
+
+/// What the program is told. It answers each with one word of its own.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Told {
+    Hello { version: u16 }
+    Render
+    /// A button was pressed, or a line with a tick.
+    Action { action_id: str }
+    /// A square of a board, counted from 0.
+    Square { id: str, index: u64 }
+    /// A field holds this now. `enter` when it has one line and Enter was pressed in it.
+    Typed { id: str, text: str, enter: bool }
+    /// So many milliseconds have gone by since the last beat.
+    Beat { ms: u64 }
+    /// Which of your own machines there are, and whether they answer. Only for a program that may know, at its start and
+    /// whenever this changes.
+    Machines { all: Vec<Machine> }
+    Stop
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Said {
+    Ready { version: u16 }
+    /// `every` asks for a beat, in milliseconds. 0 is none. `line` is what the program has standing on Fae's page now, if
+    /// it may have anything there.
+    View { title: str, nodes: Vec<Part>, every: u64 = 0, line: str = "" }
+    Proposal { summary: str }
+    Health { ok: bool }
+    Stopped
+}
+
+/// Whether this can name a button, a board or a field. It is never shown and never changed, so it has to be plain.
+fn plain(id: str) -> bool {
+    if id.is_empty() || id.len() > MOST_ID { return false }
+    for c in id.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') { return false } }
+    true
+}
+
+/// Why this cannot be shown, if it cannot.
+pub fn wrong(title: str, parts: [Part], every: u64, line: str) -> Option<str> {
+    if title.is_empty() || title.len() > MOST_TITLE { return .Some("a title of the wrong length") }
+    if parts.len() > MOST_PARTS { return .Some("too many parts") }
+    if every != 0 && (every < SOONEST || every > LATEST) { return .Some("a beat that is too fast or too slow") }
+    if line.len() > MOST_LINE { return .Some("a line that is too long") }
+    let ids: Vec<str> = []
+    let (squares, fields): (u64, u64) = (0, 0)
+    for p in parts {
+        let id = match p {
+            .Text { value, .. } => { if value.len() > MOST_TEXT { return .Some("a text that is too long") }; continue }
+            .Button { action_id, label } => { if label.is_empty() || label.len() > MOST_LABEL { return .Some("a label of the wrong length") }; action_id }
+            .Board { id, across, squares: all } => {
+                squares += all.len()
+                if across == 0 || across > MOST_ACROSS || all.is_empty() || squares > MOST_SQUARES { return .Some("a board of the wrong size") }
+                if all.any({ q => q.label.len() > MOST_LABEL }) { return .Some("a label of the wrong length") }
+                id
+            }
+            .Field { id, value, hint, .. } => {
+                fields += 1
+                if fields > MOST_FIELDS { return .Some("too many fields") }
+                if value.len() > MOST_TYPED || hint.len() > MOST_LABEL { return .Some("a field that holds too much") }
+                id
+            }
+            .Tick { id, label, away, .. } => {
+                if label.is_empty() || label.len() > MOST_TEXT { return .Some("a label of the wrong length") }
+                if !away.is_empty() {
+                    if !plain(away) { return .Some("a part with a bad name") }
+                    if away == id || ids.contains(away) { return .Some("two parts with one name") }
+                    ids.push(away.clone())
+                }
+                id
+            }
+        }
+        if !plain(id) { return .Some("a part with a bad name") }
+        if ids.contains(id) { return .Some("two parts with one name") }
+        ids.push(id.clone())
+    }
+    .None
+}
+"#)
+    (r#"ext_wire/session.blood"#, r#"/// The app's side of a talk with a program apart. It holds every rule about what that program may say and when, and
+/// does nothing itself: bytes and the time come in, bytes and a view come out.
+///
+/// The app asks and the program answers, one question at a time. So an honest
+/// program never has more than one small piece to read, and anything that was not asked for ends the talk.
+namespace ext_wire.session
+
+/// How long it may take to say that it is ready.
+pub const START_MS: u64 = 5_000
+/// How long an answer, or the rest of a piece that has begun, may take.
+pub const ANSWER_MS: u64 = 2_000
+/// How often it is asked what it shows. One that hangs is noticed by this.
+pub const EVERY_MS: u64 = 1_000
+/// The same while nobody looks at its page.
+pub const UNSEEN_MS: u64 = 10_000
+/// It may propose something, or say how it is, without being asked, but not more often than this in a minute.
+pub const UNASKED: u64 = 4
+
+/// How long after a key the program hears what a field holds, also while you go on typing.
+pub const TYPED_MS: u64 = 250
+/// How many presses wait at most while it thinks.
+pub const MOST_WAITING: u64 = 8
+
+@derive(Eq, Show)
+pub enum Why {
+    /// It was asked to.
+    Stopped
+    /// It ended by itself.
+    Ended
+    SlowStart
+    NoAnswer
+    /// It could not be read, or broke a limit.
+    Garbled(str)
+    /// It speaks another version.
+    Version(u16)
+    Unasked
+    Pushy
+    WontStart(str)
+}
+
+/// One plain sentence.
+pub fn Why.say(w: Why) -> str {
+    match w {
+        .Stopped => "It was stopped."
+        .Ended => "It ended by itself."
+        .SlowStart => "It did not start in time."
+        .NoAnswer => "It stopped answering."
+        .Garbled(_) => "It said something that cannot be read."
+        .Version(_) => "It was made for another version of MootStone."
+        .Unasked => "It spoke out of turn."
+        .Pushy => "It asked for too much, too often."
+        .WontStart(why) => why.clone()
+    }
+}
+
+@derive(Eq, Show)
+pub enum Stands {
+    Starting
+    Up
+    /// For good.
+    Gone(Why)
+}
+
+/// What it shows. The number changes with what is on it.
+@derive(Eq, Show)
+pub struct View {
+    pub number: u64
+    pub title: str
+    pub nodes: Vec<ext_wire.page.Part>
+}
+
+/// What stands in a field. The app holds it, not the program, so that nothing typed is lost while the program thinks.
+@derive(Eq, Show)
+pub struct Written {
+    pub id: str
+    pub text: str
+    /// What the program showed in it last.
+    priv shown: str
+    /// When the first key was pressed that the program was not told of.
+    priv since: Option<u64> = .None
+}
+
+pub fn Written.new(id: str, text: str) -> Written { Written { id: id.clone(), text: text.clone(), shown: text.clone() } }
+
+@derive(Copy, Eq)
+enum Asked { Hello, View, Stop }
+
+/// `acted` when a press is being answered. Then what the program shows in its fields counts.
+struct Open { number: u32, what: Asked, until: u64, acted: bool }
+
+pub struct Session {
+    priv joiner: ext_wire.frame.Joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_FROM)
+    priv open: Option<Open> = .None
+    priv last: u32 = 0
+    priv views: u64 = 0
+    /// When it is asked again.
+    priv due: u64 = 0
+    /// Since when a piece waits for its rest.
+    priv part: Option<u64> = .None
+    /// When it said something unasked.
+    priv nudges: Vec<u64> = []
+    priv out: Vec<u8> = []
+    /// What it is told as soon as it has answered, in this order.
+    priv waiting: Vec<ext_wire.page.Told> = []
+    /// How often it wants a beat, and when it had the last one.
+    priv every: u64 = 0
+    priv beat: u64 = 0
+    /// The version that it speaks.
+    priv speaks: u16 = 0
+    /// The machines that it was told of last.
+    priv knows: Option<Vec<ext_wire.page.Machine>> = .None
+    /// The machines that it may know of now. None when it may not, or while nobody knows.
+    pub machines: Option<Vec<ext_wire.page.Machine>> = .None
+    /// What it has to say on Fae's page. Whether it may is not judged here.
+    pub line: str = ""
+    pub stands: Stands = .Starting
+    pub view: Option<View> = .None
+    pub fields: Vec<Written> = []
+    /// Its page is in front. Only then does it get a beat.
+    pub seen: bool = true
+}
+
+pub fn Session.new(now: u64) -> Session {
+    let s = Session {}
+    s.ask(.Hello { version: ext_wire.page.VERSION }, .Hello, now + START_MS)
+    s
+}
+
+pub fn Session.gone(s: Session) -> bool { s.stands is .Gone(_) }
+
+/// Ends the talk. The first reason stays.
+pub fn Session.end(mut s: Session, move why: Why) {
+    if s.gone() { return }
+    s.stands = .Gone(move why)
+    s.view = .None
+    s.open = .None
+    s.out = []
+    s.waiting = []
+    s.fields = []
+    s.line = ""
+}
+
+fn Session.ask(mut s: Session, message: ext_wire.page.Told, what: Asked, until: u64) {
+    s.last = if s.last == 0xffff_ffff { 1 } else { s.last + 1 }
+    match ext_wire.frame.cut(s.last, ext_wire.words.write_told(message), ext_wire.frame.MOST_TO) {
+        .Some(b) => { s.out = move b; s.open = .Some(Open { number: s.last, what, until, acted: message is .Action { .. } || message is .Square { .. } || (message is .Typed { enter, .. } && enter) }) }
+        // Every message here is shorter than the limit.
+        .None => s.end(.Garbled("too long to send"))
+    }
+}
+
+/// The bytes that are to go to it now.
+pub fn Session.take_out(mut s: Session) -> Vec<u8> { std.mem.take(mut s.out) }
+
+/// Takes in what it said.
+pub fn Session.hear(mut s: Session, chunk: [u8], now: u64) {
+    if s.gone() { return }
+    let pieces = match try s.joiner.feed(chunk) {
+        .Ok(p) => move p
+        .Err(e) => { s.end(.Garbled(std.text.show(e))); return }
+    }
+    if s.joiner.waiting() == 0 { s.part = .None } else if s.part.is_none() || !pieces.is_empty() { s.part = .Some(now) }
+    for p in pieces {
+        match try ext_wire.words.read_said(p.body) {
+            .Ok(h) => s.weigh(p.number, h, now)
+            .Err(e) => s.end(.Garbled(e.why.clone()))
+        }
+        if s.gone() { return }
+    }
+}
+
+fn Session.weigh(mut s: Session, number: u32, h: ext_wire.page.Said, now: u64) {
+    // Nothing in the app takes these up yet, so they are only held to the rules.
+    if h is .Proposal { .. } || h is .Health { .. } {
+        if number != 0 || !(s.stands is .Up) { s.end(.Unasked); return }
+        s.nudges.retain({ t => t + 60_000 > now })
+        if s.nudges.len() >= UNASKED { s.end(.Pushy); return }
+        if h is .Proposal { summary } && (summary.is_empty() || summary.len() > ext_wire.page.MOST_TEXT) { s.end(.Garbled("a proposal of the wrong length")); return }
+        s.nudges.push(now)
+        return
+    }
+    let (what, acted) = match s.open { .Some(o) if o.number == number => (o.what, o.acted), _ => { s.end(.Unasked); return } }
+    s.open = .None
+    match (what, h) {
+        (.Hello, .Ready { version }) => {
+            if version < ext_wire.page.OLDEST || version > ext_wire.page.VERSION { s.end(.Version(version)); return }
+            s.stands = .Up
+            s.speaks = version
+            s.due = now
+        }
+        (.View, .View { title, nodes, every, line }) => {
+            if ext_wire.page.wrong(title, nodes, every, line) is .Some(why) { s.end(.Garbled(why)); return }
+            s.line = line.clone()
+            s.fill(nodes, acted)
+            if s.every == 0 { s.beat = now }
+            s.every = every
+            // A new number only for a new view, so that a press on one that stayed as it was still counts.
+            if !(s.view is .Some(v) && v.title == title && v.nodes == nodes) {
+                s.views += 1
+                s.view = .Some(View { number: s.views, title: title.clone(), nodes: nodes.clone() })
+            }
+            s.due = now + if s.seen { EVERY_MS } else { UNSEEN_MS }
+        }
+        (.Stop, .Stopped) => s.end(.Stopped)
+        _ => s.end(.Unasked)
+    }
+}
+
+/// Takes in what the program shows in its fields. What you typed since it was told stays, and so does a space at the
+/// end, which may be the start of your next word.
+fn Session.fill(mut s: Session, nodes: [ext_wire.page.Part], acted: bool) {
+    let old = std.mem.take(mut s.fields)
+    for n in nodes {
+        let .Field { id, value, .. } = n else { continue }
+        let w = match old.find({ x => x.id == id }) { .Some(x) => x.clone(), .None => Written.new(id, value) }
+        let told = w.since.is_none() && !s.waiting.any({ t => t is .Typed { id: other, .. } && other == id })
+        if told && (acted || (value != w.shown && value.trim() != w.text.trim())) { w.text = value.clone() }
+        w.shown = value.clone()
+        s.fields.push(move w)
+    }
+}
+
+/// It is up, and no answer is awaited. Only then is it asked something.
+fn Session.free(s: Session) -> bool { s.stands is .Up && s.open.is_none() }
+
+/// Judges what is late, and asks again when it is time. What has come is to be heard first.
+pub fn Session.tick(mut s: Session, now: u64) {
+    if s.gone() { return }
+    // An answer that is on its way has the time that any piece has.
+    if s.open is .Some(o) && now >= o.until && s.part.is_none() { s.end(if o.what is .Hello { .SlowStart } else { .NoAnswer }); return }
+    if s.part is .Some(since) && now >= since + ANSWER_MS { s.end(.NoAnswer); return }
+    s.next(now)
+}
+
+/// Tells it the next thing, if it listens: what you did, your machines, what you typed, the beat, and otherwise it is asked what it shows.
+fn Session.next(mut s: Session, now: u64) {
+    if !s.free() { return }
+    if !s.waiting.is_empty() {
+        let (first, rest): (Vec<ext_wire.page.Told>, Vec<ext_wire.page.Told>) = ([], [])
+        for m in move std.mem.take(mut s.waiting) { if first.is_empty() { first.push(move m) } else { rest.push(move m) } }
+        s.waiting = move rest
+        for m in move first { s.ask(m, .View, now + ANSWER_MS) }
+        return
+    }
+    // Before the first look, if they are known by then.
+    if s.speaks >= 3 && s.machines is .Some(all) && s.knows != s.machines { let all = all.clone(); s.knows = .Some(all.clone()); s.ask(.Machines { all }, .View, now + ANSWER_MS); return }
+    for i in 0..s.fields.len() { if s.fields[i].since is .Some(t) && now >= t + TYPED_MS { let m = s.told(i); s.ask(m, .View, now + ANSWER_MS); return } }
+    if s.seen && s.every > 0 && now >= s.beat + s.every { let ms = now - s.beat; s.beat = now; s.ask(.Beat { ms }, .View, now + ANSWER_MS); return }
+    // Whoever opens the page does not wait for the slow round.
+    if s.seen { s.due = std.num.min(s.due, now + EVERY_MS) }
+    if now >= s.due { s.ask(.Render, .View, now + ANSWER_MS) }
+}
+
+fn Session.told(mut s: Session, i: u64) -> ext_wire.page.Told {
+    s.fields[i].since = .None
+    .Typed { id: s.fields[i].id.clone(), text: s.fields[i].text.clone(), enter: false }
+}
+
+/// What you typed goes before what you press.
+fn Session.settle(mut s: Session) {
+    for i in 0..s.fields.len() { if s.fields[i].since.is_some() { let m = s.told(i); s.waiting.push(m) } }
+}
+
+fn Session.does(mut s: Session, move what: ext_wire.page.Told, now: u64) -> bool {
+    if s.waiting.len() >= MOST_WAITING { return false }
+    s.settle()
+    s.waiting.push(move what)
+    s.next(now)
+    true
+}
+
+/// Presses a button. False when there is none of that name any more, or too much waits already. While an answer is
+/// awaited it waits its turn.
+pub fn Session.press(mut s: Session, id: str, now: u64) -> bool {
+    if !(s.stands is .Up) || !(s.view is .Some(v) && v.nodes.any({ n => match n { .Button { action_id, .. } => action_id == id, .Tick { id: line, away, .. } => line == id || (away == id && !id.is_empty()), _ => false } })) { return false }
+    s.does(.Action { action_id: id.clone() }, now)
+}
+
+/// Presses a square of a board.
+pub fn Session.square(mut s: Session, id: str, index: u64, now: u64) -> bool {
+    if !(s.stands is .Up) || !(s.view is .Some(v) && v.nodes.any({ n => n is .Board { id: b, squares, .. } && b == id && index < squares.len() && !squares[index].still })) { return false }
+    s.does(.Square { id: id.clone(), index }, now)
+}
+
+/// Which field has this name.
+fn Session.place(s: Session, id: str) -> Option<u64> {
+    for i in 0..s.fields.len() { if s.fields[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A field holds this now.
+pub fn Session.write(mut s: Session, id: str, text: str, now: u64) {
+    let .Some(i) = s.place(id) else { return }
+    if s.fields[i].text == text { return }
+    s.fields[i].text = text[0..text.floor_char_boundary(ext_wire.page.MOST_TYPED)].clone()
+    if s.fields[i].since.is_none() { s.fields[i].since = .Some(now) }
+}
+
+/// Enter was pressed in a field with one line.
+pub fn Session.enter(mut s: Session, id: str, now: u64) -> bool {
+    let .Some(i) = s.place(id) else { return false }
+    s.fields[i].since = .None
+    s.does(.Typed { id: id.clone(), text: s.fields[i].text.clone(), enter: true }, now)
+}
+
+/// Whether it has heard everything that you did and typed. Before it is asked to end, it is told the rest.
+pub fn Session.heard_all(mut s: Session, now: u64) -> bool {
+    if s.gone() { return true }
+    s.settle()
+    s.next(now)
+    s.free() && s.waiting.is_empty()
+}
+
+/// Asks it to end. False when it is not listening now, and has to be ended.
+pub fn Session.stop(mut s: Session, now: u64) -> bool {
+    if !s.free() { return false }
+    s.ask(.Stop, .Stop, now + ANSWER_MS)
+    true
+}
+"#)
+    (r#"ext_wire/words.blood"#, r#"/// The messages between MootStone and a program apart, as JSON.
+///
+/// Reading refuses a field that is unknown, missing or there twice, and anything after the object.
+namespace ext_wire.words
+
+/// Not something that this version says.
+@derive(Eq, Show)
+pub struct Unclear { pub why: str }
+
+fn read<T: std.Json>(body: [u8]) -> T fails { Unclear } {
+    let text = try { std.text.from_utf8_slice(body)? } catch { _ => fail Unclear { why: "not text" } }
+    try { std.json.decode<T>(text)? } catch { _ => fail Unclear { why: "not a message" } }
+}
+
+fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text).view_of().to_vec() }
+
+/// What the app says, as bytes.
+pub fn write_told(what: ext_wire.page.Told) -> Vec<u8> { bytes(std.json.encode(what)) }
+pub fn read_told(body: [u8]) -> ext_wire.page.Told fails { Unclear } { read<ext_wire.page.Told>(body)? }
+
+/// What a program apart says, as bytes.
+pub fn write_said(what: ext_wire.page.Said) -> Vec<u8> { bytes(std.json.encode(what)) }
+pub fn read_said(body: [u8]) -> ext_wire.page.Said fails { Unclear } { read<ext_wire.page.Said>(body)? }
+"#)
+]
+
+/// Whole apps to learn from.
+pub const EXAMPLES: [(str, str); 6] = [
+    (r#"notes.blood"#, r#"/// A note book: a list of notes, and the open one to write in.
+namespace notes
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub notes: Vec<str>, pub open: u64 = 0, pub sure: bool = false }
+
+/// The first line that says something, for the list.
+fn name(note: str) -> str {
+    for l in note.split("\n") {
+        let l = l.trim()
+        if l.is_empty() { continue }
+        return if l.len() > 28 { "${l[0..l.floor_char_boundary(28)]}..." } else { l.clone() }
+    }
+    "New note"
+}
+
+impl small_app.App for State {
+    fn start() -> State { State { notes: [""] } }
+
+    fn typed(mut s: State, id: str, text: str) { if id == "note" && s.open < s.notes.len() { s.notes[s.open] = text.clone() } }
+
+    fn press(mut s: State, id: str) {
+        let sure = s.sure
+        s.sure = false
+        match id {
+            "new" => { s.notes.push(""); s.open = s.notes.len() - 1 }
+            // It is asked once more, because what is gone is gone.
+            "delete" => s.sure = true
+            "really" => if sure && s.open < s.notes.len() {
+                let _ = try s.notes.remove(s.open)
+                if s.notes.is_empty() { s.notes.push("") }
+                s.open = std.num.min(s.open, s.notes.len() - 1)
+            }
+            _ => for i in 0..s.notes.len() { if id == "open-$i" { s.open = i } }
+        }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Notes")
+        if s.notes.len() > 1 { for i in 0..s.notes.len() { if i != s.open { page.button("open-$i", name(s.notes[i])) } } }
+        page.paper("note", s.notes[s.open], "Write something down")
+        if s.sure { page.text("Delete this note?"); page.button("really", "Delete it"); page.button("keep", "Keep it") } else {
+            if s.notes.len() < 40 { page.button("new", "New note") }
+            page.button("delete", "Delete")
+        }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "notes are written, opened and deleted" {
+    let s = State.start()
+    State.typed(mut s, "note", "Milk\nand eggs")
+    State.press(mut s, "new")
+    State.typed(mut s, "note", "The ferry leaves at five")
+    assert s.notes.len() == 2 && s.open == 1 && name(s.notes[0]) == "Milk" && State.view(s).wrong().is_none()
+    State.press(mut s, "open-0")
+    assert s.open == 0
+    State.press(mut s, "really")
+    assert s.notes.len() == 2
+    State.press(mut s, "delete")
+    assert State.view(s).wrong().is_none()
+    State.press(mut s, "really")
+    assert s.notes == ["The ferry leaves at five"]
+}
+"#)
+    (r#"noughts.blood"#, r#"/// Noughts and crosses against the computer: a board, whose turn it is, and the score.
+namespace noughts
+
+const LINES: [(u64, u64, u64); 8] = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
+
+/// You are X. An empty square is "".
+@derive(std.Json, Eq, Show)
+pub struct State { pub squares: Vec<str>, pub won: u64 = 0, pub lost: u64 = 0, pub drawn: u64 = 0 }
+
+/// The line of three that is there, if there is one.
+fn line(squares: [str]) -> Option<(u64, u64, u64)> {
+    for l in LINES { if !squares[l.0].is_empty() && squares[l.0] == squares[l.1] && squares[l.1] == squares[l.2] { return .Some(l) } }
+    .None
+}
+
+fn full(squares: [str]) -> bool { squares.all({ q => !q.is_empty() }) }
+
+/// How good it is for the computer, when `who` is next and both play as well as they can.
+fn worth(squares: [str], who: str) -> i64 {
+    if line(squares) is .Some(l) { return if squares[l.0] == "O" { 10 } else { -10 } }
+    if full(squares) { return 0 }
+    let best: i64 = if who == "O" { -100 } else { 100 }
+    for i in 0..squares.len() {
+        if !squares[i].is_empty() { continue }
+        let next = squares.to_vec()
+        next[i] = who.clone()
+        let w = worth(next, if who == "O" { "X" } else { "O" })
+        // A win soon counts more than a win late.
+        w = if w > 0 { w - 1 } else if w < 0 { w + 1 } else { 0 }
+        if who == "O" { best = std.num.max(best, w) } else { best = std.num.min(best, w) }
+    }
+    best
+}
+
+/// Where the computer goes.
+fn answer(squares: [str]) -> Option<u64> {
+    let best: Option<(i64, u64)> = .None
+    // The middle and the corners first, so that among equals it takes what a person would.
+    for i in [4u64, 0, 2, 6, 8, 1, 3, 5, 7] {
+        if !squares[i].is_empty() { continue }
+        let next = squares.to_vec()
+        next[i] = "O"
+        let w = worth(next, "X")
+        if best is .None || best is .Some(b) && w > b.0 { best = .Some((w, i)) }
+    }
+    if best is .Some(b) { .Some(b.1) } else { .None }
+}
+
+fn empty() -> Vec<str> { ["", "", "", "", "", "", "", "", ""] }
+
+impl small_app.App for State {
+    fn start() -> State { State { squares: empty() } }
+
+    fn square(mut s: State, id: str, index: u64) {
+        if index >= s.squares.len() || !s.squares[index].is_empty() || line(s.squares).is_some() { return }
+        s.squares[index] = "X"
+        if line(s.squares).is_some() { s.won += 1; return }
+        if answer(s.squares) is .Some(i) { s.squares[i] = "O" }
+        if line(s.squares).is_some() { s.lost += 1 } else if full(s.squares) { s.drawn += 1 }
+    }
+
+    fn press(mut s: State, id: str) { if id == "new" { s.squares = empty() } }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Noughts and crosses")
+        let three = line(s.squares)
+        let over = three.is_some() || full(s.squares)
+        page.big(if three is .Some(l) { if s.squares[l.0] == "X" { "You win" } else { "The computer wins" } } else if over { "A draw" } else { "Your turn" })
+        page.board("board", 3)
+        for i in 0..s.squares.len() {
+            let part = three is .Some(l) && (i == l.0 || i == l.1 || i == l.2)
+            let q = s.squares[i]
+            page.square(q, if part { .Warm } else if q == "X" { .Accent } else { .Plain }, over || !q.is_empty())
+        }
+        page.quiet("Won ${s.won}, lost ${s.lost}, drawn ${s.drawn}")
+        if over { page.button("new", "Play again") }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "the computer takes a win, stops yours, and never loses" {
+    assert answer(["O", "O", "", "X", "X", "", "", "", ""]) == .Some(2)
+    assert answer(["X", "X", "", "", "O", "", "", "", ""]) == .Some(2)
+    // Every way to play against it.
+    let games: Vec<State> = [State.start()]
+    let ends: u64 = 0
+    while !games.is_empty() {
+        let s = games[games.len() - 1].clone()
+        games.truncate(games.len() - 1)
+        assert State.view(s).wrong().is_none()
+        if line(s.squares).is_some() || full(s.squares) { ends += 1; assert s.won == 0; continue }
+        for i in 0..9u64 { if s.squares[i].is_empty() { let next = s.clone(); State.square(mut next, "board", i); games.push(move next) } }
+    }
+    assert ends > 50
+}
+
+test "a game that is over stands still until the next" {
+    let s = State { squares: ["X", "X", "X", "O", "O", "", "", "", ""] }
+    State.square(mut s, "board", 5)
+    assert s.squares[5].is_empty()
+    State.press(mut s, "new")
+    assert s.squares == empty()
+}
+"#)
+    (r#"shopping.blood"#, r#"/// A shopping list: a field to add to it, and one line for each thing, to be ticked off.
+namespace shopping
+
+@derive(std.Json, Eq, Show)
+pub struct Item { pub name: str, pub got: bool = false }
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub items: Vec<Item> = [], pub typing: str = "" }
+
+fn add(mut s: State) {
+    let name = s.typing.trim().clone()
+    if name.is_empty() || name.len() > 200 || s.items.len() >= 80 { return }
+    // The newest first, where it is seen.
+    let _ = try s.items.insert(0, Item { name })
+    s.typing = ""
+}
+
+impl small_app.App for State {
+    fn start() -> State { State {} }
+
+    fn typed(mut s: State, id: str, text: str) { if id == "item" { s.typing = text.clone() } }
+
+    fn enter(mut s: State, id: str) { if id == "item" { add(mut s) } }
+
+    fn press(mut s: State, id: str) {
+        if id == "add" { add(mut s); return }
+        if id == "clear" { s.items.retain({ x => !x.got }); return }
+        for i in 0..s.items.len() {
+            if id == "item-$i" { s.items[i].got = !s.items[i].got; return }
+            if id == "away-$i" { let _ = try s.items.remove(i); return }
+        }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Shopping list")
+        page.field("item", s.typing, "What do you need?")
+        page.button("add", "Add")
+        // They keep their places when they are ticked, so nothing moves under the pointer.
+        for i in 0..s.items.len() { page.tick("item-$i", s.items[i].name, s.items[i].got, "away-$i") }
+        let got: u64 = 0
+        for x in s.items { if x.got { got += 1 } }
+        if got > 0 { page.quiet(if got == s.items.len() { "That is everything." } else { "$got of ${s.items.len()} done" }); page.button("clear", "Take the ticked ones off") }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "things are added, ticked and taken off" {
+    let s = State.start()
+    for x in ["Milk", "Bread", "  "] { State.typed(mut s, "item", x); State.enter(mut s, "item") }
+    assert s.items.len() == 2 && s.items[0].name == "Bread"
+    State.press(mut s, "item-1")
+    assert s.items[1].got && State.view(s).wrong().is_none()
+    State.press(mut s, "clear")
+    assert s.items.len() == 1 && s.items[0].name == "Bread"
+    State.press(mut s, "away-0")
+    assert s.items.is_empty() && State.view(s).wrong().is_none()
+}
+"#)
+    (r#"tally.blood"#, r#"/// A whole small app: it counts things, one press at a time.
+namespace tally
+
+const THINGS: [str; 3] = ["Birds", "Boats", "Walkers"]
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub counts: Vec<u64> }
+
+impl small_app.App for State {
+    fn start() -> State { State { counts: [0, 0, 0] } }
+
+    fn press(mut s: State, id: str) {
+        if id == "clear" { s.counts = [0, 0, 0]; return }
+        for i in 0..THINGS.len() { if id == "add-$i" && i < s.counts.len() { s.counts[i] += 1 } }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Tally")
+        let all: u64 = 0
+        for i in 0..std.num.min(THINGS.len(), s.counts.len()) {
+            page.text("${THINGS[i]}: ${s.counts[i]}")
+            page.button("add-$i", "One more")
+            all += s.counts[i]
+        }
+        page.text("$all in all.")
+        page.button("clear", "Start again")
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "counts, and starts again" {
+    let s = State.start()
+    State.press(mut s, "add-1")
+    State.press(mut s, "add-1")
+    State.press(mut s, "nothing")
+    assert s.counts == [0, 2, 0]
+    assert State.view(s).wrong().is_none()
+    State.press(mut s, "clear")
+    assert s == State.start()
+}
+"#)
+    (r#"timer.blood"#, r#"/// A timer that counts down: a page with a clock.
+namespace timer
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub left_ms: u64, pub set_ms: u64, pub on: bool = false }
+
+const CHOICES: [u64; 4] = [1, 3, 5, 10]
+
+fn clock(ms: u64) -> str {
+    // The second that has begun is still shown.
+    let s = (ms + 999) / 1_000
+    let rest = s % 60
+    "${s / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+impl small_app.App for State {
+    fn start() -> State { State { left_ms: 180_000, set_ms: 180_000 } }
+
+    fn beat(mut s: State, ms: u64) {
+        if !s.on { return }
+        s.left_ms = s.left_ms.saturating_sub(ms)
+        if s.left_ms == 0 { s.on = false }
+    }
+
+    fn press(mut s: State, id: str) {
+        match id {
+            "go" => { if s.left_ms == 0 { s.left_ms = s.set_ms }; s.on = true }
+            "pause" => s.on = false
+            "again" => { s.left_ms = s.set_ms; s.on = false }
+            _ => for m in CHOICES { if id == "set-$m" { s.set_ms = m * 60_000; s.left_ms = s.set_ms; s.on = false } }
+        }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Timer")
+        page.big(if s.left_ms == 0 { "Time is up" } else { clock(s.left_ms) })
+        if s.on { page.button("pause", "Pause"); page.every(250) } else { page.button("go", if s.left_ms == 0 { "Once more" } else { "Start" }) }
+        if s.left_ms != s.set_ms && s.left_ms > 0 { page.button("again", "From the start") }
+        if !s.on {
+            page.quiet("How long?")
+            for m in CHOICES { page.button("set-$m", if m == 1 { "1 minute" } else { "$m minutes" }) }
+        }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "it counts down, waits and ends" {
+    let s = State.start()
+    assert State.view(s).every == 0
+    State.press(mut s, "set-1")
+    State.press(mut s, "go")
+    State.beat(mut s, 250)
+    assert s.left_ms == 59_750 && clock(s.left_ms) == "1:00" && State.view(s).every == 250
+    State.press(mut s, "pause")
+    State.beat(mut s, 5_000)
+    assert s.left_ms == 59_750
+    State.press(mut s, "go")
+    // The page was away for a while.
+    State.beat(mut s, 600_000)
+    assert s.left_ms == 0 && !s.on && State.view(s).wrong().is_none()
+    assert clock(9_000) == "0:09"
+}
+"#)
+    (r#"watch.blood"#, r#"/// Tells you when a machine of yours is back: an app that keeps watch. `needs.json` says that it wants to know your
+/// machines and to have a line on Fae's page.
+namespace watch
+
+@derive(std.Json, Eq, Show)
+pub struct State {
+    pub all: Vec<ext_wire.page.Machine> = []
+    /// The id of the one to watch for, and its name, which is kept for when it is gone.
+    pub of: str = ""
+    pub name: str = ""
+    /// It was away when it was last heard of.
+    pub away: bool = false
+    /// It has come back since, and is still here.
+    pub back: bool = false
+}
+
+/// The kind of machine that was asked for. Another one can be chosen on the page.
+const KIND: str = "laptop"
+
+impl small_app.App for State {
+    fn start() -> State { State {} }
+
+    /// Also called while nobody looks at the page, and at every start. What was remembered from before still counts, so a
+    /// machine that came back while MootStone was closed is noticed too.
+    fn machines(mut s: State, all: [ext_wire.page.Machine]) {
+        s.all = all.to_vec()
+        if s.of.is_empty() {
+            let first = s.all.find({ m => !m.this && m.kind == KIND }) ?? s.all.find({ m => !m.this }) ?? return
+            s.follow(first.clone())
+            return
+        }
+        // One that is no longer yours is not away. There is only nothing to say of it.
+        let .Some(m) = s.all.find({ m => m.id == s.of }) else { s.back = false; return }
+        s.name = m.name.clone()
+        if !m.here { s.away = true; s.back = false } else if s.away { s.away = false; s.back = true }
+    }
+
+    fn press(mut s: State, id: str) { if s.all.find({ m => m.id == id }) is .Some(m) { s.follow(m.clone()) } }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Machine watch")
+        if s.of.is_empty() { page.text("You have no other machine yet. Once you link one, this tells you when it is back."); return page }
+        if s.all.any({ m => m.id == s.of }) {
+            page.big(if s.back { "${s.name} is back" } else if s.away { "${s.name} is away" } else { "${s.name} is here" })
+            page.quiet(if s.away { "You are told as soon as it is back." } else { "When it goes and comes back, you are told." })
+        } else { page.text("${s.name} is not one of your machines now.") }
+        let others = s.all.filter({ m => !m.this })
+        if others.len() > 1 { page.text("Watch for"); for m in others { page.tick(m.id, m.name, m.id == s.of) } }
+        if s.back { page.line("${s.name} is back") }
+        page
+    }
+}
+
+fn State.follow(mut s: State, m: ext_wire.page.Machine) {
+    if s.of == m.id { return }
+    s.of = m.id.clone()
+    s.name = m.name.clone()
+    s.away = !m.here
+    s.back = false
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+fn at(id: str, name: str, kind: str, here: bool) -> ext_wire.page.Machine { ext_wire.page.Machine { id: id.clone(), name: name.clone(), kind: kind.clone(), here, this: id == "a" } }
+
+test "it says that the laptop is back, once, and only after it was away" {
+    let s = State.start()
+    assert State.view(s).wrong().is_none() && State.view(s).line.is_empty()
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("b", "Shed", "box", true), at("c", "Fern's laptop", "laptop", true)])
+    assert s.of == "c" && State.view(s).line.is_empty()
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("b", "Shed", "box", false), at("c", "Fern's laptop", "laptop", false)])
+    assert s.away && State.view(s).line.is_empty()
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("b", "Shed", "box", true), at("c", "Fern's laptop", "laptop", true)])
+    assert State.view(s).line == "Fern's laptop is back" && State.view(s).wrong().is_none()
+    // It goes again, so that it can come back again.
+    State.machines(mut s, [at("a", "Desk", "desktop", true), at("c", "Travel book", "laptop", false)])
+    assert State.view(s).line.is_empty() && s.name == "Travel book"
+}
+
+test "another one can be chosen, and one that is no longer yours is not back" {
+    let s = State.start()
+    State.machines(mut s, [at("b", "Shed", "box", false), at("c", "Laptop", "laptop", false)])
+    State.press(mut s, "b")
+    assert s.of == "b" && s.away
+    State.machines(mut s, [at("c", "Laptop", "laptop", true)])
+    assert State.view(s).line.is_empty()
+    State.machines(mut s, [at("b", "Shed", "box", true)])
+    assert State.view(s).line == "Shed is back"
+}
+"#)
+]

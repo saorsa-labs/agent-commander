@@ -43,6 +43,8 @@ pub enum Job {
     Tools
     /// Looks for models on this computer, at these addresses too.
     Near(Vec<str>)
+    /// Looks for models that can make an app, in one place.
+    Helpers(mootstone.smith.Where)
     /// Something about the small apps that were made for you.
     App(mootstone.workshop.Chore)
     /// Something about changes to this app. The id is that of the one that is worked on.
@@ -82,6 +84,8 @@ pub enum News {
     Tools(Vec<local_discovery.tools.Tool>)
     /// The models that answer on this computer.
     Near(Vec<home.near.Near>)
+    /// The models that can make an app, on the machine with this id, or `""` for this one.
+    Helpers(str, Vec<mootstone.smith.Helper>)
     App(mootstone.workshop.Done)
     Change(mootstone.changing.Done)
     Carried(mootstone.handing.News)
@@ -139,7 +143,7 @@ pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) 
 /// Which of the seven hands does a job. A command, a lender, an open file window or a file on its way to a friend must
 /// not hold up a message. Whoever offered a file may be away, and a machine asleep: that must not hold up one on its way to a friend.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Reveal(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Alike(_) | .Carry(_) => 4, .Files(_) => 5, .Minds(_) => 6, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Reveal(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Alike(_) | .Carry(_) => 4, .Files(_) => 5, .Minds(_) | .Helpers(_) => 6, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
 pub struct Around {
@@ -163,6 +167,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
     if job is .Face(key, env) { return try { News.Face(key.clone(), mootstone.faces.pick(own, key, env)?) } catch { x => News.NoFace(x.why) } }
     if job is .Tools { return .Tools(local_discovery.tools.look(std.os.target(), around.path, around.homes.home, around.homes.appdata)) }
     if job is .Near(given) { return .Near(home.near.look(given)) }
+    if job is .Helpers(w) { return .Helpers(if w is .There(m) { m.id.clone() } else { "" }, mootstone.smith.look(try { .Some(home.wire.find(dir)?) } catch { _ => .None }, around.homes, w)) }
     if job is .App(c) { return .App(mootstone.workshop.chore(own, c, around.path)) }
     if job is .Change(busy, c) { return .Change(mootstone.changing.chore(own, busy, c)) }
     if job is .Carry(_) { let .Carry(e) = move job else { return .Kept(0, "") }; return .Carried(mootstone.handing.work(try { .Some(home.wire.find(dir)?) } catch { _ => .None }, own, move e, around.homes.home)) }
@@ -215,7 +220,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .Minds(m) => .Minds(m.id.clone(), try home.minds.at(d, m))
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
-        .Forget(_) | .Visit(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Files(_) | .Reveal(_) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Tools | .Near(_) | .Helpers(_) | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Files(_) | .Reveal(_) => .Kept(0, "")
         .Net => try { News.Net(home.net.read(d)?) } catch { t => News.NoNet(t.say()) }
     }
 }
@@ -231,7 +236,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
         .Minds(m) => .Minds(m.id.clone(), .Err(.X0x(why.clone())))
-        .Forget(_) | .Visit(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Files(_) | .Reveal(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
+        .Forget(_) | .Visit(_) | .Tools | .Near(_) | .Helpers(_) | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Files(_) | .Reveal(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
 

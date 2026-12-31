@@ -1,0 +1,231 @@
+/// A model on one of your own machines makes a small app. It has hands for it: it reads, writes and runs what it needs in
+/// one folder, inside a fence without a network (`hands`). All that such an app needs is laid there first, so nothing has
+/// to be fetched, and nothing that it runs can reach your files. So nobody has to be asked about any of its steps.
+namespace mootstone.smith
+
+/// How many tokens it needs room for: what it is told, the app, and what its tests say.
+pub const ROOM: u64 = 24_000
+/// Reading alone can take minutes on a small computer.
+const MOST_MS: u64 = 60 * 60 * 1000
+/// Where a model is looked for: on this computer, at these addresses too, or on another machine of yours.
+pub enum Where { Here(Vec<str>), There(home.model.Machine) }
+
+/// A model that can make an app.
+@derive(Eq, Show)
+pub struct Helper {
+    /// What it is called here. One on another machine has that machine in its name.
+    pub name: str
+    pub mind: home.minds.Mind
+    /// The name of its machine, or `""` for this one, and x0x's agent there.
+    pub at: str = ""
+    pub agent: str = ""
+}
+
+/// How long to wait before the model is looked for again, while its server is still loading it.
+const WAITS: [i64; 6] = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
+
+/// It is only done when this succeeds. So the program that is opened was always built from what lies beside it.
+const CHECK: str = "mkdir -p bin && rm -f bin/panel && blood pkg lock && blood test && blood build --release -o bin/panel"
+
+/// How the folder is laid out, before what is written for everybody who makes such an app.
+const BEFORE: str = "You make a small app in Blood, a young language that is not Rust, though it looks a little like it. What follows is how such an app is made, and then how Blood is written. Keep to both, and copy from what works.
+
+- The folder has an app that works already: my_app.blood, or what it became since. Change that into what is asked for. Its name in `namespace` and in package.blood can stay.
+- Leave workspace.blood, the folder `vendor` and the `deps` in package.blood as they are. There is no network, so nothing else can be had.
+- `blood check`, `blood test` and `blood guide traps` work as they are. bin/panel is built for you at the end.
+- Give the app tests of its own: what each press does, and `State.view(s).wrong().is_none()` for every state that you can think of.
+"
+
+const PACKAGE: str = r#"Package {
+    name: "my_app"
+    version: "0.1.0"
+    entry: "my_app.main"
+    caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "small_app", source: .Path { path: "vendor/small_app" }, caps: [.Fs, .Stdio] }
+        Dep { name: "ext_wire", source: .Path { path: "vendor/ext_wire" }, caps: [] }
+    ]
+}
+"#
+
+const WORKSPACE: str = "Workspace { members: [\".\", \"vendor/*\"] }\n"
+
+fn toolchain(h: x0x_base.places.Homes) -> str { "${h.home}/.blood/toolchains/v${mootstone.workshop.TOOLCHAIN}" }
+
+/// Whether an app can be built here by a model: Blood is here, and what keeps it to its folder.
+/// On Linux this was never tried, so it is not offered there.
+fn able(h: x0x_base.places.Homes) -> bool needs { std.sys.Fs, std.sys.Process } { std.os.target() is .MacOs && mootstone.lasting.there("${toolchain(h)}/blood") && mootstone.bench.apples() }
+
+/// The models that can make one, there. Only names are asked for, and none is woken.
+pub fn look(d: Option<home.wire.Door>, h: x0x_base.places.Homes, w: Where) -> Vec<Helper> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+    if !able(h) { return [] }
+    match w {
+        .Here(given) => [Helper { name: n.name.clone(), mind: home.minds.Mind { id: n.id.clone(), name: n.name.clone(), place: .Here(n.door.clone()) } } for n in home.near.offered(home.near.look(given), [], ROOM)]
+        .There(m) => {
+            let .Some(d) = d else { return [] }
+            let .Ok(.Has(ids)) = try home.minds.at(d, m) else { return [] }
+            let at = x0x_base.text.clean_capped(m.name, 40)
+            let out: Vec<Helper> = []
+            for id in ids {
+                let short = home.lend.nice(id)
+                let name = "$short on $at"
+                if !out.any({ x => x.name == name }) { out.push(Helper { name, mind: home.minds.Mind { id: id.clone(), name: short, place: .Mine(m.id.clone()) }, at: at.clone(), agent: m.own.clone() }) }
+            }
+            out
+        }
+    }
+}
+
+/// Whether what lies in this folder was made from the kit, so that a model can go on with it without a network.
+pub fn ours(dir: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/package.blood") ?? ""
+    text.contains("path: \"vendor/small_app\"") && !text.contains(".Git")
+}
+
+/// What it is told besides your wish: the same for every app, so that a server that has read it once need not do so again.
+fn rules(skill: str, examples: str) -> str {
+    let names: Vec<str> = [n.clone() for (n, _) in mootstone.kit.EXAMPLES]
+    "$BEFORE- Whole apps to learn from are in $examples: ${std.text.join(names, ", ")}. Read the one that is most like what is asked for before you write.\n\n${mootstone.kit.GUIDE}\n\n$skill"
+}
+
+/// Your wish, and what was asked for before.
+fn task(a: mootstone.workshop.App) -> str {
+    let out = a.wishes[a.wishes.len() - 1].trim().clone()
+    if a.wishes.len() < 2 { return out }
+    out.push("\n\nThis is about the app in this folder. What was asked for before, the oldest first:\n")
+    for w in a.wishes[0..a.wishes.len() - 1] { out.push("- ${w.trim()}\n") }
+    out.push("What it remembers for its owner has to survive the change, so each new field of the state needs a default.")
+    out
+}
+
+/// Lays what every such app needs into the folder, and an app to begin with when there is none.
+fn furnish(work: str, fresh: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (name, text) in mootstone.kit.PARTS {
+        let at = "$work/vendor/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(at) ?? work)?
+        std.sys.write_text(at, text)?
+    }
+    if !fresh { return }
+    std.sys.write_text("$work/package.blood", PACKAGE)?
+    std.sys.write_text("$work/workspace.blood", WORKSPACE)?
+    std.sys.write_text("$work/my_app.blood", mootstone.kit.START)?
+}
+
+/// `blood` on the path, and the examples, where they can only be read.
+fn tools(kit: str, tool: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$kit/bin")?
+    std.sys.Fs.make_dir_all("$kit/examples")?
+    let blood = "$kit/bin/blood"
+    let text = "#!/bin/sh\nexec ${std.os.shell_quote("$tool/blood")} \"$$@\"\n"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(blood), std.sys.OpenHow.CreateNew, 0o700u32)?
+    let done = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close(move fd)?
+    done?
+    for (name, text) in mootstone.kit.EXAMPLES { std.sys.write_text("$kit/examples/$name", text)? }
+}
+
+/// Blood keeps its locks in one place for all its runs, wherever its other files are.
+fn locks() -> Vec<str> needs { std.sys.Fs } {
+    let .Some(id) = std.os.current_euid() else { return [] }
+    let at = "/private/tmp/blood-locks-$id"
+    let _ = try std.sys.Fs.create_dir_mode(at, 0o700)
+    if std.sys.Fs.exists(at) ?? false { [at] } else { [] }
+}
+
+/// What it is doing, in a few words that `making.stage` understands.
+fn doing(c: hands.Call) -> str {
+    match c.tool {
+        "write" | "edit" => "Writing the app"
+        "bash" => if c.args.contains("blood test") || c.args.contains("blood check") { "Testing it" } else if c.args.contains("blood build") { "Building it" } else { "Looking around" }
+        _ => "Reading"
+    }
+}
+
+fn stopped(orders: std.sync.Channel<acp.work.Order>) -> bool { loop { match orders.try_recv() { .Ok(.Stop) | .Err(.Closed) => return true, .Ok(_) => {}, .Err(_) => return false } } }
+
+/// Why there is no app, in words for you, or `""` when you stopped it.
+fn why(c: hands.Close, who: str) -> str {
+    match c {
+        .Done(_) | .Stopped | .Trouble(.Stopped) => ""
+        .Unproven(said) => "$who could not get it to work. ${mootstone.making.plain(said, 1_000)}".trim().clone()
+        .Stuck => "$who went round in circles, so it was stopped."
+        .Spent => "$who took too long, so it was stopped."
+        .Unfenced(x) => "What keeps a model to one folder could not be put up, so nothing was run. ${x0x_base.text.clean(x, 200)}"
+        .Trouble(t) => match t {
+            .Silent | .Slow => "$who does not answer."
+            .Busy => "$who has too much to do, or is still being loaded."
+            .NoModel => "$who is not there any more."
+            .Full => "$who is set to hold too little at once for this."
+            .Key => "$who wants a key, and there is none here."
+            .Refused { why, .. } => "$who did not take it: ${x0x_base.text.clean(why, 200)}"
+            _ => "What $who said could not be understood."
+        }
+    }
+}
+
+/// Whether there are only files and folders in it. A link could lead out of the folder, for whoever opens it later.
+fn solid(dir: str, deep: u64) -> bool needs { std.sys.Fs } {
+    let .Ok(all) = try std.sys.Fs.list(dir) else { return false }
+    if deep > 32 { return false }
+    for e in all {
+        let at = "$dir/${e.name}"
+        match try std.sys.Fs.lstat(at) { .Ok(st) => if st.kind is .Dir { if !solid(at, deep + 1) { return false } } else if !(st.kind is .File) { return false }, .Err(_) => return false }
+    }
+    true
+}
+
+/// Finds the model, and waits while its server is still loading it.
+fn patient(at: str, id: str) -> hands.model.Place needs { http.Client, std.tasks.Tasks } fails { hands.Trouble } {
+    for ms in WAITS {
+        match try hands.model.find(at, id, "") { .Ok(p) => return p, .Err(t) => if t != .Busy { fail t } }
+        if (try std.tasks.sleep(std.time.millis(ms))).is_err() { fail hands.Trouble.Stopped }
+    }
+    hands.model.find(at, id, "")?
+}
+
+/// A folder of its own, with a short name, because Blood and others make sockets in it.
+fn room() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let top = std.sys.Fs.resolve("/tmp")?
+    let (_, seed) = std.sys.Fs.temp_seed(top)
+    let at = "$top/mootstone-$seed"
+    std.sys.Fs.create_dir_mode(at, 0o700)?
+    std.sys.Fs.create_dir_mode("$at/own", 0o700)?
+    at
+}
+
+/// Has the app in `dir` made or changed by this model. `dir` is only touched when all went well. `.Ok` has what it said at
+/// the end, and `.Err` why there is no app, or `""` when you stopped it.
+pub fn work(d: Option<home.wire.Door>, around: mootstone.desk.Around, a: mootstone.workshop.App, m: Helper, dir: str, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>) -> std.Result<str, str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.Client } {
+    let r = try { room()? } catch { _ => return .Err("There is no place for it.") }
+    defer { let _ = try std.sys.Fs.remove_tree(r) }
+    let (work, kit) = ("$r/work", "$r/kit")
+    let fresh = !ours(dir)
+    if fresh { let _ = try std.sys.Fs.create_dir_mode(work, 0o700) } else { mootstone.workshop.copy(dir, work) }
+    // Without what was there it would begin anew, and that would take the place of your app.
+    if !fresh && !ours(work) { return .Err("There is no place for it.") }
+    let tool = toolchain(around.homes)
+    if (try furnish(work, fresh)).is_err() || (try tools(kit, tool)).is_err() { return .Err("There is no place for it.") }
+    let skill = std.sys.Fs.read_text("$tool/share/skill/SKILL.md") ?? ""
+    let ground = try { hands.fence.ground(work, "$r/own", around.homes.home, [tool, kit.clone(), "$kit/bin"], false, locks())? } catch { x => return .Err(why(.Unfenced(x.why), a.by)) }
+    let way = if m.mind.place is .Here(at) { at.clone() } else {
+        let .Some(d) = d else { return .Err("x0x does not answer, so ${a.by} could not be asked.") }
+        try { home.minds.reach(d, m.agent)? } catch { t => return .Err(if t is .Away { "${m.at} does not answer." } else { t.say() }) }
+    }
+    defer { if !(m.mind.place is .Here(_)) && d is .Some(d) { home.minds.leave(d, way) } }
+    let found = race { try patient(way, m.mind.id), { while !stopped(orders) && (try std.tasks.sleep(std.time.millis(100))).is_ok() {}; std.Result.Err(hands.Trouble.Stopped) } }
+    let place = match found { .Ok(p) => p, .Err(t) => return .Err(why(.Trouble(t), a.by)) }
+    let job = hands.Job { task: task(a), rules: rules(skill, "$kit/examples"), check: CHECK, limits: hands.Limits { ms: MOST_MS } }
+    let on = true
+    let done = provide { hands.Model.Http(place), hands.Fence.Os(ground) } {
+        // Always yes, because the fence decides what it can do.
+        hands.work.work(job, { _: hands.Call => hands.Verdict.Yes }, { e: hands.Event =>
+            if e is .Doing(c) { let _ = tell.try_send(.Doing(doing(c))) }
+            on = on && !stopped(orders)
+            on
+        })
+    }
+    if !on || stopped(orders) { return .Err("") }
+    let .Done(said) = done.close else { return .Err(why(done.close, a.by)) }
+    if !solid(work, 0) || !mootstone.lasting.there("$work/${ext_host.PROGRAM}") { return .Err("${a.by} left no app.") }
+    if mootstone.workshop.swap(work, dir) { .Ok(said.clone()) } else { .Err("It could not be kept. Is the disk full?") }
+}
