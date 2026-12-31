@@ -1,0 +1,402 @@
+/// Everything that asks for a yes, and everything that decides when a yes counts, in one file: no change to this app may
+/// touch it, whoever wrote the change. It is laid out by whose part it is, and belongs to the same namespaces as before.
+namespace mootstone.shore
+
+/// How long a card stands before it can be agreed to.
+pub const DWELL_MS: u64 = 400
+
+namespace mootstone.pages
+
+/// Whether a card that has stood since `since` can be agreed to.
+pub fn ripe(s: mootstone.shore.State, since: u64) -> bool { s.front && s.now_ms >= since + mootstone.shore.DWELL_MS }
+
+/// The window came to the front, perhaps by a press on an open card. The card has to stand again before it counts.
+pub fn again(mut s: mootstone.shore.State) {
+    let now = s.now_ms
+    mootstone.phone.again(mut s)
+    if s.linking.is_some() { s.linking = .Some(now) }
+    s.lends.since = now
+    if std.mem.take(mut s.making.card) is .Some(c) { c.since = now; s.making.card = .Some(move c) }
+    if std.mem.take(mut s.changing.card) is .Some(c) { c.since = now; s.changing.card = .Some(move c) }
+    if std.mem.take(mut s.making.now) is .Some(w) { w.since = now; s.making.now = .Some(move w) }
+    if std.mem.take(mut s.handing.card) is .Some(c) { c.since = now; s.handing.card = .Some(move c) }
+    if std.mem.take(mut s.many) is .Some(m) { m.since = now; s.many = .Some(move m) }
+    if std.mem.take(mut s.offering) is .Some(o) { o.since = now; s.offering = .Some(move o) }
+}
+
+/// The answer to the card that is open.
+pub fn agree(mut s: mootstone.shore.State, yes: bool) {
+    if s.linking is .Some(since) {
+        if yes && !ripe(s, since) { return }
+        s.linking = .None
+        s.kept.not_now = !yes
+        s.keep = true
+        if yes { mootstone.links.ask(mut s, true) }
+        return
+    }
+    if s.lends.card.is_some() { mootstone.lends.agree(mut s, yes); return }
+    if s.making.card.is_some() { mootstone.making.agree(mut s, yes); return }
+    if s.changing.card.is_some() { mootstone.changing.agree(mut s, yes); return }
+    if s.handing.card.is_some() { mootstone.handing.agree(mut s, yes); return }
+    if s.many.clone() is .Some(m) {
+        if yes && !ripe(s, m.since) { return }
+        s.many = .None
+        if !yes { return }
+        let .Some(h) = s.home else { return }
+        let group = s.next
+        for (id, name) in m.to {
+            if m.run { if home.act.split(m.text) is .Ok(argv) { command(mut s, id, name, m.text, argv, group) } } else if home.letters.door(h, id) is .Some(d) { write(mut s, d.host, d.sub, name, m.text, group) }
+        }
+        s.clear()
+        return
+    }
+    let .Some(o) = s.offering else { return }
+    if !yes { s.offering = .None; return }
+    if !can_share(s) { return }
+    // Exactly what the card said.
+    let .Some(offer) = o.offer.clone() else { return }
+    s.offering = .None
+    let n = slip(mut s, .Share, offer.says, offer.to)
+    let i = s.slips.len() - 1
+    s.slips[i].said = offer.done.clone()
+    put(mut s, n, .Give(n, offer))
+}
+
+/// Whether the sharing card can be agreed to now.
+pub fn can_share(s: mootstone.shore.State) -> bool {
+    let .Some(o) = s.offering else { return false }
+    let .Some(h) = s.home else { return false }
+    ripe(s, o.since) && h.missing.is_empty() && s.trouble.is_empty() && o.offer.is_some() && !s.slips.any({ x => (x.sort is .Share || x.sort is .TakeBack) && x.open() })
+}
+
+/// Works out again what the open card would share. When that is not what it was, the card counts as new.
+pub fn offered(mut s: mootstone.shore.State) {
+    let .Some(o) = std.mem.take(mut s.offering) else { return }
+    let now: Option<home.deed.Offer> = if s.home is .Some(h) { home.deed.settle(h, o.terms).ok() } else { .None }
+    if now != o.offer { o.since = s.now_ms; o.offer = move now }
+    s.offering = .Some(move o)
+}
+
+pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
+    if s.lends.card.is_some() { mootstone.lends.choose(mut s, move c); return }
+    if c is .Hand(who) { mootstone.making.choose(mut s, who); mootstone.changing.stand(mut s); return }
+    if s.handing.card.is_some() { if c is .Who(id) { mootstone.handing.choose(mut s, id) }; return }
+    let now = s.now_ms
+    let .Some(o) = std.mem.take(mut s.offering) else { return }
+    match move c {
+        .Who(id) => if !o.fixed_who { o.terms.person = id }
+        .What(id) => if !o.fixed_what { o.terms.thing = id }
+        .Can(m) => match m { .Message => o.terms.message = !o.terms.message, .Call => o.terms.call = !o.terms.call }
+        .Days(n) => o.terms.days = n
+        .Model(_, _) | .Daily(_) | .Hand(_) => {}
+    }
+    o.since = now
+    s.offering = .Some(move o)
+    offered(mut s)
+}
+
+namespace mootstone.phone
+
+/// A click counts only when what it is on has stood there for a moment. Otherwise it was meant for what stood there before.
+fn ready(s: mootstone.shore.State, id: str) -> bool { s.phone.stood.any({ x => x.id == id && mootstone.pages.ripe(s, x.since) }) }
+
+/// What a click does.
+pub fn press(mut s: mootstone.shore.State, move p: Press) {
+    match move p {
+        .Call(agent) => {
+            if may_call(s) != .Some(agent.clone()) { return }
+            if s.demo { s.notice = "This home is invented, so nobody is called."; return }
+            s.phone.last = .None
+            order(mut s, .Call { agent })
+        }
+        .Answer(id) => if s.phone.shown.here && ready(s, id) && !calls.call.busy(s.phone.shown.calls) { s.phone.last = .None; order(mut s, .Answer { id }) }
+        .Decline(id) => if ready(s, id) { s.phone.turned.push(id.clone()); order(mut s, .Decline { id }) }
+        .HangUp => order(mut s, .HangUp)
+        .HangUpOther(id) => if ready(s, id) { order(mut s, .HangUpOther { id }) }
+        .Mute(on) => order(mut s, .Mute(on))
+        .Show(of, on) => if !on || (shows(s, of).is_some() && (if of is .Camera { s.phone.offered } else { s.phone.offered_screen }) is .Some(t) && mootstone.pages.ripe(s, t)) { order(mut s, .Show(of, on)) }
+        .Large(on) => s.phone.large = on && s.phone.looks()
+        .Menu => { s.phone.menu = !s.phone.menu; if s.phone.menu && !s.demo { s.phone.orders.push(.Devices) } }
+        .Microphone(id) => choose(mut s, id, s.phone.shown.speaker.clone())
+        .Speaker(id) => choose(mut s, s.phone.shown.microphone.clone(), id)
+        .Face(n) => send(mut s, n)
+    }
+    look(mut s)
+}
+
+/// Notes who stands in the bar now, and lets go of what has been read.
+pub fn look(mut s: mootstone.shore.State) {
+    let now = s.now_ms
+    if s.phone.last is .Some(l) { if now >= l.until || calls.call.busy(s.phone.shown.calls) { s.phone.last = .None } }
+    if !calls.call.busy(s.phone.shown.calls) { s.phone.menu = false; s.phone.note = .None }
+    if s.phone.note is .Some(n) { if now >= n.1 { s.phone.note = .None } }
+    s.phone.offered = if shows(s, .Camera).is_none() { .None } else { .Some(s.phone.offered ?? now) }
+    s.phone.offered_screen = if shows(s, .Screen).is_none() { .None } else { .Some(s.phone.offered_screen ?? now) }
+    let all = strips(s)
+    let stood: Vec<Stood> = []
+    for place in 0..all.len() {
+        let (id, kind) = match all[place] {
+            .Asks { id, .. } => (id.clone(), Kind.Asks)
+            .Also { id, .. } => (id.clone(), Kind.Also)
+            .Other { id, .. } => (id.clone(), Kind.Other)
+            _ => continue
+        }
+        let since = now
+        for x in s.phone.stood { if x.id == id && x.kind == kind && x.place == place { since = x.since } }
+        stood.push(Stood { id, kind, place, since })
+    }
+    s.phone.stood = move stood
+    settle(mut s)
+}
+
+/// The window came to the front, perhaps by a press on the bar. Everybody in it has to stand again before that counts.
+pub fn again(mut s: mootstone.shore.State) {
+    s.phone.stood = []
+    s.phone.offered = .None
+    s.phone.offered_screen = .None
+    look(mut s)
+}
+
+namespace mootstone.shore_view
+
+/// What a question and its answers are written in. A look may use the same, and nothing that it does changes them here.
+struct Plain { body: ui.StyleId, hers: ui.StyleId, code: ui.StyleId, chip: ui.StyleId, on: ui.StyleId, under: ui.StyleId }
+
+fn plain(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) -> Plain {
+    let p = s.palette()
+    Plain {
+        body: v.style(ui.Style { color: .Some(solid(p.ink)), font: ui.Font.sized(15.5, ui.FACE_REGULAR) })
+        hers: v.style(ui.Style { color: .Some(solid(p.ink)), font: ui.Font.sized(18.0, ui.FACE_USER), pad: ui.Insets { bottom: 6.0 } })
+        code: v.style(ui.Style { bg: .Some(solid(p.code_bg)), color: .Some(solid(p.ink)), radius: 10.0, pad: ui.Insets.xy(14.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_MONO) })
+        chip: v.style(ui.Style { pad: ui.Insets.xy(13.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(solid(p.line_ui)), hover_border: .Some(solid(p.accent)), color: .Some(solid(p.accent)), bg: .Some(solid(p.surface)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+        on: v.style(ui.Style { pad: ui.Insets.xy(13.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(solid(p.btn_bg)), color: .Some(solid(p.btn_ink)), bg: .Some(solid(p.btn_bg)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+        under: v.style(ui.Style { color: .Some(solid(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    }
+}
+
+/// `ink` belongs to the look, so this file has its own.
+fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// The scroll area with the question. Each question gets its own, so that none starts out scrolled to where the
+/// one before it was left.
+pub fn asked_id(rev: u64) -> ui.Id { ui.key("root").child("page").child("question").child("card").child("asked$rev") }
+
+/// Whether the end of the question's text is on screen, given where its scroll area and the text are.
+pub fn end_visible(area: ui.Rect, text: ui.Rect) -> bool {
+    // Half a point of rounding must not keep Approve locked.
+    area.h > 0.0 && text.h > 0.0 && text.y + text.h <= area.y + area.h + 0.5
+}
+
+/// Swallows auto-repeat of the keys that press a focused button; a fresh press goes through.
+pub fn once(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind {
+        .Key { key: ui.KeyIn.Enter, repeat: true } | .Key { key: ui.KeyIn.Space, repeat: true } => .Take
+        _ => .Pass
+    }
+}
+
+/// What an edit of the box is, if it got `e` just before. The box reports only its new text, but every key and
+/// every piece of typed text passes here first.
+pub fn edit_after(e: ui.InputEvent) -> fae_client.draft.Edit {
+    match e.kind {
+        .Key { key, .. } => match ui.edit_key(key, e.mods) {
+            .Paste => .Pasted
+            .Undo | .Redo => .History
+            _ => .Typed { inserted: if key is ui.KeyIn.Space { 1 } else { 0 } }
+        }
+        // Return is a key, so nobody types a line break: some tool put this text in.
+        .Text { text } => if text.contains("\n") || text.contains("\r") { .Pasted } else { .Typed { inserted: ui.field_single_line(text).len() } }
+        _ => .Typed { inserted: 0 }
+    }
+}
+
+/// A filled button, or the same one held back.
+priv fn press(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, live: bool) -> ui.StyleId {
+    let p = s.palette()
+    let base = ui.Style { radius: 14.0, border_w: 1.0, pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+    v.style(if live { ui.Style { bg: .Some(solid(p.btn_bg)), hover_bg: .Some(solid(p.btn_bg_hover)), color: .Some(solid(p.btn_ink)), border: .Some(solid(p.btn_bg)), ..base } } else { ui.Style { bg: .Some(solid(p.bg_alt)), color: .Some(solid(p.muted)), border: .Some(solid(p.line_ui)), ..base } })
+}
+
+/// Where a line of buttons that starts at `from` ends.
+priv fn line_end(from: u64, n: u64, wide: f32, width: |u64| -> f32) -> u64 {
+    let to = from
+    let used: f32 = 0.0
+    while to < n {
+        let w = width(to)
+        if to > from && used + w > wide { break }
+        used += w
+        to += 1
+    }
+    to
+}
+
+/// Fae's question: her exact words, and the two answers. It stands apart from the log, so that nothing said later
+/// can push it away.
+priv fn question(s: mootstone.shore.State, card: fae_client.talk.Card, mut v: ui.View<mootstone.shore.Msg>, side: f32) {
+    let k = plain(s, mut v)
+    let p = s.palette()
+    let rev = s.talk.rev
+    let ready = s.talk.can_approve(s.now_ms)
+    let face = v.style(ui.Style { bg: .Some(solid(p.surface)), border_w: 2.0, border: .Some(solid(p.heather)), radius: 18.0, pad: ui.Insets.xy(18.0, 14.0) })
+    let ask = v.style(ui.Style { color: .Some(solid(p.heather)), font: ui.Font.sized(19.0, ui.FACE_USER) })
+    v.col("question", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 4.0 } }) { mut v =>
+        v.col("card", ui.Box { gap: 10.0, style: face }) { mut v =>
+            v.describe(0u8, "Fae asks for your approval. ${card.shown}")
+            v.text("h", "Fae asks: shall I do this?", ask)
+            v.scroll("asked$rev", ui.Box { max_h: std.f32.max(v.vp().h * 0.26, 80.0) }) { mut v => v.text_box("shown", card.shown, .Fill, .Hug, k.body) }
+            v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_box("yes", "Approve", .Hug, .Fixed(40.0), press(s, mut v, ready), .Approve(rev))
+                if !ready { v.describe(ui.DISABLED, "") }
+                v.on_input { move e => once(e) }
+                v.button_box("no", "Decline", .Hug, .Fixed(40.0), v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(solid(p.line_ui)), hover_border: .Some(solid(p.accent)), bg: .Some(solid(p.surface)), color: .Some(solid(p.ink)), pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }), .Decline(rev))
+                v.on_input { move e => once(e) }
+                v.text_box("hint", if !s.front { "Click here first, to answer." } else if s.talk.end_unseen() { "Read it to the end to approve it." } else { "" }, .Fill, .Hug, k.under)
+            }
+        }
+    }
+}
+
+/// A card above the box that waits for your yes: sharing something, or asking several at once.
+priv fn card(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: f32, inner: f32) {
+    let k = plain(s, mut v)
+    let p = s.palette()
+    let face = v.style(ui.Style { bg: .Some(solid(p.surface)), border_w: 2.0, border: .Some(solid(p.accent)), radius: 18.0, pad: ui.Insets.xy(18.0, 14.0) })
+    let ask = v.style(ui.Style { color: .Some(solid(p.ink)), font: ui.Font.sized(19.0, ui.FACE_USER) })
+    v.col("agree", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 4.0 } }) { mut v =>
+        v.col("card", ui.Box { gap: 10.0, style: face }) { mut v =>
+            let ready = false
+            let yes = "Share"
+            if s.linking is .Some(since) {
+                ready = mootstone.pages.ripe(s, since)
+                yes = "Link this machine"
+                v.text("h", "Tell everyone that this machine is yours?", ask)
+                v.text_box("t", mootstone.links.WARNING, .Fill, .Hug, k.body)
+            } else if s.lends.card is .Some(c) {
+                ready = mootstone.lends.ready(s)
+                yes = match c { .Lend(_) => "Lend it", .Take(_) => "Use it" }
+                v.text("h", match c { .Lend(_) => "Lend a model", .Take(_) => "Use this model" }, ask)
+                if c is .Lend(l) && s.home is .Some(h) {
+                    v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
+                        if !l.fixed_what && s.lends.book is .Some(b) { choices(mut v, k, inner, "What", { mut out => for x in b.servers { for m in x.models { out.push((home.lend.nice(m), x.url == l.server && m == l.model, mootstone.shore.Choice.Model(x.url.clone(), m.clone()))) } } }) }
+                        if !l.fixed_who { choices(mut v, k, inner, "To", { mut out => whom(h, l.person, mut out) }) }
+                        choices(mut v, k, inner, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == l.days, mootstone.shore.Choice.Days(d))) } })
+                        choices(mut v, k, inner, "Requests", { mut out => for n in mootstone.lends.DAILY { out.push(("$n a day", n == l.requests, mootstone.shore.Choice.Daily(n))) } })
+                    } }
+                }
+                v.text_box("t", match mootstone.lends.says(s) { .Ok(x) => x.clone(), .Err(why) => why.clone() }, .Fill, .Hug, k.body)
+            } else if s.making.card is .Some(c) {
+                let who = mootstone.making.chosen(s)
+                ready = mootstone.making.ready(s)
+                yes = if who is .Some(w) { "Ask ${w.0.name}" } else { "Ask" }
+                v.text("h", if c.id.is_empty() { "Have this made?" } else { "Have this changed?" }, ask)
+                v.scroll("w", ui.Box { max_h: std.f32.max(v.vp().h * 0.2, 60.0) }) { mut v => v.text_box("t", mootstone.making.plain(c.wish, 4_000), .Fill, .Hug, k.hers) }
+                let all = mootstone.making.hands(s)
+                if all.len() > 1 { choices(mut v, k, inner, "Ask", { mut out => for x in all { out.push((x.0.name.clone(), who is .Some(w) && w.0.name == x.0.name, mootstone.shore.Choice.Hand(x.0.name.clone()))) } }) }
+                v.text_box("t", mootstone.making.terms(s), .Fill, .Hug, k.body)
+            } else if s.changing.card is .Some(c) {
+                let who = mootstone.changing.pair(s)
+                ready = mootstone.changing.ready(s)
+                yes = if who is .Some(w) { "Ask ${w.0.name}" } else { "Ask" }
+                v.text_box("h", if c.id.is_empty() { "Have MootStone changed?" } else { "Have this change read?" }, .Fill, .Hug, ask)
+                v.scroll("w", ui.Box { max_h: std.f32.max(v.vp().h * 0.2, 60.0) }) { mut v => v.text_box("t", mootstone.making.plain(c.wish, 4_000), .Fill, .Hug, k.hers) }
+                let all = mootstone.making.hands(s)
+                if all.len() > 1 { choices(mut v, k, inner, "Ask", { mut out => for x in all { out.push((x.0.name.clone(), who is .Some(w) && w.0.name == x.0.name, mootstone.shore.Choice.Hand(x.0.name.clone()))) } }) }
+                v.text_box("t", mootstone.changing.terms(s), .Fill, .Hug, k.body)
+            } else if s.handing.card is .Some(c) {
+                ready = mootstone.handing.ready(s)
+                let .Some(h) = s.home else { return }
+                yes = "Share with ${home.words.person_name(h, c.person)}"
+                v.text_box("h", if mootstone.making.app(s, c.app) is .Some(a) { "Share ${mootstone.making.name(a)}?" } else { "Share it?" }, .Fill, .Hug, ask)
+                v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.3, 120.0) }) { mut v => choices(mut v, k, inner, "With", { mut out => whom(h, c.person, mut out) }) }
+                v.text_box("t", mootstone.handing.terms(s), .Fill, .Hug, k.body)
+            } else if s.many is .Some(m) {
+                ready = mootstone.pages.ripe(s, m.since)
+                yes = if m.run { "Run on ${m.to.len()}" } else { "Ask ${m.to.len()}" }
+                v.text("h", if m.run { "Run this on all of them?" } else { "Ask all of them?" }, ask)
+                v.text_box("w", m.text, .Fill, .Hug, k.code)
+                v.text_box("t", mootstone.pages.plan(s), .Fill, .Hug, k.body)
+            } else if s.offering is .Some(o) {
+                let .Some(h) = s.home else { return }
+                ready = mootstone.pages.can_share(s)
+                v.text("h", "Share", ask)
+                v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
+                    if !o.fixed_what { choices(mut v, k, inner, "What", { mut out => for x in home.deed.things(h) { out.push((if x.machine { "${x.name}, the machine" } else { "${x.name} on ${x.host}" }, x.id == o.terms.thing, mootstone.shore.Choice.What(x.id.clone()))) } }) }
+                    if !o.fixed_who { choices(mut v, k, inner, "With", { mut out => whom(h, o.terms.person, mut out) }) }
+                    choices(mut v, k, inner, "They may", { mut out => { out.push(("message it", o.terms.message, mootstone.shore.Choice.Can(.Message))); out.push(("call it", o.terms.call, mootstone.shore.Choice.Can(.Call))) } })
+                    choices(mut v, k, inner, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == o.terms.days, mootstone.shore.Choice.Days(d))) } })
+                } }
+                v.text_box("t", match home.deed.settle(h, o.terms) { .Ok(x) => "${x.says} You can take it back at any time.", .Err(why) => why }, .Fill, .Hug, k.body)
+            }
+            v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_box("yes", yes, .Hug, .Fixed(40.0), press(s, mut v, ready), .Agree(true))
+                if !ready { v.describe(ui.DISABLED, "") }
+                v.on_input { move e => once(e) }
+                v.button_box("no", "Not now", .Hug, .Fixed(40.0), k.chip, .Agree(false))
+                v.on_input { move e => once(e) }
+            }
+        }
+    }
+}
+
+/// Everybody who can be given something, to choose from.
+priv fn whom(h: home.model.Home, chosen: str, mut out: Vec<(str, bool, mootstone.shore.Choice)>) {
+    for x in h.everyone() { if x.can_get() { out.push(("${x.name} ${home.words.marks(x)}", x.id == chosen, .Who(x.id.clone()))) } }
+}
+
+/// One line of the sharing card: what is being chosen, and what there is.
+priv fn choices(mut v: ui.View<mootstone.shore.Msg>, k: Plain, inner: f32, name: str, fill: |mut Vec<(str, bool, mootstone.shore.Choice)>| -> ()) {
+    let list: Vec<(str, bool, mootstone.shore.Choice)> = []
+    fill(mut list)
+    // Without the border of the card and the word before it.
+    let wide = inner - 38.0 - 76.0
+    v.row(name, ui.Box { gap: 8.0 }) { mut v =>
+        v.col("n", ui.Box { w: .Fixed(68.0), pad: ui.Insets { top: 8.0 } }) { mut v => v.text("t", name, k.under) }
+        v.col("all", ui.Box { gap: 6.0 }) { mut v =>
+            let from: u64 = 0
+            while from < list.len() {
+                let to = line_end(from, list.len(), wide, { i => list[i].0.len().to_f32() * 7.6 + 36.0 })
+                v.row_at("r", from, ui.Box { gap: 6.0 }) { mut v =>
+                    for i in from..to { v.col_at("c", i, ui.Box { w: .Hug }) { mut v =>
+                        v.button_box("b", x0x_base.text.clean_capped(list[i].0, 34), .Hug, .Fixed(34.0), if list[i].1 { k.on } else { k.chip }, .Choose(list[i].2.clone()))
+                        if list[i].1 { v.describe(ui.SELECTED, "") }
+                    } }
+                }
+                from = to
+            }
+        }
+    }
+}
+
+namespace mootstone.phone_view
+
+/// A round button's size.
+const ROUND: f32 = 40.0
+
+/// Keys and their repeats do nothing here: only a click calls, answers, turns the camera on or shares the screen.
+fn no_keys(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind { .Key { key: ui.KeyIn.Enter, .. } | .Key { key: ui.KeyIn.Space, .. } | .KeyUp { .. } => .Take, _ => .Pass }
+}
+
+struct Tone { bg: ui.Color, hover: ui.Color, edge: ui.Color }
+
+fn button(mut v: ui.View<mootstone.shore.Msg>, key: str, t: Tone, says: str, on: bool, move p: mootstone.phone.Press, size: f32, paint: |mut ui.canvas.Ctx| -> ()) {
+    let face = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(t.edge), bg: .Some(t.bg), hover_bg: .Some(t.hover) })
+    let by_key = !(p is .Call(_) | .Show(_, true))
+    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: face }) { mut v =>
+        v.on_click(.Phone(move p))
+        v.describe(if on { ui.SELECTED } else { 0u8 }, says)
+        v.canvas("c", ui.Size { w: 24.0, h: 24.0 }) { mut c, _ => paint(mut c) }
+    }
+    if by_key { v.on_input { move e => mootstone.shore_view.once(e) } } else { v.on_input { move e => no_keys(e) } }
+}
+
+/// Decline stands at the right end, as it does while you talk: a click that comes as one turns into the other never answers.
+fn answers(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, id: str, ready: bool, wide: bool) {
+    let p = s.palette()
+    let w = if wide { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    let base = ui.Style { corners: .Capsule, border_w: 1.0, pad: ui.Insets.xy(18.0, 9.0), text_align: .Some(.Center), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+    v.button_box("yes", "Answer", w, .Fixed(ROUND), v.style(ui.Style { bg: .Some(mootstone.shore_view.solid(p.btn_bg)), hover_bg: .Some(mootstone.shore_view.solid(p.btn_bg_hover)), color: .Some(mootstone.shore_view.solid(p.btn_ink)), border: .Some(mootstone.shore_view.solid(p.btn_bg)), ..base }), .Phone(.Answer(id.clone())))
+    if !ready { v.describe(ui.DISABLED, "") }
+    v.on_input { move e => no_keys(e) }
+    v.button_box("no", "Decline", w, .Fixed(ROUND), v.style(ui.Style { bg: .Some(mootstone.shore_view.solid(p.surface)), hover_bg: .Some(mootstone.shore_view.solid(p.surface_hover)), color: .Some(mootstone.shore_view.solid(p.ink)), border: .Some(mootstone.shore_view.solid(p.line_ui)), ..base }), .Phone(.Decline(id.clone())))
+}

@@ -1,0 +1,29 @@
+/// The hour over the loch: the sun goes over it from the one side to the other, and the moon at night, as they do where
+/// you are. The place comes from the time zone of this computer and is told to nobody.
+namespace mootstone.hours
+
+/// After so many seconds it is looked at again. The sun has gone on by half a degree, which is about its own width.
+const STEP: u64 = 120
+
+/// Where the invented home is.
+pub const LONDON: almanac.Place = almanac.Place { north: 51.508, east: -0.125 }
+
+/// Which of these it is now.
+pub fn turn(unix: u64) -> u64 { unix / STEP }
+
+/// The light over `p` in this turn. While nothing of it can be seen it stays the same, and nothing is painted again.
+pub fn light(p: almanac.Place, turn: u64) -> loch.Light {
+    let sky = almanac.at(p, (turn * STEP).to_i64())
+    let to: fn(almanac.Spot) -> f32 = { x => 0.5 + 0.43 * x.along.to_f32() }
+    let night = sky.sun.up < -16.0
+    let gone = sky.moon.up < -3.5 || sky.moon.before <= 0.0 || sky.lit < 0.01
+    let l = loch.Light { sun: if night { -16.0 } else { sky.sun.up.to_f32() }, sun_x: if night { 0.5 } else { to(sky.sun) }, sun_seen: if night { 1.0 } else { sky.sun.before.to_f32() } }
+    // It has passed its highest point, whichever way it goes.
+    l.late = 0.5 + std.f32.clamp(if sky.turned { -2.0 } else { 2.0 } * sky.sun.along.to_f32(), -0.5, 0.5) * sky.sun.before.to_f32()
+    if night { l.late = 0.0 }
+    if gone { return l }
+    loch.Light { moon: sky.moon.up.to_f32(), moon_x: to(sky.moon), lit: sky.lit.to_f32(), side: sky.side.to_f32(), moon_seen: sky.moon.before.to_f32(), ..l }
+}
+
+/// The time that the invented home was asked for, such as `2026-06-21T21:30`, in UTC.
+pub fn asked(at: str) -> Option<u64> { try { .Some((std.time.parse_rfc3339("$at:00Z")?.ns / 1_000_000_000).to_u64()) } catch { _ => .None } }

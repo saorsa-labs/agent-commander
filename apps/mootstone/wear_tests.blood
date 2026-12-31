@@ -1,0 +1,98 @@
+/// Tests of which look is worn, and when it is taken off again. No program is started.
+namespace mootstone.wear
+
+fn put(own: str, id: str, at: str, stage: mootstone.bench.Stage) needs { std.sys.Fs } {
+    let dir = mootstone.bench.folder(own, id)
+    let _ = try std.sys.Fs.make_dir_all("$dir/bin")
+    let _ = try std.sys.Fs.write_atomic("$dir/alter.json", std.bytes.of_str(std.json.encode(mootstone.bench.Alter { id: id.clone(), wish: "Green names", called: "Green names", quick: true, at: at.clone(), stage })))
+    let _ = try std.sys.Fs.write_atomic(mootstone.bench.program(own, id), std.bytes.of_str("x"))
+}
+
+test "a look is worn again at the next start, and not when it went badly or is for another version" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, desktop.Native } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/wear-test-$seed"
+        std.sys.Fs.make_dir_all("$own/changes")?
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        assert first(own, "v1") == .Plain("")
+        put(own, "change-1", "v1", .Ready)
+        assert write(own, Worn { id: "change-1", fell: 1 })
+        // It was written before there was a place for the version.
+        assert first(own, "v1") == .On("change-1")
+        // It drew itself and was closed as it should be, however often.
+        assert write(own, Worn { id: "change-1", at: "v1", begun: true, fell: 1, fresh: true })
+        well(own, "change-1")
+        assert read(own) == Worn { id: "change-1", fell: 1, at: "v1", pid: std.sys.Process.pid() }
+        // That number has a program from another folder, so the look does not run.
+        assert !here(own)
+        closed(own, "change-2")
+        assert read(own).fell == 1
+        closed(own, "change-1")
+        assert read(own) == Worn { id: "change-1", at: "v1" } && !here(own)
+        // Another version of the code.
+        assert first(own, "v2") is .Carry && read(own).id == "change-1"
+        // It never drew itself, or ended badly twice.
+        for bad in [Worn { id: "change-1", at: "v1", begun: true, fell: 1 }, Worn { id: "change-1", at: "v1", fell: 2 }] {
+            assert write(own, bad)
+            assert first(own, "v1") is .Plain(why) && why.contains("did not go well")
+            assert first(own, "v1") == .Plain("")
+        }
+        // One that is not there any more, or is not ready.
+        put(own, "change-1", "v1", .Failed)
+        for id in ["change-1", "change-7", "../../x"] { assert write(own, Worn { id: id.clone(), at: "v1" }); assert first(own, "v1") is .Plain(why) && !why.is_empty() }
+    }
+}
+
+test "a look that runs apart may stop twice, and is off after the third time" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/wear-apart-$seed"
+        std.sys.Fs.make_dir_all("$own/changes")?
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        put(own, "change-1", "v1", .Ready)
+        begun(own, "change-1")
+        // One that never drew itself is not started again.
+        assert read(own).apart && first(own, "v1") is .Plain(_) && read(own).id.is_empty()
+        begun(own, "change-1")
+        drew(own, "change-1")
+        assert first(own, "v1") == .On("change-1")
+        for _ in 0..2 { assert stopped(own, "change-1"); begun(own, "change-1"); drew(own, "change-1") }
+        assert first(own, "v1") == .On("change-1")
+        // It ran well for a while, so it is counted from the start.
+        closed(own, "change-1")
+        assert stopped(own, "change-1") && stopped(own, "change-1")
+        assert !stopped(own, "change-1") && read(own).id.is_empty()
+        // Another one that is put on begins at nothing.
+        begun(own, "change-1")
+        begun(own, "change-2")
+        assert read(own).fell == 0 && !stopped(own, "change-1")
+        assert none(own) && first(own, "v1") == .Plain("")
+    }
+}
+
+test "a look that does not start leaves on what was on" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/wear-test-$seed"
+        std.sys.Fs.make_dir_all("$own/changes")?
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        // There is no program at either place.
+        let s = Start { own: own.clone(), plain: "$own/none", args: [] }
+        let was = Worn { id: "change-1", fell: 1 }
+        assert write(own, was)
+        assert !on(s, "change-2", true, (900, 700), false) && read(own) == was
+        assert !off(s, (900, 700), false) && read(own) == was
+        // The same one again: then it is taken off, or every start would try it.
+        assert !on(s, "change-1", false, (900, 700), false) && read(own) == Worn {}
+    }
+}
+
+test "the next window gets what the first one was started with, once" {
+    assert args(["--demo", "--worn", "change-1", "--plain", "/a/MootStone", "--size", "900x700", "--wake", "--memory", "/m"]) == ["--demo", "--memory", "/m"]
+}
+
+test "a look goes under a name of its own" {
+    let list = "<dict><key>CFBundleName</key><string>MootStone</string><key>CFBundleIdentifier</key>\n<string>org.example.app</string></dict>"
+    assert renamed(list).contains("<string>org.example.app.look</string>") && renamed(list).contains("<string>MootStone</string>")
+    assert renamed("nothing") == "nothing"
+}

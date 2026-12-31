@@ -1,0 +1,345 @@
+/// The small apps that an agent makes for you: where they are kept, and the work of having one made. Each has a folder:
+///
+///     made/ID/app.json   what this app knows of it
+///     made/ID/work       where the agent works, and leaves the app as `bin/panel`
+///     made/ID/app        the app that is opened, taken from there only once the agent is done and all went well
+///     made/ID/before     the work as it was before the last change
+namespace mootstone.workshop
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Went { Begun, Well, Badly, Stopped }
+
+@derive(Eq, Show, std.Json)
+pub struct App {
+    pub id: str
+    /// What you asked for, the newest last.
+    pub wishes: Vec<str>
+    /// Who worked on it last, and how that went.
+    pub by: str = ""
+    pub went: Went = .Begun
+    /// What was said at the end.
+    pub said: str = ""
+    /// It can be opened.
+    pub ready: bool = false
+    /// What it calls itself, once it was seen.
+    pub called: str = ""
+    /// The last change can be taken back.
+    pub back: bool = false
+    /// Who gave it to you, or `""` for one that was made here.
+    pub from: str = ""
+    /// The hash of the parcel that it came in.
+    pub parcel: str = ""
+    /// What it may besides its page, out of `NEEDS`. The list lies beside the program that is opened.
+    pub needs: Vec<str> = []
+    /// When that program was put there, so that another one is noticed.
+    pub stamp: u64 = 0
+    /// Which program it was when it said its name. One that keeps watch cannot call itself something else as it goes.
+    pub named: u64 = 0
+    /// When you chose it to keep watch, in milliseconds since 1970.
+    pub chosen: u64 = 0
+    /// What it had standing on Fae's page last, and since when.
+    pub line: str = ""
+    pub line_at: u64 = 0
+}
+
+/// All that an app can have besides its page: to know which of your own machines are here, and a line on Fae's page.
+pub const NEEDS: [str; 2] = ["machines", "line"]
+/// Where an app says what it needs. It stands beside the program.
+const NEEDED: str = "needs.json"
+/// How much an app that keeps watch may keep.
+pub const MOST_KEPT: u64 = 1_048_576
+
+pub enum Chore {
+    Look
+    Drop(str)
+    /// Takes the last change back.
+    Back(str)
+    /// Writes down what an app calls itself, and which program it was.
+    Call(str, str, u64)
+    /// Finds out how to run the app that keeps watch. The number is that of its start.
+    Watch(str, u64)
+    /// Whether it has kept too much by now.
+    Weigh(str, u64)
+    /// You want this one to keep watch.
+    Choose(str, u64)
+    /// What it has standing on Fae's page, and since when.
+    Line(str, str, u64)
+    /// Tells you something through the system: the name of the app, and what it says.
+    Tell(str, str)
+    /// Finds out how to run an app, by its id, in the sandbox. The number is that of the page that waits for it.
+    Open(str, u64)
+    /// The same for a program in any folder.
+    Ready(str, u64)
+}
+
+pub enum Done {
+    Apps(Vec<App>)
+    Ready(u64, std.Result<std.sys.Command, str>)
+    Watch(u64, std.Result<std.sys.Command, str>)
+    Heavy(u64, bool)
+    Nothing
+}
+
+/// Something to be made, or changed, and the program that is to do it.
+pub struct Order {
+    pub app: App
+    pub run: Vec<str>
+    /// The folder in the home where the program keeps its own things, when a fence goes around everything else.
+    pub keeps: str = ""
+}
+
+/// Where Blood is written about, for the agent.
+pub const BLOOD: str = "https://github.com/anomalyco/blood"
+const GUIDE: str = "https://github.com/saorsa-labs/mootstone/blob/main/docs/apps.md"
+
+/// All that this app adds to your words. `skill` is the file on this computer, or where Blood is written about.
+pub fn brief(app: App, folder: str, skill: str, fenced: bool) -> str {
+    let out = app.wishes[app.wishes.len() - 1].trim().clone()
+    out.push("\n\n---\n")
+    if app.wishes.len() > 1 {
+        out.push("This is about the small app in this folder. What was asked for before, the oldest first:\n")
+        for w in app.wishes[0..app.wishes.len() - 1] { out.push("- ${w.trim()}\n") }
+        out.push("What it remembers for its owner has to survive the change.\n")
+    }
+    out.push("It is a small app that opens on a page of MootStone, a desktop app. Write it in Blood ($BLOOD), unless another language is asked for above. Blood is new, so read its skill before you write any: $skill. How such an app is made, with a whole example, is in $GUIDE\n")
+    out.push("Besides its page it can be told which of the owner's own machines are here, also while its page is closed, and have one line on Fae's page, which is how it tells the owner of something. The guide says how, under \"An app that keeps watch\". Use that only when the wish needs it.\n")
+    out.push("Work only in this folder: $folder. Test the app, use it once in your mind as its owner would, and leave it as one program, bin/panel, ready to run. ${if fenced { "Files can be changed there and in $$TMPDIR, and nowhere else, so do not try to install anything. If something is missing on this computer, stop and say what and why." } else { "If something is missing on this computer, say what and why, and ask before you install it." }} At the end, say in one or two plain sentences what you made, for somebody who does not program.")
+    out
+}
+
+/// Writes something down about an app that there is.
+fn note(own: str, id: str, how: |mut App|) needs { std.sys.Fs } { if good(id) && read(own, id) is .Some(x) { let a = x.clone(); how(mut a); keep(own, a) } }
+
+fn made(own: str) -> str { std.path.join(own, "made") }
+
+pub fn folder(own: str, id: str) -> str { "${made(own)}/$id/work" }
+
+/// The folder of the app that is opened. What it remembers belongs to this folder, so a change does not lose it.
+pub fn stage(own: str, id: str) -> str { "${made(own)}/$id/app" }
+
+fn before(own: str, id: str) -> str { "${made(own)}/$id/before" }
+
+/// An id is only ever made here, but it names a folder that can be deleted.
+fn good(id: str) -> bool { !id.is_empty() && id.len() <= 40 && std.bytes.of_str(id).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' }) }
+
+fn keep(own: str, app: App) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic("${made(own)}/${app.id}/app.json", std.bytes.of_str(std.json.encode(app))) }
+
+/// Whether there is a program in this folder.
+fn stands(dir: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/${ext_host.PROGRAM}")) { .Ok(st) => st.kind is .File && st.mode & 0o111 != 0, .Err(_) => false }
+}
+
+/// Puts what the agent made in the place of what was opened before, in one step. One that is open goes on as it is.
+fn put_up(own: str, id: str) -> bool needs { std.sys.Fs } {
+    let (from, to) = ("${folder(own, id)}/${ext_host.PROGRAM}", "${stage(own, id)}/${ext_host.PROGRAM}")
+    if !stands(folder(own, id)) { return false }
+    try {
+        std.sys.Fs.make_dir_all("${stage(own, id)}/bin")?
+        let bytes = std.sys.Fs.read(from)?
+        let _ = try std.sys.Fs.remove("$to.new")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$to.new"), std.sys.OpenHow.CreateNew, 0x01EDu32)?
+        let done = try std.sys.Fs.write_all(fd, bytes.view_of())
+        std.sys.Fs.close(move fd)?
+        done?
+        // The list of the one before never stays for the one after it.
+        std.sys.Fs.write_atomic("${stage(own, id)}/$NEEDED", std.bytes.of_str(std.json.encode(needs(folder(own, id)))))?
+        std.sys.Fs.rename("$to.new", to)?
+        true
+    } catch { _ => false }
+}
+
+/// What the app in this folder says that it needs. What there is not is left out.
+fn needs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = try { std.json.decode<Vec<str>>(std.text.from_utf8_slice(std.sys.Fs.read_regular_bounded_nofollow("$dir/$NEEDED", 4_096)?.view_of())?)? } catch { _ => return [] }
+    [x.clone() for x in NEEDS if all.contains(x)]
+}
+
+/// How much is in a folder. It stops counting once that is more than an app may keep.
+fn weight(dir: str, deep: u64) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => [] } {
+        // A name takes room too.
+        sum += 256
+        match try std.sys.Fs.stat("$dir/${e.name}") {
+            .Ok(st) => if st.kind is .Dir { sum += if deep == 0 { MOST_KEPT } else { weight("$dir/${e.name}", deep - 1) } } else { sum += st.len }
+            .Err(_) => {}
+        }
+        if sum > MOST_KEPT { break }
+    }
+    sum
+}
+
+/// Whether an app has kept more than it may.
+fn heavy(own: str, apart: str, id: str) -> bool needs { std.sys.Fs } {
+    let real = try { std.sys.Fs.resolve(stage(own, id))? } catch { _ => return false }
+    weight(std.path.join(apart, ext_host.own_name(real)), 8) > MOST_KEPT
+}
+
+/// Copies the work, so that a change can be taken back. The disk shares what is the same, where it can.
+fn remember(own: str, id: str) needs { std.sys.Fs, std.sys.Process } {
+    // After one that failed, the work goes back to what was good, so that this is never lost under what was not.
+    if stands(before(own, id)) && read(own, id) is .Some(a) && !(a.went is .Well) {
+        let gone = "${made(own)}/$id/gone"
+        let _ = try std.sys.Fs.remove_tree(gone)
+        if (try std.sys.Fs.rename(folder(own, id), gone)).is_err() { return }
+        copy(before(own, id), folder(own, id))
+        // What did not work is still better than nothing.
+        if !stands(folder(own, id)) { let _ = try std.sys.Fs.rename(gone, folder(own, id)) }
+        let _ = try std.sys.Fs.remove_tree(gone)
+        return
+    }
+    let _ = try std.sys.Fs.remove_tree(before(own, id))
+    if !stands(folder(own, id)) { return }
+    copy(folder(own, id), before(own, id))
+}
+
+/// Into a folder that is not there yet. It is there whole afterwards, or not at all.
+fn copy(from: str, to: str) needs { std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command("/bin/cp")
+    cmd.args = [if std.os.target() is .MacOs { "-Rpc" } else { "-Rp" }, from.clone(), to.clone()]
+    if !((try std.sys.Process.run_status(cmd)) is .Ok(r) && r.status is .Code(0)) { let _ = try std.sys.Fs.remove_tree(to) }
+}
+
+/// Puts the work back as it was before the last change.
+fn take_back(own: str, id: str) needs { std.sys.Fs } {
+    if !good(id) || !stands(before(own, id)) { return }
+    let .Some(a) = read(own, id) else { return }
+    let gone = "${made(own)}/$id/gone"
+    let _ = try std.sys.Fs.remove_tree(gone)
+    if (try std.sys.Fs.rename(folder(own, id), gone)).is_err() { return }
+    if (try std.sys.Fs.rename(before(own, id), folder(own, id))).is_err() { let _ = try std.sys.Fs.rename(gone, folder(own, id)); return }
+    let _ = try std.sys.Fs.remove_tree(gone)
+    // Otherwise what is opened stays as it was, and so does what is said of it.
+    if !put_up(own, id) { return }
+    if a.wishes.len() > 1 { a.wishes.truncate(a.wishes.len() - 1) }
+    a.went = .Well
+    a.said = "This is how it was before the last change."
+    keep(own, a)
+}
+
+/// The code of what is opened now, to be given to somebody else: where the agent worked, or what it was before a
+/// change that failed.
+pub fn source(own: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    if own.is_empty() || !good(id) || !(read(own, id) is .Some(a) && a.from.is_empty()) { return .None }
+    let now = std.sys.Fs.read_regular_bounded_nofollow("${stage(own, id)}/${ext_host.PROGRAM}", parcel.MOST_ONE) ?? return .None
+    for dir in [folder(own, id), before(own, id)] {
+        if (try std.sys.Fs.read_regular_bounded_nofollow("$dir/${ext_host.PROGRAM}", parcel.MOST_ONE)) is .Ok(x) { if x.view_of() == now.view_of() { return .Some(dir.clone()) } }
+    }
+    .None
+}
+
+/// Keeps an app that somebody gave you, in a new folder. The same one is not kept twice.
+pub fn receive(own: str, p: parcel.Parcel, hash: str, who: str) -> std.Result<str, str> needs { std.sys.Fs } {
+    if own.is_empty() || !home.passing.is_hash(hash) { return .Err("There is no place for it.") }
+    for a in all(own) { if a.parcel == hash { return .Ok(a.id.clone()) } }
+    let id = "app-given-${hash[..24]}"
+    let _ = try std.sys.Fs.create_dir_mode(own, 0o700)
+    // What a broken start left behind is this app's own, for its name is.
+    let _ = try std.sys.Fs.remove_tree("${made(own)}/$id")
+    if (try std.sys.Fs.make_dir_all("${made(own)}/$id")) is .Err(_) { return .Err("There is no place for it.") }
+    let well = try { parcel.lay(p, folder(own, id))?; put_up(own, id) } catch { _ => false }
+    if !well { let _ = try std.sys.Fs.remove_tree("${made(own)}/$id"); return .Err("It could not be kept.") }
+    keep(own, App { id: id.clone(), wishes: [if p.words.is_empty() { p.name.clone() } else { p.words.clone() }], went: .Well, called: p.name.clone(), from: who.clone(), parcel: hash.clone(), ready: true })
+    if read(own, id).is_none() { let _ = try std.sys.Fs.remove_tree("${made(own)}/$id"); return .Err("It could not be kept. Is the disk full?") }
+    .Ok(id)
+}
+
+fn read(own: str, id: str) -> Option<App> needs { std.sys.Fs } { try { .Some(std.json.decode<App>(std.sys.Fs.read_text("${made(own)}/$id/app.json")?)?) } catch { _ => .None } }
+
+/// The newest first.
+fn all(own: str) -> Vec<App> needs { std.sys.Fs } {
+    let out: Vec<App> = []
+    if own.is_empty() { return out }
+    for e in try { std.sys.Fs.list(made(own))? } catch { _ => [] } {
+        if !good(e.name) { continue }
+        let .Some(a) = read(own, e.name) else { continue }
+        if a.id != e.name || a.wishes.is_empty() { continue }
+        settle(own, mut a)
+        out.push(a)
+    }
+    out.sort_by({ a, b => b.id.cmp(a.id) })
+    out
+}
+
+/// What can be done with it now.
+fn settle(own: str, mut a: App) needs { std.sys.Fs } {
+    a.ready = stands(stage(own, a.id)) || (a.went is .Well && put_up(own, a.id))
+    a.back = stands(before(own, a.id)) && a.went is .Well
+    // What a friend gave you is a program that nobody here built, so it gets nothing besides its page.
+    a.needs = if a.from.is_empty() { needs(stage(own, a.id)) } else { [] }
+    a.stamp = match try std.sys.Fs.stat("${stage(own, a.id)}/${ext_host.PROGRAM}") { .Ok(st) => st.modified.ns.to_u64(), .Err(_) => 0 }
+}
+
+pub fn chore(own: str, c: Chore, path: str = "") -> Done needs { std.sys.Fs, std.sys.Process } {
+    let apart = if own.is_empty() { "" } else { std.path.join(own, "apart") }
+    match c {
+        .Look => {}
+        .Drop(id) => if good(id) && !own.is_empty() {
+            // What it remembers goes too.
+            if (try std.sys.Fs.resolve(stage(own, id))) is .Ok(real) { let _ = try std.sys.Fs.remove_tree(std.path.join(apart, ext_host.own_name(real))) }
+            let _ = try std.sys.Fs.remove_tree("${made(own)}/$id")
+        }
+        .Back(id) => take_back(own, id)
+        .Call(id, called, stamp) => note(own, id, { mut a => a.called = called.clone(); a.named = stamp })
+        .Choose(id, at) => note(own, id, { mut a => a.chosen = at })
+        .Line(id, line, at) => note(own, id, { mut a => a.line = line.clone(); a.line_at = at })
+        .Watch(id, n) => return .Watch(n, if !good(id) { .Err("There is no such app.") } else if heavy(own, apart, id) { .Err(mootstone.watch.HEAVY) } else { ext_host.prepare(std.os.target(), stage(own, id), apart) })
+        .Tell(called, what) => { if std.os.target() is .Linux { mootstone.watch.notice(path, called, what) }; return .Nothing }
+        .Weigh(id, n) => return .Heavy(n, good(id) && heavy(own, apart, id))
+        .Open(id, n) => return .Ready(n, if good(id) { ext_host.prepare(std.os.target(), stage(own, id), apart) } else { .Err("There is no such app.") })
+        .Ready(dir, n) => return .Ready(n, ext_host.prepare(std.os.target(), dir, apart))
+    }
+    .Apps(all(own))
+}
+
+/// Has things made, one after another, until the channel closes. `made` gets each of them when it is over, well or not.
+pub fn run(own: str, around: mootstone.desk.Around, orders: std.sync.Channel<Order>, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>, made: std.sync.Channel<App>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let o = try { orders.recv()? } catch { _ => return }
+        let _ = made.send(make(own, around, o, answers, tell))
+    }
+}
+
+fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let a = o.app.clone()
+    let dir = folder(own, a.id)
+    if !begun(own, a) { a.went = .Badly; a.said = mootstone.making.say(.WontStart, a.by); return a }
+    let blood = "${around.homes.home}/.blood/toolchains"
+    let skill = "$blood/v$TOOLCHAIN/share/skill/SKILL.md"
+    let path = local_discovery.tools.path(std.os.target(), around.path, around.homes.home, around.homes.appdata)
+    let fenced = !o.keeps.is_empty()
+    let r = acp.work.work(acp.work.Job {
+        run: o.run.clone()
+        path
+        cwd: dir.clone()
+        prompt: brief(a, dir, if std.sys.Fs.exists(skill) ?? false { skill } else { BLOOD }, fenced)
+        reads: [blood]
+        fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone(), helper: acp.fence.is_antigravity(o.run) }) } else { .None }
+    }, answers, tell)
+    // Only what was finished takes the place of what was there.
+    let up = r.is_ok() && put_up(own, a.id)
+    a.went = match r { .Ok(_) => if up { .Well } else { .Badly }, .Err(.Stopped) => .Stopped, .Err(_) => .Badly }
+    a.said = match r { .Ok(said) => mootstone.making.plain(said, 4_000), .Err(why) => mootstone.making.say(why, a.by) }
+    settle(own, mut a)
+    // It went on while it was being changed.
+    if read(own, a.id) is .Some(x) { a.called = x.called.clone(); a.named = x.named; a.chosen = x.chosen; a.line = x.line.clone(); a.line_at = x.line_at }
+    // The one that was made last keeps watch, until you choose another.
+    if a.chosen == 0 && a.went is .Well && a.needs.contains("line") { a.chosen = (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+    keep(own, a)
+    a
+}
+
+/// Makes its folder and writes down what it is to be.
+fn begun(own: str, a: App) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if own.is_empty() || !good(a.id) || a.wishes.is_empty() { return false }
+    let _ = try std.sys.Fs.create_dir_mode(own, 0o700)
+    // A new one never takes the folder of another.
+    if a.wishes.len() == 1 && (std.sys.Fs.exists("${made(own)}/${a.id}") ?? true) { return false }
+    if (try std.sys.Fs.make_dir_all(folder(own, a.id))) is .Err(_) { return false }
+    if a.wishes.len() > 1 { remember(own, a.id) }
+    keep(own, a)
+    true
+}
+
+/// The version of Blood that such apps are written for. `workspace.blood` pins the same.
+const TOOLCHAIN: str = "0.0.26"

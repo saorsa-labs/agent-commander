@@ -1,0 +1,484 @@
+/// Tests of a look on its way from one friend to another: what is in the parcel, what is refused, and what is worn
+/// before, with and after it. A few lines of shell stand in for the plain MootStone, and nothing is built.
+namespace mootstone.guest
+
+const SRC: str = "https://example.org/x.git"
+const VIEW: mootstone.quick.View = mootstone.quick.View { w: 1280, h: 800, dark: false, crowd: 0 }
+
+/// The plain MootStone: it writes down what the program of the look says is wrong, and copies a picture.
+const PLAIN: str = r#"#!/bin/sh
+here=$(dirname "$0"); through=; over=; shot=
+while [ $# -gt 0 ]; do case "$1" in --through) through=$2; shift;; --look-over) over=$2; shift;; --picture) shot=$2; shift;; esac; shift; done
+if [ -n "$over" ]; then { cat "$here/own-faults" 2>/dev/null; [ -z "$through" ] || "$through/bin/mootstone"; echo done; } > "$over"; echo '{"all":[]}' > "$over.json"; fi
+[ -z "$shot" ] || cp "$here/pic.png" "$shot"
+"#
+
+priv fn src(at: str) -> mootstone.bench.Source { mootstone.bench.Source { url: SRC, at: at.clone() } }
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.make_dir_all(path[..path.rfind("/") ?? 0]); assert (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))) is .Ok(_) }
+
+priv fn runs(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(path[..path.rfind("/") ?? 0])
+    let _ = try std.sys.Fs.remove(path)
+    let well = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0x01EDu32)?
+        defer { let _ = try std.sys.Fs.close(move fd) }
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        true
+    } catch { _ => false }
+    assert well
+}
+
+/// A home with nothing in it but the code of "v1", which says a word of its own.
+priv fn house() -> str needs { std.sys.Fs } {
+    let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+    let own = "/tmp/guest-$seed"
+    for p in change.LOOKS { write("${mootstone.bench.clean_at(own, src("v1"))}/$p", "// The harbour.\nfn a() {}\n") }
+    own
+}
+
+/// A look that changes these files of plain MootStone, or of the look `on`.
+priv fn made(own: str, id: str, sides: Vec<(str, str, str)>, on: str = "", how: |mut mootstone.bench.Alter|) needs { std.sys.Fs } {
+    let dir = mootstone.bench.folder(own, id)
+    let a = mootstone.bench.Alter { id: id.clone(), wish: "for my sister Rowan, who misses October", called: "Autumn", said: "The hills are red now.\nMore of it.", stage: .Ready, quick: true, apart: true, at: "v1", on: on.clone(), rev: "r$id" }
+    how(mut a)
+    let l = mootstone.lasting.Layer { sides: [change.Side { path: x.0.clone(), was: x.1.clone(), now: x.2.clone() } for x in sides], w: 1280, h: 800 }
+    write("$dir/layer.json", std.json.encode(l))
+    // What it changes in plain MootStone, with all that is beneath it.
+    let c = change.Change { base: "v1", edits: [] }
+    for p in change.LOOKS {
+        let now = "// The harbour.\nfn a() {}\n"
+        for x in mootstone.lasting.chain(own, a.below()) { if mootstone.lasting.layer(mootstone.bench.folder(own, x.id)) is .Some(b) { for y in b.sides { if y.path == p { now = y.now.clone() } } } }
+        for y in l.sides { if y.path == p { now = y.now.clone() } }
+        if now != "// The harbour.\nfn a() {}\n" { c.edits.push(change.Edit { path: p.clone(), was: sha("// The harbour.\nfn a() {}\n"), now: .Some(now) }) }
+    }
+    c.edits.sort_by({ x, y => x.path.cmp(y.path) })
+    let packed = change.pack(c) catch { _ => [] }
+    write("$dir/change.json", packed.to_str() catch { _ => "" })
+    for n in ["was", "with"] { write("$dir/$n.json", "{\"all\":[]}") }
+    runs("$dir/bin/mootstone", "#!/bin/sh\necho 'Some names are cut.'\n")
+    write("$dir/alter.json", std.json.encode(a))
+}
+
+const HILLS: str = "// The harbour.\nfn a() { red() }\n"
+const PLAINLY: str = "// The harbour.\nfn a() {}\n"
+
+priv fn autumn(own: str) needs { std.sys.Fs } { made(own, "change-1", [(change.LOOKS[0].clone(), PLAINLY, HILLS)]) { mut a => {} } }
+
+priv fn gives(id: str = "change-1") -> Giving { Giving { id: id.clone(), name: "Autumn", words: "The hills are red now.", names: ["Rowan", "Tam Heron", "Heron"], src: src("v1") } }
+
+/// Someone with the stand-in for the plain MootStone, and without what it takes to build one.
+priv fn friend(own: str, at: str = "v1") -> mootstone.bench.Bench needs { std.sys.Fs } {
+    runs("$own/plain/mootstone", PLAIN)
+    let red: Vec<u8> = []
+    for _ in 0..64 * 40 { for x in [200u8, 80, 40, 255] { red.push(x) } }
+    let png = image.png_encode(image.Image { w: 64, h: 40, pixels: move red }) catch { _ => [] }
+    assert (try std.sys.Fs.write_atomic("$own/plain/pic.png", png.view_of())) is .Ok(_)
+    mootstone.bench.Bench { own: own.clone(), around: mootstone.desk.Around { homes: x0x_base.places.Homes { home: own.clone() }, path: "/usr/bin:/bin", env: [], plain: "$own/plain/mootstone" }, src: src(at), tools: "$own/.blood/toolchains" }
+}
+
+/// Has it made ready: `""`, or why it is not.
+priv fn ready(b: mootstone.bench.Bench, id: str) -> (mootstone.bench.Alter, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let a = mootstone.bench.read(b.own, id) ?? mootstone.bench.Alter { id: "", wish: "" }
+    let orders = std.sync.Channel.new<acp.work.Order>(1)
+    defer std.sync.Channel.release(move orders)
+    let tell = std.sync.Channel.new<mootstone.bench.Told>(64)
+    defer std.sync.Channel.release(move tell)
+    let why = try { b.guest(mut a, VIEW, orders, tell)?; "" } catch { x => if x.why.is_empty() { "stopped" } else { x.why.clone() } }
+    if why.is_empty() { mootstone.bench.keep(b.own, a) }
+    (a, why)
+}
+
+test "a parcel has neither what was said nor a name in it, and comes out as it went in" {
+    provide { std.sys.SystemFs } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        autumn(own)
+        let .Ok(bytes) = pack(own, gives(), own) else { assert false; return }
+        let text = (try { std.compress.gzip.decompress(bytes.view_of(), MOST_TEXT)?.to_str()? } catch { _ => "" }).lower()
+        for no in ["sister", "october", "rowan", own.clone(), "wish"] { assert !text.contains(no) }
+        let .Ok(p) = open(bytes.view_of()) else { assert false; return }
+        assert p.name == "Autumn" && p.words == "The hills are red now." && p.at == "v1" && p.system == here() && p.faces.is_empty()
+        assert p.layer.sides == [change.Side { path: change.LOOKS[0].clone(), was: PLAINLY, now: HILLS }] && p.layer.w == 1280
+        assert unpacked(p) is .Some(x) && x.view_of() == std.bytes.of_str("#!/bin/sh\necho 'Some names are cut.'\n")
+        // Where the program tells of the home it stays here, and the rest goes.
+        runs("${mootstone.bench.folder(own, "change-1")}/bin/mootstone", "$own/x")
+        let .Ok(bare) = pack(own, gives(), "/none") else { assert false; return }
+        assert open(bare.view_of()) is .Ok(p) && p.program.is_empty()
+    }
+}
+
+test "a look that lies on another goes with all that is beneath it" {
+    provide { std.sys.SystemFs } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        autumn(own)
+        made(own, "change-2", [(change.LOOKS[0].clone(), HILLS, "// The harbour.\nfn a() { gold() }\n"), (change.LOOKS[6].clone(), PLAINLY, "// Hats.\n")], "change-1") { mut a => {} }
+        let .Ok(bytes) = pack(own, gives("change-2"), own) else { assert false; return }
+        let .Ok(p) = open(bytes.view_of()) else { assert false; return }
+        assert p.layer.sides.len() == 2 && p.layer.sides[0].was == PLAINLY && p.layer.sides[0].now.contains("gold")
+        // One that is not what its program was built from does not go.
+        write("${mootstone.bench.folder(own, "change-1")}/change.json", "{}")
+        write("${mootstone.bench.folder(own, "change-2")}/change.json", "{}")
+        assert pack(own, gives("change-2"), own) is .Err(_)
+    }
+}
+
+test "a name of your home keeps a look here, unless MootStone says that word itself" {
+    provide { std.sys.SystemFs } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        for (now, well) in [("fn a() { say(\"ROWAN\") }\n", false), ("fn a() { for_rowan() }\n", false), ("fn a() { rowans() }\n", true), ("// Tam, and a heron\n", false), ("// the harbour, again\n", true)] {
+            made(own, "change-1", [(change.LOOKS[1].clone(), PLAINLY, now.clone())]) { mut a => {} }
+            let g = gives()
+            g.names.push("Harbour")
+            let got = pack(own, g, own)
+            assert got.is_ok() == well
+            if !well { assert got is .Err(why) && why.contains("name in it, so it stays here.") }
+        }
+        assert pack(own, Giving { words: "Rowan likes it.", ..gives() }, own) is .Err(why) && why == "It has Rowan's name in it, so it stays here."
+    }
+    let s = mootstone.shore.State {}
+    s.take(home.model.make(home.demo.full(), home.demo.NOW), "20:41")
+    let all = names(s)
+    assert all.contains("Rowan") && all.contains("Isla") && !all.any({ x => x.contains("·") || x.trim().is_empty() })
+}
+
+test "what is not as it should be is refused with a sentence" {
+    provide { std.sys.SystemFs } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        autumn(own)
+        let .Ok(file) = pack(own, gives(), own) else { assert false; return }
+        let .Ok(p) = open(file.view_of()) else { assert false; return }
+        let bad: Vec<Parcel> = []
+        let change_it: Vec<Parcel> = [p.clone() for _ in 0..12]
+        change_it[0].v = 2
+        change_it[1].layer.sides[0].path = "../../x"
+        change_it[2].layer.sides[0].path = "apps/mootstone/main.blood"
+        change_it[3].layer.sides.push(p.layer.sides[0].clone())
+        change_it[4].layer.sides = []
+        change_it[5].layer.w = 90_000
+        change_it[6].faces = ["😀", "🎉", "🍂", "🌊", "🚣", "🌙", "⭐", "🔥", "🦆"]
+        change_it[7].faces = ["Rowan"]
+        change_it[8].was = "x"
+        change_it[9].at = "v1; rm"
+        change_it[10].layer.sides[0].now = "x".repeat(change.MOST_ONE + 1)
+        change_it[11].layer.sides[0].now = PLAINLY
+        for x in change_it { assert open(folded(x).view_of()) is .Err(why) && why.ends_with(".") }
+        assert open(folded(change_it[0]).view_of()) is .Err(why) && why.contains("later MootStone")
+        assert open(std.bytes.of_str("no gzip")) is .Err(_)
+        // One thing more in it than is known.
+        let more = std.json.encode(p).replace("{\"v\":1,", "{\"v\":1,\"more\":1,")
+        assert open(std.compress.gzip.compress(std.bytes.of_str(more)).view_of()) is .Err(_)
+        let file = folded(p.clone())
+        let hash = change.id(file.view_of())
+        write("$own/came.gz", "x")
+        let g = mootstone.handing.Gift { sha256: hash.clone(), with: "a", mine: false, name: "Autumn", size: 1, step: .Coming, change: true, look: true }
+        assert mootstone.handing.keep(own, g, "Rowan", "$own/came.gz") == .Err(mootstone.handing.WRONG)
+        assert receive(own, file.view_of(), "../x", "Autumn", "", "Rowan") is .Err(_)
+    }
+}
+
+test "a face is one emoji, and there are at most eight" {
+    for x in ["😀", "❤️", "👍🏽", "👩‍🚀", "🏳️‍🌈", "🇮🇪", "⭐", "☕"] { assert home.faces.one(x) }
+    for x in ["", "a", "Rowan", "😀😀", "😀 ", "✓", "✔️", "✅", "✎", "\u{200d}", "🇮", "🏽", "1", "😀\n", "😀\u{202e}", "👩‍"] { assert !home.faces.one(x) }
+    assert faces_ok([]) && faces_ok(["😀", "🎉"]) && !faces_ok(["😀", "😀"]) && !faces_ok(["😀", "🎉", "🍂", "🌊", "🚣", "🌙", "⭐", "🔥", "🦆"])
+}
+
+/// The parcel comes from Rowan and is kept: the id of the look.
+priv fn brings(to: str, p: Parcel) -> str needs { std.sys.Fs } { let f = folded(p); if receive(to, f.view_of(), change.id(f.view_of()), "Autumn", "The hills are red now.", "Rowan") is .Ok(id) { id } else { "" } }
+
+test "without tools the program that came along is taken, and the plain MootStone judges it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let (own, to) = (house(), house())
+        defer { for x in [own, to] { let _ = try std.sys.Fs.remove_tree(x) } }
+        autumn(own)
+        let .Ok(file) = pack(own, gives(), own) else { assert false; return }
+        let .Ok(p) = open(file.view_of()) else { assert false; return }
+        p.faces = ["🍂"]
+        let b = friend(to)
+        let id = brings(to, p)
+        assert mootstone.bench.good(id) && mootstone.bench.read(to, id) is .Some(a) && given(a) && a.stage is .Here && a.faces == ["🍂"] && a.from == "Rowan"
+        // Nothing of it runs before it is asked for.
+        assert !mootstone.lasting.there(mootstone.bench.program(to, id))
+        let (a, why) = ready(b, id)
+        assert why == ""
+        assert a.stage is .Ready && a.brought && a.apart && a.guest && a.at == "v1" && a.flaw == "Some names are cut."
+        assert pictures(to, id).len() == 2 && !mootstone.lasting.there("${mootstone.bench.folder(to, id)}/given.gz")
+        assert mootstone.bench.all(to, "").any({ x => x.id == id && x.stage is .Ready })
+        // The same one is there already.
+        assert brings(to, p) == id && mootstone.bench.read(to, id) is .Some(x) && x.stage is .Ready
+        // What plain MootStone does itself is no fault of it.
+        write("$to/plain/own-faults", "Some names are cut.\n")
+        let q = p.clone()
+        q.name = "Another"
+        let (x, why) = ready(b, brings(to, q))
+        assert x.flaw == "" && why == ""
+        // What may not be is a reason to refuse it.
+        for (says, part) in [("!it covers the marks", "It covers the marks."), (mootstone.looking.WHOLE, "more than draw your loch")] {
+            let x = p.clone()
+            x.program = std.enc.base64_str(std.compress.gzip.compress(std.bytes.of_str("#!/bin/sh\ncat <<'X'\n$says\nX\n")).view_of(), .Standard)
+            let (_, why) = ready(b, brings(to, x))
+            assert why.contains(part)
+        }
+        for (x, part) in [(Parcel { system: "macos-other", ..p.clone() }, "another kind of computer"), (Parcel { at: "v2", ..p.clone() }, "Rowan can give it to you again once both have the same."), (Parcel { program: "", ..p.clone() }, "nothing on this computer"), (Parcel { program: "??", ..p.clone() }, "understood")] {
+            let id = brings(to, x)
+            let (_, why) = ready(b, id)
+            assert why.contains(part) && !mootstone.lasting.there(mootstone.bench.program(to, id))
+        }
+    }
+}
+
+priv fn does(mut s: mootstone.shore.State, move m: mootstone.shore.Msg) { let cmds = ui.Cmds.new<mootstone.shore.Msg>(); mootstone.shore.on(mut s, move m, mut cmds) }
+
+priv fn posed() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, still: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    s.changing.source = .Some(src("v1"))
+    s.changing.read = true
+    s.tools = .Some([])
+    s.jobs = []
+    s
+}
+
+priv fn blocks(s: mootstone.shore.State) -> Vec<mootstone.shore.Block> {
+    let out: Vec<mootstone.shore.Block> = []
+    if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
+    out
+}
+priv fn says(s: mootstone.shore.State, part: str) -> bool { blocks(s).any({ b => match b { .Say(t) | .Hint(t) | .Theirs(t, _) | .Mine(_, t) => t.contains(part), _ => false } }) }
+priv fn push(mut s: mootstone.shore.State, name: str) -> bool {
+    for b in blocks(s) { if b is .Press(all) { for x in all { if x.0 == name { does(mut s, .Do(x.1.clone())); return true } } } }
+    false
+}
+
+/// What goes out next: the text of a letter.
+priv fn posted(mut s: mootstone.shore.State) -> str {
+    let got = ""
+    for j in move std.mem.take(mut s.jobs) { match move j { .Send(_, l) => got = l.text.clone(), other => s.jobs.push(move other) } }
+    got
+}
+priv fn gets(mut s: mootstone.shore.State, agent: str, id: u64, text: str) {
+    s.unix_ms += 1_000
+    let talks = std.mem.take(mut s.talks)
+    let line = home.act.Line { id, mine: false, to: "", text: home.act.said(text), at_ms: s.unix_ms, state: "" }
+    match talks.find_index({ t => t.agent == agent }) { .Some(i) => talks[i].lines.push(move line), .None => talks.push(home.letters.Talk { agent: agent.clone(), newest: id, lines: [move line] }) }
+    mootstone.pages.listen(mut s, move talks, [])
+}
+priv fn carries(mut s: mootstone.shore.State) -> Option<mootstone.handing.Errand> {
+    let got: Option<mootstone.handing.Errand> = .None
+    for j in move std.mem.take(mut s.jobs) { match move j { .Carry(e) => got = .Some(move e), other => s.jobs.push(move other) } }
+    got
+}
+
+test "a look goes from one friend to the other, and one question is asked" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = posed()
+        if !mootstone.changing.can(s) { return }
+        let (own, to) = (house(), house())
+        defer { for x in [own, to] { let _ = try std.sys.Fs.remove_tree(x) } }
+        autumn(own)
+        // Whoever made it shares it with Rowan.
+        s.changing.all = mootstone.bench.all(own, "")
+        s.go_to(.Changed("change-1"))
+        assert push(mut s, "Share it")
+        mootstone.handing.choose(mut s, "u-rowan")
+        assert mootstone.handing.terms(s).contains("Nothing you said goes along")
+        s.now_ms += mootstone.shore.DWELL_MS
+        does(mut s, .Agree(true))
+        let .Some(.Wrap(g)) = carries(mut s) else { assert false; return }
+        assert g.name == "Autumn" && g.words == "The hills are red now." && g.names.contains("Rowan")
+        let n: mootstone.handing.News = .Packed("change-1", mootstone.handing.pack_look(own, g, own))
+        assert n is .Packed(_, .Ok(t)) && t.look && t.change && t.system == here()
+        mootstone.pages.hear(mut s, .Carried(move n))
+        let letter = posted(mut s)
+        assert letter.contains("I changed how my loch looks") && !letter.contains("sister")
+        let .Some(.Offer(t)) = home.passing.read(letter) else { assert false; return }
+        // It comes to a friend, who sees the boat and does nothing yet.
+        let r = posed()
+        gets(mut r, "a-rowan", 41, letter)
+        let brought: fn(mootstone.shore.State) -> bool = { r => r.home is .Some(h) && h.who("u-rowan") is .Some(p) && mootstone.handing.brings(r, p) }
+        assert brought(r)
+        go_on(mut r)
+        assert r.changing.tasks.is_empty() && carries(mut r) is .None
+        r.go_to(.Person("u-rowan"))
+        assert says(r, "changed how their loch looks, and you can have it too.")
+        mootstone.handing.boat(mut r, "u-rowan")
+        assert home.passing.read(posted(mut r)) == .Some(.Want(t.sha256.clone())) && !brought(r)
+        assert r.kept.gifts.len() == 1 && r.kept.gifts[0].look && r.kept.gifts[0].change
+        // x0x brings the file.
+        let path = mootstone.handing.parcel_file(own, t.sha256)
+        let kept = mootstone.handing.keep(to, r.kept.gifts[0], "Rowan", path)
+        let .Ok(id) = kept else { assert false; return }
+        mootstone.handing.hear(mut r, .Kept(t.sha256.clone(), "a-rowan", .Ok(id.clone())))
+        assert home.passing.read(posted(mut r)) == .Some(.Got(t.sha256.clone()))
+        mootstone.changing.found(mut r, .All(mootstone.bench.all(to, "")))
+        r.jobs = []
+        go_on(mut r)
+        assert r.changing.now == id && r.changing.tasks.len() == 1 && r.changing.tasks[0] is .Guest(a, v) && a.id == id && v.w == 1280
+        assert says(r, "It is put together on this computer") && push(mut r, "Stop") && r.changing.stop
+        // It is ready, and there are two pictures of it.
+        let (a, why) = ready(friend(to), id)
+        assert why == ""
+        mootstone.changing.hear(mut r, .Over(a))
+        r.jobs = []
+        go_on(mut r)
+        assert r.changing.now == "" && r.jobs.any({ j => j is .Change(_, .Pictures(x)) && x == id })
+        mootstone.changing.found(mut r, mootstone.changing.chore(to, "", .Pictures(id.clone())))
+        assert r.guest.came is .Some((x, two)) && x == id && two.len() == 2
+        let view = mootstone.phone.View { id: ui.ImageId.none(), w: 64, h: 40 }
+        r.guest.came = .None
+        r.guest.id = id.clone()
+        r.guest.before = .Some(view)
+        r.guest.now = .Some(view)
+        for page in [home.words.Topic.Person("u-rowan"), .Changed(id.clone())] {
+            r.go_to(page.clone())
+            assert blocks(r).any({ b => b is .Own }) && says(r, "This is MootStone's own picture, with invented people.") && says(r, "it can send nothing") && says(r, "It was put together on Rowan's computer.") && says(r, "Some names are cut.")
+            for no in ["Try it", "Have it read", "Share it", "Ask again"] { assert !push(mut r, no) }
+        }
+        // It is theirs, so it does not go on to anybody else.
+        assert mootstone.changing.one(r, id) is .Some(a) && !mootstone.changing.gives(r, a)
+        r.go_to(.Person("u-rowan"))
+        let left = r.wish.wear.clone()
+        assert left is .None && push(mut r, "Put it on") && r.wish.wear == .Some(id.clone())
+        r.wish.wear = .None
+        assert push(mut r, "Leave it") && r.changing.all.is_empty() && r.kept.gifts[0].step is .Declined && r.jobs.any({ j => j is .Change(_, .Drop(x)) && x == id })
+        assert posted(mut r) == "" && says(r, "You left it.") && push(mut r, "Look at it after all") && r.kept.gifts[0].step is .Asked
+    }
+}
+
+test "after a restart one that waits is made ready, and one that you stopped is not" {
+    let s = posed()
+    if !mootstone.changing.can(s) { return }
+    s.changing.read = false
+    go_on(mut s)
+    assert s.jobs.is_empty()
+    s.kept.gifts = [mootstone.handing.Gift { sha256: "ab${"0".repeat(62)}", with: "a-rowan", mine: false, name: "Autumn", size: 9, step: .Kept, change: true, look: true, app: "change-given-1" }]
+    go_on(mut s)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Change(_, .Look)
+    let a = mootstone.bench.Alter { id: "change-given-1", wish: "Autumn", called: "Autumn", quick: true, guest: true, from: "Rowan", stage: .Stopped }
+    s.changing.all = [a.clone()]
+    go_on(mut s)
+    assert s.changing.tasks.is_empty()
+    s.go_to(.Changed("change-given-1"))
+    assert push(mut s, "Try once more") && s.changing.tasks.len() == 1 && s.changing.now == "change-given-1"
+}
+
+/// What this home wears: a look of yours, and then one that a friend gave you.
+priv fn dressed_up(own: str) needs { std.sys.Fs } {
+    autumn(own)
+    made(own, "change-given-1", [(change.LOOKS[1].clone(), PLAINLY, HILLS)]) { mut a => a.guest = true; a.from = "Rowan"; a.faces = ["🍂"] }
+    mootstone.wear.begun(own, "change-1")
+    mootstone.wear.drew(own, "change-1")
+    mootstone.wear.begun(own, "change-given-1")
+    mootstone.wear.drew(own, "change-given-1")
+}
+
+test "a look of a friend lies on nothing of yours, and yours comes back when it goes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        dressed_up(own)
+        let w = mootstone.wear.read(own)
+        assert w.id == "change-given-1" && w.before == "change-1" && w.apart
+        assert mootstone.wear.first(own, "v1") == .On("change-given-1")
+        // Another look of a friend does not make you forget it. One of yours needs nothing to come back.
+        made(own, "change-given-2", [(change.LOOKS[1].clone(), PLAINLY, HILLS)]) { mut a => a.guest = true; a.from = "Isla" }
+        mootstone.wear.begun(own, "change-given-2")
+        assert mootstone.wear.read(own).before == "change-1"
+        // It never ran to its end, and then MootStone stopped.
+        assert mootstone.wear.first(own, "v1") is .Back(id, why) && id == "change-1" && why.contains("did not go well")
+        assert mootstone.wear.read(own).id == "change-1" && mootstone.wear.read(own).before == "" && mootstone.wear.first(own, "v1") == .On("change-1")
+        // It stopped too often.
+        dressed_up(own)
+        for i in 0..3 { assert mootstone.wear.stopped(own, "change-given-1") == (i < 2) }
+        assert mootstone.wear.read(own).id == "" && mootstone.wear.first(own, "v1") == .Back("change-1", "")
+        // You took it off yourself.
+        dressed_up(own)
+        assert mootstone.wear.none(own)
+        mootstone.wear.forget(own)
+        assert mootstone.wear.first(own, "v1") == .Plain("")
+        // It never runs in the place of this program.
+        provide { std.sys.Clock.Live, std.tasks.PoolTasks } { assert !mootstone.wear.on(mootstone.wear.Start { own: own.clone(), plain: "/none", args: [] }, "change-given-1", true, (900, 700), false) }
+    }
+}
+
+test "the way back from a friend's look goes to what was worn before, by a press and by its end" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let s = posed()
+        if !mootstone.changing.can(s) { return }
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        dressed_up(own)
+        s.changing.all = mootstone.bench.all(own, "")
+        s.wish.worn = mootstone.changing.one(s, "change-given-1")
+        back(mut s, own, false)
+        assert s.wish.before == "change-1" && s.wish.dressing == ""
+        // Yours waits, so it cannot be deleted meanwhile.
+        assert mootstone.wish.beneath_it(s, "change-1")
+        s.go_to(.Changed("change-given-1"))
+        assert push(mut s, "Put it back") && s.wish.wear == .Some("change-1")
+        s.wish.wear = .None
+        // It stopped.
+        s.wish.worn = .None
+        s.wish.fell = "change-given-1"
+        back(mut s, own, false)
+        assert s.wish.dressing == "change-1" && s.wish.fell == "" && s.notice.contains("what you had on before") && s.wish.before == ""
+        // It did not even start, and the window never saw it.
+        s.wish.dressing = ""
+        assert mootstone.wear.none(own)
+        s.guest.worn = ""
+        back(mut s, own, false)
+        assert s.wish.dressing == ""
+        back(mut s, own, true)
+        assert s.wish.dressing == "change-1"
+        // What you ask for while it is on lies on it, and is held as it is.
+        s.wish.dressing = ""
+        s.wish.worn = mootstone.changing.one(s, "change-given-1")
+        s.wish.open = .Some(mootstone.wish.Bubble { on: mootstone.wish.middle(s), text: "Bigger hills" })
+        mootstone.wish.start(mut s, mootstone.bench.Hand { name: "Writer", run: [], keeps: "" })
+        assert s.changing.tasks.len() == 1 && s.changing.tasks[0] is .Look(a, _, _, _) && a.guest && a.on == "change-given-1" && a.from == "" && a.faces == ["🍂"]
+    }
+}
+
+test "an update without tools lets a friend's look rest, and what you wore before is not lost" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        dressed_up(own)
+        let w = mootstone.wear.read(own)
+        assert mootstone.lasting.stack(own, w) == ["change-1", "change-given-1"]
+        // As the window does it after an update, where yours came through and the friend's did too.
+        let c = mootstone.lasting.Carried { from: mootstone.lasting.stamp(own, w), id: "change-given-1", before: "change-1" }
+        write(mootstone.lasting.for_file(own, "v2"), std.json.encode(c))
+        assert mootstone.lasting.turn(own, w, "v2") is .Some(n) && n.id == "change-given-1" && n.before == "change-1" && n.rests.is_empty() && n.apart
+        // Nobody here can put one together.
+        let c = friend(own, "v2").carry_worn([("change-given-1", mootstone.bench.folder(own, "change-given-1"))], "change-given-1")?
+        assert c.id == "" && c.rests.len() == 1 && c.rests[0].why == other_version("Rowan")
+        let s = posed()
+        s.changing.all = mootstone.bench.all(own, "")
+        s.wish.rests = c.rests.clone()
+        assert mootstone.wish.refits(s).is_empty() && mootstone.wish.news(s) == "\"Autumn\" is resting. ${other_version("Rowan")}"
+    }
+}
+
+test "on its way to another machine of yours it stays a friend's, and its program stays here" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let own = house()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        autumn(own)
+        mootstone.wear.begun(own, "change-1")
+        assert mootstone.alike.pack(own, 3, "ab".repeat(32), false) is .Some(p) && p.v == mootstone.alike.PLAIN && p.known()
+        dressed_up(own)
+        let .Some(p) = mootstone.alike.pack(own, 3, "ab".repeat(32), false) else { assert false; return }
+        assert p.v == mootstone.alike.BLIND && p.top == "change-given-1" && p.before == "change-1" && p.known()
+        assert p.looks.any({ x => x.about.guest && x.about.from == "Rowan" && x.about.faces == ["🍂"] }) && !std.json.encode(p).contains("Some names are cut")
+        for i in 0..6 {
+            let x = std.json.decode<mootstone.alike.Parcel>(std.json.encode(p))?
+            match i { 0 => x.v = mootstone.alike.PLAIN, 1 => x.before = "change-7", 2 => x.before = "change-given-1", 3 => x.top = "change-1", 4 => x.looks[1].about.faces = ["Rowan"], _ => x.looks[1].about.guest = false }
+            assert !x.known()
+        }
+    }
+}

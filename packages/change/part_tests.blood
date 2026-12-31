@@ -1,0 +1,50 @@
+/// Tests of which part of the window a look changes, on the real files that draw.
+namespace change
+
+fn swapped(path: str, from: str, to: str) -> bool needs { std.sys.Fs, std.test.Asserts } fails { Trouble, std.sys.IoError, std.Malformed } {
+    let was = std.sys.Fs.read_text("${top()}/$path")?
+    assert was.contains(from)
+    runs_apart(top(), Change { base: "v1", edits: [Edit { path: path.clone(), was: hash(std.bytes.of_str(was).view_of().to_vec()), now: .Some(was.replace(from, to)) }] })?
+}
+
+test "a look that can run apart is told from one that changes what the window draws" {
+    provide { std.sys.SystemFs } {
+        let shore = "apps/mootstone/shore_view.blood"
+        // The size of the names on the far bank, the light on the water, a robot, a house, the map.
+        assert swapped(shore, "if f == 1.0 { 21.0 }", "if f == 1.0 { 24.0 }")?
+        assert swapped(shore, "period_ns: 2_600_000_000", "period_ns: 5_600_000_000")?
+        assert swapped("apps/mootstone/net_view.blood", "s.still", "true")?
+        assert swapped(shore, "pub fn page(", "// What it is worth.\nconst NEW: f32 = 2.0\n\npub fn page(")?
+        // On the page: Fae's words, the pills, the ground, the room between two pieces, a bubble, and what the page's buttons stand in.
+        assert swapped(shore, "        hers: own.hers", "        hers: own.body")?
+        assert swapped(shore, "corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.bg))", "radius: 4.0, bg: .Some(ink(p.bg))")?
+        assert swapped(shore, "ui.Color { ink(s.palette().bg) }", "ui.Color { ink(s.palette().code_bg) }")?
+        assert swapped(shore, "bottom: 16.0 }, 12.0)", "bottom: 16.0 }, 18.0)")?
+        assert swapped(shore, "radius: 16.0, pad: ui.Insets.xy(16.0, 9.0)", "radius: 6.0, pad: ui.Insets.xy(16.0, 9.0)")?
+        // The title, the box you type in and what warns.
+        assert !swapped(shore, "(false, false) => 29.0", "(false, false) => 33.0")?
+        assert !swapped(shore, "radius: 20.0, pad: ui.Insets { left: 18.0", "radius: 4.0, pad: ui.Insets { left: 18.0")?
+        assert !swapped(shore, "font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { left: side", "font: ui.Font.sized(11.5, ui.FACE_MEDIUM), pad: ui.Insets { left: side")?
+        // The page itself, what it shares with the loch, how the window is put together, and calls.
+        assert !swapped(shore, "pub fn page(", "fn other(")?
+        assert !swapped(shore, "h * 0.54", "h * 0.44")?
+        // The window paints Fae itself, and pulls and rolls the houses.
+        assert !swapped("apps/mootstone/figure.blood", ".Lit => 224", ".Lit => 226")?
+        assert !swapped(shore, "fn pull(", "fn pull (")?
+        assert !swapped("apps/mootstone/phone_view.blood", "f32", "f32 ")?
+        assert !swapped("apps/mootstone/panel_view.blood", "f32", "f32 ")?
+    }
+}
+
+fn of(shore: str, folk: str) -> Vec<str> { seen([("shore_view", shore.clone()), ("folk", folk.clone())], "x = folk.shown(1)\n", [("shore_view", "fn card() { mate(BIG) }\n")]) }
+
+test "a line is followed to wherever it is used" {
+    let shore = "pub fn page(v: V) {\n    row(v)\n    folk.left(v)\n}\nfn row(v: V) { v.at(2) }\nfn left(v: V) { house(v) }\nfn house(v: V) { 3 }\nfn mate(v: V) { 8 }\nconst BIG: Many = 1\n"
+    let folk = "pub fn left(v: V) { 4 }\npub fn shown(n: V) { 5 }\nfn robot(v: V) { 6 }\nfn Bend.at(b: Bend) { 7 }\n"
+    let was = of(shore, folk)
+    // The page comes to 2, to the other `left` and to what is asked of a type, the rest of the app to `shown`, and its mate to 8 and to a number with a name.
+    for (a, same) in [("2", false), ("3", true), ("4", false), ("5", false), ("6", true), ("7", false), ("8", false), ("Many = 1", false)] {
+        let now = of(shore.replace(a, "9"), folk.replace(a, "9"))
+        if (now == was) != same { std.test.fail_msg("After $a: ${std.text.show(now)}") }
+    }
+}

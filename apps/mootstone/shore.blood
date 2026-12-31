@@ -3,6 +3,7 @@
 /// approval.
 namespace mootstone.shore
 
+@derive(Eq)
 pub enum Msg {
     Tick
     Open(home.words.Topic)
@@ -20,9 +21,15 @@ pub enum Msg {
     Choose(Choice)
     /// Goes on with what the card says, or not.
     Agree(bool)
+    /// Along the far bank.
+    Walk(mootstone.bank.Step)
     /// Turns the box to Fae, or back.
     ToFae
+    /// The boat with a look that this person sent you.
+    Boat(str)
     NextTheme
+    /// Typed into one of the fields for a name.
+    Name(u64, str)
     Typed(str, fae_client.draft.Edit)
     /// Enter in the box, or its button: asks Fae, or finds by name while she is not awake.
     Go
@@ -30,22 +37,30 @@ pub enum Msg {
     Pick(home.words.Topic)
     /// One of `QUICK`.
     Quick(u64)
+    /// Looks now for machines, or agents, that you could use, and opens their list.
+    Search(home.words.Kind)
     Wake
     Sleep
     /// The number of the question that was pressed on.
     Approve(u64)
     Decline(u64)
+    /// A click on something of a call.
+    Phone(mootstone.phone.Press)
+    /// Something came of a call. It is taken in after every message, so nothing else is to be done.
+    Woken
     Back
     Quit
 }
 
 /// The ways to look at the left side.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Sight { Loch, Yours, Network }
 
 /// What a button on a page does.
 @derive(Eq, Show)
 pub enum Deed {
+    /// The button with this number. A look that runs apart is told no more of what it does.
+    Nth(u64)
     /// Ends the share with this id, at once.
     TakeBack(str)
     /// Opens the sharing card: for this person, or for this thing of yours, when one is given.
@@ -76,11 +91,33 @@ pub enum Deed {
     Plan(upkeep.steps.Step)
     TakeStep
     NoStep
+    /// Something on the page of a program apart.
+    Panel(mootstone.panel.Touch)
+    /// Something about the small apps that are made for you.
+    Making(mootstone.making.Press)
+    /// Something about a change to this app.
+    Changing(mootstone.changing.Press)
+    Handing(mootstone.handing.Press)
+    /// Something about how this app looks.
+    Wish(mootstone.wish.Press)
+    /// Something about a file that somebody sent you.
+    Files(mootstone.files.Press)
+    /// Something about talking to Fae.
+    Hearing(mootstone.hearing.Press)
     /// Something about models that are lent.
     Model(mootstone.lends.Wish)
     /// Chooses a picture for this thing, or goes back to the drawing.
     Picture(str)
     NoPicture(str)
+    /// Opens the fields for your own names, or the one for what you call somebody, by their id.
+    Rename(str)
+    /// Keeps what is in them; true when x0x is to use the name too.
+    SaveNames(bool)
+    NoNames
+    /// Does not ask for your name any more.
+    NoClaim
+    /// You do not want to say whose this machine is.
+    NoOwner
     /// Something to do about the x0x of this machine.
     X0x(upkeep.x0x.Ask)
     /// Something to do about new versions of this app.
@@ -103,6 +140,8 @@ pub enum Choice {
     What(str)
     Can(May)
     Days(u64)
+    /// The agent that is to make an app.
+    Hand(str)
     /// A model, by its server and its name.
     Model(str, str)
     /// Requests for one day.
@@ -124,9 +163,6 @@ pub struct Offering {
 /// Something that would go to more than one, waiting for your yes.
 pub struct Many { pub text: str, pub to: Vec<(str, str)>, pub run: bool, pub since: u64 }
 
-/// How long a card stands before it can be agreed to.
-pub const DWELL_MS: u64 = 400
-
 /// Who gets what is typed in the box.
 @derive(Eq, Show)
 pub enum To {
@@ -145,6 +181,10 @@ pub enum To {
     Here
     /// Nobody: it is the address of a model server on this machine.
     Address
+    /// The agent that makes small apps, whichever it will be.
+    Maker
+    /// The two that change this app, whichever they will be.
+    Changer
     /// The ticked ones.
     Several(home.words.Kind)
     /// Nobody, and why.
@@ -169,7 +209,10 @@ pub struct Fact { pub at: str = "", pub text: str, pub who: Who = .Record }
 const RECORD_MAX: u64 = 200
 
 /// What Fae can be asked with one press, and the command that asks it. They need no language model.
-pub const QUICK: [(str, str); 4] = [("What needs me?", "/brief"), ("Messages", "/inbox"), ("Open loops", "/loops"), ("Her contacts", "/peers")]
+pub const QUICK: [(str, str); 2] = [("What needs me?", "/brief"), ("Messages", "/inbox")]
+
+/// What can be looked for with one press. This app does it by rule, so also while Fae sleeps.
+pub const SEARCH: [(str, home.words.Kind); 2] = [("Find machines", .Machines), ("Find agents", .Agents)]
 
 pub struct State {
     /// `.None` until x0x has been read once.
@@ -189,12 +232,27 @@ pub struct State {
     /// What the last search found. `.None` when nothing was searched for.
     pub found: Option<Vec<(str, home.words.Topic)>> = .None
     pub searched: str = ""
+    /// All of what was looked for, of which `searched` shows the beginning.
+    pub wanted: str = ""
     pub record: Vec<Fact> = []
     /// The home is the invented one. It says so on every page.
     pub demo: bool = false
     /// The last good reading is older than it should be.
     pub slow: bool = false
     pub talk: fae_client.talk.Talk = fae_client.talk.Talk.new()
+    pub panel: mootstone.panel.Panel = mootstone.panel.Panel {}
+    pub making: mootstone.making.Making = mootstone.making.Making {}
+    pub watch: mootstone.watch.Watch = mootstone.watch.Watch {}
+    pub sense: mootstone.watch.Sense = mootstone.watch.Sense {}
+    pub changing: mootstone.changing.Changing = mootstone.changing.Changing {}
+    pub handing: mootstone.handing.Handing = mootstone.handing.Handing {}
+    /// The two pictures of a look that a friend gave you.
+    pub guest: mootstone.guest.Seen = mootstone.guest.Seen {}
+    pub alike: mootstone.alike.Going = mootstone.alike.Going {}
+    pub wish: mootstone.wish.Wish = mootstone.wish.Wish {}
+    /// The home is invented, but what is said about MootStone itself is meant.
+    pub trial: bool = false
+    pub files: mootstone.files.Files = mootstone.files.Files {}
     /// She has never been awake here, so her folder will be made.
     pub fae_new: bool = false
     pub fae_folder: str = ""
@@ -243,9 +301,12 @@ pub struct State {
     /// Hold the water still: the person asked for less motion, or the window is not in front.
     pub still: bool = false
     pub loch: ui.ImageId = ui.ImageId.none()
+    /// What the things on it take from the light of the hour that it was painted for.
+    pub cast: loch.Cast = loch.Cast {}
     /// Something is still settling, so look again soon. Each look redraws the window.
     pub brisk: bool = true
     pub sight: Sight = .Loch
+    pub bank: mootstone.bank.Walk = mootstone.bank.Walk {}
     pub kind: home.words.Kind = .All
     /// Narrows the open list.
     pub seek: str = ""
@@ -272,6 +333,8 @@ pub struct State {
     pub held: Vec<home.model.Share> = []
     pub talks: Vec<home.letters.Talk> = []
     pub callers: Vec<home.act.Caller> = []
+    /// Agents that x0x is looking for now. False once it has looked, until the next reading says what it found.
+    pub sought: Vec<(str, bool)> = []
     pub kept: mootstone.desk.Kept = mootstone.desk.Kept {}
     /// `kept` changed. The window writes it.
     pub keep: bool = false
@@ -289,12 +352,18 @@ pub struct State {
     pub errand: upkeep.steps.Errand = .None
     pub net: Option<home.net.Net> = .None
     pub net_why: str = ""
+    /// The AI tools on this computer. `.None` until you had them looked for.
+    pub tools: Option<Vec<local_discovery.tools.Tool>> = .None
+    /// The machines on the network were looked for. Until then their list holds only yours.
+    pub searched_net: bool = false
     /// Unix time in milliseconds, the time of day, and how far the clock here is from UTC.
     pub unix_ms: u64 = 0
     pub clock: str = ""
     pub utc_secs: i64 = 0
     /// A picture is being chosen for this.
     pub choosing: str = ""
+    /// The names that are being changed on the open page.
+    pub naming: Option<mootstone.naming.Naming> = .None
     /// The window should ask for it now.
     pub choose: bool = false
     pub pictures: Vec<(str, ui.ImageId)> = []
@@ -309,7 +378,23 @@ pub struct State {
     pub look: Vec<upkeep.watch.Ask> = []
     /// You asked for the new version. The window closes once nothing is on its way.
     pub renew: bool = false
+    pub phone: mootstone.phone.Phone = mootstone.phone.Phone {}
+    /// Talking to Fae.
+    pub hearing: mootstone.hearing.Hearing = mootstone.hearing.none()
+    /// Files on their way, and messages that have just come.
+    pub flights: mootstone.flights.Flights = mootstone.flights.Flights {}
+    /// The left side as the look that is worn draws it, in a process of its own.
+    pub skin: Option<mootstone.skin.Cover> = .None
+    /// In that process: what it was told, because it has neither your letters nor a clock.
+    pub far: Option<mootstone.skin.Far> = .None
+    /// And of the open page.
+    pub leaf: Option<mootstone.skin.Leaf> = .None
 }
+
+/// Fae has a question for you.
+pub fn State.asks(s: State) -> bool { if s.far is .Some(f) { f.asks } else { s.talk.asking() } }
+
+pub fn State.awake(s: State) -> bool { if s.far is .Some(f) { f.awake } else { s.talk.awake() } }
 
 pub fn State.dark(s: State) -> bool { x0x_base.palette.resolve_pref(s.theme, s.system_dark) is .Dark }
 
@@ -320,6 +405,8 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     // Two readings are compared only when the same parts are missing from both. One that
     // fails for a moment, or comes back, is not news about what is in it.
     let settled = if s.home is .Some(h) { h.missing == now.missing } else { true }
+    if s.home is .Some(h) { now.recall(h); s.follow(h, now) }
+    now.call(mootstone.naming.given(s))
     match s.told {
         .None => { s.note(at, home.words.opening(now)); s.told = .Some(now.clone()) }
         .Some(old) => {
@@ -336,7 +423,10 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     s.slow = false
     s.read_at = at.clone()
     s.home = .Some(move now)
+    if s.bank.at.order.is_empty() { mootstone.bank.line_up(mut s) }
+    s.sought.retain({ x => x.1 })
     mootstone.links.settle(mut s)
+    mootstone.phone.know(mut s)
     if s.errand is .Opened(x) { if x.step is .Commands { s.jobs.push(.Gate) }; if x.step is .Ways { mootstone.lends.read(mut s) } }
     if s.topic != .Fae && title(s).is_none() {
         s.go_to(.Fae)
@@ -348,6 +438,16 @@ pub fn State.take(mut s: State, move now: home.model.Home, at: str) {
     mootstone.pages.offered(mut s)
     mootstone.lends.settle(mut s)
     mootstone.pages.wrote(mut s)
+}
+
+/// Stays on the open page of somebody when it turns out whose an agent is, or when that is no longer proven. What is
+/// typed there still goes to the same agent.
+priv fn State.follow(mut s: State, old: home.model.Home, now: home.model.Home) {
+    let .Person(id) = s.topic else { return }
+    if now.who(id).is_some() { return }
+    let .Some(p) = old.who(id) else { return }
+    let a = mootstone.pages.address(s, old, p)
+    if now.with(a) is .Some(q) { s.topic = .Person(q.id.clone()); s.naming = .None }
 }
 
 /// Adds the shares of the open page that were not there before. None is taken away until the page is opened anew.
@@ -375,6 +475,12 @@ pub fn State.go_to(mut s: State, move t: home.words.Topic) {
     s.notice = ""
     s.unstow()
     s.hold()
+    let who = match s.topic { .Person(id) | .FaeOf(id) => id.clone(), _ => "" }
+    if !who.is_empty() { mootstone.bank.bring(mut s, who) }
+    if s.topic is .Made(id) && s.making.news == id { s.making.news = "" }
+    if s.topic is .Making || s.topic is .Made(_) { mootstone.making.enter(mut s) }
+    if s.topic is .Changing || s.topic is .Changed(_) { mootstone.changing.enter(mut s) }
+    if s.topic is .Files { mootstone.files.enter(mut s) }
     if s.topic is .Machine(_) && mootstone.pages.at_home(s) { s.jobs.push(.Gate) }
 }
 
@@ -384,9 +490,13 @@ pub fn State.close_cards(mut s: State) {
     s.many = .None
     s.linking = .None
     s.lends.card = .None
+    s.making.card = .None
+    s.handing.card = .None
+    s.changing.card = .None
+    s.naming = .None
 }
 
-pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() }
+pub fn State.card_open(s: State) -> bool { s.linking.is_some() || s.many.is_some() || s.offering.is_some() || s.lends.card.is_some() || s.making.card.is_some() || s.handing.card.is_some() || s.changing.card.is_some() }
 
 /// Whose the box's text is. A person's stays theirs, whichever x0x agent of theirs it would go to.
 fn State.whose(s: State) -> To {
@@ -404,6 +514,24 @@ fn State.unstow(mut s: State) {
     let whose = s.whose()
     s.draft.clear()
     if s.drafts.find({ d => d.0 == whose }) is .Some(d) { s.draft = d.1.clone() }
+}
+
+/// Turns the box of the open page to your Fae, or back to whom it was for.
+fn State.turn_box(mut s: State) {
+    s.stow()
+    s.to_fae = !s.to_fae
+    s.aside = s.lines
+    s.notice = ""
+    s.unstow()
+}
+
+/// Puts what was said into the box on her page, without going there.
+fn State.put_by(mut s: State, words: str) {
+    let hers = fae_client.draft.Draft.new()
+    if s.drafts.find({ d => d.0 == To.Fae }) is .Some(d) { hers = d.1.clone() }
+    s.drafts.retain({ d => d.0 != To.Fae })
+    hers.speak(words)
+    s.drafts.push((.Fae, move hers))
 }
 
 /// The picture you chose for something, once the window has it.
@@ -453,6 +581,7 @@ const TRIP_MS: u64 = 5_000
 /// Where your Fae is: `.None` with you, `""` on the island with the others, otherwise the space that she works on.
 /// She is always with you while she sleeps or waits for your answer.
 pub fn State.out(s: State) -> Option<str> {
+    if s.far is .Some(f) { return f.out.clone() }
     let .Some(h) = s.home else { return .None }
     if !s.talk.awake() || s.talk.asking() { return .None }
     if s.trip is .Some(t) && (s.talk.busy() || s.now_ms < t.since + TRIP_MS) && h.spaces.any({ x => x.id == t.space }) { return .Some(t.space.clone()) }
@@ -511,13 +640,31 @@ pub fn matches(s: State) -> Vec<(str, home.words.Topic)> {
     got
 }
 
+/// What can be pressed above the box: names that match, or what needs no typing.
+pub fn chips(s: State) -> Vec<(str, Msg)> {
+    if s.leaf is .Some(l) { return [(x.says.clone(), .Do(.Nth(x.n))) for x in l.chips] }
+    if !(s.to() is .Fae) || s.talk.asking() { return [] }
+    let all: Vec<(str, Msg)> = []
+    for x in matches(s) { all.push((home.names.cut(x.0, 20), .Pick(x.1.clone()))) }
+    if all.is_empty() && s.draft.text.is_empty() && s.topic is .Fae {
+        if s.talk.awake() { for i in 0..QUICK.len() { all.push((QUICK[i].0.clone(), .Quick(i))) } }
+        if s.home.is_some() { for x in SEARCH { all.push((x.0.clone(), .Search(x.1))) } }
+        if s.home.is_some() && mootstone.making.can() { let (name, at) = mootstone.making.pill(s); all.push((name, .Open(at))) }
+        if s.home.is_some() { all.push((mootstone.files.pill(s), .Open(.Files))) }
+        if s.home.is_some() && mootstone.changing.can(s) { all.push(("Change MootStone", .Open(if s.changing.now.is_empty() { .Changing } else { .Changed(s.changing.now.clone()) }))) }
+    }
+    all
+}
+
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Tick => {}
-        .Open(topic) => { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None }
+        .Tick => { mootstone.bank.settle(mut s); mootstone.wish.look(mut s) }
+        .Walk(x) => mootstone.bank.step(mut s, x)
+        .Boat(who) => mootstone.handing.boat(mut s, who)
+        .Open(topic) => { mootstone.bank.release(mut s); if topic is .Made(id) && mootstone.making.opens(s, id) { mootstone.making.press(mut s, .Open(id.clone())) } else { if topic is .Fae || !s.kind.holds(topic) { s.kind = .All }; s.go_to(move topic); s.found = .None } }
         .Pick(topic) => { s.clear(); s.go_to(move topic); s.found = .None }
         .ToggleWords => s.words = !s.words
-        .See(sight) => { s.sight = sight; s.words = false; if sight is .Network { s.jobs.push(.Net) } }
+        .See(sight) => { if sight is .Loch && s.topic is .Fae { mootstone.bank.refresh(mut s) }; s.sight = sight; s.words = false; if sight is .Network { s.jobs.push(.Net) } }
         .Only(kind) => {
             s.kind = kind
             s.ticked = []
@@ -528,21 +675,32 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Do(deed) => mootstone.pages.press(mut s, move deed)
         .Choose(c) => mootstone.pages.choose(mut s, move c)
         .Agree(yes) => mootstone.pages.agree(mut s, yes)
-        .ToFae => {
-            s.stow()
-            s.to_fae = !s.to_fae
-            s.aside = s.lines
-            s.notice = ""
-            s.unstow()
-        }
+        .ToFae => s.turn_box()
         .NextTheme => s.theme = x0x_base.palette.next_pref(s.theme)
+        .Name(i, text) => mootstone.naming.typed(mut s, i, move text)
         .Typed(text, how) => { if s.draft.text.is_empty() && s.to() is .Person(_, a) { s.bound = a.clone() }; s.draft.edit(move text, how); s.notice = ""; s.many = .None }
         .Go => match s.to() {
-            .Fae => if s.talk.awake() { ask(mut s) } else { go(mut s) }
+            .Fae => if (mootstone.making.wished(s.draft.text) || mootstone.making.awaited(s, s.draft.text)) && mootstone.making.can() && s.home.is_some() {
+                // She has no hands for it herself, so it goes to where such things are made, and is asked there.
+                let wish = s.draft.text.trim().clone()
+                s.clear()
+                s.go_to(.Making)
+                s.draft.edit(move wish, .Pasted)
+                mootstone.making.soon(mut s)
+            } else if s.talk.awake() { ask(mut s) } else { go(mut s) }
             .About(what) => ask_about(mut s, what)
             _ => mootstone.pages.go(mut s)
         }
-        .Quick(i) => { if i < QUICK.len() { let _ = send(mut s, QUICK[i].0, QUICK[i].1, false) } }
+        .Quick(i) => { if i < QUICK.len() { let _ = send(mut s, QUICK[i].0, QUICK[i].1, .Typed) } }
+        .Search(kind) => {
+            on(mut s, .Only(kind), mut cmds)
+            if kind is .Machines {
+                s.searched_net = true
+                s.sight = .Network
+                s.words = false
+                if !s.demo && !s.jobs.any({ j => j is .Net }) { s.jobs.push(.Net) }
+            } else if !s.demo && !s.jobs.any({ j => j is .Tools }) { s.jobs.push(.Tools) }
+        }
         .Wake => { if s.talk.life is .Asleep && s.fae_off.is_empty() { s.wake = true } }
         .Sleep => {
             // Ended now, nobody would know whether an approved message went out.
@@ -550,15 +708,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Approve(rev) => { if s.talk.approve(rev, s.now_ms) { s.say(.You, "Approved."); invented(mut s) } }
         .Decline(rev) => { if s.talk.decline(rev) { s.say(.You, "Declined."); invented(mut s) } }
+        .Phone(p) => mootstone.phone.press(mut s, move p)
+        .Woken => {}
         .Back => {
-            if s.card_open() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
-                let up: home.words.Topic = if s.topic is .App || s.topic is .Models { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
+            if s.wish.open.is_some() || !s.wish.kept.is_empty() { mootstone.wish.press(mut s, .Close) } else if s.phone.menu { s.phone.menu = false } else if s.phone.large { s.phone.large = false } else if s.card_open() || s.naming.is_some() { s.close_cards() } else if s.found.is_some() { s.found = .None } else if s.to_fae { on(mut s, .ToFae, mut cmds) } else if s.topic != .Fae {
+                let up: home.words.Topic = if s.topic is .Made(_) || (s.topic is .Panel && !s.panel.id.is_empty()) { .Making } else if s.topic is .Changed(_) { .Changing } else if s.topic is .Making || s.topic is .Changing || s.topic is .Files { .Fae } else if s.topic is .App || s.topic is .Models || s.topic is .Panel { .Can } else if s.kind is .All || s.topic is .Each(_) { .Fae } else { .Each(s.kind) }
                 if up is .Fae { s.kind = .All }
                 s.go_to(up)
-            } else if s.words { s.words = false } else { s.sight = .Loch }
+            } else if s.words { s.words = false } else { s.sight = .Loch; mootstone.bank.line_up(mut s) }
         }
         .Quit => cmds.quit()
     }
+    // Whoever opened the bubble writes in it.
+    if s.wish.write { s.wish.write = false; cmds.focus(mootstone.wish_view.field_id()) }
 }
 
 /// An invented talk with Fae, for the invented home.
@@ -588,7 +750,7 @@ fn invented(mut s: State) {
 priv fn ask(mut s: State) {
     let text = s.draft.text.trim()
     if text.is_empty() { return }
-    if send(mut s, text, text, s.draft.is_pasted()) { s.clear() }
+    if send(mut s, text, text, s.draft.came()) { s.clear() }
 }
 
 /// Asks Fae about the open page, from there. Her answer comes there too.
@@ -597,7 +759,7 @@ priv fn ask_about(mut s: State, what: str) {
     if text.is_empty() { return }
     // A command means the same everywhere, and she takes it only as it is.
     let full = if text.starts_with("/") { text.clone() } else { "(About $what) $text" }
-    s.notice = s.talk.ask(full, s.draft.is_pasted())
+    s.notice = s.talk.ask(full, s.draft.came())
     if !s.notice.is_empty() { return }
     s.set_out(text)
     s.say(.You, tidy(text))
@@ -606,10 +768,10 @@ priv fn ask_about(mut s: State, what: str) {
 }
 
 /// Asks Fae `text`, shown on her page as `label`. The page opens, because her answer comes there.
-priv fn send(mut s: State, label: str, text: str, pasted: bool) -> bool {
+priv fn send(mut s: State, label: str, text: str, came: fae_client.draft.Came) -> bool {
     s.go_to(.Fae)
     s.found = .None
-    s.notice = s.talk.ask(text, pasted)
+    s.notice = s.talk.ask(text, came)
     if !s.notice.is_empty() { return false }
     s.set_out(text)
     s.say(.You, tidy(label))
@@ -631,6 +793,7 @@ priv fn go(mut s: State) {
     }
     s.go_to(.Fae)
     s.searched = x0x_base.text.clean_capped(want, 60)
+    s.wanted = want.clone()
     s.found = .Some(move got)
 }
 
@@ -651,6 +814,8 @@ pub enum Block {
     Row(str, home.words.Topic)
     /// Small print, such as an id.
     Small(str)
+    /// A quiet sentence.
+    Hint(str)
     /// Buttons, side by side. The first is the one to press first.
     Press(Vec<(str, Deed)>)
     /// A thin line, so much of it filled.
@@ -665,8 +830,25 @@ pub enum Block {
     Held(str, home.words.Topic, str, str)
     /// One of a list: its name, a line about it, its page, its id when it can be ticked, and whether it wants you.
     One { name: str, line: str, topic: home.words.Topic, tick: str, on: bool, wants: bool }
+    /// Something that was found and has no page: its name, and a line about it.
+    Found(str, str)
+    /// The parts that only a program apart has: what matters most, a board, a field and a box with many lines.
+    Big(str)
+    Board(str, u64, Vec<ext_wire.page.Square>)
+    /// Its name, the hint, and the buttons next to it.
+    Field(str, str, Vec<(str, Deed)>)
+    /// One thing of a list: its name, what it is, whether it is ticked, and the name of the cross at its end.
+    Tick(str, str, bool, str)
+    Paper(str, str)
     /// The field that narrows a list, with its hint.
     Find(str)
+    /// A piece that the window draws itself, as a look that runs apart is told of it. On a page of this window it is the two
+    /// pictures of the look that a friend gave you.
+    Own
+    /// A field for a name: its number, what it is for, and what stands in it while it is empty.
+    Entry(u64, str, str)
+    /// What another program shows, inside a frame.
+    Framed(Vec<Block>)
 }
 
 pub fn space_name(s: State, id: str) -> str {
@@ -689,11 +871,17 @@ pub fn title(s: State) -> Option<(str, str)> {
     if s.topic is .Fae { return .Some(("Fae", mood(s))) }
     if s.topic is .App { return .Some(("MootStone", "version ${mootstone.about.VERSION}")) }
     if s.topic is .Can { return .Some(("What you can do", "")) }
+    if s.topic is .Panel { return .Some((s.panel.name.clone(), if mootstone.making.app(s, s.panel.id) is .Some(a) { if a.from.is_empty() { "made by ${a.by}" } else { "from ${a.from}" } } else { "runs apart from MootStone" })) }
     let .Some(h) = s.home else { return .None }
     match s.topic {
-        .Fae | .App | .Can => .None
+        .Fae | .App | .Can | .Panel => .None
+        .Making => .Some(("Your apps", ""))
+        .Made(id) => if mootstone.making.app(s, id) is .Some(a) { .Some((mootstone.making.name(a), "")) } else { .None }
+        .Changing => .Some(("Change MootStone", ""))
+        .Changed(id) => if mootstone.changing.one(s, id) is .Some(a) { .Some((mootstone.changing.name(a), if s.changing.tried == id { "open beside this one" } else { "" })) } else { .None }
+        .Files => .Some(("Files", ""))
         .Models => .Some(("Models", "on ${h.machines[0].name}"))
-        .You => .Some((h.me.clone(), "you"))
+        .You => .Some((h.me.clone(), if s.naming.is_some() { "other people see these names" } else { "you" }))
         .Machine(id) => {
             let .Some(m) = h.machines.find({ m => m.id == id }) else { return .None }
             .Some((m.name.clone(), if m.this { "this machine" } else { "your machine" }))
@@ -703,19 +891,20 @@ pub fn title(s: State) -> Option<(str, str)> {
             .None
         }
         .Person(id) => {
-            let .Some(p) = h.people.find({ p => p.id == id }) else { return .None }
-            .Some((p.name.clone(), home.words.person_state(p)))
+            let .Some(p) = h.who(id) else { return .None }
+            .Some((p.name.clone(), if p.lone { "unlinked agent, ${home.words.person_state(p)}" } else { home.words.person_state(p) }))
         }
         .Share(id) => {
             let .Some(x) = h.shares.find({ x => x.id == id }) else { return .None }
             let who = home.words.person_name(h, x.person)
-            .Some((x.name.clone(), if x.theirs { "shared with you by $who" } else { "yours, shared with $who" }))
+            .Some((x.name.clone(), if x.unsure { "in $who's name" } else if x.theirs { "shared with you by $who" } else { "yours, shared with $who" }))
         }
         .Space(id) => {
             let .Some(x) = h.spaces.find({ x => x.id == id }) else { return .None }
             .Some((x.name.clone(), "a space"))
         }
         .Each(k) => .Some((k.name(), home.words.count(k.count(h), if k is .Spaces { "space" } else if k is .People { "person" } else if k is .Agents { "agent" } else { "machine" })))
+        .Unlinked => if h.unlinked.is_empty() { .None } else { .Some(("Unlinked agents", home.words.count(h.unlinked.len(), "agent"))) }
         .Together => {
             let n = h.gathered().len()
             if n == 0 { .None } else { .Some(("The Fae", "${if s.out() == .Some("") { n + 1 } else { n }} here")) }
@@ -727,12 +916,28 @@ pub fn title(s: State) -> Option<(str, str)> {
     }
 }
 
+/// The marks beside the title, for a person, an unlinked agent, or a share that may not be theirs.
+pub fn marks(s: State) -> str {
+    if s.topic is .Share(id) && s.home is .Some(h) && h.shares.any({ x => x.id == id && x.unsure }) { return "~" }
+    if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(p) { home.words.marks(p) } else { "" }
+}
+
+/// What stands under the name of a page however long it is.
+pub fn names(s: State) -> Vec<Block> {
+    if s.leaf is .Some(l) { return mootstone.skin.pieces(l.names) }
+    let out: Vec<Block> = []
+    mootstone.naming.fill(s, mut out)
+    out
+}
+
 /// The page, top to bottom.
 pub fn page(s: State) -> Vec<Block> {
+    if s.leaf is .Some(l) { return mootstone.skin.pieces(l.log) }
     let out: Vec<Block> = []
-    if s.topic is .Fae { fae(s, mut out); mootstone.gift.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
+    if s.topic is .Fae { fae(s, mut out); mootstone.watch.fill(s, mut out); mootstone.gift.fill(s, mut out); mootstone.hearing.fill(s, mut out); mootstone.links.hint(s, mut out); mootstone.about.news(s, mut out); return out }
     if s.topic is .App { mootstone.about.fill(s, mut out); return out }
     if s.topic is .Can { mootstone.can.fill(s, mut out); return out }
+    if s.topic is .Panel { mootstone.panel.fill(s, mut out); return out }
     if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
     out
 }
@@ -768,6 +973,7 @@ priv fn fae(s: State, mut out: Vec<Block>) {
     if s.found is .Some(got) {
         out.push(.Say(if got.is_empty() { "Nothing here is called \"${s.searched}\"." } else { "${home.words.count(got.len(), "thing")} for \"${s.searched}\":" }))
         for x in got { out.push(.Row(x.0.clone(), x.1.clone())) }
+        if got.is_empty() && mootstone.making.can() && s.home.is_some() && s.wanted.trim().contains(" ") { out.push(.Press([("Make it an app", .Making(.Wish(s.wanted.clone())))])) }
         return
     }
     state(s, mut out)
@@ -804,6 +1010,7 @@ priv fn state(s: State, mut out: Vec<Block>) {
 pub fn ledger(s: State) -> Vec<Block> {
     let out: Vec<Block> = []
     let .Some(h) = s.home else { return out }
+    mootstone.flights.ledger(s, h, mut out)
     shares(h, mut out, "Others can reach these", { x => !x.theirs })
     shares(h, mut out, "You can reach these", { x => x.theirs })
     out.push(.Head("Your machines"))
@@ -813,7 +1020,9 @@ pub fn ledger(s: State) -> Vec<Block> {
     }
     out.push(.Head("People"))
     if h.people.is_empty() { out.push(.Say("Nobody yet. Somebody appears here when you mark them as known in x0x, or share something with them.")) }
-    for p in h.people { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
+    for p in h.people { out.push(.Row("${home.words.person_line(p)}${if mootstone.handing.brings(s, p) { " Sent you a look." } else { "" }}", .Person(p.id.clone()))) }
+    if !h.unlinked.is_empty() { out.push(.Head("Unlinked agents")) }
+    for p in h.unlinked { out.push(.Row(home.words.person_line(p), .Person(p.id.clone()))) }
     if !h.gathered().is_empty() { out.push(.Row("The Fae are together: ${home.words.whose_fae(h, h.gathered())}.", .Together)) }
     out.push(.Head("Spaces"))
     if h.spaces.is_empty() { out.push(.Say("None yet.")) }

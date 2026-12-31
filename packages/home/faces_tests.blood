@@ -1,0 +1,27 @@
+/// Tests of what may be sent as a face in a call.
+namespace home.faces
+
+test "only emojis are faces, each once, and no more than eight" {
+    assert all("👏 ❤️ 😂") == ["👏", "❤️", "😂"] && all("👏❤️,😂.") == ["👏", "❤️", "😂"]
+    // Without the sign that asks for colour it is the same one.
+    assert all("❤ ❤️ 👏 👏") == ["❤️", "👏"]
+    assert all("🛰 🛠 🖐") == ["🛰️", "🛠️", "🖐️"]
+    assert all("ok 7 !?* # 5️⃣ #️⃣ © ™ ♪ → A a: <b>").is_empty()
+    assert all("🅰️ 🆗 🔤 🔟 ℹ️").is_empty()
+    assert all("😀😁😂🤣😃😄😅😆😉😊").len() == MOST
+    assert all("").is_empty() && all("\u{200d}\u{fe0f}\u{202e}").is_empty()
+}
+
+test "one that is put together stays whole" {
+    for x in ["👍🏽", "👩‍🚀", "👨‍👩‍👧‍👦", "🏳️‍🌈", "🇨🇭", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "❤️‍🔥", "🧑🏿‍🤝‍🧑🏻", "✌🏽"] {
+        if all("a$x b") != [x.clone()] || !one(x) { std.test.fail_msg("$x became ${all(x)}") }
+    }
+    // What is joined to nothing, or to a letter, is left behind.
+    assert all("👏\u{200d}x") == ["👏"] && all("👏\u{202e}") == ["👏"] && !one("👏\u{202e}") && !one("👏👏") && !one("👏😂") && !one("")
+    assert all("🇨").is_empty()
+}
+
+test "no face looks like a mark of MootStone" {
+    for x in ["✓", "✅", "☑️", "✔️", "✍️", "📝", "✏️", "~", "✎", "❌", "✖️", "❎", "🖊️", "〰️", "✍🏽", "⚫"] { if !all(x).is_empty() { std.test.fail_msg("$x is one") } }
+    assert all("👩‍✅") == ["👩"]
+}

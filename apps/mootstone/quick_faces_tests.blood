@@ -1,0 +1,61 @@
+/// Tests of faces for calls that come with a look: how they are asked for, read and kept.
+namespace mootstone.quick
+
+priv fn code() -> Files { Files { all: [(SHOWN[0].clone(), "/// The loch.\nlet a = 1\n"), (SHOWN[1].clone(), "let d = 4\n")] } }
+
+test "faces alone are a whole answer, and only emojis are taken from it" {
+    let f = code()
+    assert hear("NAME: Clapping\nFACES: 👏 ❤️ 😂", mut f) == .Edits("Clapping") && f.all == code().all
+    assert faces("NAME: Clapping\n**FACES:** 👏, ❤, ✅ x7 👏 😂 !") == ["👏", "❤️", "😂"]
+    assert hear("NAME: Marks\nFACES: ✓ ✅ ok", mut f) is .Misfit(_) && hear("NAME: None\nFACES:", mut f) is .Misfit(_)
+    // What stands in the edits is no answer about faces, and one that is cut short is none at all.
+    assert faces("NAME: X\n<<<<\nFACES: 👏\n====\nb\n>>>>").is_empty()
+    assert hear("NAME: X\nFACES: 👏\n<<<<\nlet a = 1\n====\nlet a", mut f) is .Misfit(_)
+    assert hear("NAME: X\nFACES: 👏\n<<<<\nlet a = 1\n====\nlet a = 3\n>>>>", mut f) == .Edits("X") && f.now(SHOWN[0]).contains("a = 3")
+}
+
+test "the code says once which faces a look has" {
+    let two = code().faced(["👏", "😂"])
+    assert two.now(SHOWN[0]) == "// FACES: 👏 😂\n/// The loch.\nlet a = 1\n" && two.now(SHOWN[1]) == code().now(SHOWN[1])
+    assert two.faced(["❤️"]).now(SHOWN[0]) == "// FACES: ❤️\n/// The loch.\nlet a = 1\n" && two.faced([]).all == code().all
+}
+
+test "the agent is told of faces, and that MootStone draws them" {
+    let q = asked("Let us send claps", "the loch", code(), [])
+    assert q.contains("FACES: 👏 ❤️ 😂") && q.contains("draw nothing for that")
+}
+
+namespace mootstone.bench
+
+test "a look that has nothing but faces is kept, differs from others, and lives through an update" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/quick-faces-test-$seed"
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let clean = "$own/clean"
+        for path in change.LOOKS {
+            for top in [clean.clone(), "${quick_folder(own)}/code"] {
+                std.sys.Fs.make_dir_all("$top/${path[..path.rfind("/") ?? 0]}")?
+                std.sys.Fs.write_atomic("$top/$path", std.bytes.of_str("/// Draws.\nnamespace mootstone.x\n\nfn sketch(mut c: ui.canvas.Ctx) {\n    let wide = 10.0\n}\n"))?
+            }
+        }
+        std.sys.Fs.make_dir_all(folder(own, "change-1"))?
+        let b = Bench { own: own.clone(), around: mootstone.desk.Around { homes: x0x_base.places.Homes { home: own.clone() }, path: "", env: [] }, src: Source { url: "", at: "v1" }, tools: "$own/.blood/toolchains" }
+        let files = mootstone.quick.Files { all: [(p.clone(), text_of(clean, p)) for p in change.LOOKS] }
+        let ids: Vec<str> = []
+        for faces in [["👏", "👩‍🚀"], ["😂", "❤️"]] {
+            let (why, keep, of) = b.lay(folder(own, "change-1"), clean, "a".repeat(40), files.faced(faces))?
+            // It draws like the one beneath it, so it can run apart.
+            assert why == "" && keep && of.2
+            ids.push(of.1.clone())
+        }
+        assert ids[0] != ids[1]
+        let with = files.faced(["👏"])
+        let sides = [change.Side { path: change.LOOKS[0].clone(), was: files.now(change.LOOKS[0]), now: with.now(change.LOOKS[0]) }]
+        let news = files.clone()
+        for i in 0..news.all.len() { news.all[i].1 = news.all[i].1.replace("10.0", "12.0") }
+        assert change.carry(sides, news.all) == .Ok(news.faced(["👏"]).all)
+        let none = mootstone.likeness.Marks { all: [] }
+        assert mootstone.likeness.left(none, none, none, none) is .Same
+    }
+}

@@ -1,0 +1,217 @@
+/// The worker that listens while you hold two keys, and hands what you said to the window. Nothing else in this app
+/// opens the microphone for speech, and it does so only between `Begin` and `End` of `ear.gesture`.
+///
+/// It looks at the keys only after you switched this on. What you say is never kept and never written down.
+namespace mootstone.listener
+
+/// The keys and the microphone. A service, so that a test can put pretended ones there.
+pub shareable service Mic {
+    fn keys() -> ear.gesture.Keys
+    /// What our keys are here. It never waits.
+    fn names() -> talk_key.Names
+    /// Whether it may be used. Only this lets the system ask you.
+    fn ask() -> May
+    /// Why it did not open, or `""`.
+    fn open() -> str
+    /// How many samples came. -1 when it closed by itself.
+    fn take(mut into: [f32]) -> i64
+    fn why() -> str
+    fn close()
+}
+
+pub layer Mic.Real: Mic needs { talk_key.Native } {
+    fn keys() -> ear.gesture.Keys { let k = talk_key.keys(); ear.gesture.Keys { one: k.one, two: k.two, wrong: k.wrong, send: k.send, others: k.others, secret: k.secret } }
+    fn names() -> talk_key.Names { talk_key.names() }
+    fn ask() -> May { match talk_key.ask() { .Open => .Yes, .Asking => .Asking, .Refused(why) => .No(why.clone()) } }
+    fn open() -> str { match talk_key.open() { .Open => "", .Asking => "The system has not had your answer about the microphone yet.", .Refused(why) => why.clone() } }
+    fn take(mut into: [f32]) -> i64 { talk_key.take(mut into) }
+    fn why() -> str { talk_key.why() }
+    fn close() { talk_key.close() }
+}
+
+@derive(Eq, Show)
+pub enum May {
+    Yes
+    Asking
+    No(str)
+}
+
+/// What the window asks for.
+@derive(Eq, Show)
+pub enum Order {
+    /// You switched it on, with this program and this model. The program is tried once, so that the first words are quick.
+    On(str, str)
+    Off
+    /// Another app has the keyboard, or this one again.
+    Behind(bool)
+    /// Settle whether the microphone may be used.
+    Ask
+}
+
+@derive(Eq, Show)
+pub enum News {
+    /// Whether the microphone may be used, and why not.
+    May(bool, str)
+    /// What to hold and what sends, now or from now on.
+    Keys(talk_key.Names)
+    /// You are being listened to.
+    Began
+    Part(str)
+    /// You let go.
+    Ended
+    /// All that you said. It may be nothing.
+    Said(str)
+    /// It ended without words, and why, or `""` when there is nothing to say about that.
+    Over(str)
+    /// You pressed the two keys twice, or the one that stands for it.
+    Twice
+    /// The recogniser needs a newer processor.
+    Old
+    /// The recogniser cannot work with this model. It looks at no keys until it is switched on again.
+    Broken
+}
+
+/// How often the keys are looked at: when nothing is going on, and while they may be ours.
+const CALM_MS: u64 = 40
+const NEAR_MS: u64 = 20
+/// How often it looks when it is switched off, only to hear what the window wants.
+const OFF_MS: u64 = 1_000
+/// How long it goes on listening after you let go, because people let go before the last word is over.
+const TAIL_MS: u64 = 160
+/// A quarter of a second of sound.
+const PIECE: u64 = 4_000
+/// How often it asks what the keys are called.
+const NAMES_MS: u64 = 1_000
+
+fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+struct At {
+    on: Option<(str, str)> = .None
+    behind: bool = false
+    keys: ear.gesture.Gesture
+    open: bool = false
+    /// You let go, and the microphone closes then.
+    until: Option<u64> = .None
+    /// The system has not had your answer yet.
+    asks: bool = false
+    /// What the window was told last about the keys, and when they were asked for.
+    names: Option<talk_key.Names> = .None
+    named: u64 = 0
+}
+
+/// Runs until it is cancelled, or nobody can order anything any more.
+pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, knock: i32) needs { Mic, std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let at = At { keys: ear.gesture.idle() }
+    let hears = ear.Ear.none()
+    loop {
+        let wait = if at.on.is_none() && !at.asks { OFF_MS } else if at.open || at.keys.near() || hears.busy() { NEAR_MS } else { CALM_MS }
+        let told: Vec<News> = []
+        let over = false
+        match orders.recv_timeout(wait * 1_000_000) {
+            .Ok(o) => obey(mut at, mut hears, o, mut told)
+            .Err(.Timeout) => {}
+            .Err(_) => over = true
+        }
+        if over || std.tasks.scope_cancelled() { break }
+        turn(mut at, mut hears, ms(), mut told)
+        // The window reads as often as it is woken, so there is always room before long.
+        let any = !told.is_empty()
+        for n in move told { let _ = news.send(move n) }
+        if any { mootstone.exchange.wake(knock) }
+    }
+    if at.open { Mic.close() }
+    (move hears).close()
+}
+
+fn obey(mut at: At, mut hears: ear.Ear, o: Order, mut told: Vec<News>) needs { Mic, std.sys.Process, std.sys.Clock } {
+    match o {
+        .On(program, model) => { at.on = .Some((program.clone(), model.clone())); at.keys = ear.gesture.idle(); at.keys.stop(); let _ = hears.wake(program, model, ms()) }
+        .Off => { at.on = .None; if at.open || hears.busy() { give_up(mut at, mut hears, "", mut told) }; hears.stop() }
+        .Behind(yes) => at.behind = yes
+        .Ask => at.asks = true
+    }
+}
+
+/// Closes the microphone, forgets what it heard and says why, or `""`. After trouble the keys have to come up first.
+fn give_up(mut at: At, mut hears: ear.Ear, why: str, mut told: Vec<News>) needs { Mic } {
+    if at.open { Mic.close() }
+    at.open = false
+    at.until = .None
+    hears.drop()
+    if !why.is_empty() { at.keys.stop() }
+    told.push(.Over(why.clone()))
+}
+
+fn turn(mut at: At, mut hears: ear.Ear, now: u64, mut told: Vec<News>) needs { Mic, std.sys.Process, std.sys.Clock } {
+    if at.asks {
+        match Mic.ask() {
+            .Asking => {}
+            .Yes => { at.asks = false; told.push(.May(true, "")) }
+            .No(why) => { at.asks = false; told.push(.May(false, why.clone())) }
+        }
+    }
+    let .Some((program, model)) = at.on.clone() else { return }
+    if at.names.is_none() || now >= at.named + NAMES_MS {
+        let n = Mic.names()
+        at.named = now
+        if at.names != .Some(n.clone()) { told.push(.Keys(n.clone())); at.names = .Some(move n) }
+    }
+    match at.keys.step(Mic.keys(), now, at.behind) {
+        .Nothing => {}
+        .Twice => told.push(.Twice)
+        .Begin => {
+            // What was said before is still being worked out, and comes first. Who goes on holding is heard after that.
+            if at.open || hears.busy() { at.keys = ear.gesture.idle(); return speak(mut at, mut hears, now, mut told) }
+            let why = Mic.open()
+            // Some take their time.
+            at.keys.caught_up(ms())
+            if why.is_empty() { at.open = true; why = hears.wake(program, model, now) }
+            if why.is_empty() { hears.begin(now); told.push(.Began) } else { give_up(mut at, mut hears, why, mut told) }
+        }
+        .End => if at.open { at.until = .Some(now + TAIL_MS); told.push(.Ended) }
+        .Drop => if at.open { give_up(mut at, mut hears, "", mut told) }
+    }
+    speak(mut at, mut hears, now, mut told)
+}
+
+/// Hands on what the microphone has, and tells what became of it.
+fn speak(mut at: At, mut hears: ear.Ear, now: u64, mut told: Vec<News>) needs { Mic, std.sys.Process } {
+    if at.open { listen(mut at, mut hears, now, mut told) }
+    for h in move hears.look(now) {
+        match move h {
+            .Part(t) => told.push(.Part(move t))
+            .Said(t) => told.push(.Said(move t))
+            .Failed(why) => give_up(mut at, mut hears, why, mut told)
+            // The window looks after the model, and says what there is to say.
+            .Old => { switch_off(mut at, mut hears, mut told); told.push(.Old) }
+            .Broken => { switch_off(mut at, mut hears, mut told); told.push(.Broken) }
+        }
+    }
+}
+
+fn switch_off(mut at: At, mut hears: ear.Ear, mut told: Vec<News>) needs { Mic, std.sys.Process } {
+    at.on = .None
+    if at.open { give_up(mut at, mut hears, "", mut told) }
+    hears.stop()
+}
+
+fn listen(mut at: At, mut hears: ear.Ear, now: u64, mut told: Vec<News>) needs { Mic } {
+    let piece: Vec<f32> = Vec.filled(PIECE, 0.0)
+    // More than comes between two looks, and bounded.
+    for _ in 0..8 {
+        let n = Mic.take(mut piece[0..PIECE])
+        if n < 0 {
+            let why = Mic.why()
+            give_up(mut at, mut hears, if why.is_empty() { "The microphone closed itself." } else { why }, mut told)
+            return
+        }
+        if n == 0 { break }
+        hears.hand(piece[0..n.to_u64()])
+    }
+    if at.until is .Some(t) && now >= t {
+        Mic.close()
+        at.open = false
+        at.until = .None
+        hears.end(now)
+    }
+}

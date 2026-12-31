@@ -1,0 +1,95 @@
+/// What a look is for, seen from outside: how the invented home is drawn with it, against how it is drawn without. That
+/// is written down when the look is made. In another version of MootStone the same is measured again, and only a look
+/// that still does the same is put on without a word.
+///
+/// Every mark is one line: where it was seen, what it is, and its measures.
+namespace mootstone.likeness
+
+@derive(Eq, Show, std.Json)
+pub struct Marks { pub all: Vec<Mark> = [] }
+
+/// One thing that is drawn. `more` are its measures: of a text its height, its ink and how much it shows; of a colour in
+/// the drawings, the boxes or the lines how much of it there is. `at` is where a text stands.
+@derive(Eq, Show, std.Json)
+pub struct Mark { pub on: str, pub what: str, pub more: Vec<f32>, pub at: Vec<f32> = [] }
+
+/// How what is left of a difference stands to what it was.
+@derive(Copy, Eq, Show)
+pub enum Left {
+    Same
+    /// Some of it is gone, or it does something else as well.
+    Part
+    Nothing
+}
+
+/// One difference: the mark, which of its measures, and from what to what. A mark that is there on one side only has none.
+struct Turn { of: str, which: u64, was: f32, now: f32 }
+
+/// How many measures come before the place.
+const PLACE: u64 = 10
+/// It is there on one side only.
+const GONE: u64 = 99
+/// Less than this has not moved.
+const STILL: f32 = 2.5
+
+/// How much of it has to be there again, and how much of something new may be.
+const MOST: f32 = 0.8
+const NEW: f32 = 0.25
+const LEAST: f32 = 0.1
+
+fn index(m: Marks) -> Map<str, Mark> { let out = Map.new<str, Mark>(); for x in m.all { out.insert("${x.on} ${x.what}", x.clone()) }; out }
+
+/// All that is different.
+fn turns(was: Map<str, Mark>, now: Map<str, Mark>) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    for (k, a) in was.entries() {
+        let .Some(b) = now.get_cloned(k) else { out.push(Turn { of: k.clone(), which: GONE, was: 1.0, now: 0.0 }); continue }
+        for i in 0..std.num.min(a.more.len(), b.more.len()) { if other(a.more[i], b.more[i]) { out.push(Turn { of: k.clone(), which: i, was: a.more[i], now: b.more[i] }) } }
+        for i in 0..std.num.min(a.at.len(), b.at.len()) { if (a.at[i] - b.at[i]).abs() > STILL { out.push(Turn { of: k.clone(), which: PLACE + i, was: a.at[i], now: b.at[i] }) } }
+    }
+    for (k, _) in now.entries() { if !was.contains(k) { out.push(Turn { of: k.clone(), which: GONE, was: 0.0, now: 1.0 }) } }
+    out
+}
+
+/// Whether only where it stands is another.
+fn Turn.place(t: Turn) -> bool { t.which >= PLACE && t.which != GONE }
+
+fn grouped(all: [Turn]) -> Map<str, Vec<Turn>> {
+    let out = Map.new<str, Vec<Turn>>()
+    for t in all { let l = out.get_cloned(t.of) ?? []; l.push(t.clone()); out.insert(t.of.clone(), l) }
+    out
+}
+
+/// Whether two measures are not the same. What is drawn anew differs a little every time.
+fn other(a: f32, b: f32) -> bool { (a - b).abs() > std.f32.max(0.03 * std.f32.max(a.abs(), b.abs()), 0.02) }
+
+/// Whether this goes the same way, and about as far.
+fn alike(a: Turn, b: Turn) -> bool {
+    if a.which != b.which { return false }
+    if a.which == GONE { return (a.now > a.was) == (b.now > b.was) }
+    let (x, y) = (a.now - a.was, b.now - b.was)
+    // A place depends on all that stands around it, so only the way counts.
+    if a.which >= PLACE { return x * y > 0.0 }
+    !other(a.now, b.now) || (x * y > 0.0 && y / x > 0.5 && y / x < 2.0)
+}
+
+/// What is left in a new version of the difference that a look made: `was` without it and `with` it, then `plain` and
+/// `now` in the new version. Things that the new version does not have at all say nothing.
+pub fn left(was: Marks, with: Marks, plain: Marks, now: Marks) -> Left {
+    let (a, b, c, d) = (index(was), index(with), index(plain), index(now))
+    let (old, new) = (turns(a, b), turns(c, d))
+    // One that is only there for its faces was never seen here.
+    if new.is_empty() { return if old.is_empty() { .Same } else { .Nothing } }
+    // The places tell something only of a look that does nothing but move things.
+    let moves = !old.any({ t => !t.place() })
+    let first = [t.clone() for t in old if (moves || !t.place()) && (c.contains(t.of) || !a.contains(t.of))]
+    if first.is_empty() { return .Part }
+    let (before, after) = (grouped(old), grouped(new))
+    let again = first.filter({ t => after.get_cloned(t.of) is .Some(l) && l.any({ n => alike(t, n) }) }).len()
+    // Something that it never did to a thing that was there already.
+    let fresh = new.filter({ t => (moves || !t.place()) && (a.contains(t.of) || b.contains(t.of)) && !(before.get_cloned(t.of) is .Some(l) && l.any({ o => alike(o, t) })) }).len()
+    let (share, odd) = (again.to_f32() / first.len().to_f32(), fresh.to_f32() / first.len().to_f32())
+    if share >= MOST && odd <= NEW { .Same } else if share <= LEAST { .Nothing } else { .Part }
+}
+
+pub fn read(text: str) -> Option<Marks> { try { .Some(std.json.decode<Marks>(text)?) } catch { _ => .None } }

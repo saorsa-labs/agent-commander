@@ -1,0 +1,268 @@
+/// Files sent from one person to another by x0x: offered, listed, taken or refused.
+///
+/// - x0x reads the file only when the other side has taken it, which can be days later. Until then it has to stay
+///   where it is, and as it is.
+/// - Every offer is kept in memory only, on both sides. It has no end of its own, and is gone once x0x starts again.
+/// - x0x checks the hash of what arrives, and gives a path only when it was right.
+/// - An offer that failed cannot be taken any more, even when the other side still sees it. It has to be sent again.
+/// - x0x tells of every change by itself, over a stream that stays open: `listen`. So nobody has to ask again and again.
+/// - An offer from somebody whom x0x does not know stands on a list of its own. This app only counts those.
+namespace x0x_base.files
+
+/// The most that x0x sends at once.
+pub const MOST_BYTES: u64 = 1_073_741_824
+/// An offer goes out in several attempts, and may then wait for the other side to say that it has it.
+const TELL_MS: u64 = 90_000
+const LOOK_MS: u64 = 10_000
+const MOST_REPLY: u64 = 8_388_608
+/// x0x says something at least every 15 seconds while the stream is open. After this long without a word it is dead.
+const QUIET_MS: u64 = 45_000
+const MOST_PART: u64 = 65_536
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Sending, Receiving }
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Offered, and not answered yet.
+    Pending
+    InProgress
+    Complete
+    Failed
+    Rejected
+    /// A word that this app does not know.
+    Other
+}
+
+@derive(Eq, Show)
+pub struct Transfer {
+    pub id: str
+    pub direction: Direction
+    /// The agent on the other side.
+    pub remote: str
+    /// Cleaned, to be shown.
+    pub filename: str
+    pub size: u64
+    /// Bytes so far.
+    pub done: u64
+    pub status: Status
+    /// What x0x said went wrong, cleaned. After a refusal it is the reason that the other side gave.
+    pub error: Option<str>
+    /// Where a file that arrived lies. As x0x gave it, so it can be opened. Clean it before it is shown.
+    pub output_path: Option<str>
+    /// When it was offered, in Unix milliseconds, or 0 when x0x did not say.
+    pub at_ms: u64 = 0
+}
+
+/// What x0x tells while somebody listens, as far as files go.
+@derive(Copy, Eq, Show)
+pub enum Word {
+    /// The stream has just been opened, or something was missed. Whatever is known may be old.
+    Anew
+    /// Files were offered, taken, refused, or have ended.
+    Changed
+    /// Only more bytes have come.
+    Moved
+}
+
+@derive(std.Json)
+struct SendBody { agent_id: str, filename: str, size: u64, sha256: str, path: str }
+
+@derive(std.Json)
+struct RejectBody { reason: str }
+
+@derive(std.Json)
+struct Reply { ok: Option<bool>, error: Option<str>, transfer_id: Option<str> }
+
+@derive(std.Json)
+struct ListReply { ok: Option<bool>, transfers: Option<Vec<Row>> }
+
+@derive(std.Json)
+struct Row {
+    transfer_id: str
+    direction: str
+    remote_agent_id: str
+    filename: str
+    total_size: u64
+    bytes_transferred: u64
+    status: str
+    error: Option<str>
+    output_path: Option<str>
+    started_at_unix_ms: Option<u64>
+}
+
+@derive(std.Json)
+struct CountReply { ok: Option<bool>, count: Option<u64> }
+
+/// An id as x0x makes it: a UUID in small letters. It goes into an address, so nothing else is let through.
+pub fn is_transfer_id(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36 {
+        let b = s.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (b == '-') || !(dash || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// A name that the other side takes. It drops an offer with any other, and tells nobody.
+pub fn is_file_name(s: str) -> bool {
+    if s.trim().is_empty() || s.len() > 255 || s == "." || s == ".." { return false }
+    for c in s.chars() { if c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x2f || c == 0x5c { return false } }
+    true
+}
+
+/// Offers a file, and returns the id of the transfer. That says only that the offer went out. Whether it was taken is in
+/// `list`. This can take more than a minute, so it is not for the window's own thread.
+pub fn send(e: x0x_base.daemon.Endpoint, agent_id: str, path: str, filename: str, size: u64, sha256: str) -> str needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    if !x0x_base.dm.is_64_lower_hex(agent_id) { fail trouble("That is not the id of an agent.") }
+    // x0x would look for any other from the folder that it was started in.
+    if !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") { fail trouble("The file needs its whole path.") }
+    if !is_file_name(filename) { fail trouble("The file has a name that cannot be sent.") }
+    if size == 0 { fail trouble("The file is empty.") }
+    if size > MOST_BYTES { fail trouble("The file is too large to send.") }
+    if !x0x_base.dm.is_64_lower_hex(sha256) { fail trouble("The file has no proper checksum.") }
+    let req = x0x_base.daemon.build_auth_request(e, .Post, "/files/send")?
+    let body = std.json.encode(SendBody { agent_id: agent_id.clone(), filename: filename.clone(), size, sha256: sha256.clone(), path: path.clone() })
+    let (status, text) = ask((move req).with_json_body(body), TELL_MS, "x0x gave no answer in time. The offer may have gone out all the same.")?
+    let r = reply(text)
+    if status != 200u16 { fail trouble(why_unsent(r.error ?? "")) }
+    let id = r.transfer_id ?? ""
+    if r.ok != .Some(true) || !is_transfer_id(id) { fail unclear() }
+    id
+}
+
+/// All that x0x knows of, both ways, in no order. A row that makes no sense is left out.
+pub fn list(e: x0x_base.daemon.Endpoint) -> Vec<Transfer> needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    let (status, text) = ask(x0x_base.daemon.build_auth_request(e, .Get, "/files/transfers")?, LOOK_MS, "x0x gave no answer in time.")?
+    if status != 200u16 { fail trouble("x0x could not say which files there are.") }
+    let r = try { std.json.decode<ListReply>(text)? } catch { _ => fail unclear() }
+    let .Some(rows) = r.transfers else { fail unclear() }
+    let out: Vec<Transfer> = []
+    for x in rows {
+        let direction: Direction = if x.direction == "Sending" { .Sending } else if x.direction == "Receiving" { .Receiving } else { continue }
+        if !is_transfer_id(x.transfer_id) || !x0x_base.dm.is_64_lower_hex(x.remote_agent_id) { continue }
+        out.push(Transfer {
+            id: x.transfer_id.clone()
+            direction
+            remote: x.remote_agent_id.clone()
+            filename: x0x_base.text.clean_capped(x.filename, 120)
+            size: x.total_size
+            done: std.num.min(x.bytes_transferred, x.total_size)
+            status: status_of(x.status)
+            error: match x.error { .Some(s) => .Some(x0x_base.text.clean_capped(s, 200)), .None => .None }
+            output_path: x.output_path.clone()
+            at_ms: x.started_at_unix_ms ?? 0
+        })
+    }
+    out
+}
+
+/// How many files were offered by somebody whom x0x does not know. Nothing else of them is read. An older x0x drops such
+/// offers and has no such list.
+pub fn strangers(e: x0x_base.daemon.Endpoint) -> u64 needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    let (status, text) = ask(x0x_base.daemon.build_auth_request(e, .Get, "/files/requests")?, LOOK_MS, "x0x gave no answer in time.")?
+    if status == 404u16 { return 0 }
+    if status != 200u16 { fail trouble("x0x could not say how many files strangers offered.") }
+    let r = try { std.json.decode<CountReply>(text)? } catch { _ => fail unclear() }
+    r.count ?? 0
+}
+
+/// Listens to x0x until the stream ends or `heard` says `false`, and tells `heard` whenever the files may be different.
+/// The first word comes as soon as x0x listens to us, so nothing falls between a list that is read then and what follows.
+/// True when anything came at all.
+///
+/// It needs an `http.Client` that hands over an answer while it is still coming, such as `http.Client.Reactor`.
+/// `http.ClientFetch` waits for the end of it, and this one has none.
+pub fn listen(e: x0x_base.daemon.Endpoint, heard: |Word| -> bool) -> bool needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    let limits = http.ClientTimeout { connect_ms: 2000, headers_ms: LOOK_MS, total_ms: 0, idle_ms: QUIET_MS }
+    let req = x0x_base.daemon.build_auth_request(e, .Get, "/events")?
+    let got = try { http.Client.open((move req).with_timeout(limits).with_max_response_bytes(std.u64.MAX))? } catch { _ => fail trouble("x0x does not answer.") }
+    let (status, _, body) = http.OpenedResponse.into_parts(move got)
+    let any = false
+    if status == 200u16 && heard(.Anew) {
+        let p = http.SseParser.new()
+        loop {
+            let part = try { http.Client.read_body(mut body, MOST_PART)? } catch { _ => break }
+            if !part.data.is_empty() { any = true }
+            if words(mut p, part.data) is .Some(w) { if !heard(w) { break } }
+            if part.done { break }
+        }
+    }
+    let _ = try http.Client.close_body(move body)
+    if status != 200u16 { fail trouble("x0x does not tell what becomes of files.") }
+    any
+}
+
+/// What a piece of the stream says of files, all of it in one word: the one that asks for the most.
+fn words(mut p: http.SseParser, part: [u8]) -> Option<Word> {
+    let out: Option<Word> = .None
+    let at: u64 = 0
+    loop {
+        match try p.step(part, mut at) {
+            .Ok(.None) => return out
+            .Ok(.Some(x)) => if x.event == "resync" { out = .Some(.Anew) } else if x.event == "file:progress" { if out.is_none() { out = .Some(.Moved) } } else if x.event.starts_with("file:") { if !(out is .Some(.Anew)) { out = .Some(.Changed) } }
+            // A line that is too long, or no text. Nobody knows what it said.
+            .Err(_) => out = .Some(.Anew)
+        }
+    }
+}
+
+/// Takes a file that was offered. The bytes then come by themselves, and `list` says how far they are. When this fails
+/// because the other side did not answer, it can be tried again.
+pub fn accept(e: x0x_base.daemon.Endpoint, id: str) needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    if !is_transfer_id(id) { fail trouble("That is not the id of a file.") }
+    let (status, text) = ask(x0x_base.daemon.build_auth_request(e, .Post, "/files/accept/$id")?, TELL_MS, "x0x gave no answer in time. It can be tried again.")?
+    if status == 500u16 { fail trouble("The other side did not answer. Try it again when they are there. If it stays like this, they have to send it again.") }
+    settled(status, text)?
+}
+
+/// Refuses a file that was offered. It holds here even when the other side could not be told, so that is no failure. It
+/// also takes back an offer of your own, but the other side still sees that one, and gets nothing when it takes it.
+pub fn reject(e: x0x_base.daemon.Endpoint, id: str) needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    if !is_transfer_id(id) { fail trouble("That is not the id of a file.") }
+    let req = x0x_base.daemon.build_auth_request(e, .Post, "/files/reject/$id")?
+    // The other side is shown this.
+    let body = std.json.encode(RejectBody { reason: "rejected by user" })
+    let (status, text) = ask((move req).with_json_body(body), TELL_MS, "x0x gave no answer in time.")?
+    if status == 500u16 && (reply(text).error ?? "").starts_with("rejected locally") { return }
+    settled(status, text)?
+}
+
+fn settled(status: u16, text: str) fails { x0x_base.daemon.Trouble } {
+    if status == 404u16 { fail trouble("x0x does not know this file any more. It has to be sent again.") }
+    if status == 400u16 { fail trouble("This file was answered already.") }
+    if status != 200u16 { fail trouble("x0x could not do that.") }
+    if reply(text).ok != .Some(true) { fail unclear() }
+}
+
+fn status_of(s: str) -> Status {
+    match s { "Pending" => .Pending, "InProgress" => .InProgress, "Complete" => .Complete, "Failed" => .Failed, "Rejected" => .Rejected, _ => .Other }
+}
+
+/// Why an offer did not go out, in plain words. x0x gives the reason as text only.
+fn why_unsent(said: str) -> str {
+    if said.contains("queued_pending_approval") { return "They have to let you write to them first. After that, send it again." }
+    for x in ["recipient rejected", "pairing denied", "revoked"] { if said.contains(x) { return "Their x0x refused it. They may not know you yet." } }
+    if said.contains("did not accept the file control frame") { return "Their x0x did not take it. They may not know you yet, or they may have just gone." }
+    for x in ["timed out", "offline", "disconnected", "undiscovered", "key material unavailable"] { if said.contains(x) { return "They could not be reached. Send it again when they are there." } }
+    let rest = x0x_base.text.clean_capped(said, 120)
+    if rest.is_empty() { "x0x could not send it." } else { "x0x could not send it: $rest" }
+}
+
+fn ask(move req: http.ClientRequest, ms: u64, late: str) -> (u16, str) needs { http.Client } fails { x0x_base.daemon.Trouble } {
+    let limits = http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms + 2000, idle_ms: ms }
+    let got = try { http.Client.execute((move req).with_timeout(limits).with_max_response_bytes(MOST_REPLY))? } catch {
+        http.ClientError.Request { kind: .Timeout { .. }, .. } => fail trouble(late)
+        http.ClientError.Request { .. } => fail trouble("x0x does not answer.")
+        http.ClientError.Response { .. } => fail unclear()
+    }
+    let text = try { got.text()? } catch { _ => fail unclear() }
+    (got.status, text)
+}
+
+/// An answer without anything in it when it cannot be read.
+fn reply(text: str) -> Reply { try { std.json.decode<Reply>(text)? } catch { _ => Reply { ok: .None, error: .None, transfer_id: .None } } }
+
+fn trouble(why: str) -> x0x_base.daemon.Trouble { x0x_base.daemon.Trouble { why: why.clone() } }
+fn unclear() -> x0x_base.daemon.Trouble { trouble("x0x gave an answer that this app does not understand.") }

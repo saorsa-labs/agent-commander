@@ -1,0 +1,479 @@
+/// What stands over the other apps while you speak to Fae, where the system is not a Mac. A Mac draws its own, in
+/// `packages/talk_key/c/sheet_mac.m`, and this one looks the same: whoever changes one changes both.
+///
+/// It is a window by itself, apart from those of `ui.app.Runner`. That can put it neither at the edge of a Wayland
+/// screen nor leave the main window alone while the line of water moves.
+namespace mootstone.card
+
+pub const WIDE: f32 = 460.0
+const SIDE: f32 = 24.0
+const TOP: f32 = 17.0
+const BOTTOM: f32 = 17.0
+const HEAD: f32 = 16.0
+const GAP: f32 = 9.0
+/// From one line of words to the next, and how high the water is.
+const LINE: f32 = 25.0
+const WATER: f32 = 40.0
+const ROOM: f32 = WIDE - 2.0 * SIDE
+const LINES_MOST: u64 = 4
+/// Where the title and the hint stand on, from the top.
+const BASE: f32 = TOP + HEAD - 4.0
+/// The light, and how much room it takes from the title.
+const LIGHT_X: f32 = SIDE + 3.0
+const LIGHT_Y: f32 = BASE - 4.25
+const LIT: f32 = 16.0
+
+/// How far above the lower edge of the screen it stands, and how often it is drawn while something moves.
+const ABOVE_THE_EDGE: f32 = 30.0
+pub const MOVE_MS: u64 = 33
+/// How often to look whether it was clicked while nothing moves.
+pub const REST_MS: u64 = 66
+
+const TITLE: ui.Font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+const HINT: ui.Font = ui.Font.sized(11.0, ui.FACE_REGULAR)
+const WORDS: ui.Font = ui.Font.sized(17.0, ui.FACE_REGULAR)
+/// What Fae says has the letters that she has in the window.
+const HERS: ui.Font = ui.Font.sized(17.5, mootstone.shore_view.SERIF)
+
+/// Everything that is written on it, broken into lines, and how high it is.
+@derive(Eq, Show)
+pub struct Sheet {
+    pub look: talk_key.Look
+    pub title: str
+    pub hint: str
+    pub lines: Vec<str>
+    /// The words run from right to left.
+    pub right: bool
+    /// The hint has a line of its own.
+    pub below: bool
+    pub tall: f32
+}
+
+/// How long the water moves already, in seconds, how loud it is, and how much it has come to rest, both from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Moment { pub seconds: f32 = 0.0, pub level: f32 = 0.0, pub rest: f32 = 0.0 }
+
+/// What stands at the edge of a line, as wide and as high above its feet as the letters of this system are.
+struct Letters { title: f32 = 0.0, hint: f32 = 0.0, words: f32 = 0.0, hint_wide: f32 = 0.0, wide: Vec<f32> = [] }
+
+pub struct Shown { sheet: Sheet, letters: Letters, dark: bool, still: bool = false, now: Moment = Moment {}, pressed: bool = false }
+
+@derive(Copy, Eq)
+pub enum Msg { Press }
+
+struct Colours { top: u32, sheet: u32, ink: u32, muted: u32, accent: u32, heather: u32, edge: u32, glow: u32, warm_glow: u32 }
+
+/// Over the windows of others the dark sheet is a step lighter than the app itself, and so is its edge. The glow of the
+/// light is that of the dark palette, softer where the sheet is light.
+fn colours(dark: bool) -> Colours {
+    let p = if dark { x0x_base.palette.dark() } else { x0x_base.palette.light() }
+    Colours { top: p.surface, sheet: if dark { p.bg_alt } else { p.bg }, ink: p.ink, muted: p.muted, accent: p.accent, heather: p.heather, edge: if dark { p.code_border } else { p.line }, glow: if dark { p.accent } else { 0x5FB3B0 }, warm_glow: if dark { p.heather } else { 0xD98F82 } }
+}
+
+fn watery(look: talk_key.Look) -> bool { look is .Listening | .Writing }
+
+/// One line, without what turns the text around it.
+fn plain(text: str, most: u64) -> str {
+    let out = ""
+    let (n, space) = (0u64, false)
+    for c in text.chars() {
+        if c == 0x61C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF { continue }
+        if c <= 0x20 || (c >= 0x7F && c <= 0xA0) || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x3000 { space = true; continue }
+        if n == most { break }
+        if space && n > 0 { out.push(" ") }
+        space = false
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// The first letter decides, as it does for any paragraph.
+fn from_right(text: str) -> bool {
+    for c in text.chars() {
+        if (c >= 0x590 && c <= 0x8FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC) { return true }
+        if std.text.is_alphabetic(c) { return false }
+    }
+    false
+}
+
+/// Letters between which a line may end without a space: Chinese, Japanese, and the like.
+fn stands_alone(c: u32) -> bool { (c >= 0x2E80 && c < 0xA4D0) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF00 && c < 0xFFF0) || (c >= 0x20000 && c < 0x40000) }
+
+/// Where the piece that starts at `from` ends, with the space after it: a line may end there.
+fn piece(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len {
+        let c = std.text.scalar_at(text, at)
+        let next = at + std.text.scalar_len(text.byte(at))
+        if c == 0x20 { return next }
+        if at > from && stands_alone(c) { return at }
+        at = next
+        if stands_alone(c) { return if at < text.len && std.text.scalar_at(text, at) == 0x20 { at + 1 } else { at } }
+    }
+    at
+}
+
+/// As much of `text` as goes into a line, from its start or its end, with "…" where the rest was. Whole words go until it
+/// fits, and one that is too long by itself loses letters.
+fn cut(text: str, font: ui.Font, room: f32, start: bool, wide: |str, ui.Font| -> f32) -> str {
+    let left = text.trim()
+    let whole = false
+    loop {
+        let line = if start { "…${left}" } else { "${left}…" }
+        if left.is_empty() || wide(line, font) <= room { return line }
+        let gap = if start { std.text.find_byte_in(left, 0, left.len, 0x20) } else { std.text.rfind(left, " ") ?? left.len }
+        if gap >= left.len { whole = true }
+        let bytes = std.bytes.of_str(left)
+        left = if start { let to = if whole { ui.next_utf8_cluster(bytes.view_of(), 0, left.len) } else { gap }; left[to..left.len].trim() } else { let to = if whole { ui.prev_utf8_cluster(bytes.view_of(), 0, left.len) } else { gap }; left[0..to].trim() }
+    }
+}
+
+/// Lines are broken from the very start, also when that is cut off, so they stay as they are while more is said.
+fn break_up(text: str, font: ui.Font, start: bool, wide: |str, ui.Font| -> f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    let (from, at) = (0u64, 0u64)
+    while at < text.len {
+        let end = piece(text, at)
+        if wide(text[from..end].trim(), font) <= ROOM { at = end; continue }
+        if at > from { lines.push(text[from..at].trim()); from = at; if !start && lines.len() > LINES_MOST { break }; continue }
+        // One word that is longer than a line.
+        let bytes = std.bytes.of_str(text)
+        let to = ui.next_utf8_cluster(bytes.view_of(), from, end)
+        while to < end { let next = ui.next_utf8_cluster(bytes.view_of(), to, end); if wide(text[from..next].clone(), font) > ROOM { break }; to = next }
+        lines.push(text[from..to].trim())
+        from = to
+        at = to
+    }
+    if from < text.len { lines.push(text[from..text.len].trim()) }
+    if lines.len() <= LINES_MOST { return lines }
+    if start { let kept = lines[lines.len() - LINES_MOST..lines.len()].to_vec(); kept[0] = cut(kept[0], font, ROOM, true, wide); return kept }
+    lines.truncate(LINES_MOST)
+    lines[LINES_MOST - 1] = cut(lines[LINES_MOST - 1], font, ROOM, false, wide)
+    lines
+}
+
+/// Lays it out. `wide` says how wide a line of these letters is.
+pub fn lay(m: mootstone.hearing.Mark, wide: |str, ui.Font| -> f32) -> Sheet {
+    let (title, hint, words) = (plain(m.title, 200), plain(m.hint, 200), plain(m.words, 8000))
+    let hers = m.look is .Answer
+    let lines = break_up(words, if hers { HERS } else { WORDS }, !hers, wide)
+    let beside = ROOM - LIT
+    // The hint has a line of its own only when the first one is too full for both.
+    let below = !hint.is_empty() && !title.is_empty() && wide(title, TITLE) + wide(hint, HINT) + 20.0 > beside
+    if wide(title, TITLE) > beside { title = cut(title, TITLE, beside, false, wide) }
+    let left = if below { ROOM } else { beside }
+    if wide(hint, HINT) > left { hint = cut(hint, HINT, left, false, wide) }
+    // The empty line of water is as high as one line of words, so it does not jump when they come.
+    let water = watery(m.look)
+    let tall = TOP + HEAD + (if lines.is_empty() && !water { 0.0 } else { GAP }) + lines.len().to_f32() * LINE + (if water { WATER + BOTTOM - 15.0 } else { BOTTOM }) + (if below { GAP + 14.0 } else { 0.0 })
+    Sheet { look: m.look, title: move title, hint: move hint, right: from_right(words), lines: move lines, below, tall }
+}
+
+/// How high the water stands above its rest, for a place from 0 to 1.
+fn wave(x: f32, now: Moment) -> f32 {
+    let t = now.seconds
+    let loud = std.f32.pow(now.level, 1.4) * 17.0 * (1.0 - now.rest)
+    let swell = 0.62 * std.f32.sin(x * 17.0 - t * 3.1) + 0.38 * std.f32.sin(x * 31.0 + t * 4.3 + 1.1) * std.f32.sin(x * 6.0 - t * 0.9)
+    std.f32.pow(std.f32.max(std.f32.sin(3.14159265 * x), 0.0), 1.3) * (loud * swell + 0.9 * (1.0 - now.rest) * std.f32.sin(x * 9.0 - t * 1.2))
+}
+
+/// How much of the line shows at a place from 0 to 1. Writing: the light goes along it and back. Listening: it is where the
+/// voice is. Who does not want things to move sees by how much of it is lit how loud it is.
+fn shine(x: f32, look: talk_key.Look, still: bool, now: Moment) -> f32 {
+    let writes = look is .Writing
+    let lit = if writes && !still { 0.5 - 0.36 * std.f32.cos(now.seconds * 2.1) } else { 0.5 }
+    let reach = if writes { 0.2 } else if still { 0.08 + 0.4 * now.level } else { 0.25 }
+    let dim = if writes || still { 0.25 } else { 0.85 }
+    let (from, to) = (std.f32.max(lit - reach, 0.02), std.f32.min(lit + reach, 0.98))
+    if x <= from { return dim * x / from }
+    if x <= lit { return dim + (1.0 - dim) * (x - from) / (lit - from) }
+    if x <= to { return dim + (1.0 - dim) * (to - x) / (to - lit) }
+    dim * (1.0 - x) / (1.0 - to)
+}
+
+/// The light and the water. Everything has the colour that it would have on the sheet, and nothing shows through, so that
+/// parts that lie on each other do not add up.
+fn paint(p: Shown, c: Colours, mut to: ui.canvas.Ctx) {
+    let (look, now) = (p.sheet.look, p.now)
+    let trouble = look is .Trouble
+    let glow = if look is .Listening && !p.still { 0.7 + 0.6 * now.level } else { 1.0 }
+    let (at, behind, halo) = (ui.canvas.Pt.new(LIGHT_X, LIGHT_Y), under(p.sheet, c, LIGHT_Y), ink(if trouble { c.warm_glow } else { c.glow }))
+    for i in 0..22 {
+        let r = 11.0 - i.to_f32() * 0.5
+        let far = (r - 0.25) / 11.0
+        disc(mut to, at, r, behind.over_srgb(halo, glow * (if far > 0.5 { 0.36 * (1.0 - far) } else { 0.6 - 0.84 * far })))
+    }
+    disc(mut to, at, 2.75, ink(if trouble { c.heather } else { c.accent }))
+    if !watery(look) { return }
+    let y = TOP + HEAD + GAP + p.sheet.lines.len().to_f32() * LINE + WATER / 2.0 - 2.0
+    let (behind, water) = (under(p.sheet, c, y), ink(c.accent))
+    // Curves that go over into each other without a corner, so that no joint is seen.
+    let parts: u64 = 137
+    let (from, bend) = (ui.canvas.Pt.new(SIDE, y), stands(0.5 / parts.to_f32(), y, p))
+    for i in 0..parts {
+        let x = (i.to_f32() + 0.5) / parts.to_f32()
+        let next = stands(x + 1.0 / parts.to_f32(), y, p)
+        let end = if i + 1 == parts { ui.canvas.Pt.new(SIDE + ROOM, y) } else { ui.canvas.Pt.new((bend.x + next.x) / 2.0, (bend.y + next.y) / 2.0) }
+        to.quad_bezier(from, bend, end, ui.canvas.StrokeStyle { width: 1.75, ink: behind.over_srgb(water, shine(x, look, p.still, now)) })
+        from = end
+        bend = next
+    }
+}
+
+/// Where the water is on the sheet, for a place from 0 to 1.
+fn stands(x: f32, y: f32, p: Shown) -> ui.canvas.Pt { ui.canvas.Pt.new(SIDE + x * ROOM, y - (if p.still { 0.0 } else { wave(x, p.now) })) }
+
+/// The colour of the sheet itself, so far from its top.
+fn under(s: Sheet, c: Colours, y: f32) -> ui.Color { ui.Color.mix_srgb(ink(c.top), ink(c.sheet), y / s.tall) }
+
+fn disc(mut to: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, k: ui.Color) { to.arc(at, r / 2.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: r, ink: k }) }
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn draw(p: Shown, mut v: ui.View<Msg>) {
+    let c = colours(p.dark)
+    let s = p.sheet
+    let card = v.style(ui.Style { radius: 18.0, border_w: 1.0, border: .Some(ink(c.edge)), gradient: .Some(ui.Gradient { from: ink(c.top), to: ink(c.sheet), vertical: true }), bg: .Some(ink(c.sheet)), hover_bg: .Some(ink(c.sheet)), pressed_bg: .Some(ink(c.sheet)) })
+    v.stack("card", ui.Box { w: .Fixed(WIDE), h: .Fixed(s.tall), style: card }) { mut v =>
+        v.on_click(.Press)
+        v.canvas("light", ui.Size { w: WIDE, h: s.tall }) { mut to, _ => paint(p, c, mut to) }
+        written(mut v, "title", s.title, TITLE, ink(c.muted), SIDE + LIT, BASE - p.letters.title)
+        let pale = under(s, c, if s.below { s.tall - BOTTOM } else { BASE }).over_srgb(ink(c.muted), 0.85)
+        if s.below { written(mut v, "hint", s.hint, HINT, pale, SIDE, s.tall - BOTTOM - p.letters.hint) } else { written(mut v, "hint", s.hint, HINT, pale, WIDE - SIDE - p.letters.hint_wide, BASE - p.letters.hint) }
+        for i in 0..s.lines.len() {
+            let x = if s.right { WIDE - SIDE - p.letters.wide[i] } else { SIDE }
+            written(mut v, "line-$i", s.lines[i], if s.look is .Answer { HERS } else { WORDS }, ink(c.ink), x, TOP + HEAD + GAP + 18.0 + i.to_f32() * LINE - p.letters.words)
+        }
+    }
+}
+
+fn written(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, k: ui.Color, x: f32, y: f32) {
+    if text.is_empty() { return }
+    v.col(key, ui.Box { w: .Fixed(WIDE), h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v => v.text("t", text, v.style(ui.Style { font, color: .Some(k) })) }
+}
+
+fn on(mut p: Shown, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { p.pressed = true; move cmds }
+
+/// Lays it out in the letters of this window.
+fn set(sh: ui.Window, m: mootstone.hearing.Mark, dark: bool) -> Shown needs { ui.WindowHost } {
+    let sheet = lay(m, { text, font => sh.measure_text(text, font.size_pt, font.face, "") })
+    let font = if m.look is .Answer { HERS } else { WORDS }
+    let letters = Letters {
+        title: feet(sh, TITLE), hint: feet(sh, HINT), words: feet(sh, font)
+        hint_wide: sh.measure_text(sheet.hint, HINT.size_pt, HINT.face, "")
+        wide: [sh.measure_text(line, font.size_pt, font.face, "") for line in sheet.lines]
+    }
+    Shown { sheet: move sheet, letters: move letters, dark }
+}
+
+/// How far below its upper edge a line of these letters stands on.
+fn feet(sh: ui.Window, font: ui.Font) -> f32 needs { ui.WindowHost } { match sh.font_metrics(font.size_pt, font.face) { .Some(m) => m.ascent, .None => font.size_pt * 0.93 } }
+
+fn face(mut sh: ui.Window) needs { ui.WindowHost } { let _ = sh.font(mootstone.shore_view.SERIF, mootstone.shore_view.SERIF_FILE, 0) }
+
+/// Where it stands: the middle of its lower edge, in points of a screen that has so many pixels for each.
+@derive(Copy, Eq, Show)
+struct Spot { middle: f32, foot: f32, scale: f32 }
+
+fn spot(d: ui.DisplayMetrics) -> Spot {
+    let free = std.simd.f32x4.to_array(d.visible)
+    Spot { middle: free[0] + free[2] / 2.0, foot: free[1] + free[3] - ABOVE_THE_EDGE, scale: if d.scale > 0.0 { d.scale } else { 1.0 } }
+}
+
+/// The upper left corner of one that is so high. A window counts in points of the screen that it is on now, and that can be
+/// another one with other points.
+fn Spot.corner(at: Spot, tall: f32, scale: f32) -> (f32, f32) {
+    let k = if scale > 0.0 { at.scale / scale } else { 1.0 }
+    ((at.middle - WIDE / 2.0) * k, (at.foot - tall) * k)
+}
+
+/// One that is on the screen.
+pub struct Card {
+    win: ui.Window
+    scene: ui.Scene<Msg>
+    events: Vec<ui.engine.HostEvent>
+    shown: Shown
+    /// Nothing where the system keeps it at the edge by itself.
+    at: Option<Spot>
+    born: u64
+    /// When it began to look as it does, and when it was drawn last.
+    since: u64
+    last: u64
+}
+
+/// Puts it on the screen that has the pointer. Where the system does not say which one that is, it chooses. Nothing where a
+/// window of this kind would take the keyboard, or cannot be put in its place.
+///
+/// It is a new window each time: on X11 nothing raises an old one over what has opened since.
+fn open(m: mootstone.hearing.Mark, dark: bool, still: bool, now_ms: u64) -> Option<Card> needs { ui.WindowHost, ui.WaylandHost } {
+    // Only layer-shell reads the options. It keeps the edge, and does not say where the pointer is.
+    let options = ui.WaylandOptions { layer: .Some(.Overlay), bottom: .Some(ABOVE_THE_EDGE.to_i32()), keyboard: .None }
+    let win = ui.Window.open_layer(WIDE, 100.0, "MootStone", if dark { .Dark } else { .Light }, .OverlayHud { start_hidden: true }, options)
+    if !win.is_open() { return .None }
+    face(mut win)
+    let shown = set(win, m, dark)
+    shown.still = still
+    let at: Option<Spot> = if win.uses_layer_shell() { .None } else {
+        let d = win.display_at_pointer()
+        if d is .None { d = win.window_display() }
+        let .Some(d) = d else { win.close(); return .None }
+        .Some(spot(d))
+    }
+    let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let c = Card { win: move win, scene: ui.Scene.open<Msg>(64, WIDE, shown.sheet.tall), events: [nothing for _ in 0..32], shown: move shown, at, born: now_ms, since: now_ms, last: 0 }
+    if !c.fit() { c.win.close(); return .None }
+    c.win.set_visible(true)
+    let _ = c.turn(0.0, now_ms)
+    c.say()
+    .Some(move c)
+}
+
+/// Makes the window as high as what is on it, with its lower edge where it was. False where it cannot be put anywhere.
+fn Card.fit(mut c: Card) -> bool needs { ui.WindowHost } {
+    if !c.place() { return false }
+    c.win.set_logical_size(WIDE.to_u32(), c.shown.sheet.tall.to_u32())
+    // Windows moves one that grows over the edge of the screen.
+    c.place()
+}
+
+fn Card.place(mut c: Card) -> bool needs { ui.WindowHost } {
+    let .Some(at) = c.at else { return true }
+    let before: f32 = 0.0
+    // Another screen can have other points, which counts only once the window is there.
+    for _ in 0..2 {
+        let scale = match c.win.window_display() { .Some(d) => d.scale, .None => at.scale }
+        if scale == before { break }
+        let (x, y) = at.corner(c.shown.sheet.tall, scale)
+        if !c.win.set_panel_origin(x, y) { return false }
+        before = scale
+    }
+    true
+}
+
+/// For those who hear the screen. What still changes from word to word is not said.
+fn Card.say(c: Card) needs { ui.WindowHost } {
+    let s = c.shown.sheet
+    if !watery(s.look) { let _ = c.win.a11y_announce(if s.lines.is_empty() { s.title } else { "${s.title}: ${std.text.join(s.lines, " ")}" }, false) }
+}
+
+fn Card.change(mut c: Card, m: mootstone.hearing.Mark, dark: bool, still: bool, now_ms: u64) needs { ui.WindowHost } {
+    let next = set(c.win, m, dark)
+    let (look, tall) = (c.shown.sheet.look, c.shown.sheet.tall)
+    let words = c.shown.sheet.lines.clone()
+    next.now = c.shown.now
+    next.still = still
+    if look != next.sheet.look { c.since = now_ms }
+    c.shown = move next
+    if c.shown.sheet.tall != tall { let _ = c.fit() }
+    if look != c.shown.sheet.look || words != c.shown.sheet.lines { c.say() }
+    c.last = 0
+}
+
+/// Whether the water moves, or else its light.
+fn Card.moves(c: Card) -> bool { watery(c.shown.sheet.look) && !(c.shown.still && c.shown.sheet.look is .Writing) }
+
+/// Goes on with it, and says whether it was clicked. Nothing once the system has closed it.
+fn Card.turn(mut c: Card, level: f32, now_ms: u64) -> Option<bool> needs { ui.WindowHost } {
+    if !c.win.poll_inputs_with(0, mut c.events[0..32], mut c.scene, mut c.shown, ui.OutlineText {}, draw, on) || !c.win.is_open() { return .None }
+    // A little early is in time: else every second turn would come too soon.
+    if c.last == 0 || (c.moves() && now_ms >= c.last + MOVE_MS - 5) {
+        c.shown.now = c.shown.now.after(c.shown.sheet.look, level, now_ms - c.since, if c.last == 0 { MOVE_MS } else { now_ms - c.last })
+        c.shown.now.seconds = (now_ms - c.born).to_f32() / 1000.0
+        c.last = now_ms
+        c.scene.invalidate()
+    }
+    let kind = c.scene.step_host_with(c.shown, mut c.win, draw)
+    let _ = c.win.present(mut c.scene, kind, false)
+    let clicked = c.shown.pressed
+    c.shown.pressed = false
+    .Some(clicked)
+}
+
+/// Up fast and down slowly, so that the line breathes with the voice and does not shake. While writing, it only sinks.
+fn Moment.after(m: Moment, look: talk_key.Look, level: f32, looks_ms: u64, gone_ms: u64) -> Moment {
+    let to = if look is .Listening { level } else { 0.0 }
+    let gone = std.num.min(gone_ms, 100).to_f32() / 1000.0
+    Moment {
+        level: m.level + (to - m.level) * (1.0 - std.f32.exp(-gone / (if to > m.level { 0.05 } else { 0.22 })))
+        rest: if look is .Writing { 1.0 - std.f32.exp(-(looks_ms.to_f32() / 1000.0) / 0.35) } else { 0.0 }
+        ..m
+    }
+}
+
+/// How a system shows something over the other apps.
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// The Mac has a mark of its own.
+    Mark
+    Window
+    /// The desktop lets no window stand there without the keyboard, so it is told in its own notices.
+    Notice
+}
+
+/// What stands over the other apps now, however this system does that. While there is nothing it costs nothing.
+pub struct Over { way: Way = .Mark, pub mark: Option<mootstone.hearing.Mark> = .None, dark: bool = false, card: Option<Card> = .None, windowless: bool = false }
+
+/// Shows this, changes what is there, or takes it away.
+pub fn Over.show(mut o: Over, now: Option<mootstone.hearing.Mark>, dark: bool, still: bool, now_ms: u64) needs { ui.WindowHost, ui.WaylandHost, talk_key.Native } {
+    if now == o.mark && (dark == o.dark || now is .None) { return }
+    let .Some(m) = now else { o.hide(); return }
+    if o.mark is .None { o.way = if std.os.target() is .MacOs { .Mark } else if o.windowless || talk_key.only_notices() { .Notice } else { .Window } }
+    if o.way is .Window {
+        if std.mem.take(mut o.card) is .Some(c) { c.change(m, dark, still, now_ms); o.card = .Some(move c) } else { o.card = open(m, dark, still, now_ms) }
+        // On Linux it is not tried again, because the notices are there. Windows has none, so there the next one is tried.
+        if o.card is .None { o.windowless = std.os.target() is .Linux; o.way = .Notice }
+    }
+    if o.way is .Mark { talk_key.show(m.look, m.title, m.words, m.hint, dark) }
+    if o.way is .Notice && notice(m, o.mark) is .Some(says) { talk_key.notice(says.0, says.1) }
+    o.mark = .Some(m.clone())
+    o.dark = dark
+}
+
+/// Goes on with what is there. True once after it was clicked.
+pub fn Over.turn(mut o: Over, now_ms: u64) -> bool needs { ui.WindowHost, talk_key.Native } {
+    if o.way is .Mark { return talk_key.clicked() }
+    if o.mark is .None { return false }
+    if o.way is .Notice { return talk_key.noticed() }
+    let .Some(c) = std.mem.take(mut o.card) else { return false }
+    let .Some(clicked) = c.turn(if c.shown.sheet.look is .Listening { talk_key.level() } else { 0.0 }, now_ms) else { c.win.close(); return false }
+    o.card = .Some(move c)
+    clicked
+}
+
+/// How long the app may sleep now. Longer only while there is nothing.
+pub fn Over.wait(o: Over) -> Option<u64> { match o.card { .Some(c) => .Some(if c.moves() { MOVE_MS } else { REST_MS }), .None => .None } }
+
+pub fn Over.hide(mut o: Over) needs { ui.WindowHost, talk_key.Native } {
+    if o.mark is .None { return }
+    o.mark = .None
+    match o.way { .Mark => talk_key.hide(), .Notice => talk_key.notice_end(), .Window => if std.mem.take(mut o.card) is .Some(c) { c.win.close() } }
+}
+
+/// What a notice says of it, after `before`. A notice that changed with every word would only be in the way.
+fn notice(m: mootstone.hearing.Mark, before: Option<mootstone.hearing.Mark>) -> Option<(str, str)> {
+    let (same_look, same_title) = match before { .Some(b) => (b.look == m.look, b.title == m.title), .None => (false, false) }
+    match m.look {
+        .Listening => if same_look { .None } else { .Some((m.title.clone(), m.hint.clone())) }
+        .Writing => if same_title { .None } else { .Some((m.title.clone(), m.words.clone())) }
+        _ => .Some((m.title.clone(), if m.hint.is_empty() { m.words.clone() } else { "${m.words}\n${m.hint}" }))
+    }
+}
+
+/// Draws it into a PNG, two pixels for each point, and shows nothing: the same moment as `talk_key.picture`.
+pub fn picture(m: mootstone.hearing.Mark, dark: bool, still: bool, path: str) -> bool needs { ui.WindowHost } {
+    let ruler = ui.Window.open(WIDE, 100.0, "MootStone", if dark { .Dark } else { .Light }, .Headless { scale: .Retina2x })
+    face(mut ruler)
+    let p = set(ruler, m, dark)
+    ruler.close()
+    p.still = still
+    p.now = Moment { seconds: 1.05, level: 0.68, rest: if m.look is .Writing { 0.86 } else { 0.0 } }
+    let sh = ui.Window.open(WIDE, p.sheet.tall, "MootStone", if dark { .Dark } else { .Light }, .Headless { scale: .Retina2x })
+    defer sh.close()
+    if !sh.is_open() { return false }
+    face(mut sh)
+    let scene = ui.Scene.open<Msg>(64, WIDE, p.sheet.tall)
+    let kind = scene.step_host_with(p, mut sh, draw)
+    let _ = sh.present(mut scene, kind, false)
+    sh.screenshot(path)
+}

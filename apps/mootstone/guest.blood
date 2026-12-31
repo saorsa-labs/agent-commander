@@ -1,0 +1,529 @@
+/// A look that a friend made. It comes as a parcel, is made ready here and judged by the plain MootStone, and you see
+/// MootStone's own two pictures of it, before and with it, before the only question: to put it on, or to leave it.
+///
+/// It lies on plain MootStone alone, and what you wore before comes back with it gone. Nothing of it is made ready before
+/// you pressed the boat or *Look at it*.
+///
+///     changes/ID/given.gz        the parcel, until the look is ready
+///     changes/ID/before.jpg      MootStone's own picture, and `now.jpg` with the look
+///     changes/judge              where the plain MootStone draws them
+namespace mootstone.guest
+
+/// All that goes to a friend. Not in it: what you said when you asked for the look, and anybody's name.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Parcel {
+    pub v: u64
+    pub name: str
+    pub words: str
+    /// For which system the program is, and for which version of MootStone all of it.
+    pub system: str
+    pub at: str
+    /// What it changes in plain MootStone, all that lay beneath it with it.
+    pub layer: mootstone.lasting.Layer
+    /// How plain MootStone drew the invented home, and how it was with the look.
+    pub was: str
+    pub with: str
+    pub faces: Vec<str>
+    /// The program as gzip in Base64, or `""` when there was no room for it.
+    pub program: str
+}
+
+/// What is asked for when a look is to go to somebody: which one, its name, one line, the names that may not be in it,
+/// and which code it is for.
+@derive(Eq, Show)
+pub struct Giving { pub id: str, pub name: str, pub words: str, pub names: Vec<str>, pub src: mootstone.bench.Source }
+
+/// The two pictures that the open page shows.
+@derive(Default)
+pub struct Seen {
+    /// The look they are of, and the one whose pictures are being read.
+    pub id: str = ""
+    pub asked: str = ""
+    pub before: Option<mootstone.phone.View> = .None
+    pub now: Option<mootstone.phone.View> = .None
+    /// They were read, and the window has not hung them yet.
+    pub came: Option<(str, Vec<picture_box.Picture>)> = .None
+    /// The look that was worn when the window last looked.
+    pub worn: str = ""
+}
+
+const V: u64 = 1
+/// So much text one of them may be, unpacked, and so large a program.
+const MOST_TEXT: u64 = 67_108_864
+const MOST_PROGRAM: u64 = 67_108_864
+/// How large the drawing of one home may be.
+const MOST_DRAWN: u64 = 8_388_608
+const AGAIN: str = "It was made before looks could be given to anybody. Have it made once more, and then it can."
+const NOT_CLEAR: str = "It could not be understood."
+
+// ---- Faces
+
+pub fn faces_ok(all: [str]) -> bool {
+    if all.len > home.passing.MOST_FACES { return false }
+    for i in 0..all.len { if !home.faces.one(all[i]) || all[..i].any({ x => x == all[i] }) { return false } }
+    true
+}
+
+// ---- Names that must not go along
+
+/// Every name that this home holds. Of people and of you each part counts by itself, of all else only the whole name.
+pub fn names(s: mootstone.shore.State) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(h) = s.home else { return out }
+    // Your agent and this machine have a name each, and whoever is alone is an agent.
+    let people: Vec<str> = [h.mine[0].clone()]
+    for x in h.mine { out.push(x.clone()) }
+    for p in h.unlinked { for x in [p.name.clone(), p.calls.clone(), p.heard.clone(), p.petname.clone()] { out.push(home.names.alone(x)) }; for x in p.petnames { out.push(x.clone()) } }
+    for p in h.people { for x in [p.name.clone(), p.calls.clone(), p.heard.clone(), p.petname.clone()] { people.push(home.names.alone(x)) }; for x in p.petnames { people.push(x.clone()) } }
+    for x in h.titles.values() { out.push(x.clone()) }
+    for x in people {
+        out.push(x.clone())
+        for w in parts(x) { if letters(w) > 1 { out.push(w.clone()) } }
+    }
+    for m in h.machines { out.push(home.names.alone(m.name)); for a in m.agents { out.push(home.names.alone(a.name)) } }
+    for p in h.everyone() { for m in p.machines { out.push(home.names.alone(m.name)); for a in m.agents { out.push(home.names.alone(a.name)) } } }
+    for c in h.common { out.push(home.names.alone(c.name)) }
+    for x in h.spaces { out.push(x.name.clone()) }
+    for x in h.shares { out.push(x.name.clone()) }
+    let all: Vec<str> = []
+    for x in out { if !parts(x).is_empty() && !all.contains(x) { all.push(x.clone()) } }
+    all
+}
+
+fn letters(x: str) -> u64 { let n: u64 = 0; for _ in x.chars() { n += 1 }; n }
+
+/// The words of a text, in small letters. Whatever is no letter and no digit stands between them, and in code a new one
+/// begins with a large letter after a small one.
+fn parts(x: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let small = false
+    let apart = ""
+    for c in x.chars() { if small && c >= 0x41 && c <= 0x5a { apart.push(" ") }; small = c >= 0x61 && c <= 0x7a; std.text.push_scalar(mut apart, c) }
+    for c in apart.lower().chars() {
+        let in_word = (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || (c >= 0xc0 && !x0x_base.text.is_hidden(c) && !(c >= 0x2000 && c <= 0x2bff))
+        if in_word { std.text.push_scalar(mut now, c) } else if !now.is_empty() { out.push(std.mem.take(mut now)) }
+    }
+    if !now.is_empty() { out.push(now) }
+    out
+}
+
+fn has(text: [str], words: [str]) -> bool {
+    if words.is_empty() || words.len > text.len { return false }
+    for i in 0..text.len - words.len + 1 { if text[i..i + words.len] == words { return true } }
+    false
+}
+
+/// The first of these names that stands in `text` and not in what MootStone says itself.
+fn named(text: str, own: str, names: [str]) -> Option<str> {
+    let (new, old) = (parts(text), parts(own))
+    for x in names { let w = parts(x); if has(new, w) && !has(old, w) { return .Some(x.clone()) } }
+    .None
+}
+
+/// The lines that are only in the second text.
+fn added(was: str, now: str) -> str {
+    let old = was.lines()
+    std.text.join([x.clone() for x in now.lines() if !old.contains(x)], "\n")
+}
+
+// ---- Giving one of yours
+
+/// What its maker said of it, as one line.
+pub fn line(said: str) -> str {
+    let x = mootstone.making.plain(said, 1_000)
+    x0x_base.text.clean_capped(x[..x.find("\n") ?? x.len()], 200)
+}
+
+pub fn giving(s: mootstone.shore.State, a: mootstone.bench.Alter) -> Giving {
+    // What you said is never used for a name.
+    Giving { id: a.id.clone(), name: if a.called.is_empty() { "A look" } else { x0x_base.text.clean_capped(a.called, 40) }, words: line(a.said), names: names(s), src: if s.changing.source is .Some(x) { x.clone() } else { mootstone.bench.Source { url: "", at: "" } } }
+}
+
+/// All that this look and those beneath it change in plain MootStone, how that was drawn, and how it is with it.
+fn flat(own: str, id: str, src: mootstone.bench.Source) -> std.Result<(mootstone.lasting.Layer, str, str), str> needs { std.sys.Fs } {
+    let all: Vec<change.Side> = []
+    let was = ""
+    let size = (0u64, 0u64)
+    let first = (0u64, 0u64)
+    let chain = mootstone.lasting.chain(own, id)
+    if chain.is_empty() || !chain[0].below().is_empty() { return .Err(AGAIN) }
+    for a in chain {
+        let dir = mootstone.bench.folder(own, a.id)
+        let .Some(l) = mootstone.lasting.layer(dir) else { return .Err(AGAIN) }
+        if a.at != src.at { return .Err("It is for another version of MootStone.") }
+        for x in l.sides { if all.find_index({ y => y.path == x.path }) is .Some(i) { all[i].now = x.now.clone() } else { all.push(x.clone()) } }
+        if first.0 == 0 { first = (l.w, l.h); was = mootstone.bench.text_of(dir, "was.json") }
+        size = (l.w, l.h)
+    }
+    all.retain({ x => x.was != x.now })
+    let dir = mootstone.bench.folder(own, id)
+    // It has to be the very text that the program was built from.
+    let c = try { change.open(std.sys.Fs.read_regular_bounded_nofollow("$dir/change.json", change.MOST_RAW)?.view_of())? } catch { _ => return .Err("It could not be read.") }
+    if c.edits.len() != all.len() || !c.edits.all({ e => all.any({ x => x.path == e.path && e.now == .Some(x.now.clone()) && e.was == sha(x.was) }) }) { return .Err("What it changes does not match its program. Have it made once more.") }
+    // The lowest one may have been looked at in a window of another size.
+    if first != size {
+        let q = mootstone.bench.quick_folder(own)
+        was = if mootstone.bench.text_of(q, "for") == mootstone.bench.clean_at(own, src) { mootstone.bench.text_of(q, "faults-${size.0}x${size.1}.json") } else { "" }
+    }
+    let with = mootstone.bench.text_of(dir, "with.json")
+    if mootstone.likeness.read(was).is_none() || mootstone.likeness.read(with).is_none() { return .Err(AGAIN) }
+    .Ok((mootstone.lasting.Layer { sides: all, w: size.0, h: size.1 }, was, with))
+}
+
+fn sha(text: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
+
+/// The parcel as a file, or why it stays here. `house` is the folder with all that is yours.
+pub fn pack(own: str, g: Giving, house: str) -> std.Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let .Some(a) = mootstone.bench.read(own, g.id) else { return .Err("It could not be read.") }
+    if !a.quick || !a.apart || !(a.stage is .Ready) || !a.from.is_empty() || a.at != g.src.at { return .Err("It cannot be given to anybody as it is.") }
+    let (layer, was, with) = match flat(own, g.id, g.src) { .Ok(x) => x, .Err(why) => return .Err(why) }
+    let clean = mootstone.bench.clean_at(own, g.src)
+    let said = std.text.join([mootstone.bench.text_of(clean, p) for p in change.LOOKS], "\n")
+    for x in layer.sides { said.push("\n${x.was}") }
+    let new = "${g.name}\n${g.words}"
+    for x in layer.sides { new.push("\n${added(x.was, x.now)}") }
+    if named(new, said, g.names) is .Some(x) { return .Err("It has $x's name in it, so it stays here.") }
+    let p = Parcel { v: V, name: g.name.clone(), words: g.words.clone(), system: here(), at: a.at.clone(), layer, was, with, faces: a.faces.clone(), program: "" }
+    if !faces_ok(p.faces) { return .Err("Its faces cannot be sent.") }
+    let program = try { std.sys.Fs.read_regular_bounded_nofollow(mootstone.bench.program(own, g.id), MOST_PROGRAM)?.into_vec() } catch { _ => [] }
+    // Nothing of where you keep your things goes along.
+    if !program.is_empty() && !tells(program, house) && !tells(program, own) {
+        p.program = std.enc.base64_str(std.compress.gzip.compress(program.view_of()).view_of(), .Standard)
+        let whole = folded(p)
+        if whole.len() <= home.passing.MOST_BYTES { return .Ok(whole) }
+        p.program = ""
+    }
+    let bare = folded(p)
+    if bare.len() > home.passing.MOST_BYTES { return .Err("It is too large to be given to anybody.") }
+    .Ok(bare)
+}
+
+fn folded(p: Parcel) -> Vec<u8> { std.compress.gzip.compress(std.bytes.of_str(std.json.encode(p)).view_of()) }
+
+fn tells(program: Vec<u8>, path: str) -> bool { path.len() > 1 && std.bytes.rfind(program.view_of(), std.bytes.of_str(path)).is_some() }
+
+fn here() -> str { parcel.system(std.os.target(), std.os.host_cpu()) }
+
+// ---- One that came
+
+/// Reads a parcel. Whoever made it can have put anything there, so all of it is looked at, and `.Err` says why not.
+pub fn open(bytes: [u8]) -> std.Result<Parcel, str> {
+    let text = try { std.compress.gzip.decompress(bytes, MOST_TEXT)? } catch { _ => return .Err(NOT_CLEAR) }
+    if (try { std.json.Cursor.new(text.view_of()).field("v")?.as_u64()? } catch { _ => 0 }) > V { return .Err("It was made with a later MootStone. Bring yours up to date first.") }
+    let p = try { std.json.decode<Parcel>(text.to_str()?)? } catch { _ => return .Err(NOT_CLEAR) }
+    let plain = std.bytes.of_str(p.at).all({ b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' || b == '+' || b == '/' })
+    if p.v != V || p.at.is_empty() || p.at.len() > 64 || !plain || p.system.len() > 40 { return .Err(NOT_CLEAR) }
+    let l = p.layer
+    if l.sides.is_empty() || l.sides.len() > change.LOOKS.len || l.w < 320 || l.w > 4_000 || l.h < 320 || l.h > 4_000 { return .Err(NOT_CLEAR) }
+    for i in 0..l.sides.len() {
+        let x = l.sides[i]
+        // Only what draws the loch, and each file once.
+        if !change.LOOKS.any({ y => y == x.path }) || l.sides[..i].any({ y => y.path == x.path }) { return .Err("It changes more than how things look, so it was not taken.") }
+        if x.was == x.now || x.was.is_empty() || x.now.is_empty() || x.was.len() > change.MOST_ONE || x.now.len() > change.MOST_ONE { return .Err(NOT_CLEAR) }
+    }
+    if p.was.len() > MOST_DRAWN || p.with.len() > MOST_DRAWN || mootstone.likeness.read(p.was).is_none() || mootstone.likeness.read(p.with).is_none() { return .Err(NOT_CLEAR) }
+    if !faces_ok(p.faces) { return .Err("Its faces are not what they should be, so it was not taken.") }
+    p.name = x0x_base.text.clean_capped(p.name, 40)
+    p.words = line(p.words)
+    .Ok(p)
+}
+
+/// The program in it.
+fn unpacked(p: Parcel) -> Option<Vec<u8>> {
+    if p.program.is_empty() { return .None }
+    try { .Some(std.compress.gzip.decompress(std.enc.base64_decode_vec(std.bytes.of_str(p.program), .Standard)?.view_of(), MOST_PROGRAM)?) } catch { _ => .None }
+}
+
+/// Why the program in it is of no use here, or `""`.
+fn unfit(p: Parcel, at: str, who: str) -> str {
+    if p.system != here() { return "It was made on another kind of computer, and there is nothing on this one to put it together with." }
+    if p.at != at { return other_version(who) }
+    if p.program.is_empty() { return "There is nothing on this computer to put it together with." }
+    ""
+}
+
+fn other_version(who: str) -> str { "It was made for another version of MootStone. $who can give it to you again once both have the same." }
+
+/// Keeps one that came, in a folder of its own. Nothing of it runs yet. The same one is not kept twice.
+pub fn receive(own: str, bytes: [u8], hash: str, name: str, words: str, who: str) -> std.Result<str, str> needs { std.sys.Fs } {
+    if own.is_empty() || !home.passing.is_hash(hash) { return .Err("There is no place for it.") }
+    let p = match open(bytes) { .Ok(p) => p, .Err(why) => return .Err(why) }
+    let id = "change-given-${hash[..24]}"
+    let dir = mootstone.bench.folder(own, id)
+    if mootstone.bench.all(own, "").any({ a => a.id == id && a.guest && a.stage is .Ready }) { return .Ok(id) }
+    mootstone.bench.drop(own, id)
+    let well = try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic("$dir/given.gz", bytes)?; true } catch { _ => false }
+    if !well { mootstone.bench.drop(own, id); return .Err("There is no place for it.") }
+    let who = x0x_base.text.clean_capped(who, 40)
+    // It is called what you were told when you said yes.
+    let name = x0x_base.text.clean_capped(name, 40)
+    let words = line(words)
+    mootstone.bench.keep(own, mootstone.bench.Alter { id: id.clone(), wish: if words.is_empty() { name.clone() } else { words }, called: name, stage: .Here, from: if who.is_empty() { "somebody" } else { who }, parcel: hash.clone(), rev: hash.clone(), quick: true, guest: true, faces: p.faces.clone() })
+    .Ok(id)
+}
+
+/// Whether a friend gave it to you just like this.
+pub fn given(a: mootstone.bench.Alter) -> bool { a.guest && !a.from.is_empty() }
+
+fn waits(s: mootstone.shore.State) -> bool { s.kept.gifts.any({ g => g.look && !g.mine && g.step is .Kept }) }
+
+/// Does the next thing that is due: makes one ready that came, and has the pictures read that the page shows.
+pub fn go_on(mut s: mootstone.shore.State) {
+    if s.demo && !s.trial || !mootstone.changing.can(s) { return }
+    if !s.changing.read && waits(s) { s.changing.read = true; s.jobs.push(.Change("", .Look)) }
+    if s.changing.now.is_empty() && s.changing.all.find({ a => given(a) && a.stage is .Here }) is .Some(x) {
+        let a = x.clone()
+        a.stage = .Building
+        mootstone.changing.started(mut s, a)
+        s.changing.tasks.push(.Guest(a, mootstone.wish.view(s)))
+    }
+    let id = wants(s)
+    if !id.is_empty() && id != s.guest.id && id != s.guest.asked { s.guest.asked = id.clone(); s.jobs.push(.Change(s.changing.now.clone(), .Pictures(id))) }
+}
+
+/// The pictures are read. The window hangs them.
+pub fn read(mut s: mootstone.shore.State, id: str, move all: Vec<picture_box.Picture>) { if s.guest.asked == id { s.guest.asked = ""; s.guest.came = .Some((id.clone(), move all)) } }
+
+/// The two pictures of a look, or none when one is not there.
+pub fn pictures(own: str, id: str) -> Vec<picture_box.Picture> needs { std.sys.Fs } {
+    let out: Vec<picture_box.Picture> = []
+    if !mootstone.bench.good(id) || own.is_empty() { return out }
+    for x in ["before", "now"] {
+        try {
+            let i = image.decode(std.sys.Fs.read_regular_bounded_nofollow("${mootstone.bench.folder(own, id)}/$x.jpg", MOST_DRAWN)?.view_of(), image.Caps.default())?
+            out.push(picture_box.Picture { w: i.w.to_u64(), h: i.h.to_u64(), pixels: i.pixels.clone() })
+        } catch { _ => return [] }
+    }
+    out
+}
+
+/// The look that came and is over.
+pub fn ended(mut s: mootstone.shore.State, a: mootstone.bench.Alter) {
+    if s.guest.id == a.id { s.guest.id = "" }
+    if a.stage is .Ready { s.note(s.clock, "You can see what \"${mootstone.changing.name(a)}\" from ${a.from} looks like.") }
+}
+
+/// Which of the looks from these agents the talk is about: the newest that is not on.
+fn asked(s: mootstone.shore.State, with: [str]) -> str {
+    let out = ""
+    for g in s.kept.gifts { if g.look && !g.mine && g.step is .Kept && with.any({ x => x == g.with }) && !on(s, g.app) && mootstone.changing.one(s, g.app).is_some() { out = g.app.clone() } }
+    out
+}
+
+fn on(s: mootstone.shore.State, id: str) -> bool { s.wish.worn is .Some(w) && w.id == id }
+
+/// The look whose pictures belong on the page that is open, or `""`.
+pub fn wants(s: mootstone.shore.State) -> str {
+    let id = match s.topic {
+        .Changed(id) => id.clone()
+        .Person(p) => if s.home is .Some(h) && h.who(p) is .Some(x) { asked(s, x.agents) } else { "" }
+        .Agent(p) => asked(s, [p.clone()])
+        _ => ""
+    }
+    if mootstone.changing.one(s, id) is .Some(a) && given(a) && a.stage is .Ready { id } else { "" }
+}
+
+/// What it can do, before you say yes.
+pub fn question(a: mootstone.bench.Alter) -> str {
+    let more = if a.faces.is_empty() { "" } else { " In a call with ${a.from} you can send each other these faces: ${std.text.join(a.faces, " ")}" }
+    "It can change how your loch looks. It learns what happens there, such as who is here and who wrote, but no name and no word, and it can send nothing.$more"
+}
+
+/// How far one is that a friend gave you, and what you can do about it. On its own page and in the talk.
+pub fn show(s: mootstone.shore.State, a: mootstone.bench.Alter, mut out: Vec<mootstone.shore.Block>) {
+    let leave: (str, mootstone.shore.Deed) = ("Leave it", .Handing(.Leave(a.id.clone())))
+    if s.changing.now == a.id {
+        if s.changing.stopping { out.push(.Hint("Stopping.")); return }
+        out.push(.Hint("${if a.stage is .Reading { "MootStone draws its own picture with it" } else { "It is put together on this computer" }}${mootstone.making.since(s.now_ms.saturating_sub(s.changing.from))}."))
+        out.push(.Press([("Stop", .Changing(.Stop))]))
+        return
+    }
+    let again: (str, mootstone.shore.Deed) = ("Try once more", .Changing(.Again(a.id.clone())))
+    match a.stage {
+        .Ready => {
+            if on(s, a.id) { out.push(.Hint("It is on.")); return }
+            if !mootstone.wish.fits(s, a) { out.push(.Say(other_version(a.from))); out.push(.Press([leave])); return }
+            if s.guest.id == a.id && s.guest.now.is_some() { out.push(.Own); out.push(.Hint("This is MootStone's own picture, with invented people.")) }
+            if !a.flaw.is_empty() { out.push(.Say(a.flaw.clone())) }
+            if a.brought { out.push(.Say("It was put together on ${a.from}'s computer.")) }
+            out.push(.Say(question(a)))
+            out.push(.Press([("Put it on", .Wish(.Wear(a.id.clone()))), leave]))
+        }
+        .Stopped => { out.push(.Hint("You stopped it.")); out.push(.Press([again, leave])) }
+        .Refused | .Failed => { out.push(.Say(if a.why.is_empty() { "It did not work." } else { a.why.clone() })); out.push(.Press([again, leave])) }
+        _ => out.push(.Hint("It is made ready as soon as the change before it is done."))
+    }
+}
+
+/// Has one that did not work, or that you stopped, made ready once more.
+pub fn again(mut s: mootstone.shore.State, id: str) {
+    let .Some(a) = mootstone.changing.one(s, id) else { return }
+    if !given(a) || a.stage is .Ready || s.changing.now == id { return }
+    a.stage = .Here
+    a.why = ""
+    mootstone.changing.put(mut s, a)
+    go_on(mut s)
+}
+
+/// You do not want it. Whoever gave it is not told.
+pub fn leave(mut s: mootstone.shore.State, id: str) {
+    if s.changing.now == mootstone.changing.FIT || s.changing.now == mootstone.alike.COME { s.notice = "Your looks are being made ready. You can leave it in a moment."; return }
+    let .Some(a) = mootstone.changing.one(s, id) else { return }
+    if mootstone.wish.coming(s, id) { s.notice = "It is just being put on. You can put it back in a moment."; return }
+    if !given(a) || s.changing.now == id || on(s, id) || mootstone.wish.beneath_it(s, id) { return }
+    for i in 0..s.kept.gifts.len() { if s.kept.gifts[i].look && !s.kept.gifts[i].mine && s.kept.gifts[i].app == id { s.kept.gifts[i].step = .Declined; s.keep = true } }
+    s.changing.all.retain({ x => x.id != id })
+    s.wish.rests.retain({ r => r.id != id })
+    if !s.demo { s.jobs.push(.Change(s.changing.now.clone(), .Drop(id.clone()))) }
+    if s.topic is .Changed(at) && at == id { s.go_to(.Changing) }
+}
+
+/// What you wore before comes back when a friend's look is gone and you did not take it off. `put` when one was put on in
+/// this turn, which may have come to nothing already.
+pub fn back(mut s: mootstone.shore.State, own: str, put: bool) needs { std.sys.Fs } {
+    let worn = if s.wish.worn is .Some(a) { a.id.clone() } else { "" }
+    if put || worn != s.guest.worn { s.guest.worn = worn.clone(); s.wish.before = mootstone.wear.read(own).before }
+    if !worn.is_empty() || s.wish.before.is_empty() || !s.wish.dressing.is_empty() || s.wish.dressed.is_some() || s.wish.wear.is_some() || !s.wish.due.is_empty() || s.wish.off { return }
+    let id = std.mem.take(mut s.wish.before)
+    let .Some(a) = mootstone.changing.one(s, id) else { return }
+    if !mootstone.wish.fits(s, a) { return }
+    if mootstone.changing.one(s, std.mem.take(mut s.wish.fell)) is .Some(x) { s.notice = "\"${mootstone.changing.name(x)}\" stopped, so you see what you had on before." }
+    if a.apart { mootstone.changing.dress(mut s, id, false) } else { s.wish.due = id }
+}
+
+// ---- The work
+
+namespace mootstone.bench
+
+/// Makes a look ready that a friend gave you: put together here, or with the program that came along. Then the plain
+/// MootStone draws its invented home with it, and judges that.
+fn Bench.guest(b: Bench, mut a: Alter, view: mootstone.quick.View, orders: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<Told>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    if b.own.is_empty() || !good(a.id) || !mootstone.guest.given(a) { fail Stuck { why: "There is no place for it." } }
+    a.stage = .Building
+    b.now(a, tell)
+    let dir = folder(b.own, a.id)
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow("$dir/given.gz", home.passing.MOST_BYTES)? } catch { _ => fail Stuck { why: "It is not here any more. Ask ${a.from} for it once more." } }
+    if change.id(bytes.view_of()) != a.rev { fail Stuck { why: mootstone.guest.NOT_CLEAR } }
+    let p = match mootstone.guest.open(bytes.view_of()) { .Ok(p) => p, .Err(why) => fail Stuck { why } }
+    let lock = b.wait()?
+    defer x0x_base.upgrade.release_upgrade_lock(move lock)
+    let to = mootstone.lasting.other(b.own, a.id, b.src.at)
+    let part = "$to.part"
+    let _ = try std.sys.Fs.remove_tree(part)
+    defer { let _ = try std.sys.Fs.remove_tree(part) }
+    // Only without the tools for it there is the program that came along. Whoever has them gets nothing that was put
+    // together somewhere else, and is told when it could not be done.
+    let code: Option<(str, str)> = if b.can_build() { let c = b.source()?; b.warm(c.0)?; .Some(c) } else { .None }
+    if stopped(orders) { fail Stuck { why: "" } }
+    a.at = b.src.at.clone()
+    a.on = ""
+    if code is .Some((clean, base)) { b.put_together(mut a, p, clean, base, part)? } else { b.take_along(mut a, p, part)? }
+    if stopped(orders) { fail Stuck { why: "" } }
+    a.stage = .Reading
+    b.now(a, tell)
+    a.flaw = b.judge(part, view, orders)?
+    a.quiet = true
+    a.why = ""
+    a.stage = .Ready
+    if (try std.sys.Fs.write_atomic("$part/alter.json", std.bytes.of_str(std.json.encode(a)))) is .Err(_) { fail Stuck { why: FULL } }
+    // The parcel is not needed any more, and goes with the old folder.
+    if !mootstone.lasting.place(b.own, a.id, part, a.at) { a.stage = .Building; fail Stuck { why: FULL } }
+}
+
+/// Puts it into the code of this version, with nothing of yours beneath it. All that is asked of a look of yours is
+/// asked of it too.
+fn Bench.put_together(b: Bench, mut a: Alter, p: mootstone.guest.Parcel, clean: str, base: str, part: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let dir = folder(b.own, a.id)
+    let files = looks_of(clean)
+    let next = match change.carry(p.layer.sides, files.all) { .Ok(x) => x, .Err(_) => fail Stuck { why: "It does not go with your version of MootStone." } }
+    if next == files.all { fail Stuck { why: "Your MootStone looks like that already." } }
+    for (name, text) in [("was", p.was.clone()), ("with", p.with.clone())] { if (try std.sys.Fs.write_atomic("$dir/$name.json", std.bytes.of_str(text))) is .Err(_) { fail Stuck { why: FULL } } }
+    // What is not beautiful is told you at the end, and is no reason to refuse it.
+    let n = Alter { flaw: "?", ..a.clone() }
+    let why = b.fitted(mut n, p.layer, dir, clean, base, files, mootstone.quick.Files { all: next }, "", part)?
+    if !why.is_empty() { fail Stuck { why } }
+    a.facts = n.facts.clone()
+    a.parcel = n.parcel.clone()
+    a.apart = n.apart
+    a.brought = false
+}
+
+/// Takes the program that came along. It is for exactly this system and this version. Nobody could look over its code.
+fn Bench.take_along(b: Bench, mut a: Alter, p: mootstone.guest.Parcel, part: str) needs { std.sys.Fs } fails { Stuck } {
+    let why = mootstone.guest.unfit(p, b.src.at, a.from)
+    if !why.is_empty() { fail Stuck { why } }
+    let .Some(program) = mootstone.guest.unpacked(p) else { fail Stuck { why: mootstone.guest.NOT_CLEAR } }
+    // Another look can only be made on it when it is known which text it is.
+    let c = change.Change { base: p.at.replace("/", "-"), edits: [change.Edit { path: x.path.clone(), was: mootstone.guest.sha(x.was), now: .Some(x.now.clone()) } for x in p.layer.sides] }
+    c.edits.sort_by({ x, y => x.path.cmp(y.path) })
+    let packed = try { change.pack(c)? } catch { x => fail Stuck { why: x.why.clone() } }
+    try {
+        std.sys.Fs.make_dir_all("$part/bin")?
+        std.sys.Fs.write_atomic("$part/change.json", packed.view_of())?
+        std.sys.Fs.write_atomic("$part/layer.json", std.bytes.of_str(std.json.encode(p.layer)))?
+        std.sys.Fs.write_atomic("$part/was.json", std.bytes.of_str(p.was))?
+        std.sys.Fs.write_atomic("$part/with.json", std.bytes.of_str(p.with))?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$part/$PROGRAM"), .CreateNew, 0x01EDu32)?
+        defer { let _ = try std.sys.Fs.close(move fd) }
+        std.sys.Fs.write_all(fd, program.view_of())?
+    } catch { _ => fail Stuck { why: FULL } }
+    a.facts = []
+    a.parcel = change.id(packed.view_of())
+    a.apart = true
+    a.brought = true
+}
+
+const OWN: str = "MootStone could not draw its own picture just now. Try once more."
+
+/// The plain MootStone, which draws its invented home with the look in `dir` worn as that of a friend. What is not
+/// beautiful with it, or `""`. What may not be is a reason to refuse it. The two pictures are left in `dir`.
+fn Bench.judge(b: Bench, dir: str, view: mootstone.quick.View, orders: std.sync.Channel<acp.work.Order>) -> str needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let plain = if b.around.plain.is_empty() { std.sys.Process.self_path() catch { _ => fail Stuck { why: OWN } } } else { b.around.plain.clone() }
+    let room = "${top(b.own)}/judge"
+    let _ = try std.sys.Fs.remove_tree(room)
+    if (try std.sys.Fs.make_dir_all(room)) is .Err(_) { fail Stuck { why: "There is no place for it." } }
+    // What the look was given for a home while it was drawn lies beside it.
+    defer { for x in [room.clone(), "$dir-own"] { let _ = try std.sys.Fs.remove_tree(x) } }
+    let was = seen_by(plain, "$room/was", view, "")
+    if was.contains(BLANK) || was.contains(STOPS) { fail Stuck { why: OWN } }
+    let now = seen_by(plain, "$room/now", view, dir)
+    if now.contains(mootstone.looking.WHOLE) { fail Stuck { why: "It does more than draw your loch, so it cannot be put on." } }
+    if now.find({ x => x.starts_with("!") && !was.contains(x) }) is .Some(x) { fail Stuck { why: "It cannot be put on. ${told(x[1..])}" } }
+    if stopped(orders) { fail Stuck { why: "" } }
+    for (name, with) in [("before", ""), ("now", dir.clone())] {
+        let png = "$room/$name.png"
+        let args: Vec<str> = ["--demo", "--picture", png.clone(), "--size", "${view.w}x${view.h}"]
+        if view.dark { args.push("--dark") }
+        if !with.is_empty() { args.push("--through"); args.push(with.clone()) }
+        if !drew(plain, args) { fail Stuck { why: OWN } }
+        try { std.sys.Fs.write_atomic("$dir/$name.jpg", mootstone.quick.lighter(std.sys.Fs.read_regular_bounded_nofollow(png, mootstone.quick.MOST_PICTURE)?.view_of())?.view_of())? } catch { _ => fail Stuck { why: OWN } }
+        if stopped(orders) { fail Stuck { why: "" } }
+    }
+    if now.find({ x => !x.starts_with("!") && !was.contains(x) }) is .Some(x) { told(x) } else { "" }
+}
+
+/// As a sentence.
+fn told(x: str) -> str { let x = x.trim(); if x.is_empty() { return "" }; "${x[..1].upper()}${x[1..]}${if x.ends_with(".") { "" } else { "." }}" }
+
+/// What is wrong with how the plain MootStone draws its home, with the look in `with` or without any.
+fn seen_by(plain: str, out: str, view: mootstone.quick.View, with: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = ["--look-over", out.clone(), "--size", "${view.w}x${view.h}"]
+    if !with.is_empty() { args.push("--through"); args.push(with.clone()) }
+    let well = drew(plain, args)
+    let said = try { std.sys.Fs.read_text(out)? } catch { _ => return [BLANK] }
+    // The last line says that it came to the end.
+    let all = [x.clone() for x in said.lines() if !x.is_empty()]
+    if !well || (try all.pop()) != .Ok("done") { return [STOPS] }
+    [mootstone.quick.plain(x, 120) for x in all]
+}
+
+fn drew(plain: str, move args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(plain)
+    cmd.args = move args
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = mootstone.quick.DRAW_NS
+    did(cmd)
+}

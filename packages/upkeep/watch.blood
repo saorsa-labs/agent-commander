@@ -37,7 +37,7 @@ const NAP: u64 = 900
 
 /// Runs until it is cancelled. `tell` is given how things stand whenever that changes.
 pub fn run(h: upkeep.renewal.Home, by_itself: bool, asks: std.sync.Channel<Ask>, tell: std.sync.Channel<Standing>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
-    let demand = match try upkeep.seal.demand(h.unit.live_path) { .Ok(d) => d, .Err(e) => { let _ = tell.send(.Fixed(e.why.clone())); return } }
+    let demand = if !(h.os is .MacOs) { "" } else { match try upkeep.seal.demand(h.unit.live_path) { .Ok(d) => d, .Err(e) => { let _ = tell.send(.Fixed(e.why.clone())); return } } }
     let on = by_itself
     let first = upkeep.renewal.memo(h.dir)
     if first.ready is .Some(r) { let _ = tell.send(.Ready(r.version.clone())) } else if upkeep.renewal.failed(h) is .Some((name, why)) { let _ = tell.send(.GaveUp(name.clone(), why.clone())) }
@@ -80,7 +80,7 @@ fn once(h: upkeep.renewal.Home, demand: str, asked: bool, later: str, tell: std.
     // Safe addresses only. The settings with which the rest of the app speaks to x0x here do not reach this.
     provide { http.Client.Live } {
         let list = try { x0x_base.fetch.bytes(upkeep.offer.LIST, upkeep.offer.LIST_MAX, |_: u64| -> bool { !std.tasks.scope_cancelled() })? } catch { _ => return .Trouble("GitHub, where new versions are, did not answer.") }
-        let found = try { upkeep.offer.pick(std.text.from_utf8_lossy(list.view_of()), h.now, upkeep.offer.target(std.os.target(), x0x_base.bootstrap.current_arch()))? } catch { _ => return .Trouble("GitHub, where new versions are, gave an answer that cannot be read.") }
+        let found = try { upkeep.offer.pick(std.text.from_utf8_lossy(list.view_of()), h.now, upkeep.offer.target(h.os, x0x_base.bootstrap.current_arch()))? } catch { _ => return .Trouble("GitHub, where new versions are, gave an answer that cannot be read.") }
         let .Some(o) = found else { return if m.ready is .Some(r) { .Ready(r.version.clone()) } else { .Newest } }
         let name = o.version.say()
         if m.ready is .Some(r) && r.version == name { return .Ready(name) }
@@ -89,8 +89,14 @@ fn once(h: upkeep.renewal.Home, demand: str, asked: bool, later: str, tell: std.
         if !no.is_empty() { return .GaveUp(name, no) }
         let told: u64 = 0
         let _ = tell.send(.Fetching { version: name.clone(), got: 0, size: o.size })
+        // Small, so it comes first.
+        let proof = if h.os is .MacOs { upkeep.renewal.Proof.Apple(demand.clone()) } else {
+            let signature = try { x0x_base.fetch.bytes("${o.url}.sig", upkeep.pgp.MOST, |_: u64| -> bool { !std.tasks.scope_cancelled() })? } catch { _ => return .Trouble("The signature of MootStone $name could not be fetched.$later") }
+            if !upkeep.folder.ours(h.keys, upkeep.offer.named(o.version, o.target), o.sha256, signature.view_of()) { return .Trouble("MootStone $name does not carry the signature of MootStone, so it was not fetched.$later") }
+            upkeep.renewal.Proof.Signed(move signature)
+        }
         let file = try { x0x_base.fetch.bytes(o.url, o.size, { got: u64 => { if got >= told + 500_000 { told = got; let _ = tell.try_send(.Fetching { version: name.clone(), got, size: o.size }) }; !std.tasks.scope_cancelled() } })? } catch { _ => return .Trouble("MootStone $name could not be fetched.$later") }
-        match try upkeep.renewal.take(h, o, demand, file.view_of(), x0x_base.bootstrap.generate_stage_nonce(h.dir)) {
+        match try upkeep.renewal.take(h, o, proof, file.view_of(), x0x_base.bootstrap.generate_stage_nonce(h.dir)) {
             .Ok(_) => .Ready(name)
             .Err(e) => if e.luck { .Trouble("${e.why}$later") } else { .GaveUp(name, e.why.clone()) }
         }

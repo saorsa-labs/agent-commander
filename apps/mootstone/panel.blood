@@ -1,0 +1,185 @@
+/// A page that a program apart fills in. The app draws it, says whose it is, and puts it away while anything waits
+/// for your yes. What a button on it says is only its own word: pressing it can never answer a question.
+///
+/// It is one of the small apps that were made for you, or that of the folder in `--panel DIR`.
+namespace mootstone.panel
+
+/// What you did on the page.
+@derive(Eq, Show)
+pub enum Touch {
+    /// Pressed the button with this name.
+    Press(str)
+    /// Pressed a square of a board.
+    Square(str, u64)
+    /// Changed what stands in a field.
+    Wrote(str, str)
+    /// Pressed Enter in a field with one line.
+    Enter(str)
+    /// Did this in a box with many lines.
+    Paper(str, mootstone.paper.Act)
+}
+
+/// More than this in one turn of the window is nobody's hand.
+const MOST_TOUCHES: u64 = 64
+
+pub struct Panel {
+    /// The name of the folder that it came from, or `""` when there is none. What it calls itself is not trusted.
+    pub name: str = ""
+    /// Which of your small apps it is, or `""`.
+    pub id: str = ""
+    /// Counts what was opened here, so that the window never takes one for the other.
+    pub n: u64 = 0
+    /// How to start it, once that is known. The window does it.
+    pub how: Option<std.Result<std.sys.Command, str>> = .None
+    pub stands: ext_wire.session.Stands = .Starting
+    pub shows: Option<ext_wire.session.View> = .None
+    /// What stands in its fields.
+    pub fields: Vec<ext_wire.session.Written> = []
+    /// Where you are in a box with many lines.
+    pub paper: mootstone.paper.Paper = mootstone.paper.Paper {}
+    /// What you did, until the window hands it on.
+    pub touched: Vec<Touch> = []
+    /// For the window: puts this on the clipboard, or takes what is on it into the box.
+    pub copied: Option<str> = .None
+    pub paste: bool = false
+}
+
+pub fn Panel.is_on(p: Panel) -> bool { !p.name.is_empty() }
+
+/// Puts another program here. The one before is ended.
+pub fn Panel.open(mut p: Panel, name: str, id: str) { p = Panel { name: if name.is_empty() { "Panel" } else { name.clone() }, id: id.clone(), n: p.n + 1 } }
+
+/// Ends it, and takes its page away.
+pub fn Panel.shut(mut p: Panel) { p = Panel { n: p.n + 1 } }
+
+/// The panel of this folder, before anything runs.
+pub fn from(dir: str) -> Panel {
+    let p = Panel {}
+    p.open(x0x_base.text.clean_capped(std.path.file_name(x0x_base.places.slashed(std.os.target(), dir)) ?? "", 24), "")
+    p
+}
+
+/// Something waits for your yes, a call too, so nothing of anybody else's is drawn, and nothing pressed on it counts.
+pub fn covered(s: mootstone.shore.State) -> bool { s.talk.asking() || s.card_open() || s.naming.is_some() || mootstone.phone.strips(s).any({ x => x is .Asks { .. } || x is .Also { .. } || x is .Calls { .. } }) }
+
+/// What stands in this field.
+pub fn Panel.written(p: Panel, id: str) -> str { match p.fields.find({ w => w.id == id }) { .Some(w) => w.text.clone(), .None => "" } }
+
+fn Panel.write(mut p: Panel, id: str, text: str) {
+    for i in 0..p.fields.len() { if p.fields[i].id == id { p.fields[i].text = text.clone() } }
+}
+
+/// It is on the window now, and nothing covers it.
+pub fn seen(s: mootstone.shore.State) -> bool { s.topic is .Panel && s.panel.stands is .Up && !covered(s) }
+
+/// Counts only while its page is seen, so never while something waits for your yes.
+pub fn touch(mut s: mootstone.shore.State, move t: Touch) {
+    if !seen(s) || s.panel.touched.len() >= MOST_TOUCHES { return }
+    match t {
+        .Wrote(id, text) => s.panel.write(id, text)
+        .Paper(id, act) => {
+            if s.panel.paper.id != id { if act is .Leave { return }; s.panel.paper = mootstone.paper.Paper { id: id.clone() } }
+            if act is .Paste { s.panel.paste = true; return }
+            let before = s.panel.written(id)
+            let text = before.clone()
+            if s.panel.paper.act(mut text, act.clone()) is .Some(out) { s.panel.copied = .Some(move out) }
+            // One that would be cut off is not taken in at all.
+            if text.len() > ext_wire.page.MOST_TYPED { s.panel.paper.undo(mut text); return }
+            if text == before { return }
+            s.panel.write(id, text)
+            s.panel.touched.push(.Wrote(id.clone(), move text))
+            return
+        }
+        _ => {}
+    }
+    s.panel.touched.push(move t)
+}
+
+/// What you did since the last turn. Once something waits for your yes, only what you typed still counts.
+pub fn take(mut s: mootstone.shore.State) -> Vec<Touch> {
+    let all = std.mem.take(mut s.panel.touched)
+    if seen(s) { return all }
+    let out: Vec<Touch> = []
+    for t in move all { if t is .Wrote(_, _) { out.push(move t) } }
+    out
+}
+
+/// Takes in how it stands now.
+pub fn hear(mut s: mootstone.shore.State, move stands: ext_wire.session.Stands, move shows: Option<ext_wire.session.View>, move fields: Vec<ext_wire.session.Written>) {
+    s.panel.stands = move stands
+    s.panel.shows = move shows
+    s.panel.fields = move fields
+    if !s.panel.id.is_empty() && s.panel.shows is .Some(v) { let (id, title) = (s.panel.id.clone(), v.title.clone()); mootstone.making.call(mut s, id, title) }
+}
+
+/// Buttons go under what is there, or next to a field when they are few.
+fn beside(mut inside: Vec<mootstone.shore.Block>, move row: Vec<(str, mootstone.shore.Deed)>) {
+    if !inside.is_empty() && row.len() <= 2 && inside[inside.len() - 1] is .Field(id, hint, _) {
+        let whole: mootstone.shore.Block = .Field(id.clone(), hint.clone(), move row)
+        let i = inside.len() - 1
+        inside[i] = move whole
+        return
+    }
+    inside.push(.Press(move row))
+}
+
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    if covered(s) { out.push(.Hint("This is put away while something waits for your yes.")); return }
+    match s.panel.stands {
+        .Gone(why) => { out.push(.Say(why.say())); return }
+        .Starting => { out.push(.Hint("Starting.")); return }
+        .Up => {}
+    }
+    let .Some(v) = s.panel.shows else { return }
+    let inside: Vec<mootstone.shore.Block> = []
+    if !v.title.is_empty() && v.title != s.panel.name { inside.push(.Head(v.title.clone())) }
+    let row: Vec<(str, mootstone.shore.Deed)> = []
+    for n in v.nodes {
+        match n {
+            .Button { action_id, label } => { row.push((label.clone(), .Panel(.Press(action_id.clone())))); continue }
+            _ => {}
+        }
+        if !row.is_empty() { beside(mut inside, std.mem.take(mut row)) }
+        match n {
+            .Text { value, look } => if !value.is_empty() { inside.push(match look { .Big => .Big(value.clone()), .Quiet => .Hint(value.clone()), _ => .Say(value.clone()) }) }
+            .Board { id, across, squares } => inside.push(.Board(id.clone(), across, squares.clone()))
+            .Field { id, hint, tall, .. } => inside.push(if tall { .Paper(id.clone(), hint.clone()) } else { .Field(id.clone(), hint.clone(), []) })
+            .Tick { id, label, on, away } => inside.push(.Tick(id.clone(), label.clone(), on, away.clone()))
+            .Button { .. } => {}
+        }
+    }
+    if !row.is_empty() { beside(mut inside, move row) }
+    out.push(.Framed(move inside))
+    if mootstone.making.app(s, s.panel.id) is .Some(a) {
+        let all: Vec<(str, mootstone.shore.Deed)> = [("About it", .Making(.About(a.id.clone())))]
+        mootstone.watch.about(s, a, mut out)
+        if mootstone.handing.can(s, a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
+        out.push(.Press(move all))
+    }
+}
+
+/// An invented one, for the invented home.
+pub fn pose(mut s: mootstone.shore.State, dir: str) {
+    s.panel = from(dir)
+    s.panel.stands = .Up
+    let squares: Vec<ext_wire.page.Square> = []
+    for i in 0..9u64 {
+        let mark = if i == 0 || i == 4 { "X" } else if i == 2 || i == 8 { "O" } else { "" }
+        squares.push(ext_wire.page.Square { label: mark.clone(), look: match mark { "X" => .Accent, "O" => .Warm, _ => .Plain }, still: !mark.is_empty() })
+    }
+    s.panel.shows = .Some(ext_wire.session.View { number: 1, title: "Harbour day", nodes: [
+        .Text { value: "14:20", look: .Big }
+        .Text { value: "High water. The ferry can land until five.", look: .Quiet }
+        .Board { id: "game", across: 3, squares: move squares }
+        .Field { id: "item", value: "", hint: "Something to bring" }
+        .Button { action_id: "add", label: "Add" }
+        .Tick { id: "soup", label: "Soup and bread", on: true, away: "no-soup" }
+        .Tick { id: "rug", label: "The large blanket", away: "no-rug" }
+        .Field { id: "note", value: "", hint: "Notes", tall: true }
+        .Button { action_id: "next", label: "Tomorrow" }
+        .Button { action_id: "place", label: "Another place" }
+    ] })
+    s.panel.fields = [ext_wire.session.Written.new("item", "Blanket"), ext_wire.session.Written.new("note", "Meet Rowan at the pier.\n\nIsla brings soup and bread, and Tam has the keys to the boat house, so nobody has to wait in the rain.")]
+    s.panel.paper = mootstone.paper.Paper { id: "note", caret: 22, anchor: 11 }
+    s.go_to(.Panel)
+}

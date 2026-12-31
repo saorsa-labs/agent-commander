@@ -1,0 +1,85 @@
+/// MootStone on Windows and Linux: one folder with the program in it, and in `parts-<version>` all that goes with
+/// that version.
+///
+/// Windows moves a program that runs, but no folder that holds one. So a new version lays its parts down first, where
+/// the old one never looks, and then only the program changes places. Going back takes only the program too.
+///
+/// Neither system says who made a program, as Apple's signature does. So each archive has a signature beside it, made
+/// with the key that x0x and all of Saorsa Labs' releases are signed with.
+namespace upkeep.folder
+
+/// Whose signatures count: the modulus of each key, as hex digits. This one is the key with the fingerprint
+/// CEB3 506E 7DCB 8A2D D2D6 79E8 EDDA 4827 D89C 0F29, which comes with every release of x0x. To change it, first release a
+/// version that knows the new one too, signed with this one.
+pub fn keys() -> Vec<str> { [SAORSA.clone()] }
+
+const SAORSA: str = "b8e4ecbcdca5d8d52ff2566c7ec6a4617a17f99f1501214f142fbcbaa9560896b3df21530457e4d22e70116de9f6d2faee24e3123b44c25064d9e39bf9164841cc0f8710749cb9977586b28eb344205d7a4a0ce5966f223f71b12ff5c6e61a89362dafd8d1e8b5f4d905bd4b558621dce48601002b6ae2ebdd40e5552af8c3a1159ba46adc1629e2fe5f0e6837067075e1d301ab2afa16c458ae1d64fdb06072b7a551fea488a3832a4eb42fde5ce373527a199d08b67bd7ebb2eb95f72bb01760703199166afb966c802479373c9371183e76b8a79426c90af370c11b3fb76e29502423beebf84b0916594a6e9cc5369f7c5bd9eb2ae9b56ac17243d300dc14324a0036c61ca9e01044bc2d6b10f9a8168e404c989653279c912cb2e8f886b7ab52ccc9d3b70ea0ff6d863d48f4b627a45b2a26b2d7edbc2490c6afe928b85a64bd7f2533e181e4c4f76085dba2ff50283c1cddd6be9cdddb29146bbab1336c15c8e2d541a5780f2fc214c766e7f49df910c21dfc96dec248d0ff69c585c41014b935052eb2475fe9fafce9eb191a9f0c8b5431d9c9a35ed3d7274ab6eeae9d6e87eb4c6e0237d00214d626fc71d46f2c2ad4f63d659cdbbc33834c4eafd8c342cc77b91ffa7ceb5d05bbad0947eb2a977afc07a5b0dbc1519963a6a661f1f086d76d2e0b58a9f04b3abe4982a87009d5db2e013666236a5baba4cbc79c765f"
+
+/// What goes with this version of the app, beside its program.
+pub fn parts(v: upkeep.version.Version) -> str { "parts-${v.say()}" }
+
+pub fn program(os: std.os.Os) -> str { if os is .Windows { "mootstone.exe" } else { "mootstone" } }
+
+/// What is signed. The name says the version and for which machines it is.
+pub fn sworn(name: str, sha256: str) -> str { "MootStone release 1\n$name\n$sha256\n" }
+
+pub fn ours(keys: Vec<str>, name: str, sha256: str, signature: [u8]) -> bool {
+    let text = std.bytes.of_str(sworn(name, sha256))
+    for k in keys {
+        let key = try { std.enc.hex_decode_vec(k)? } catch { _ => continue }
+        if upkeep.pgp.signs(key.view_of(), text.view_of(), signature) { return true }
+    }
+    false
+}
+
+/// Written through to the disk, because the app does not start any more when the power fails and half of it is there.
+fn settle(dir: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let at = std.path.join(dir, e.name)
+        if is_kind(at, .Dir) { settle(at) }
+        if !is_kind(at, .File) { continue }
+        let fd = try { std.sys.Fs.open(at, .ReadWrite)? } catch { _ => continue }
+        let _ = try std.sys.Fs.sync(fd, .Stable)
+        let _ = try std.sys.Fs.close(move fd)
+    }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))
+}
+
+pub fn is_kind(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => st.kind == kind, .Err(_) => false } }
+
+@derive(Eq, Show)
+pub enum Unfit {
+    /// It holds something else than a MootStone of this version, and always will.
+    Strange
+    /// The disk is full, or something had a file open.
+    Disk
+}
+
+/// Unpacks a version beside the program at `live`: its parts where they belong, and its program at `staged`, from
+/// where it can change places. `room` is used in between, and gone afterwards.
+pub fn unpack(live: str, v: upkeep.version.Version, os: std.os.Os, archive: [u8], room: str, staged: str) needs { std.sys.Fs, std.sys.Clock } fails { Unfit } {
+    defer { let _ = try std.sys.Fs.remove_tree(room) }
+    try { let _ = x0x_base.archive.extract_archive_unwrap_root_bytes(if os is .Windows { .Zip } else { .TarGz }, archive, room)? } catch { x0x_base.archive.ArchiveError.IoError => fail Unfit.Disk, _ => fail Unfit.Strange }
+    let (new, its) = (std.path.join(room, program(os)), std.path.join(room, parts(v)))
+    if (std.sys.Fs.list(room) ?? []).len() != 2 || !is_kind(new, .File) || !is_kind(its, .Dir) { fail Unfit.Strange }
+    settle(room)
+    let dir = std.path.parent(live) ?? ""
+    let to = std.path.join(dir, parts(v))
+    try {
+        std.sys.Fs.remove_tree(to)?
+        // In one step, so that nobody ever finds half of them.
+        x0x_base.upgrade.rename_with_retry(its, to, os)?
+        x0x_base.upgrade.rename_with_retry(new, staged, os)?
+    } catch { _ => fail Unfit.Disk }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))
+}
+
+/// Clears away the parts of all other versions. What another window still uses stays on Windows, until the next time.
+pub fn sweep(live: str, now: upkeep.version.Version) needs { std.sys.Fs } {
+    let dir = std.path.parent(live) ?? ""
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.starts_with("parts-") || upkeep.version.parse(e.name["parts-".len()..]).is_none() || e.name == parts(now) { continue }
+        let at = std.path.join(dir, e.name)
+        if is_kind(at, .Dir) { let _ = try std.sys.Fs.remove_tree(at) }
+    }
+}

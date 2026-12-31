@@ -1,0 +1,198 @@
+/// Tests of faces in a call: who can send them, what one press does, and that nobody ever reads them as letters.
+namespace mootstone.phone
+
+/// A call with Rowan, who has the look that is worn here. Not the invented home, so what is sent lies in `s.jobs`.
+priv fn calls_(how: str = "faces") -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, demo: true, now_ms: 400_000, unix_ms: home.demo.NOW * 1000 }
+    s.take(home.demo.make(), "20:41")
+    s.kept.since = home.demo.READ * 1000
+    s.phone.shown.can = true
+    s.phone.shown.here = true
+    s.go_to(.Person("u-rowan"))
+    pose(mut s, how)
+    s.demo = false
+    s.phone.risen = []
+    s.jobs = []
+    s
+}
+
+priv const SHA: str = "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+
+priv fn line(id: u64, text: str, ago_ms: u64, mine: bool = false) -> home.act.Line {
+    let at = home.demo.NOW * 1000 - ago_ms
+    home.act.Line { id, mine, to: "", text: text.clone(), at_ms: at, got_ms: if mine { 0 } else { at }, state: if mine { "pending" } else { "" } }
+}
+
+priv fn talk(agent: str, move lines: Vec<home.act.Line>) -> home.letters.Talk { home.letters.Talk { agent: agent.clone(), newest: 9, lines } }
+priv fn face(n: u64) -> str { home.passing.text(.Face(SHA, n)) }
+priv fn risen(s: mootstone.shore.State) -> Vec<str> { [x.face.clone() for x in s.phone.risen] }
+
+test "faces are there only in an open call with somebody who has the look that is on" {
+    let s = calls_()
+    assert set(s) is .Some(x) && x.agent == "a-rowan" && x.sha == SHA && x.all.len() == 8 && x.all[0] == (0, "👏")
+    assert set(calls_("talking")).is_none()
+    // They do not have it, or not any more, or it is another one.
+    let t = calls_()
+    t.kept.gifts[0].step = .Sending
+    assert set(t).is_none()
+    let t = calls_()
+    t.kept.gifts[0].with = "a-isla"
+    assert set(t).is_none()
+    let t = calls_()
+    t.wish.worn = .Some(mootstone.bench.Alter { id: "change-9", wish: "Autumn" })
+    assert set(t).is_none()
+    t.wish.worn = .None
+    assert set(t).is_none()
+    // What cannot be a face is left out, and the others keep their numbers.
+    let t = calls_()
+    t.wish.worn = .Some(mootstone.bench.Alter { id: "change-9", wish: "", faces: ["✅", "Rowan", "🎉"] })
+    assert set(t) is .Some(x) && x.all == [(2, "🎉")]
+    // Before it is open, and after it.
+    let t = calls_("ringing")
+    share_faces(mut t, "a-rowan")
+    assert set(t).is_none()
+    let t = calls_()
+    press(mut t, .Face(0))
+    t.demo = true
+    press(mut t, .HangUp)
+    assert set(t).is_none() && t.phone.risen.is_empty()
+}
+
+test "one press sends one, and leaves nothing on any page" {
+    let s = calls_()
+    let (slips, blocks) = (s.slips.len(), mootstone.pages_blocks(s))
+    press(mut s, .Face(2))
+    assert s.jobs.len() == 1 && s.jobs[0] is .Send(_, l) && l.to == "a-rowan" && l.sub.is_empty() && home.passing.read(l.text) == .Some(.Face(SHA, 2)) && l.until_ms == s.unix_ms + 10_000
+    assert risen(s) == ["😂"] && s.phone.risen[0].mine
+    // x0x answers, also when it could not.
+    mootstone.pages.hear(mut s, .Came(s.next - 1, .Refused("The other one is away.")))
+    assert s.slips.len() == slips && mootstone.pages_blocks(s) == blocks && s.notice.is_empty()
+    let Option.Some(h) = s.home else { return }
+    assert !mootstone.pages.sending(s, h, .Person("u-rowan"))
+    // Not faster than every half second.
+    press(mut s, .Face(0))
+    s.now_ms += 499
+    press(mut s, .Face(0))
+    assert s.jobs.len() == 1 && s.phone.risen.len() == 1
+    s.now_ms += 1
+    press(mut s, .Face(8))
+    assert s.jobs.len() == 1
+    press(mut s, .Face(0))
+    assert s.jobs.len() == 2 && risen(s) == ["😂", "👏"]
+}
+
+test "one that comes is shown once, and only when it is for now" {
+    let s = calls_()
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(1, face(1), 2_000), line(2, face(3), 11_000)]), talk("a-isla", [line(3, face(4), 1_000)])], [])
+    assert risen(s) == ["❤️"] && !s.phone.risen[0].mine
+    // The talks are read again.
+    s.unix_ms += 1_000
+    s.now_ms += 1_000
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(1, face(1), 2_000), line(2, face(3), 11_000), line(4, face(0), 100)])], [])
+    assert risen(s) == ["❤️", "👏"]
+    s.now_ms += 2_000
+    look(mut s)
+    assert risen(s) == ["👏"]
+    s.now_ms += 1_000
+    look(mut s)
+    s.unix_ms += 25_000
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(1, face(1), 2_000), line(4, face(0), 100)])], [])
+    assert risen(s).is_empty() && s.phone.had.is_empty()
+    // For another look, with a number that there is not, or without a call.
+    let s = calls_()
+    s.wish.worn = .Some(mootstone.bench.Alter { id: "change-9", wish: "", faces: ["👏"] })
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(1, face(1), 100), line(2, home.passing.text(.Face("ab".repeat(32), 0)), 100)])], [])
+    assert risen(s).is_empty()
+    let s = calls_("ringing")
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(1, face(1), 100)])], [])
+    assert risen(s).is_empty()
+}
+
+test "somebody who sends many covers nothing" {
+    let s = calls_()
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(i, face(i % 8), 100) for i in 1..30])], [])
+    assert s.phone.risen.len() == 4
+    s.now_ms += 1_000
+    mootstone.pages.listen(mut s, [talk("a-rowan", [line(i, face(i % 8), 100) for i in 1..60])], [])
+    assert s.phone.risen.len() == 6
+    // You still see your own.
+    press(mut s, .Face(7))
+    assert s.phone.risen.len() == 6 && s.phone.risen[5].mine
+}
+
+test "no face counts as a letter anywhere" {
+    let plain = calls_()
+    let with = calls_()
+    let words: Vec<home.act.Line> = [line(1, "Are you there?", 60_000), line(2, "Yes, come over", 50_000, true)]
+    let more = words.clone()
+    more.push(line(3, face(1), 40_000))
+    more.push(line(4, face(2), 30_000, true))
+    more.push(line(5, face(1), 100))
+    mootstone.pages.listen(mut plain, [talk("a-rowan", move words)], [])
+    mootstone.pages.listen(mut with, [talk("a-rowan", move more), talk("a-tam", [line(6, face(1), 100)])], [])
+    assert with.phone.risen.len() == 1 && mootstone.pages_blocks(with) == mootstone.pages_blocks(plain)
+    let (.Some(a), .Some(b)) = (plain.home.clone(), with.home.clone()) else { return }
+    assert a.wrote == b.wrote
+    for p in b.people {
+        assert mootstone.pages.waiting(with, p).is_some() == mootstone.pages.waiting(plain, p).is_some()
+        assert mootstone.pages.address(with, b, p) == mootstone.pages.address(plain, a, p) && mootstone.pages.sending(with, b, .Person(p.id.clone())) == mootstone.pages.sending(plain, a, .Person(p.id.clone()))
+    }
+    let n: u64 = 0
+    for t in with.talks { n += t.lines.len() }
+    assert n == 2
+}
+
+namespace mootstone
+
+/// What the open page says.
+priv fn pages_blocks(s: mootstone.shore.State) -> Vec<mootstone.shore.Block> {
+    let out: Vec<mootstone.shore.Block> = []
+    if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
+    out
+}
+
+namespace mootstone.phone_view
+
+test "the faces stand in the bar of the call and nowhere else, and each does what it says" {
+    let (with, without) = (reach("faces", false), reach("talking", false))
+    for i in 0..8 { assert with.contains(.Face(i)) }
+    assert with.len() == without.len() + 8 && !without.any({ x => x is .Face(_) }) && !reach("ringing", false).any({ x => x is .Face(_) })
+    let seen = reach("faces-seen", false)
+    assert seen.contains(.Face(7)) && seen.contains(.Large(true)) && seen.contains(.Show(.Camera, false))
+}
+
+/// Where the faces are that rise, and how much of each is seen, and where the names and marks are.
+priv fn drawn_(s: mootstone.shore.State, mut sc: ui.Scene<mootstone.shore.Msg>, mut sh: ui.FakeShell, room: f32) -> (Vec<(ui.Rect, f32)>, Vec<ui.Rect>) {
+    sc.invalidate()
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => v.col("root", ui.Box { h: .Fill }) { mut v => bar(s, mut v, 20.0, room) } })
+    let d = sc.slab.v.decl
+    let (faces, words): (Vec<(ui.Rect, f32)>, Vec<ui.Rect>) = ([], [])
+    for x in d.icons { if d.msg[d.parent[x.node.to_u64()].to_u64()].is_none() { faces.push((sc.slab.shown.presented[x.node.to_u64()], if x.spec.tint is .Native { alpha } { alpha } else { 1.0 })) } }
+    for i in 0..d.id.len() { if d.text_len[i] > 0 && !d.icons.any({ x => x.node.to_u64() == i }) { words.push(sc.slab.shown.presented[i]) } }
+    (faces, words)
+}
+
+test "a face rises and fades within three seconds, and never over a name" {
+    for (how, wide) in [("faces", 340.0f32), ("faces", 640.0), ("faces-seen", 380.0), ("faces-seen", 640.0)] {
+        for still in [false, true] {
+            let s = posed(how)
+            s.phone.risen = []
+            s.still = still
+            for i in 0..6 { mootstone.phone.rise(mut s, "🎉", i % 3 == 0) }
+            let sc = ui.Scene.open<mootstone.shore.Msg>(512, wide, 1000.0)
+            let sh = ui.FakeShell {}
+            let (first, words) = drawn_(s, mut sc, mut sh, wide - 40.0)
+            assert first.len() == 6 && words.len() >= 2
+            let (last, top) = (first.clone(), first[0].0.y)
+            for _ in 0..180 {
+                s.now_ms += 16
+                sc.now_ns += 16_000_000
+                let (now, words) = drawn_(s, mut sc, mut sh, wide - 40.0)
+                for (at, _) in now { for w in words { if std.f32.min(at.x + at.w, w.x + w.w) - std.f32.max(at.x, w.x) > 1.0 && std.f32.min(at.y + at.h, w.y + w.h) - std.f32.max(at.y, w.y) > 1.0 { std.test.fail_msg("$how, $wide: a face at ${at.x} ${at.y} lies over words at ${w.x} ${w.y}") } } }
+                last = now
+                top = std.f32.min(top, last[0].0.y)
+            }
+            if still { assert top == first[0].0.y && last[0].1 > 0.9 } else { assert top < first[0].0.y - 8.0 && last[0].1 < 0.1 }
+        }
+    }
+}

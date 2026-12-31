@@ -1,0 +1,158 @@
+/// One file that this app needs and does not bring along, such as the model of a speech recogniser.
+///
+/// Its size and its SHA-256 are built into the app, so no signed list is needed and no server is trusted. A copy that
+/// another app has fetched already is good enough. It is only ever read.
+namespace mind.single
+
+pub struct File {
+    /// An `https` address. One on this very machine is taken too, for trials.
+    pub url: str
+    pub name: str
+    pub size: u64
+    pub sha256: str
+}
+
+/// A copy that was found right, and how it looked then.
+@derive(std.Json, Eq, Show)
+struct Good { path: str, size: u64, changed: i64, sha256: str }
+
+fn place(f: File, own: str) -> str { std.path.join(own, f.name) }
+
+fn note(f: File, own: str) -> str { "${place(f, own)}.json" }
+
+/// When the copy at `path` was changed last. `.None` when it is not a file of the right size, or only a link to one.
+fn changed_at(f: File, path: str) -> Option<i64> needs { std.sys.Fs } {
+    let s = try { std.sys.Fs.lstat(path)? } catch { _ => return .None }
+    if s.kind is .File && s.len == f.size { .Some(s.modified.ns) } else { .None }
+}
+
+/// The copy that was found right before and has not changed since. It never reads the copy itself, so it is quick.
+pub fn known(f: File, own: str, others: [str]) -> Option<str> needs { std.sys.Fs } {
+    let g = try { std.json.decode<Good>(std.sys.Fs.read_text(note(f, own))?)? } catch { _ => return .None }
+    if g.size != f.size || g.sha256 != f.sha256 || !(g.path == place(f, own) || others.any({ x => x == g.path })) { return .None }
+    if changed_at(f, g.path) == .Some(g.changed) { .Some(g.path.clone()) } else { .None }
+}
+
+/// Remembers that the copy at `path` is right. When that cannot be written, it is only checked once more.
+fn remember(f: File, own: str, path: str, changed: i64) needs { std.sys.Fs } {
+    let g = Good { path: path.clone(), size: f.size, changed, sha256: f.sha256.clone() }
+    let _ = try std.sys.Fs.make_dir_all(own)
+    let _ = try std.sys.Fs.write_atomic(note(f, own), std.bytes.of_str(std.json.encode(g)))
+}
+
+/// Whether every byte at `path` is right, and when it was changed last.
+fn checked(f: File, path: str, tell: (mind.fetch.Step) -> bool) -> Option<i64> needs { std.sys.Fs } fails { mind.fetch.Failed } {
+    let .Some(changed) = changed_at(f, path) else { return .None }
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch { _ => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let sum = try { mind.fetch.hash(fd, 0, f.size, { n: u64 => tell(.Checking { done: n, size: f.size }) })? } catch {
+        mind.fetch.Failed.Stopped => fail mind.fetch.Failed.Stopped
+        // One that cannot be read is no use.
+        _ => return .None
+    }
+    // It may have been changed while it was read.
+    if sum == f.sha256 && changed_at(f, path) == .Some(changed) { .Some(changed) } else { .None }
+}
+
+fn search(f: File, own: str, others: [str], tell: (mind.fetch.Step) -> bool) -> Option<str> needs { std.sys.Fs } fails { mind.fetch.Failed } {
+    if known(f, own, others) is .Some(p) { return .Some(p.clone()) }
+    let paths: Vec<str> = [place(f, own)]
+    for p in others { paths.push(p.clone()) }
+    for p in paths {
+        if checked(f, p, tell)? is .Some(changed) {
+            remember(f, own, p, changed)
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+/// A copy that is here already and right: the one in our folder `own`, or one of `others`, which are full paths and
+/// belong to another app. Every byte of it is read once, and again only when it has changed. `.None` also when
+/// `go_on` said no before that was done.
+pub fn find(f: File, own: str, others: [str], go_on: () -> bool) -> Option<str> needs { std.sys.Fs } {
+    try { search(f, own, others, |_: mind.fetch.Step| -> bool { go_on() })? } catch { _ => .None }
+}
+
+/// Fetches it into the folder `own`, which nothing else should use, and says where it is. `room`, `wait` and `tell`
+/// are as in `mind.fetch.bring`. The memory of this machine does not matter.
+pub fn bring(f: File, own: str, room: () -> mind.fetch.Room, wait: (u64) -> bool, tell: (mind.fetch.Step) -> bool) -> str needs { std.sys.Fs, http.Client } fails { mind.fetch.Failed } {
+    // The address is built in, so only whoever builds the app can name one on this machine.
+    let trial = f.url.starts_with("http://127.0.0.1:")
+    if !mind.list.safe(f.url, true) { fail mind.fetch.Failed.Unreachable }
+    try { std.sys.Fs.make_dir_all(own)? } catch { _ => fail mind.fetch.Failed.Write }
+    let at = place(f, own)
+    let held = try { std.sys.Fs.try_lock_path(at)? } catch { _ => fail mind.fetch.Failed.Write }
+    let .Some(lock) = move held else { fail mind.fetch.Failed.Busy }
+    defer lock.release()
+    // Another window may have brought it just now.
+    if search(f, own, [], tell)? is .Some(p) { return p.clone() }
+    let part = "$at.part"
+    fill(f, part, trial, room().free, wait, tell)?
+    try { std.sys.Fs.rename(part, at)? } catch { _ => fail mind.fetch.Failed.Write }
+    let .Some(changed) = changed_at(f, at) else { fail mind.fetch.Failed.Write }
+    remember(f, own, at, changed)
+    at
+}
+
+/// Brings the file at `part` to the whole.
+fn fill(f: File, part: str, trial: bool, free: Option<u64>, wait: (u64) -> bool, tell: (mind.fetch.Step) -> bool) needs { std.sys.Fs, http.Client } fails { mind.fetch.Failed } {
+    let fd = try { std.sys.Fs.open(part, .ReadWriteCreateNoFollow)? } catch { _ => fail mind.fetch.Failed.Write }
+    defer std.sys.Fs.close_quiet(move fd)
+    if mind.fetch.length(fd)? > f.size { mind.fetch.cut(fd, f.size)? }
+    mind.fetch.enough(f.size - mind.fetch.length(fd)?, free)?
+    let servers = mind.fetch.Servers.new(1)
+    // All of it is one piece, so the last look at it takes a while, and is told and can be stopped.
+    mind.fetch.piece(fd, 0, f.size, f.sha256, f.size, trial, mut servers, [f.url.clone()], wait, tell, true)?
+    try { std.sys.Fs.sync(fd, .Stable)? } catch { _ => fail mind.fetch.Failed.Write }
+}
+
+/// How much of it came at an earlier time.
+pub fn begun(f: File, own: str) -> u64 needs { std.sys.Fs } {
+    let s = try { std.sys.Fs.lstat("${place(f, own)}.part")? } catch { _ => return 0 }
+    if s.kind is .File { std.num.min(s.len, f.size) } else { 0 }
+}
+
+/// Whether to go on. What you pressed last counts, and it is kept in `last`.
+fn goes(asks: std.sync.Channel<mind.give.Ask>, mut last: mind.give.Ask) -> bool needs { std.tasks.Tasks } {
+    while asks.try_recv() is .Ok(a) { if !(a is .Look) { last = a } }
+    !(last is .Pause) && !std.tasks.scope_cancelled()
+}
+
+/// Runs until it is cancelled. It looks at once whether a copy is here, and fetches one only when it is asked to.
+///
+/// `tell` hears how things stand whenever that changes: `.Here` when there is a copy that is right, and `.Quiet` when
+/// there is none and nothing is going on. After `.Here`, `known` names the copy at once, or `find` when nothing could be
+/// written to `own`. `.Look` looks once more, and `.Again` also reads
+/// every byte once more, for a copy that did not work.
+pub fn run(f: File, own: str, others: [str], asks: std.sync.Channel<mind.give.Ask>, tell: std.sync.Channel<mind.give.Standing>) needs { std.sys.Fs, std.sys.Process, http.Client, std.tasks.Tasks } {
+    let last = mind.give.Ask.Look
+    loop {
+        if last is .Again { let _ = try std.sys.Fs.remove(note(f, own)) }
+        if !(last is .Look) { let _ = tell.send(.Fetching { got: begun(f, own), size: f.size }) }
+        let told = mind.give.Told {}
+        let r = try round(f, own, others, asks, mut last, { x: mind.fetch.Step => if told.hear(x) is .Some(now) { let _ = tell.try_send(now.clone()) } })
+        let _ = tell.send(match r {
+            .Ok(true) => .Here
+            .Ok(false) | .Err(.Stopped) => .Quiet { got: begun(f, own), size: f.size }
+            .Err(e) => .Failed(e)
+        })
+        loop {
+            last = try { asks.recv()? } catch { _ => return }
+            if !(last is .Pause) { break }
+        }
+    }
+}
+
+/// Whether there is a copy now. It is fetched if that is what you pressed last.
+fn round(f: File, own: str, others: [str], asks: std.sync.Channel<mind.give.Ask>, mut last: mind.give.Ask, hears: (mind.fetch.Step) -> ()) -> bool needs { std.sys.Fs, std.sys.Process, http.Client, std.tasks.Tasks } fails { mind.fetch.Failed } {
+    if search(f, own, others, { x: mind.fetch.Step => hears(x); goes(asks, mut last) })?.is_some() { return true }
+    if !goes(asks, mut last) { fail mind.fetch.Failed.Stopped }
+    if last is .Look { return false }
+    let _ = bring(f, own, || -> mind.fetch.Room { mind.room.look(own) }, { secs: u64 =>
+        // What you press is read before the server is asked again.
+        mind.give.doze(asks, secs)
+        !std.tasks.scope_cancelled()
+    }, { x: mind.fetch.Step => hears(x); goes(asks, mut last) })?
+    true
+}

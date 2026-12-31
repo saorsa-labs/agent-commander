@@ -1,0 +1,145 @@
+/// All that a small app needs to stand on a page of MootStone. The app says what it remembers, what a press does
+/// and what it shows. This does the rest: it talks with MootStone, and keeps what the app remembers in a file.
+///
+///     pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<my_app.State>() }
+namespace small_app
+
+/// What the app remembers, which is also all that lasts until it is opened again. Only `start` and `view` have to be
+/// there. Leave out what the app has no use for.
+pub trait App {
+    /// At the very first, and whenever what was kept cannot be read any more.
+    fn start() -> Self
+    fn view(s: Self) -> small_app.Page
+    /// The button with this id was pressed.
+    fn press(mut s: Self, id: str) {}
+    /// A square of a board was pressed. They are counted from 0, row after row.
+    fn square(mut s: Self, id: str, index: u64) {}
+    /// This stands in a field now. Remember it, and show it in the same field again.
+    fn typed(mut s: Self, id: str, text: str) {}
+    /// Enter was pressed in a field with one line. What stands in it was handed to `typed` just before.
+    fn enter(mut s: Self, id: str) {}
+    /// So many milliseconds have gone by, for a page that asked for `every`. After the page was away it can be many.
+    fn beat(mut s: Self, ms: u64) {}
+    /// These are your machines now. Only for an app with `machines` in its `needs.json`: at its start, whenever one comes
+    /// or goes, and also while nobody looks at its page.
+    fn machines(mut s: Self, all: [ext_wire.page.Machine]) {}
+}
+
+pub struct Page { pub title: str, pub parts: Vec<ext_wire.page.Part> = [], pub every: u64 = 0, pub line: str = "" }
+
+pub fn Page.new(title: str) -> Page { Page { title: title.clone() } }
+
+pub fn Page.text(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone() }) }
+/// For what matters most on the page, such as a score or the time that is left.
+pub fn Page.big(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone(), look: .Big }) }
+pub fn Page.quiet(mut p: Page, value: str) { p.parts.push(.Text { value: value.clone(), look: .Quiet }) }
+
+/// One line of a list with a tick, for things to buy or to do. Pressing it calls `press` with `id`. With `away` it also
+/// has a small cross at its end, which calls `press` with that.
+pub fn Page.tick(mut p: Page, id: str, label: str, on: bool, away: str = "") { p.parts.push(.Tick { id: id.clone(), label: label.clone(), on, away: away.clone() }) }
+
+/// Buttons that follow each other stand side by side, and one or two that follow a field stand next to it. The id is one word without spaces, and no two are the same.
+pub fn Page.button(mut p: Page, id: str, label: str) { p.parts.push(.Button { action_id: id.clone(), label: label.clone() }) }
+
+/// Begins a board with so many squares in a row. `square` adds to it.
+pub fn Page.board(mut p: Page, id: str, across: u64) { p.parts.push(.Board { id: id.clone(), across, squares: [] }) }
+
+/// The next square of the board that was begun last. A still one cannot be pressed.
+pub fn Page.square(mut p: Page, label: str, look: ext_wire.page.Look, still: bool) {
+    match move (try p.parts.pop()) {
+        .Ok(.Board { id, across, squares }) => {
+            squares.push(ext_wire.page.Square { label: label.clone(), look, still })
+            p.parts.push(.Board { id, across, squares })
+        }
+        .Ok(other) => p.parts.push(other)
+        .Err(_) => {}
+    }
+}
+
+/// One line to type in. The hint stands there while it is empty.
+pub fn Page.field(mut p: Page, id: str, value: str, hint: str) { p.parts.push(.Field { id: id.clone(), value: value.clone(), hint: hint.clone() }) }
+/// The same with many lines, for notes and other longer text.
+pub fn Page.paper(mut p: Page, id: str, value: str, hint: str) { p.parts.push(.Field { id: id.clone(), value: value.clone(), hint: hint.clone(), tall: true }) }
+
+/// Asks for a beat about this often while the page is seen, from 200 to 60000 milliseconds.
+pub fn Page.every(mut p: Page, ms: u64) { p.every = ms }
+
+/// What stands on Fae's page now, for as long as it is so. Only for an app with `line` in its `needs.json`. MootStone puts
+/// the name of the app before it and the time behind it, and tells you when it is new.
+pub fn Page.line(mut p: Page, value: str) { p.line = value.clone() }
+
+/// Why MootStone would not show this page, if it would not. For the tests of an app.
+pub fn Page.wrong(p: Page) -> Option<str> { ext_wire.page.wrong(p.title, p.parts, p.every, p.line) }
+
+/// In the only folder that the app can write to, which is the one it is started in.
+const KEPT: str = "state.json"
+
+/// What the app remembers from before.
+fn recall<T: App + std.Json + std.Storable>() -> T needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(KEPT) ?? ""
+    if text.is_empty() { return small_app.App.start<T>() }
+    try { std.json.decode<T>(text)? } catch { _ => {
+        // A change of the app that cannot read it any more is a mistake, so what was there is kept beside it.
+        let _ = try std.sys.Fs.write_atomic("$KEPT.old", std.bytes.of_str(text))
+        small_app.App.start<T>()
+    } }
+}
+
+/// Runs the app until MootStone ends it.
+pub fn run<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.Stdio } { try { talk<T>()? } catch { _ => 1 } }
+
+fn talk<T: App + std.Json + std.Storable>() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, ext_wire.frame.Broken, ext_wire.words.Unclear } {
+    let s = recall<T>()
+    let joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_TO)
+    let into = std.bytes.Bytes.new()
+    // How long the beats have changed it since it was kept.
+    let since: u64 = 0
+    loop {
+        into.clear()
+        if std.sys.Stdio.read_in(mut into)? == 0 { return 0 }
+        for p in joiner.feed(into.view_of())? {
+            match ext_wire.words.read_told(p.body)? {
+                .Hello { .. } => { let _ = say(p.number, .Ready { version: ext_wire.page.VERSION })?; continue }
+                .Render => { show(p.number, s)?; continue }
+                .Action { action_id } => small_app.App.press<T>(mut s, action_id)
+                .Square { id, index } => small_app.App.square<T>(mut s, id, index)
+                .Typed { id, text, enter } => { small_app.App.typed<T>(mut s, id, text); if enter { small_app.App.enter<T>(mut s, id) } }
+                .Machines { all } => small_app.App.machines<T>(mut s, all)
+                .Beat { ms } => {
+                    small_app.App.beat<T>(mut s, ms)
+                    since += ms
+                    if since < KEEP_MS { show(p.number, s)?; continue }
+                }
+                .Stop => { if since > 0 { keep<T>(s) }; let _ = say(p.number, .Stopped)?; return 0 }
+            }
+            since = 0
+            keep<T>(s)
+            show(p.number, s)?
+        }
+    }
+}
+
+/// Beats come often, so what they change is kept only this often, and at the end.
+const KEEP_MS: u64 = 10_000
+
+/// A full disk loses only what comes after the app is closed.
+fn keep<T: std.Json>(s: T) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(KEPT, std.bytes.of_str(std.json.encode(s))) }
+
+fn show<T: App>(number: u32, s: T) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let page = small_app.App.view<T>(s)
+    let why = page.wrong() ?? ""
+    if why.is_empty() {
+        let Page { title, parts, every, line } = move page
+        if say(number, .View { title, nodes: move parts, every, line })? { return }
+        why = "too much text"
+    }
+    // Said on the page itself, because MootStone would end the app and say only that it cannot be read.
+    let _ = say(number, .View { title: "This app has a mistake", nodes: [.Text { value: "Its page cannot be shown: $why." }] })?
+}
+
+/// False when it is too long to be said.
+fn say(number: u32, what: ext_wire.page.Said) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(b) = ext_wire.frame.cut(number, ext_wire.words.write_said(what), ext_wire.frame.MOST_FROM) else { return false }
+    std.sys.Stdio.write_out(b)?
+    true
+}

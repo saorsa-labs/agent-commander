@@ -20,6 +20,10 @@ pub struct Health {
     pub ok: Option<bool> = .None
     pub status: Option<str> = .None
     pub version: Option<str> = .None
+    /// For how long it has been running.
+    pub uptime_secs: Option<u64> = .None
+    /// With how many others it is connected now.
+    pub peers: Option<u64> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -450,7 +454,8 @@ pub fn start_daemon_with_poll(
     let out = match try std.sys.Process.run_status(cmd) {
         .Ok(o) => o
         .Err(std.sys.IoError { kind: .NotFound, .. }) => return .Failed("x0x binary not found when starting x0xd")
-        .Err(std.sys.IoError { kind: .Denied, .. }) => return .Failed("permission denied launching x0x start")
+        .Err(std.sys.IoError { kind: .Denied, .. })
+        | .Err(std.sys.IoError { kind: .NotPermitted, .. }) => return .Failed("permission denied launching x0x start")
         .Err(_) => return .Failed("failed to spawn x0x start")
     }
     if out.timed_out {

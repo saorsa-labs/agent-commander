@@ -1,0 +1,67 @@
+/// What a window is not told by itself: which of the keys that go with others are down, where the pointer is, whether
+/// anybody can see it, and another app of ours.
+///
+/// A window hears of these keys only through whatever has the keyboard, and on macOS a move of the pointer does not
+/// say which are down. So whoever wants to know whether they are held over something has to look here.
+///
+/// It asks for no permission, and no other key is seen by name.
+namespace desktop
+
+pub shareable extern service Native {
+    fn held(mut at: [f32]) -> i32 = "desktop_held"
+    fn bring(pid: u32, part: [u8]) -> u32 = "desktop_bring"
+    fn come() = "desktop_come"
+    fn seen() -> u32 = "desktop_seen"
+    fn down() -> u32 = "desktop_down"
+    fn tell(title: [u8], words: [u8]) -> u32 = "desktop_tell"
+    fn woke() -> u64 = "desktop_woke"
+    fn attend(on: u32) = "desktop_attend"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Held {
+    pub cmd: bool = false
+    pub shift: bool = false
+    pub opt: bool = false
+    pub ctrl: bool = false
+    /// Where the pointer is in the window, as a part of its width and height. It may be outside.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// How long ago any other key was pressed.
+    pub other_ms: u64 = 0
+}
+
+/// Nothing where this cannot be known, or while no window of this app has the keyboard. Only for the thread that draws.
+pub fn held() -> Option<Held> needs { Native } {
+    let at: Vec<f32> = [0.0, 0.0, 0.0]
+    let keys = Native.held(mut at[0..3])
+    if keys < 0 { return .None }
+    let k = keys.to_u32()
+    .Some(Held { cmd: k & 1 != 0, shift: k & 2 != 0, opt: k & 4 != 0, ctrl: k & 8 != 0, x: at[0], y: at[1], other_ms: (std.f32.min(std.f32.max(at[2], 0.0), 3600.0) * 1000.0).to_u64() })
+}
+
+/// Brings the app with this number to the front. False when it does not run any more, or when `part` is not in the path
+/// of its program, because then the number has gone to somebody else.
+pub fn bring(pid: u32, part: str) -> bool needs { Native } { let of = std.bytes.of_str(part); Native.bring(pid, of.view_of()) != 0 }
+
+/// Brings this app itself to the front, also out of the Dock. Only for the thread that draws, and only after a click.
+pub fn come() needs { Native } { Native.come() }
+
+/// Whether any window of this app can be seen: it is not hidden, not in the Dock, and not all behind others. True where
+/// this cannot be known. Only for the thread that draws.
+pub fn seen() -> bool needs { Native } { Native.seen() != 0 }
+
+/// Hands the system a notice without a sound. It asks for no permission: macOS puts such a notice quietly into its list,
+/// with a button to keep or to turn off what comes from this app. The one before it is replaced. False where this cannot
+/// be done, which is also so for a program that is no app on macOS.
+pub fn tell(title: str, words: str) -> bool needs { Native } { let (a, b) = (std.bytes.of_str(title), std.bytes.of_str(words)); Native.tell(a.view_of(), b.view_of()) != 0 }
+
+/// When this computer woke up last, or started if it has not slept since, in seconds since 1970. 0 where that is not known.
+pub fn woke() -> u64 needs { Native } { Native.woke() }
+
+/// Asks the system not to slow this program down while its window cannot be seen. The computer still sleeps as it likes.
+pub fn attend(on: bool) needs { Native } { Native.attend(if on { 1 } else { 0 }) }
+
+/// Whether Shift is down at this moment, whichever window has the keyboard, and before there is one. Never where this
+/// cannot be known.
+pub fn shift() -> bool needs { Native } { Native.down() & 2 != 0 }

@@ -1,0 +1,109 @@
+namespace mootstone.paper
+
+/// Every letter is 10 wide here, but an `i` only 5.
+fn widths(text: str) -> Widths { Widths.of(text, { s => if s == "i" { 5.0 } else { 10.0 } }) }
+
+fn cut(text: str, wide: f32) -> Vec<str> { let w = widths(text); let out: Vec<str> = []; for l in lay(text, w, wide) { out.push(text[l.from..l.to].clone()) }; out }
+
+test "a text falls into lines" {
+    assert cut("", 50.0) == [""]
+    assert cut("a\n", 50.0) == ["a", ""]
+    assert cut("one two", 50.0) == ["one ", "two"]
+    // A space at the end hangs over the edge, and a long word is broken.
+    assert cut("fives six", 50.0) == ["fives ", "six"]
+    assert cut("abcdefgh", 30.0) == ["abc", "def", "gh"]
+    assert cut("iiiiii ab", 50.0) == ["iiiiii ", "ab"]
+    assert cut("\u{e9}\u{e9}\u{e9}\u{e9}", 20.0) == ["\u{e9}\u{e9}", "\u{e9}\u{e9}"]
+    // Never without end, however narrow.
+    assert cut("abc", 1.0) == ["a", "b", "c"]
+}
+
+test "nothing of the text is lost in the lines" {
+    let text = "Buy milk, eggs and\n\nbread  for the \u{1f41f} picnic\n"
+    let w = widths(text)
+    for wide in 1..40u64 {
+        let back = ""
+        let lines = lay(text, w, wide.to_f32() * 10.0)
+        for i in 0..lines.len() {
+            back.push(text[lines[i].from..lines[i].to])
+            if i + 1 < lines.len() && lines[i + 1].from > lines[i].to { back.push("\n") }
+        }
+        assert back == text
+    }
+}
+
+fn press(mut p: Paper, mut text: str, k: ui.KeyIn, m: ui.Mods) -> Option<str> {
+    let w = widths(text)
+    let lines = lay(text, w, 50.0)
+    match key(p, text, lines, w, k, m) { .Some(a) => p.act(mut text, move a), .None => .None }
+}
+
+test "it is written in as in any other box" {
+    let p = Paper { id: "note" }
+    let text = ""
+    for s in ["o", "n", "e"] { let _ = p.act(mut text, .Put(s.clone())) }
+    let _ = press(mut p, mut text, .Enter, ui.Mods {})
+    let _ = p.act(mut text, .Put("two\r\nthree"))
+    assert text == "one\ntwo\nthree" && p.caret == text.len()
+    let _ = press(mut p, mut text, .Up, ui.Mods {})
+    let _ = press(mut p, mut text, .Up, ui.Mods {})
+    assert p.caret == 3
+    // It comes back to where it was wide enough.
+    let _ = press(mut p, mut text, .Down, ui.Mods {})
+    let _ = press(mut p, mut text, .Down, ui.Mods {})
+    assert p.caret == text.len()
+    let _ = press(mut p, mut text, .Backspace, ui.Mods {})
+    assert text == "one\ntwo\nthre"
+    let _ = press(mut p, mut text, .Left, ui.Mods { shift: true })
+    let _ = press(mut p, mut text, .Left, ui.Mods { shift: true })
+    assert p.marked() == (10, 12) && p.act(mut text, .Copy) == .Some("re")
+    let _ = p.act(mut text, .Put("ank"))
+    assert text == "one\ntwo\nthank"
+    assert p.act(mut text, .All).is_none() && p.act(mut text, .Cut) == .Some("one\ntwo\nthank") && text.is_empty()
+}
+
+test "what was done can be undone, letters of one go together" {
+    let p = Paper {}
+    let text = ""
+    for s in ["h", "i"] { let _ = p.act(mut text, .Put(s.clone())) }
+    let _ = p.act(mut text, .Put("\n"))
+    let _ = p.act(mut text, .Put("x"))
+    let _ = p.act(mut text, .Undo)
+    assert text == "hi\n"
+    let _ = p.act(mut text, .Undo)
+    let _ = p.act(mut text, .Undo)
+    assert text.is_empty()
+    let _ = p.act(mut text, .Undo)
+    let _ = p.act(mut text, .Redo)
+    assert text == "hi"
+    for i in 0..200 { let _ = p.act(mut text, .Put("line $i\n")) }
+    assert p.before.len() == UNDONE
+}
+
+test "the caret stays in the text and in sight" {
+    let p = Paper { caret: 90, anchor: 80 }
+    let text = "short \u{1f41f}"
+    let _ = p.act(mut text, .Put("!"))
+    assert text == "short \u{1f41f}!"
+    let long = ""
+    for i in 0..100 { long.push("$i\n") }
+    let lines = lay(long, widths(long), 500.0)
+    let p = Paper { caret: long.len() }
+    assert p.first(lines) == lines.len() - ROWS
+    let _ = p.act(mut long, .Look(3))
+    assert p.first(lines) == 3
+    let _ = p.act(mut long, .Look(3_000))
+    assert p.first(lines) == lines.len() - ROWS
+    let _ = p.act(mut long, .Go { to: 0, keep: false, goal: .None })
+    assert p.first(lines) == 0
+}
+
+test "a click finds the nearest place" {
+    let text = "ab \u{1f41f}c"
+    let w = widths(text)
+    let l = lay(text, w, 500.0)[0]
+    assert place(text, l, -5.0, w) == 0 && place(text, l, 4.0, w) == 0 && place(text, l, 6.0, w) == 1 && place(text, l, 900.0, w) == text.len()
+    assert across(text, l, 2, w) == 20.0
+}
+
+test "nothing hides in it" { assert drawn("a\u{202e}b\tc") == "a\u{b7}b c" }

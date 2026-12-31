@@ -1,0 +1,23 @@
+/// The messages between MootStone and a program apart, as JSON.
+///
+/// Reading refuses a field that is unknown, missing or there twice, and anything after the object.
+namespace ext_wire.words
+
+/// Not something that this version says.
+@derive(Eq, Show)
+pub struct Unclear { pub why: str }
+
+fn read<T: std.Json>(body: [u8]) -> T fails { Unclear } {
+    let text = try { std.text.from_utf8_slice(body)? } catch { _ => fail Unclear { why: "not text" } }
+    try { std.json.decode<T>(text)? } catch { _ => fail Unclear { why: "not a message" } }
+}
+
+fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text).view_of().to_vec() }
+
+/// What the app says, as bytes.
+pub fn write_told(what: ext_wire.page.Told) -> Vec<u8> { bytes(std.json.encode(what)) }
+pub fn read_told(body: [u8]) -> ext_wire.page.Told fails { Unclear } { read<ext_wire.page.Told>(body)? }
+
+/// What a program apart says, as bytes.
+pub fn write_said(what: ext_wire.page.Said) -> Vec<u8> { bytes(std.json.encode(what)) }
+pub fn read_said(body: [u8]) -> ext_wire.page.Said fails { Unclear } { read<ext_wire.page.Said>(body)? }

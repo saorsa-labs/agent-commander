@@ -1,0 +1,228 @@
+/// Names as they are drawn: cleaned, compared by how they look, and told apart when two look the same.
+namespace home.names
+
+/// The longest name that is kept.
+pub const MAX: u64 = 40
+
+/// The least room that a name is given anywhere, on the loch.
+pub const LEAST: u64 = 13
+
+/// Stands between a name and the piece of an id that tells it from another. `clean` takes the dot out of every
+/// name, so nobody can bring a piece of their own.
+const BETWEEN: str = " · "
+
+/// The marks of this app, and what looks like them. A name with one in it would vouch for itself.
+const OURS: str = "✓✔✅☑🗸🗹√✗✘✎✏✐✍🖉🖊🖋🖌🖍📝~∼～˜≈≋≃∽∿〜〰⁓·•‧∙⋅・･⸱ꞏ●"
+
+/// Whether this is one of our marks, or looks like one. The dots only stand between words.
+pub fn vouches(c: u32) -> bool { has(OURS, c) && !has("·•‧∙⋅・･⸱ꞏ●", c) }
+
+/// Ticks alone.
+const TICKS: str = "✓✔✅☑🗸🗹"
+
+/// The name of a space. Nothing is marked there, so it keeps its signs, but others chose it, and a tick is ours.
+pub fn space(raw: str) -> Option<str> {
+    let bare = ""
+    for c in raw.chars() { if !has(TICKS, c) { std.text.push_scalar(mut bare, c) } }
+    let out = x0x_base.text.clean_capped(bare, MAX)
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// A name from the network, or one that you typed, made safe to draw. `.None` when nothing is left of it.
+pub fn clean(raw: str) -> Option<str> {
+    let bare = ""
+    let letter = false
+    // What cannot be seen goes first, so that it does not stand for a letter.
+    for c in x0x_base.text.clean_capped(raw, MAX * 4).chars() {
+        // A tilde over a letter belongs to it. One over a space or a dash is only a tilde.
+        let over = x0x_base.text.is_mark(c)
+        if has(OURS, c) || (over && !letter) { continue }
+        if !over { letter = !is_sign(c) }
+        std.text.push_scalar(mut bare, c)
+    }
+    let out = x0x_base.text.clean_capped(bare, MAX)
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Lets a name take at most `max` characters, and keeps the piece of the id at its end.
+pub fn cut(name: str, max: u64) -> str {
+    let at = name.rfind(BETWEEN) catch { NotFound => return x0x_base.text.clean_capped(name, max) }
+    let tail = "${name[at..name.len()]}"
+    let long: u64 = 0
+    for _ in tail.chars() { long += 1 }
+    if long >= max {
+        // Only ids that begin the same for long get here, so it is the end of the piece that tells them apart.
+        let out = ""
+        let skip = long - max
+        for c in tail.chars() { if skip > 0 { skip -= 1 } else { std.text.push_scalar(mut out, c) } }
+        return out
+    }
+    "${x0x_base.text.clean_capped(name[0..at], max - long)}$tail"
+}
+
+/// The name without the piece of an id behind it.
+pub fn alone(name: str) -> str {
+    let at = name.rfind(BETWEEN) catch { NotFound => return name.clone() }
+    "${name[0..at]}"
+}
+
+/// Whether this is one of those marks or looks like one, also when it is drawn as an emoji.
+pub fn is_mark(c: u32) -> bool { has(OURS, c) || has("✖❌❎⚫", c) }
+
+priv fn has(s: str, c: u32) -> bool {
+    for x in s.chars() { if x == c { return true } }
+    false
+}
+
+/// Letters that look like others, or are others with something added. Read after `CAPITALS`, in lower case.
+const LIKE: [(str, str); 27] = [
+    ("a", "àáâãäåāăąǎǟǡǻȁȃȧɑαаᴀḁạảấầẩẫậắằẳẵặάӑӓª")
+    ("ae", "æ")
+    ("b", "ƀвьßβʙḃḅḇ")
+    ("c", "çćĉċčϲсᴄḉⅽ")
+    ("d", "ðďđԁᴅḋḍḏḑḓⅾ")
+    ("e", "èéêëēĕėęěȅȇȩεеєҽᴇḕḗḙḛḝẹẻẽếềểễệёέѐӗℯ")
+    ("f", "ƒғḟ")
+    ("g", "ĝğġģǧǵɡɢցḡℊ")
+    ("h", "ĥħȟнһʜḣḥḧḩḫẖ")
+    ("j", "ĵǰϳјᴊ")
+    ("k", "ķĸǩκкᴋḱḳḵќ")
+    ("l", "i1|ìíîïĩīĭįıǐȉȋιіɪḭḯỉịĺļľłƚӏʟḷḹḻḽїίϊΐѝŀℓℹⅰⅼ")
+    ("n", "ñńņňǹηոɴпṅṇṉṋή")
+    ("o", "0òóôõöøōŏőơǒǫǭȍȏȫȭȯȱοσоօᴏṍṏṑṓọỏốồổỗộớờởỡợόӧºℴ")
+    ("oe", "œ")
+    ("p", "ρрᴘṕṗ")
+    ("q", "ԛ")
+    ("r", "ŕŗřȑȓʀṙṛṝṟ")
+    ("rn", "mмḿᴍṁṃ")
+    ("s", "śŝşšſșʂѕṡṣṥṧṩẛ")
+    ("t", "ţťŧțτтᴛṫṭṯṱẗ")
+    ("u", "ùúûüũūŭůűųưǔǖǘǚǜȕȗʋυսμцᴜṳṵṷṹṻụủứừửữự")
+    ("v", "νѵᴠṽṿⅴ")
+    ("vv", "wŵωѡԝᴡẁẃẅẇẉẘώ")
+    ("x", "χхẋẍⅹ")
+    ("y", "ýÿŷȳγуүʏẏẙỳỵỷỹўύϋΰӯӱӳ")
+    ("z", "źżžʐζᴢẑẓẕ")
+]
+
+/// Capitals that look like one Latin letter, while their small letters look like another or are not there.
+const CAPITALS: [(str, str); 16] = [
+    ("b", "ℬ"), ("c", "ℂℭ"), ("e", "ℰ"), ("f", "ℱ"), ("h", "ΗΉℋℌℍ"), ("i", "İℐℑ"), ("l", "ℒ"), ("m", "Μℳ"),
+    ("n", "Νℕ"), ("p", "ℙ"), ("q", "ℚ"), ("r", "ℛℜℝ"), ("y", "ΥΎΫ"), ("z", "ℤℨ"), ("k", "K"), ("a", "Å"),
+]
+
+priv fn seen_as(list: [(str, str)], c: u32) -> str {
+    for (to, from) in list { if has(from, c) { return to.clone() } }
+    std.text.from_scalar(c)
+}
+
+/// Letters of another width or style: `Ｒ`, `𝐑`, `Ⓡ`.
+priv fn plain(c: u32) -> u32 {
+    if c >= 0xff01 && c <= 0xff5e { return c - 0xff01 + 0x21 }
+    if c >= 0x1d400 && c <= 0x1d6a3 { let n = (c - 0x1d400) % 52; return if n < 26 { n + 0x41 } else { n - 26 + 0x61 } }
+    if c >= 0x1d7ce && c <= 0x1d7ff { return (c - 0x1d7ce) % 10 + 0x30 }
+    if c >= 0x24b6 && c <= 0x24cf { return c - 0x24b6 + 0x41 }
+    if c >= 0x24d0 && c <= 0x24e9 { return c - 0x24d0 + 0x61 }
+    c
+}
+
+/// Dashes, quotes, dots and the like. `|` is not one of them, because it looks like `l`.
+priv fn is_sign(c: u32) -> bool {
+    let digit = c >= 0x30 && c <= 0x39
+    let letter = (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)
+    (c < 0x80 && !digit && !letter && c != 0x7c) || (c >= 0x2010 && c <= 0x205e)
+}
+
+/// How a name looks, for comparing it with another. It is never drawn.
+pub fn fold(name: str) -> str {
+    let out = ""
+    for raw in name.chars() {
+        let c = plain(raw)
+        if is_sign(c) || x0x_base.text.is_mark(c) { continue }
+        // What looks like `m` or `w` is written with two letters, so `rn` and `m` come out the same.
+        for small in seen_as(CAPITALS, c).lower().chars() { out.push(seen_as(LIKE, small)) }
+    }
+    // A name of signs only is still a name.
+    if out.is_empty() { name.clone() } else { out }
+}
+
+/// How a name looks whole, and in the least room that it is given.
+struct Look { whole: str, small: str }
+
+priv fn look(name: str) -> Look { Look { whole: fold(name), small: fold(cut(name, LEAST)) } }
+
+priv fn same(a: Look, b: Look) -> bool { a.whole == b.whole || a.small == b.small }
+
+/// Whether two names look the same.
+pub fn alike(a: str, b: str) -> bool { same(look(a), look(b)) }
+
+/// Something with a name, by its id.
+@derive(Eq, Show)
+pub struct Named {
+    pub id: str
+    pub name: str
+    /// You gave this name, so it stays as it is unless you gave the other one too.
+    pub given: bool = false
+}
+
+/// The names as they are drawn, in the order of `list`. When two ids have names that look the same, each gets the
+/// start of its id: `Rowan · 9f21`. So does one that looks like one of `taken`: your own name, your machines, `You`
+/// and `Fae`.
+pub fn apart(list: [Named], taken: [str]) -> Vec<str> {
+    let looks = [look(x.name) for x in list]
+    let held = [look(t) for t in taken]
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let me = list[i]
+        let rivals: Vec<str> = []
+        for j in 0..list.len() {
+            let other = list[j]
+            // The one that you did not name gives way.
+            let stays = me.given && !other.given
+            if other.id != me.id && !stays && same(looks[i], looks[j]) { rivals.push(other.id.clone()) }
+        }
+        if rivals.is_empty() && !held.any({ t => same(t, looks[i]) }) { out.push(me.name.clone()); continue }
+        let n: u64 = 4
+        while n < me.id.len() && rivals.any({ r => x0x_base.text.short_id(r, n) == x0x_base.text.short_id(me.id, n) }) { n += 1 }
+        out.push("${me.name}$BETWEEN${x0x_base.text.short_id(me.id, n)}")
+    }
+    out
+}
+
+/// One or two letters for a circle without a picture.
+pub fn initials(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for word in alone(name).split(" ") {
+        if n == 2 { break }
+        for c in word.chars() {
+            if c < 0x30 { continue }
+            out.push(std.text.from_scalar(c).upper())
+            n += 1
+            break
+        }
+    }
+    out
+}
+
+/// A number under `of` that is the same for an id every time. It comes from the id, so two people with one name differ.
+pub fn hue(id: str, of: u64) -> u64 requires of > 0 {
+    let h: u64 = 2166136261
+    for i in 0..id.len() { h = ((h ^ (id.byte(i).to_u64())) * 16777619) % 4294967296 }
+    (h / 65536) % of
+}
+
+/// How x0x writes a name that you give an owner: small letters, digits and dashes, so "Bob Smith" is `bob-smith`. `""`
+/// when it has something else in it, is too long, or is a word that x0x keeps for itself.
+pub fn label(name: str) -> str {
+    let out = ""
+    let gap = false
+    for b in std.bytes.of_str(name.trim()) {
+        if b == ' ' || b == '\t' || b == '_' || b == '.' || b == '-' { gap = !out.is_empty(); continue }
+        let c = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return "" }
+        if gap { out.push("-"); gap = false }
+        std.text.push_scalar(mut out, c.to_u32())
+    }
+    if out.len() > 63 || out == "me" || out == "agent" || out == "machine" { "" } else { out }
+}

@@ -1,0 +1,185 @@
+/// Runs a coding agent for one piece of work, and hands on what it does and what it asks. It belongs on a thread of
+/// its own, because it goes on until the work is done.
+namespace acp.work
+
+/// Which program, and where it works. `path` is the PATH that it gets; everything else it inherits, as when its owner
+/// starts it. What only reads in the folders of `reads` is not asked about. With a fence, nothing that stays on
+/// this computer is asked about, and it does not start when the fence does not hold.
+pub struct Job { pub run: Vec<str>, pub path: str, pub cwd: str, pub prompt: str, pub reads: Vec<str> = [], pub fence: Option<acp.fence.Fence> = .None, pub leave: Leave = .Owner,
+    /// It answers each piece of work with `Said.Word`, and waits for `Order.More` until it is told that it is enough.
+    pub stays: bool = false,
+    /// It is to answer fast.
+    pub brisk: bool = false,
+    /// How long one piece of work may take.
+    pub most_ms: u64 = MOST_MS
+}
+
+/// Who gives leave for what is not allowed by itself.
+@derive(Copy, Eq, Show)
+pub enum Leave {
+    /// Its owner, who is asked.
+    Owner
+    /// Nobody: it is refused, and the agent goes on without it.
+    Nobody
+    /// Nobody, for anything at all. It is only to say something.
+    Never
+}
+
+pub enum Order {
+    /// The question's number, the answer, and whether the same command may run again without asking, until this ends.
+    Answer { n: u64, yes: bool, again: bool }
+    Stop
+    /// Another piece of work for one that stays, and pictures to look at.
+    More { text: str, pictures: Vec<str> }
+    Enough
+    /// What is read ahead of a wish is not needed any more, up to that number. It means nothing to one that works.
+    Unread(u64)
+}
+
+pub enum Said {
+    /// What it is doing now.
+    Doing(str)
+    /// What waits for an answer, the oldest first. Sent whenever that changes.
+    Asks(Vec<acp.talk.Asked>)
+    /// Its answer, and whether it can look at pictures. Only from one that stays.
+    Word(str, bool)
+}
+
+const MOST_TAIL: u64 = 400
+/// How long it may work. The time in which it waits for an answer does not count.
+const MOST_MS: u64 = 60 * 60 * 1000
+/// How long it may take before it can be given the work.
+const START_MS: u64 = 120_000
+
+/// Whether it took too long. One that is done never did, however long that was.
+pub fn late(stage: acp.talk.Stage, worked: u64, most: u64) -> bool { match stage { .Greeting | .Opening | .Settling => worked > START_MS, .Working => worked > most, .Done => false } }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// What can hold commands that run later does not count as a file of the app: what belongs to git, and the settings
+/// of agents and other tools, whose names start with a dot. An app needs none of them.
+fn hers(path: str) -> bool { !path.split("/").any({ x => x.starts_with(".") || x.lower() == "opencode.json" || x.lower() == "opencode.jsonc" }) }
+
+/// Whether this file lies in the folder, wherever links lead.
+fn inside(folder: str, file: str) -> bool needs { std.sys.Fs } {
+    if !file.starts_with("/") || file.split("/").any({ x => x == ".." }) { return false }
+    // A file that is a link is judged by where it leads, and a new one by the nearest folder that is there.
+    let at = file.clone()
+    loop {
+        if (try { std.sys.Fs.lstat(at)?; true } catch { _ => false }) {
+            let real = try { std.sys.Fs.resolve(at)? } catch { _ => return false }
+            if real != folder && !real.starts_with("$folder/") { return false }
+            return hers(real[folder.len()..]) && hers(file[at.len()..])
+        }
+        at = try { std.path.parent(at)? } catch { _ => return false }
+        if at == "/" || at.is_empty() { return false }
+    }
+}
+
+/// Whether each of these files, and at least one, lies in one of the folders.
+fn within(folders: [str], files: [str]) -> bool needs { std.sys.Fs } {
+    for f in files { let ok = false; for d in folders { if inside(d, f) { ok = true } }; if !ok { return false } }
+    files.len() > 0
+}
+
+/// Whether all that it names lies there, and the folder that it does it in as well.
+fn here(folders: [str], a: acp.talk.Asked) -> bool needs { std.sys.Fs } { within(folders, a.places) && (a.at.is_empty() || within(folders, [a.at.clone()])) }
+
+/// A folder for what it needs only for now. The names of sockets have to be short, so it is not beside the work.
+fn room() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let top = std.sys.Fs.resolve("/tmp")?
+    let (_, seed) = std.sys.Fs.temp_seed(top)
+    let at = "$top/mootstone-$seed"
+    std.sys.Fs.create_dir_mode(at, 0o700)?
+    std.sys.Fs.make_dir_all("$at/cache")?
+    at
+}
+
+/// Keeps the end of what it writes to its error output.
+fn hear_more(mut kid: std.sys.IoChild, mut tail: std.bytes.Bytes) needs { std.sys.Process } {
+    let into = std.bytes.Bytes.new()
+    for _ in 0..32 {
+        into.clear()
+        if !((try kid.read_stderr_within(mut into, 0)) is .Ok(n) && n > 0) { break }
+        tail.push_bytes(into.view_of())
+        if tail.len() > MOST_TAIL { let rest = tail.view_of()[tail.len() - MOST_TAIL..].to_vec(); tail.clear(); tail.push_bytes(rest) }
+    }
+}
+
+/// Runs it to the end, and gives its last words, or why there are none. What it does and asks is told on the way.
+pub fn work(job: Job, orders: std.sync.Channel<Order>, tell: std.sync.Channel<Said>) -> std.Result<str, acp.talk.Why> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let folder = try { std.sys.Fs.resolve(job.cwd)? } catch { _ => return .Err(.WontStart) }
+    let temp = if job.fence.is_some() { try { room()? } catch { _ => return .Err(.WontStart) } } else { "" }
+    defer { if !temp.is_empty() { let _ = try std.sys.Fs.remove_tree(temp) } }
+    // Not through a shell. `env` sets what is named here and leaves the rest.
+    let cmd = std.sys.command("/usr/bin/env")
+    // Its passing files go where it may write, and it is not told of the program that holds SSH keys ready.
+    // Claude Code has a name of its own for that place, and runs no command at all without it.
+    if job.fence.is_some() { cmd.args = ["-u", "SSH_AUTH_SOCK", "TMPDIR=$temp", "CLAUDE_CODE_TMPDIR=$temp", "XDG_CACHE_HOME=$temp/cache"] }
+    cmd.args.push("PATH=${job.path}")
+    if job.fence is .Some(f) { match acp.fence.put_up(f, folder, temp) { .Some(words) => cmd.args.append_move(move words), .None => return .Err(.NoFence) } }
+    for a in job.run { cmd.args.push(a.clone()) }
+    cmd.cwd = folder.clone()
+    let kid = try { std.sys.spawn_io(cmd, x0x_base.sandbox.talk_spawn_options())? } catch { _ => return .Err(.WontStart) }
+    let reads: Vec<str> = [folder.clone()]
+    for r in job.reads { if (try std.sys.Fs.resolve(r)) is .Ok(real) { reads.push(real) } }
+    let t = acp.talk.Talk.new(folder, job.prompt)
+    t.brisk = job.brisk
+    let (enough, answered) = (false, false)
+    // Commands that may run again without asking.
+    let again: Vec<str> = []
+    let out = std.bytes.Bytes.new()
+    let into = std.bytes.Bytes.new()
+    let tail = std.bytes.Bytes.new()
+    let doing = ""
+    let shown: Vec<u64> = []
+    let (worked, last) = (0u64, now_ms())
+    loop {
+        while orders.try_recv() is .Ok(o) {
+            match o {
+                .Stop => t.stop()
+                .More { text, pictures } => { t.more(text, pictures); answered = false; worked = 0 }
+                .Enough => enough = true
+                .Unread(_) => {}
+                .Answer { n, yes, again: more } => {
+                    if yes && more { for a in t.asked { if a.n == n && !a.command.is_empty() { again.push(a.exact.clone()) } } }
+                    let _ = t.settle(n, yes)
+                }
+            }
+        }
+        if std.tasks.scope_cancelled() { t.stop() }
+        out.push_str(t.take_out())
+        // Never waits: an agent that does not read cannot hold this up, so Stop is always heard.
+        if !out.is_empty() {
+            match try kid.write_some(out.view_of()) {
+                .Ok(n) => { let rest = out.view_of()[n..].to_vec(); out.clear(); out.push_bytes(rest) }
+                .Err(e) => if !(e.kind is .WouldBlock) { t.end(.Ended("")) }
+            }
+        }
+        if t.over.is_some() || (t.stage is .Done && (!job.stays || enough)) { break }
+        if t.stage is .Done && !answered { answered = true; let _ = tell.send(.Word(t.words.clone(), t.sees)) }
+        into.clear()
+        match try kid.read_stdout_within(mut into, 100_000_000) {
+            .Ok(0) => t.end(.Ended(""))
+            .Ok(_) => t.hear(into.view_of())
+            .Err(e) => if !(e.kind is .TimedOut) { t.end(.Ended("")) }
+        }
+        // Read so that it never waits for room, and looked at by nobody: it may hold anything.
+        hear_more(mut kid, mut tail)
+        for a in t.asked.clone() {
+            let ok = (job.fence.is_some() && a.stays) || (if !a.command.is_empty() { again.contains(a.exact) } else { (a.edits && here([folder.clone()], a)) || (a.reads && here(reads, a)) })
+            if job.leave is .Never || (!ok && job.leave is .Nobody) { let _ = t.settle(a.n, false) } else if ok { let _ = t.settle(a.n, true) }
+        }
+        let now: Vec<u64> = []
+        for a in t.asked { now.push(a.n) }
+        if now != shown { shown = move now; let _ = tell.send(.Asks(t.asked.clone())) }
+        if t.doing != doing { doing = t.doing.clone(); let _ = tell.try_send(.Doing(doing.clone())) }
+        let at = now_ms()
+        if t.asked.is_empty() && !(t.stage is .Done) { worked += at - last }
+        last = at
+        if late(t.stage, worked, job.most_ms) { t.end(.TooLong) }
+    }
+    if t.over is .Some(.Ended(_)) { hear_more(mut kid, mut tail); t.over = .Some(.Ended(std.text.from_utf8_lossy(tail.view_of()))) }
+    kid.abort()
+    if t.over is .Some(why) { .Err(why.clone()) } else { .Ok(t.words.clone()) }
+}

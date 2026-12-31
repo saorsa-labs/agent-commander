@@ -1,0 +1,66 @@
+/// A note book: a list of notes, and the open one to write in.
+namespace notes
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub notes: Vec<str>, pub open: u64 = 0, pub sure: bool = false }
+
+/// The first line that says something, for the list.
+fn name(note: str) -> str {
+    for l in note.split("\n") {
+        let l = l.trim()
+        if l.is_empty() { continue }
+        return if l.len() > 28 { "${l[0..l.floor_char_boundary(28)]}..." } else { l.clone() }
+    }
+    "New note"
+}
+
+impl small_app.App for State {
+    fn start() -> State { State { notes: [""] } }
+
+    fn typed(mut s: State, id: str, text: str) { if id == "note" && s.open < s.notes.len() { s.notes[s.open] = text.clone() } }
+
+    fn press(mut s: State, id: str) {
+        let sure = s.sure
+        s.sure = false
+        match id {
+            "new" => { s.notes.push(""); s.open = s.notes.len() - 1 }
+            // It is asked once more, because what is gone is gone.
+            "delete" => s.sure = true
+            "really" => if sure && s.open < s.notes.len() {
+                let _ = try s.notes.remove(s.open)
+                if s.notes.is_empty() { s.notes.push("") }
+                s.open = std.num.min(s.open, s.notes.len() - 1)
+            }
+            _ => for i in 0..s.notes.len() { if id == "open-$i" { s.open = i } }
+        }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Notes")
+        if s.notes.len() > 1 { for i in 0..s.notes.len() { if i != s.open { page.button("open-$i", name(s.notes[i])) } } }
+        page.paper("note", s.notes[s.open], "Write something down")
+        if s.sure { page.text("Delete this note?"); page.button("really", "Delete it"); page.button("keep", "Keep it") } else {
+            if s.notes.len() < 40 { page.button("new", "New note") }
+            page.button("delete", "Delete")
+        }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "notes are written, opened and deleted" {
+    let s = State.start()
+    State.typed(mut s, "note", "Milk\nand eggs")
+    State.press(mut s, "new")
+    State.typed(mut s, "note", "The ferry leaves at five")
+    assert s.notes.len() == 2 && s.open == 1 && name(s.notes[0]) == "Milk" && State.view(s).wrong().is_none()
+    State.press(mut s, "open-0")
+    assert s.open == 0
+    State.press(mut s, "really")
+    assert s.notes.len() == 2
+    State.press(mut s, "delete")
+    assert State.view(s).wrong().is_none()
+    State.press(mut s, "really")
+    assert s.notes == ["The ferry leaves at five"]
+}

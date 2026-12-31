@@ -1,0 +1,255 @@
+/// Tests of the same looks on all your own machines: who sends what to whom, and which press wins. No x0x is asked.
+namespace mootstone.alike
+
+fn id(c: str) -> str { c.repeat(64) }
+
+/// A machine of yours with the agent `me`, and another with the agent `you`.
+fn at(me: str, you: str) -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 100_000 }
+    let h = home.demo.make()
+    let of: Vec<home.model.Machine> = [home.model.Machine { id: "m-$me", name: "Desktop", this: true, standing: .Here, own: id(me) }, home.model.Machine { id: "m-$you", name: "Laptop", standing: .Here, own: id(you) }]
+    h.machines = move of
+    s.take(move h, "20:41")
+    s.changing.source = .Some(mootstone.bench.Source { url: "u", at: "v1" })
+    s.jobs = []
+    s
+}
+
+fn asks(mut s: mootstone.shore.State) -> Option<Errand> {
+    go_on(mut s)
+    let got: Option<Errand> = .None
+    for j in move std.mem.take(mut s.jobs) { match move j { .Alike(e) => got = .Some(move e), other => s.jobs.push(move other) } }
+    got
+}
+
+fn row(n: str, from: str, name: str, status: x0x_base.files.Status, mine: bool = false) -> x0x_base.files.Transfer {
+    x0x_base.files.Transfer { id: "t-$n", direction: if mine { .Sending } else { .Receiving }, remote: from.clone(), filename: name.clone(), size: 900, done: 900, status, error: .None, output_path: if status is .Complete { .Some("/x/$name") } else { .None } }
+}
+
+/// What it does next, which is done then.
+fn job(mut s: mootstone.shore.State) -> str {
+    s.alike.busy = false
+    for j in move std.mem.take(mut s.jobs) { if move j is .Alike(e) { return match e { .Send(n, _, _, to) => "send $n ${to[..1]}", .Look => "look", .Take(x) => "take $x", .Refuse(x) => "refuse $x" } } }
+    ""
+}
+
+test "what you put on here goes to your other machine, once" {
+    let s = at("a", "b")
+    // Nothing was ever pressed, so there is only a look around.
+    assert asks(mut s) is .Some(.Look)
+    hear(mut s, .Files(.Ok([])))
+    assert asks(mut s).is_none()
+    pressed(mut s)
+    assert s.kept.alike.count == 1 && s.kept.alike.by == id("a") && s.keep
+    // It is not there yet.
+    s.wish.dressing = "change-1"
+    assert asks(mut s).is_none()
+    s.wish.dressing = ""
+    assert asks(mut s) is .Some(.Send(1, by, false, to)) && by == id("a") && to == id("b")
+    assert asks(mut s).is_none()
+    // x0x did not take it, so it waits a while.
+    hear(mut s, .Sent(id("b"), 1, .Err("")))
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s).is_none()
+    s.now_ms += AGAIN_MS + 1
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s) is .Some(.Send(_, _, _, _))
+    hear(mut s, .Sent(id("b"), 1, .Ok("t-1")))
+    files(mut s, [row("1", id("b"), file(1, id("a")), .Pending, true)])
+    assert s.kept.alike.given.is_empty()
+    files(mut s, [row("1", id("b"), file(1, id("a")), .Complete, true)])
+    assert s.kept.alike.given == [id("b")] && s.alike.offers.is_empty()
+    s.now_ms += 10_000_000
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s).is_none()
+    // The next press goes there again.
+    pressed(mut s)
+    assert asks(mut s) is .Some(.Send(2, _, _, _))
+}
+
+test "only a machine of yours can bring looks, and only newer ones" {
+    let s = at("b", "a")
+    s.kept.alike.count = 4
+    s.kept.alike.by = id("b")
+    // Somebody else calls their file the same.
+    files(mut s, [row("1", id("c"), file(9, id("a")), .Pending), row("2", id("c"), file(9, id("c")), .Pending), row("4", id("a"), "mootstone-looks-x-${id("a")[..16]}.gz", .Pending)])
+    assert job(mut s) == "" && s.alike.coming.is_none()
+    // Both pressed the fourth time at the same moment. The other one has to give way, and this one does not.
+    files(mut s, [row("5", id("a"), file(4, id("a")), .Pending)])
+    assert job(mut s) == "refuse t-5"
+    files(mut s, [row("6", id("a"), file(5, id("a")), .Pending)])
+    assert job(mut s) == "take t-6"
+    // It waits until what is made here is done.
+    s.changing.now = "change-1"
+    files(mut s, [row("6", id("a"), file(5, id("a")), .Complete)])
+    assert s.changing.tasks.is_empty()
+    s.changing.now = ""
+    files(mut s, [row("6", id("a"), file(5, id("a")), .Complete)])
+    assert s.changing.tasks.len() == 1 && s.changing.tasks[0] is .Come(path, 5, by) && path == "/x/${file(5, id("a"))}" && by == id("a") && s.changing.now == COME
+    came(mut s, mootstone.bench.Came { count: 5, by: id("a"), top: "change-1", whole: true, got: mootstone.lasting.Carried { id: "change-1" }, by_name: true })
+    assert s.wish.came.is_some() && s.changing.now.is_empty() && s.kept.alike.count == 5 && s.kept.alike.by == id("a") && s.kept.by_name && s.alike.from == "Laptop"
+    // It does not go back where it came from.
+    s.wish.came = .None
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s).is_none()
+    assert s.kept.alike.asks.is_empty() && s.kept.alike.holds
+    // Taking it off here is a newer press.
+    pressed(mut s)
+    assert s.kept.alike.count == 6 && asks(mut s) is .Some(.Send(6, _, _, _))
+    let other = at("a", "b")
+    other.kept.alike.count = 4
+    other.kept.alike.by = id("a")
+    files(mut other, [row("7", id("b"), file(4, id("b")), .Pending)])
+    assert job(mut other) == "take t-7"
+}
+
+test "a look that does not go with this machine changes nothing, and is not tried again" {
+    let s = at("b", "a")
+    came(mut s, mootstone.bench.Came { count: 3, by: id("a"), top: "change-1", why: "It does not go together with the new MootStone." })
+    assert s.wish.came.is_none() && s.notice.contains("Laptop") && s.kept.alike.count == 3
+    files(mut s, [row("1", id("a"), file(3, id("a")), .Pending)])
+    assert job(mut s) == "refuse t-1"
+    // One that you pressed here meanwhile is newer than what was being made ready.
+    pressed(mut s)
+    s.notice = ""
+    came(mut s, mootstone.bench.Came { count: 3, by: id("a"), top: "change-1", whole: true, got: mootstone.lasting.Carried { id: "change-1" } })
+    assert s.wish.came.is_none() && s.notice.is_empty() && s.kept.alike.count == 4
+}
+
+test "a machine that keeps its looks to itself sends none and takes none" {
+    let s = at("b", "a")
+    pressed(mut s)
+    mootstone.wish.press(mut s, .Alone(true))
+    assert asks(mut s).is_none()
+    // What you do here meanwhile is nobody else's.
+    pressed(mut s)
+    assert s.kept.alike.count == 1
+    // Nothing is worn here, so it takes what the others have, and does not take theirs off.
+    mootstone.wish.press(mut s, .Alone(false))
+    assert asks(mut s) is .Some(.Send(0, by, _, to)) && by == id("b") && to == id("a")
+    hear(mut s, .Sent(id("a"), 0, .Ok("t-1")))
+    files(mut s, [row("1", id("a"), file(0, id("b")), .Rejected, true)])
+    assert s.kept.alike.asks.is_empty()
+    // The other one is asked, and gives it once more.
+    let other = at("a", "b")
+    pressed(mut other)
+    other.kept.alike.given = [id("b")]
+    files(mut other, [row("1", id("b"), file(0, id("b")), .Pending)])
+    assert job(mut other) == "refuse t-1" && other.kept.alike.given.is_empty() && other.kept.alike.count == 1
+    assert asks(mut other) is .Some(.Send(1, _, _, _))
+    // With a look on, that is what goes to the others.
+    mootstone.wish.press(mut s, .Alone(true))
+    s.wish.worn = .Some(mootstone.bench.Alter { id: "change-1", wish: "x" })
+    mootstone.wish.press(mut s, .Alone(false))
+    assert s.kept.alike.count == 1 && s.kept.alike.by == id("b")
+}
+
+test "a machine that has it all passes it on when the one where it was pressed is off" {
+    let s = at("b", "c")
+    if s.home is .Some(h) { let h = h.clone(); h.machines.push(home.model.Machine { id: "m-a", name: "Studio", standing: .Quiet(9_000), own: id("a") }); s.home = .Some(move h) }
+    came(mut s, mootstone.bench.Came { count: 3, by: id("a"), top: "change-1", whole: true, got: mootstone.lasting.Carried { id: "change-1" } })
+    s.wish.came = .None
+    assert asks(mut s) is .Some(.Send(3, by, _, to)) && by == id("a") && to == id("c")
+    // One of them rests here, so this machine has not all of it.
+    s.alike.busy = false
+    came(mut s, mootstone.bench.Came { count: 4, by: id("a"), top: "change-1", got: mootstone.lasting.Carried { id: "change-1", rests: [mootstone.lasting.Rest { id: "change-2", why: "x" }] } })
+    s.wish.came = .None
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s).is_none()
+    // The third takes it from there, and knows whose it is.
+    let c = at("c", "b")
+    if c.home is .Some(h) { let h = h.clone(); h.machines.push(home.model.Machine { id: "m-a", name: "Studio", standing: .Quiet(9_000), own: id("a") }); c.home = .Some(move h) }
+    files(mut c, [row("9", id("b"), file(3, id("a")), .Pending)])
+    assert job(mut c) == "take t-9" && c.alike.coming == .Some(("t-9", 3, id("a"))) && c.kept.alike.asks == [id("b")]
+}
+
+test "a file that never became one is asked for again" {
+    let s = at("b", "a")
+    files(mut s, [row("1", id("a"), file(2, id("a")), .Pending)])
+    assert job(mut s) == "take t-1"
+    // While it comes nobody is asked.
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s).is_none()
+    let x = row("1", id("a"), file(2, id("a")), .Complete)
+    x.output_path = .None
+    files(mut s, [x])
+    assert s.alike.coming.is_none() && s.changing.tasks.is_empty()
+    assert asks(mut s) is .Some(.Send(0, _, _, to)) && to == id("a")
+}
+
+test "a file name says which press it is" {
+    assert named(file(12, id("a"))) == .Some((12, id("a")[..16].clone()))
+    for x in ["mootstone-looks-99999999999-${id("a")[..16]}.gz", "mootstone-looks-1.gz", "mootstone-looks-.gz", "x.gz", "mootstone-looks-1-a.gz"] { assert named(x).is_none() }
+}
+
+test "a second press that came while the first was made is not lost when this window closes" {
+    let s = at("b", "a")
+    files(mut s, [row("1", id("a"), file(5, id("a")), .Pending)])
+    s.alike.coming = .Some(("t-2", 6, id("a")))
+    came(mut s, mootstone.bench.Came { count: 5, by: id("a"), top: "change-1", whole: true, got: mootstone.lasting.Carried { id: "change-1" } })
+    // The next window knows nothing of what was on its way, and asks.
+    s.alike = Going {}
+    s.wish.came = .None
+    s.kept.alike.given = [id("a")]
+    assert asks(mut s) is .Some(.Send(0, _, _, to)) && to == id("a")
+}
+
+test "what goes wrong only for now is asked for again, later and later, and is said once" {
+    let s = at("b", "a")
+    files(mut s, [row("1", id("a"), file(5, id("a")), .Pending)])
+    let bad = mootstone.bench.Came { count: 5, by: id("a"), why: "The disk is full.", again: true }
+    s.alike.coming = .None
+    s.alike.busy = false
+    s.jobs = []
+    s.alike.looked_ms = s.now_ms
+    came(mut s, bad)
+    assert s.kept.alike.count == 0 && s.notice.contains("The disk is full.") && s.wish.came.is_none()
+    assert asks(mut s).is_none()
+    s.now_ms += AGAIN_MS + 1
+    s.alike.looked_ms = s.now_ms
+    assert asks(mut s) is .Some(.Send(0, _, _, _))
+    s.notice = ""
+    came(mut s, bad)
+    assert s.notice.is_empty() && s.kept.alike.asks == [id("a")]
+}
+
+test "what is worn already changes nothing here, but for the order of names" {
+    let s = at("b", "a")
+    came(mut s, mootstone.bench.Came { count: 5, by: id("a"), by_name: true, top: "change-1", whole: true, same: true, got: mootstone.lasting.Carried { id: "change-1" } })
+    assert s.wish.came.is_none() && s.kept.by_name && s.kept.alike.holds && s.kept.alike.count == 5
+}
+
+test "an offer that nobody answers is looked at less often" {
+    let s = at("a", "b")
+    pressed(mut s)
+    assert asks(mut s) is .Some(.Send(1, _, _, _))
+    hear(mut s, .Sent(id("b"), 1, .Ok("t-1")))
+    s.now_ms += LOOK_MS
+    assert asks(mut s) is .Some(.Look)
+    s.now_ms += LONG_MS
+    s.alike.looked_ms = s.now_ms
+    s.alike.busy = false
+    s.now_ms += LOOK_MS
+    assert asks(mut s).is_none()
+    // Still there to be answered, but one that stopped on its way is given up.
+    files(mut s, [row("1", id("b"), file(1, id("a")), .Pending, true)])
+    assert !s.alike.offers.is_empty()
+    files(mut s, [row("1", id("b"), file(1, id("a")), .InProgress, true)])
+    assert s.alike.offers.is_empty() && s.kept.alike.given.is_empty()
+}
+
+test "a file that stops on its way is asked for again, and a press of a machine that is gone still counts" {
+    let s = at("b", "a")
+    files(mut s, [row("1", id("a"), file(5, id("e")), .Pending)])
+    assert job(mut s) == "take t-1" && s.alike.coming == .Some(("t-1", 5, id("e")[..16].clone()))
+    files(mut s, [row("1", id("a"), file(5, id("e")), .InProgress)])
+    assert s.alike.coming.is_some()
+    s.now_ms += LONG_MS
+    files(mut s, [row("1", id("a"), file(5, id("e")), .InProgress)])
+    assert s.alike.coming.is_none() && s.kept.alike.asks == [id("a")]
+    // Known by all of its name, it is still the same press.
+    came(mut s, mootstone.bench.Came { count: 5, by: id("e"), top: "change-1", whole: true, got: mootstone.lasting.Carried { id: "change-1" } })
+    s.jobs = []
+    files(mut s, [row("2", id("a"), file(5, id("e")), .Pending)])
+    assert job(mut s) == "refuse t-2" && s.kept.alike.count == 5
+}

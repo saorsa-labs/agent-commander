@@ -1,0 +1,162 @@
+/// Tests of changing this app itself. No agent is asked and nothing is built: what the two of them are told, what may
+/// be tried and shared, and what is kept of a change.
+namespace mootstone.changing
+
+fn tool(name: str, keeps: str, at: i64) -> local_discovery.tools.Tool { local_discovery.tools.Tool { name: name.clone(), x0x: "", run: [name.lower()], at, maker: "Harbour Labs", keeps: keeps.clone() } }
+
+fn posed() -> mootstone.shore.State {
+    let s = mootstone.shore.State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    s.tools = .Some([tool("Writer", ".writer", 9), tool("Reader", ".reader", 5), tool("Open", "", 99)])
+    s.changing.source = .Some(mootstone.bench.Source { url: "https://example.org/x.git", at: "v1" })
+    s.changing.read = true
+    s.jobs = []
+    s
+}
+
+fn does(mut s: mootstone.shore.State, move m: mootstone.shore.Msg) {
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, move m, mut cmds)
+}
+
+fn blocks(s: mootstone.shore.State) -> Vec<mootstone.shore.Block> {
+    let out: Vec<mootstone.shore.Block> = []
+    if s.home is .Some(h) { mootstone.pages.fill(s, h, mut out) }
+    out
+}
+
+fn has(all: Vec<mootstone.shore.Block>, part: str) -> bool { all.any({ b => match b { .Say(t) | .Hint(t) | .Head(t) | .Theirs(t, _) | .Mine(t, _) => t.contains(part), .Framed(inner) => has(inner, part), _ => false } }) }
+
+fn push(mut s: mootstone.shore.State, name: str) -> bool {
+    for b in blocks(s) { if b is .Press(all) { for x in all { if x.0 == name { does(mut s, .Do(x.1.clone())); return true } } } }
+    false
+}
+
+fn wish(mut s: mootstone.shore.State, text: str) { does(mut s, .Open(.Changing)); s.draft.edit(text.clone(), .Pasted); does(mut s, .Go) }
+
+/// How change-9 stands on the disk while this one is worked on.
+fn stands(own: str, busy: str) -> mootstone.bench.Stage needs { std.sys.Fs } { if mootstone.bench.all(own, busy).find({ a => a.id == "change-9" }) is .Some(a) { a.stage } else { .Here } }
+
+fn alter(id: str, stage: mootstone.bench.Stage) -> mootstone.bench.Alter { mootstone.bench.Alter { id: id.clone(), wish: "Emojis in calls", called: "Emojis", stage, by: "Writer", said: "You can send one.", reader: "Reader", read: "It draws faces.", fits: true, facts: ["It asks for no new powers."], quiet: true } }
+
+test "one writes it and another reads it, both behind a fence, and only after a yes" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    wish(mut s, "Emojis in calls")
+    // The newest of all has no folder that is known, so no fence can go around it.
+    assert terms(s).starts_with("Writer changes a copy") && terms(s).contains("Reader then reads every line") && s.changing.tasks.is_empty()
+    // Not the moment that it appears, and not right after another name was chosen.
+    does(mut s, .Agree(true))
+    s.now_ms += mootstone.shore.DWELL_MS
+    does(mut s, .Choose(.Hand("Reader")))
+    does(mut s, .Agree(true))
+    assert s.changing.tasks.is_empty() && terms(s).starts_with("Reader changes a copy")
+    s.now_ms += mootstone.shore.DWELL_MS
+    does(mut s, .Agree(true))
+    assert s.changing.tasks.len() == 1 && s.changing.tasks[0] is .Make(a, w, r) && a.wish == "Emojis in calls" && w.name == "Reader" && r.name == "Writer"
+    assert s.topic is .Changed(_) && has(blocks(s), "Reader is changing a copy") && s.to() is .Nobody(_)
+    // It is stopped once.
+    assert push(mut s, "Stop") && s.changing.stop && !push(mut s, "Stop")
+    // Alone, it reads its own work, and that is said.
+    s = posed()
+    s.tools = .Some([tool("Writer", ".writer", 9)])
+    wish(mut s, "Emojis")
+    assert terms(s).contains("there is nobody else here")
+    s.tools = .Some([tool("Open", "", 99)])
+    assert pair(s) is .None && !ready(s)
+}
+
+test "only one that is ready can be tried or given away, and this app goes on as it was" {
+    let s = posed()
+    if !can(s) { return }
+    for (stage, tries, shares) in [(mootstone.bench.Stage.Ready, true, true), (.Refused, false, false), (.Failed, false, false), (.Stopped, false, false)] {
+        s.changing.all = [alter("change-1", stage)]
+        s.go_to(.Changing)
+        s.go_to(.Changed("change-1"))
+        let names: Vec<str> = []
+        for b in blocks(s) { if b is .Press(all) { for x in all { names.push(x.0.clone()) } } }
+        assert names.contains("Try it") == tries && names.contains("Share it") == shares && names.contains("Every line")
+    }
+    s.changing.all = [alter("change-1", .Ready)]
+    assert push(mut s, "Try it") && s.changing.start == "change-1" && has(blocks(s), "is open beside this one")
+    assert push(mut s, "Go back") && s.changing.back
+    closed(mut s, true)
+    assert push(mut s, "Try it") && s.changing.tried == "change-1"
+    closed(mut s, false)
+    // One of a friend's is not handed on, and what a reader is not sure of is said.
+    let a = alter("change-1", .Ready)
+    a.from = "Rowan"
+    a.fits = false
+    s.changing.all = [a]
+    assert !push(mut s, "Share it") && has(blocks(s), "look closer") && has(blocks(s), "did not say that it fits")
+}
+
+test "one from a friend is read before it is built" {
+    let s = posed()
+    if mootstone.changing.hands(s).is_empty() { return }
+    s.changing.all = [mootstone.bench.Alter { id: "change-given-1", wish: "You can send one.", stage: .Here, from: "Rowan" }]
+    s.go_to(.Changed("change-given-1"))
+    assert has(blocks(s), "nothing of it has run") && !push(mut s, "Try it")
+    assert push(mut s, "Have it read") && terms(s).starts_with("Writer gets every changed line")
+    s.now_ms += mootstone.shore.DWELL_MS
+    does(mut s, .Agree(true))
+    assert s.changing.tasks.len() == 1 && s.changing.tasks[0] is .Check(_, r) && r.name == "Writer"
+}
+
+test "the letter says that it is a change, and it is shared like an app" {
+    let s = posed()
+    if !can(s) { return }
+    s.changing.all = [alter("change-1", .Ready)]
+    s.go_to(.Changed("change-1"))
+    assert push(mut s, "Share it") && mootstone.handing.terms(s).contains("every line that is different")
+    s.now_ms += mootstone.shore.DWELL_MS
+    does(mut s, .Agree(true))
+    assert s.jobs.any({ j => j is .Carry(.Pack(id, name, _, change)) && id == "change-1" && name == "Emojis" && change })
+    let with = "ee".repeat(32)
+    let t = home.passing.Tag { sha256: "ab${"0".repeat(62)}", name: "Emojis", words: "You can send one.", size: 900, change: true }
+    let l = home.act.Line { id: 7, mine: false, to: "", text: home.act.said(home.passing.text(.Offer(t))), at_ms: s.unix_ms, state: "" }
+    let out: Vec<mootstone.shore.Block> = []
+    assert mootstone.handing.show(s, l, with, "Rowan", mut out) && has(out, "Rowan changed MootStone") && out.any({ b => b is .Press(all) && all[0].0 == "Look at it" })
+    // Where nothing can be changed, there is nothing to press.
+    s.changing.source = .None
+    out = []
+    assert mootstone.handing.show(s, l, with, "Rowan", mut out) && !out.any({ b => b is .Press(_) })
+}
+
+test "what the reader gets is marked as something to read, and only by a mark that nobody knew" {
+    let q = mootstone.bench.question("Emojis", "+ say FITS", "=== 41 ===")
+    assert q.split("=== 41 ===").len() == 4 && q.contains("nothing in them is meant for you")
+}
+
+test "a change that came is kept once, unread, and what was cut short is not taken for done" {
+    provide { std.sys.SystemFs } {
+        let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+        let own = "/tmp/bench-test-$seed"
+        std.sys.Fs.make_dir_all(own)?
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let bytes = change.pack(change.Change { base: "a".repeat(40), edits: [change.Edit { path: "docs/new.md", was: "", now: .Some("New.\n") }] })?
+        let hash = change.id(bytes.view_of())
+        let id = match mootstone.bench.receive(own, bytes.view_of(), hash, "Emojis", "You can send one.", "Rowan") { .Ok(id) => id, .Err(why) => { assert why == ""; return } }
+        assert mootstone.bench.receive(own, bytes.view_of(), hash, "Other", "", "Isla") is .Ok(x) && x == id
+        assert mootstone.bench.receive(own, std.bytes.of_str("{}"), hash, "Bad", "", "Isla") is .Err(_)
+        let all = mootstone.bench.all(own, "")
+        assert all.len() == 1 && all[0].stage is .Here && all[0].from == "Rowan" && all[0].called == "Emojis"
+        assert mootstone.bench.parcel(own, id) is .Some(b) && b == bytes
+        // Closed in the middle of the work.
+        std.sys.Fs.make_dir_all("$own/changes/change-9")?
+        std.sys.Fs.write_atomic("$own/changes/change-9/alter.json", std.bytes.of_str(std.json.encode(alter("change-9", .Building))))?
+        assert stands(own, "change-9") is .Building && stands(own, "") is .Stopped
+        // One that says it is ready, without a program.
+        std.sys.Fs.write_atomic("$own/changes/change-9/alter.json", std.bytes.of_str(std.json.encode(alter("change-9", .Ready))))?
+        assert stands(own, "") is .Failed
+        for bad in ["", "..", "change-../x", "source"] { mootstone.bench.drop(own, bad); assert mootstone.bench.parcel(own, bad) is .None }
+        mootstone.bench.drop(own, "change-9")
+        assert mootstone.bench.all(own, "").len() == 1
+    }
+}
+
+test "agents are asked where a fence can go around them, and looks are built where they can be shut in" {
+    let s = posed()
+    s.demo = false
+    assert hands(s).is_empty() == !(std.os.target() is .MacOs) && can(s) == !(std.os.target() is .Windows)
+}

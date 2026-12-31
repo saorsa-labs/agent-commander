@@ -1,0 +1,200 @@
+/// Changing names: your own, which x0x keeps, and what you call somebody else, which this app keeps by their id. A name
+/// you give never says anything about whose an agent is.
+namespace mootstone.naming
+
+/// One field: whose name it is, the name when it was opened, and what stands in it now.
+pub struct Line { pub id: str, pub was: str, pub now: str }
+
+/// Names that are being changed: `you`, or the id of a person or an unlinked agent.
+pub struct Naming {
+    pub who: str
+    /// Your own three, as in `OWN`; or what you call somebody, and after it what you called agents that turned out to be
+    /// theirs.
+    pub lines: Vec<Line>
+    /// Why it was not kept.
+    pub why: str = ""
+}
+
+const YOU: str = "you"
+
+const OWN: [(str, str); 3] = [("Your name", "What people call you"), ("This agent", "What it calls itself on the network"), ("This machine", "What you call this machine")]
+
+/// The names you have given, by id.
+pub fn given(s: mootstone.shore.State) -> Vec<(str, str)> {
+    [(id.clone(), name.clone()) for (id, name) in s.kept.names.entries()]
+}
+
+/// Whether a receipt is for the names of `who`.
+fn is_for(x: mootstone.desk.Slip, who: str) -> bool { x.sort is .Name && x.key == who }
+
+pub fn open(mut s: mootstone.shore.State, who: str) {
+    let .Some(h) = s.home else { return }
+    let lines: Vec<Line> = []
+    if who == YOU {
+        for x in h.mine { lines.push(Line { id: YOU.clone(), was: x.clone(), now: x.clone() }) }
+    } else {
+        lines.push(line(s, who))
+        if h.who(who) is .Some(p) { for a in p.agents { if a != who && s.kept.names.contains(a) { lines.push(line(s, a)) } } }
+    }
+    s.close_cards()
+    // What came of an earlier change is put away.
+    s.slips.retain({ x => !is_for(x, who) || x.open() })
+    s.naming = .Some(Naming { who: who.clone(), lines: move lines })
+}
+
+fn line(s: mootstone.shore.State, id: str) -> Line {
+    let name = s.kept.names.get_cloned(id) ?? ""
+    Line { id: id.clone(), was: name.clone(), now: name }
+}
+
+pub fn typed(mut s: mootstone.shore.State, i: u64, move text: str) {
+    let .Some(n) = std.mem.take(mut s.naming) else { return }
+    if i < n.lines.len() { n.lines[i].now = move text }
+    n.why = ""
+    s.naming = .Some(move n)
+}
+
+/// What stands in a field, without what cannot be seen.
+fn tidy(text: str) -> str { x0x_base.text.clean(text, 4096) }
+
+/// What would be asked of x0x for your own names: only what you changed. Or why it cannot be asked.
+pub fn wanted(n: Naming) -> std.Result<home.act.Selves, str> {
+    let new: Vec<Option<str>> = []
+    for x in n.lines {
+        let now = tidy(x.now)
+        if now.is_empty() && !x.now.trim().is_empty() { return .Err("There is nothing to see in this name.") }
+        if now.len() > home.act.NAME_MAX { return .Err("That is too long. Make it shorter.") }
+        new.push(if now == x.was { .None } else { .Some(now) })
+    }
+    if new.len() != 3 { return .Err("") }
+    .Ok(home.act.Selves { human_name: new[0].clone(), display_name: new[1].clone(), machine_name: new[2].clone() })
+}
+
+/// How x0x would write the name in the open field: `""` when it cannot, or has it already.
+fn for_x0x(h: home.model.Home, p: home.model.Person, text: str) -> str {
+    let .Some(name) = home.names.clean(text) else { return "" }
+    if p.proven {
+        let label = home.names.label(name)
+        if p.petnames.contains(label) { "" } else { label }
+    } else if p.lone && h.labels && name != p.calls { name } else { "" }
+}
+
+fn refuse(mut s: mootstone.shore.State, why: str) { if std.mem.take(mut s.naming) is .Some(n) { n.why = why.clone(); s.naming = .Some(move n) } }
+
+/// Your own names go to x0x, and the fields stay open until it has taken them. What you call others is kept here at
+/// once, and goes to x0x only when `too`.
+pub fn save(mut s: mootstone.shore.State, too: bool) {
+    let .Some(n) = s.naming else { return }
+    if n.who == YOU { save_own(mut s, n.clone()) } else { save_given(mut s, n.clone(), too) }
+}
+
+fn save_own(mut s: mootstone.shore.State, f: Naming) {
+    if s.slips.any({ x => is_for(x, YOU) && x.open() }) { return }
+    match wanted(f) {
+        .Err(why) => refuse(mut s, why)
+        .Ok(x) => {
+            if x == (home.act.Selves {}) { s.naming = .None; return }
+            s.slips.retain({ x => !is_for(x, YOU) })
+            let n = mootstone.pages.slip(mut s, .Name, "", YOU)
+            mootstone.pages.put(mut s, n, .Rename(n, x))
+        }
+    }
+}
+
+fn save_given(mut s: mootstone.shore.State, f: Naming, too: bool) {
+    if f.lines.any({ x => home.names.clean(x.now).is_none() && !x.now.trim().is_empty() }) { refuse(mut s, "There is nothing to see in this name."); return }
+    let (label, proven) = if s.home is .Some(h) && h.who(f.who) is .Some(p) { (for_x0x(h, p, f.lines[0].now), p.proven) } else { ("", false) }
+    for x in f.lines { if home.names.clean(x.now) is .Some(name) { s.kept.names.insert(x.id.clone(), name) } else { let _ = s.kept.names.remove(x.id) } }
+    s.keep = true
+    s.naming = .None
+    let names = given(s)
+    if std.mem.take(mut s.home) is .Some(h) { h.call(names); s.home = .Some(move h) }
+    if !too || label.is_empty() { return }
+    let n = mootstone.pages.slip(mut s, .Name, label, f.who)
+    mootstone.pages.put(mut s, n, if proven { .CallOwner(n, f.who.clone(), label) } else { .CallAgent(n, f.who.clone(), label) })
+}
+
+/// x0x has taken what was asked for `who`. Your own names are shown at once, before the next reading.
+pub fn took(mut s: mootstone.shore.State, who: str) {
+    if who != YOU { return }
+    let .Some(f) = s.naming.clone() else { return }
+    if f.who != YOU { return }
+    s.naming = .None
+    let .Some(h) = std.mem.take(mut s.home) else { return }
+    let mine = h.mine.clone()
+    for i in 0..f.lines.len() { mine[i] = tidy(f.lines[i].now) }
+    h.rename(mine)
+    // Somebody may be called what you are called now.
+    h.call(given(s))
+    s.home = .Some(move h)
+}
+
+/// What became of it, in words. `label` is the name x0x was asked to use, and empty for your own.
+pub fn became(label: str, o: home.wire.Outcome) -> str {
+    match o {
+        .Done { .. } => if label.is_empty() { "Your names are changed." } else { "x0x uses the name $label too now." }
+        .Refused(why) => if label.is_empty() { why.clone() } else { "The name is kept here, and not in x0x. $why" }
+        .Unknown => "x0x did not answer, so it may have been changed. Look here again in a moment."
+    }
+}
+
+/// What a receipt for a name says. In the invented home it was refused before x0x was asked.
+fn said(x: mootstone.desk.Slip) -> str {
+    if x.open() { "Asking x0x." } else if x.stage is .Refused(why) && x.said.is_empty() { why.clone() } else { x.said.clone() }
+}
+
+/// What stands under the name however long the page is: whose it is, what came of the last change, and the fields while
+/// they are open.
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(h) = s.home else { return }
+    let who = match s.topic { .Person(id) => id.clone(), .You => YOU.clone(), _ => return }
+    if h.who(who) is .Some(p) { out.push(.Hint(p.proof.clone())) }
+    let mine = s.slips.filter({ x => is_for(x, who) })
+    for x in mine { out.push(.Say(said(x))) }
+    let .Some(n) = s.naming else { return }
+    if n.who != who || mine.any({ x => x.open() }) { return }
+    if who == YOU { for i in 0..n.lines.len() { field(n.lines[i], i, OWN[i].0, OWN[i].1, "This name will be taken away.", mut out) } }
+    let does: Vec<(str, mootstone.shore.Deed)> = [("Save", .SaveNames(false))]
+    if h.who(who) is .Some(p) {
+        let own = if p.petname.is_empty() { p.calls.clone() } else { p.petname.clone() }
+        field(n.lines[0], 0, if p.lone { "You call it" } else { "You call them" }, own, "Then $own is shown again.", mut out)
+        let which = agents(h, n.lines)
+        for i in 1..n.lines.len() { field(n.lines[i], i, which[i - 1], "Its own name", "Then its own name is shown again.", mut out) }
+        let label = for_x0x(h, p, n.lines[0].now)
+        if !label.is_empty() {
+            out.push(.Hint("Only you see this name. x0x can keep it too, for the other programs on this computer that use x0x. There it is $label${if p.petname.is_empty() { "" } else { ", beside ${p.petname}" }}."))
+            does.push(("Show it there too", .SaveNames(true)))
+        }
+    }
+    if !n.why.is_empty() { out.push(.Say(n.why.clone())) }
+    does.push(("Not now", .NoNames))
+    out.push(.Press(does))
+}
+
+/// What each of somebody's agents calls itself, with a piece of its id where that does not tell which one it is.
+fn agents(h: home.model.Home, lines: [Line]) -> Vec<str> {
+    let list: Vec<home.names.Named> = []
+    for i in 1..lines.len() { list.push(home.names.Named { id: lines[i].id.clone(), name: h.titles.get_cloned(lines[i].id) ?? "Agent" }) }
+    home.names.apart(list, ["Agent"])
+}
+
+/// One field, and what follows when you empty it.
+fn field(x: Line, i: u64, what: str, hint: str, gone: str, mut out: Vec<mootstone.shore.Block>) {
+    out.push(.Entry(i, what.clone(), hint.clone()))
+    if !x.was.is_empty() && x.now.trim().is_empty() { out.push(.Hint(gone.clone())) }
+}
+
+/// One quiet line on your page while x0x does not know your name, and after that one while it does not know whose this
+/// machine is. Each stays away once you have said not now.
+pub fn claim(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    if s.naming.is_some() { return }
+    if h.mine[0].is_empty() && !s.kept.no_claim {
+        out.push(.Say("Add your name, so that people know who you are."))
+        out.push(.Press([("Add your name", .Rename(YOU.clone())), ("Not now", .NoClaim)]))
+    } else if h.link is .NoOwner && !s.kept.no_owner {
+        // The owner is made on the machine's page, by you and in a terminal.
+        out.push(.Say("Say whose this machine is, so that your machines know each other."))
+        out.push(.Row("This machine", .Machine(h.machines[0].id.clone())))
+        out.push(.Press([("Not now", .NoOwner)]))
+    }
+}

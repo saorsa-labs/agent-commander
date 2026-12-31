@@ -1,0 +1,279 @@
+/// The app that keeps watch: one of the small apps that were made for you goes on while MootStone is open, also when
+/// nobody looks at its page. It is told which of your own machines are here, and can have one line on Fae's page. So it
+/// can tell you that a machine is back.
+///
+/// It asks nothing, because it cannot send anything anywhere. What it says is never read by a model, and stands under a
+/// name that it cannot change as it goes. One that stopped says so, for its silence would look like good news.
+namespace mootstone.watch
+
+/// It is started again at once, but not more often than this in a minute, and in an hour.
+const FALLS: u64 = 3
+const HOUR_FALLS: u64 = 10
+const MINUTE_MS: u64 = 60_000
+const HOUR_MS: u64 = 3_600_000
+/// How long it waits before it starts again.
+const AGAIN_MS: u64 = 1_000
+/// How many times in a day it may tell you something while you do something else. Its line still changes.
+const TELLS: u64 = 6
+const DAY_MS: u64 = 86_400_000
+/// Every x0x says at least every ten minutes that it is there, and one of those words may be lost. Until this one has
+/// listened for that long, a machine that was not heard may be there all the same: after a start of x0x, after this
+/// computer slept, and after it was cut off from the network.
+const LISTEN_SECS: u64 = 900
+/// By how much the clock of the day and the one that counts may drift apart before one of them has jumped.
+const JUMP_SECS: u64 = 60
+/// x0x is read every few seconds. One that did not answer for so long may not have listened either.
+const PAUSE_SECS: u64 = 300
+pub const HEAVY: str = "It has kept more than it may, and cannot go on. Delete it, and have it made again."
+
+pub struct Watch {
+    /// Which of your apps it is, or `""`.
+    pub id: str = ""
+    /// Which program of it runs.
+    stamp: u64 = 0
+    /// Counts its starts. The window ends the one before.
+    pub n: u64 = 0
+    /// How to start it, once that is known. The window does it.
+    pub how: Option<std.Result<std.sys.Command, str>> = .None
+    /// What stands on Fae's page, and since when.
+    pub line: str = ""
+    pub at: u64 = 0
+    /// When a line was taken last. One that changes all the time is not followed.
+    took: Option<u64> = .None
+    /// When it fell, and when it is to start again.
+    falls: Vec<u64> = []
+    again: Option<u64> = .None
+    /// It rests: since what time of day, and why.
+    pub rests: Option<(str, str)> = .None
+    weighed: u64 = 0
+    /// When it told you something.
+    told: Vec<u64> = []
+    /// What you are to be told while MootStone is behind other windows: its name, and what it says. The window does it.
+    pub tell: Option<(str, str)> = .None
+}
+
+/// What is known of your machines, as far as it is sure.
+pub struct Sense {
+    /// How far the clock of the day was ahead of the one that counts, once x0x was read.
+    ahead: Option<i64> = .None
+    last: u64 = 0
+    /// Since when x0x has listened without a pause, in seconds since 1970.
+    since: u64 = 0
+    /// The ids of your machines, and whether each was there when that was last sure.
+    known: Vec<(str, bool)> = []
+}
+
+/// x0x was read `now`, in seconds since 1970, when the clock that only counts stood at `count` seconds. This computer
+/// `woke` then, or 0 if the system does not say.
+pub fn read(mut s: mootstone.shore.State, now: u64, count: u64, woke: u64) {
+    let .Some(h) = s.home else { return }
+    // On Linux that clock stands still while the computer sleeps. A clock of the day that was put right looks the same.
+    let ahead = now.to_i64() - count.to_i64()
+    match s.sense.ahead {
+        .None => s.sense.since = if woke > 0 && woke <= now && !h.alone { woke } else { now }
+        .Some(was) => if ahead - was > JUMP_SECS.to_i64() || was - ahead > JUMP_SECS.to_i64() || h.alone || now > s.sense.last + PAUSE_SECS { s.sense.since = now } else if woke > s.sense.since && woke <= now { s.sense.since = woke }
+    }
+    s.sense.ahead = .Some(ahead)
+    s.sense.last = now
+    // An x0x that does not say for how long it runs is taken as it is.
+    let sure = !h.alone && now >= s.sense.since + LISTEN_SECS && (h.up ?? LISTEN_SECS) >= LISTEN_SECS
+    let known: Vec<(str, bool)> = []
+    for m in h.machines {
+        let here = m.this || m.standing.here()
+        if here || sure { known.push((m.id.clone(), here)) } else if s.sense.known.find({ k => k.0 == m.id }) is .Some(k) { known.push(k.clone()) }
+    }
+    s.sense.known = move known
+}
+
+/// One that you had made yourself, and that has something to say on Fae's page.
+fn may(a: mootstone.workshop.App) -> bool { a.from.is_empty() && a.ready && a.needs.contains("line") }
+
+/// Which one is to keep watch: the one that you chose, or had made, last. For now it is only one.
+fn who(s: mootstone.shore.State) -> Option<mootstone.workshop.App> {
+    let best: Option<mootstone.workshop.App> = .None
+    for a in s.making.apps { if may(a) && !(best is .Some(b) && b.chosen >= a.chosen) { best = .Some(a.clone()) } }
+    best
+}
+
+/// Whether one is watching now.
+pub fn wakes(s: mootstone.shore.State) -> bool { !s.watch.id.is_empty() && s.watch.rests.is_none() }
+
+/// Its page is the open one, so that both are the same program.
+pub fn on_page(s: mootstone.shore.State) -> bool { !s.panel.id.is_empty() && s.panel.id == s.watch.id }
+
+/// Its name, unless it calls itself like somebody whom you could take it for.
+fn name(s: mootstone.shore.State, a: mootstone.workshop.App) -> str {
+    let n = mootstone.making.name(a)
+    let same = home.names.fold(n)
+    let taken = ["fae", "mootstone", "x0x"].any({ x => home.names.fold(x) == same }) || (s.home is .Some(h) && (home.names.fold(h.me) == same || h.everyone().any({ p => home.names.fold(p.name) == same })))
+    if taken { "Your app" } else { n }
+}
+
+/// Sees to it that the right one runs. Called with every turn of the window.
+pub fn look(mut s: mootstone.shore.State) {
+    if s.demo { return }
+    match who(s) {
+        .None => if !s.watch.id.is_empty() { leave(mut s); s.watch = Watch { n: s.watch.n + 1 } }
+        .Some(a) => if a.id != s.watch.id {
+            if mootstone.making.app(s, s.watch.id) is .Some(old) { s.note(s.clock, "\"${name(s, old)}\" keeps watch no longer. For now only one app can.") }
+            leave(mut s)
+            start(mut s, a)
+        } else if a.stamp != s.watch.stamp { start(mut s, a) }
+    }
+    if s.watch.again is .Some(at) && s.now_ms >= at { begin(mut s) }
+    if !s.watch.id.is_empty() && s.watch.rests.is_none() && s.now_ms >= s.watch.weighed + MINUTE_MS { s.watch.weighed = s.now_ms; s.jobs.push(.App(.Weigh(s.watch.id.clone(), s.watch.n))) }
+}
+
+/// Its page showed the program that is ended now.
+fn leave(mut s: mootstone.shore.State) {
+    if !on_page(s) { return }
+    s.panel.shut()
+    if s.topic is .Panel { s.go_to(.Fae) }
+}
+
+fn start(mut s: mootstone.shore.State, a: mootstone.workshop.App) {
+    // A changed one goes on counting what it told you today.
+    let told = if a.id == s.watch.id { s.watch.told.clone() } else { [] }
+    s.watch = Watch { id: a.id.clone(), stamp: a.stamp, n: s.watch.n, line: a.line.clone(), at: a.line_at, weighed: s.now_ms, told }
+    begin(mut s)
+}
+
+fn begin(mut s: mootstone.shore.State) {
+    s.watch.n += 1
+    s.watch.how = .None
+    s.watch.again = .None
+    s.jobs.push(.App(.Watch(s.watch.id.clone(), s.watch.n)))
+}
+
+/// You want it to go on after it rested.
+pub fn again(mut s: mootstone.shore.State) {
+    // One that kept too much would only stop again.
+    if s.watch.rests is .Some((_, why)) && why == HEAVY || s.watch.rests.is_none() { return }
+    s.watch.rests = .None
+    s.watch.falls = []
+    begin(mut s)
+}
+
+/// You want this one to keep watch, and not the one that does.
+pub fn choose(mut s: mootstone.shore.State, id: str) {
+    let at = s.unix_ms
+    for a in s.making.apps { at = std.num.max(at, a.chosen + 1) }
+    for i in 0..s.making.apps.len() { if s.making.apps[i].id == id { s.making.apps[i].chosen = at; s.jobs.push(.App(.Choose(id.clone(), at))) } }
+}
+
+/// The machines that the app with this id is told of, if it may know them. Nothing while x0x does not say, or while it is
+/// not sure of each of them, so that no pause is taken for news.
+pub fn machines(s: mootstone.shore.State, id: str) -> Option<Vec<ext_wire.page.Machine>> {
+    let .Some(h) = s.home else { return .None }
+    if s.slow || !s.trouble.is_empty() || !(mootstone.making.app(s, id) is .Some(a) && a.from.is_empty() && a.needs.contains("machines")) { return .None }
+    let out: Vec<ext_wire.page.Machine> = []
+    for m in h.machines {
+        if out.len() >= ext_wire.page.MOST_MACHINES { break }
+        let .Some(k) = s.sense.known.find({ k => k.0 == m.id }) else { return .None }
+        let here = k.1
+        let own = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$id/${m.id}").view_of()))[..16].clone()
+        out.push(ext_wire.page.Machine { id: own, name: x0x_base.text.clean_capped(m.name, 60), kind: match mootstone.folk.form(m.name, m.this) { .Laptop => "laptop", .Desktop => "desktop", .Box => "box" }, here, this: m.this })
+    }
+    .Some(move out)
+}
+
+/// It has kept this much by now.
+pub fn weighed(mut s: mootstone.shore.State, n: u64, heavy: bool) {
+    if !heavy || n != s.watch.n || s.watch.rests.is_some() { return }
+    s.watch.n += 1
+    s.watch.how = .Some(.Err(HEAVY))
+    rest(mut s, HEAVY)
+}
+
+/// Takes in how it stands, what it calls itself and what it has to say.
+pub fn hear(mut s: mootstone.shore.State, stands: ext_wire.session.Stands, shows: Option<ext_wire.session.View>, line: str) {
+    if s.watch.id.is_empty() || s.watch.rests.is_some() || s.watch.again.is_some() { return }
+    match stands {
+        .Starting => {}
+        .Gone(why) => {
+            let now = s.now_ms
+            s.watch.falls.retain({ t => t + HOUR_MS > now })
+            s.watch.falls.push(now)
+            if why is .WontStart(_) || s.watch.falls.len() >= HOUR_FALLS || s.watch.falls.filter({ t => t + MINUTE_MS > now }).len() >= FALLS { rest(mut s, why.say()) } else { s.watch.again = .Some(now + AGAIN_MS) }
+        }
+        .Up => {
+            // Before its first page it has not said anything yet, also not that there is nothing to say.
+            let .Some(v) = shows else { return }
+            mootstone.making.call(mut s, s.watch.id, v.title)
+            if line == s.watch.line { return }
+            let day = s.unix_ms
+            s.watch.told.retain({ t => t + DAY_MS > day })
+            if !line.is_empty() {
+                if s.watch.took is .Some(t) && s.now_ms < t + MINUTE_MS { return }
+                s.watch.took = .Some(s.now_ms)
+            }
+            s.watch.line = line.clone()
+            s.watch.at = s.unix_ms
+            let (id, at) = (s.watch.id.clone(), s.unix_ms)
+            for i in 0..s.making.apps.len() { if s.making.apps[i].id == id { s.making.apps[i].line = line.clone(); s.making.apps[i].line_at = at } }
+            s.jobs.push(.App(.Line(id, line.clone(), at)))
+            if !line.is_empty() && s.watch.told.len() < TELLS { tell(mut s, line) }
+        }
+    }
+}
+
+fn rest(mut s: mootstone.shore.State, why: str) {
+    s.watch.rests = .Some((s.clock.clone(), why.clone()))
+    s.watch.again = .None
+    // However much it has told you today, this you have to know.
+    tell(mut s, "Stopped, so nobody is watching.")
+}
+
+/// Whoever looks at Fae's page sees it there. In front of another page of MootStone it stands above the box, and behind
+/// other windows it goes to the system, without a sound.
+fn tell(mut s: mootstone.shore.State, what: str) {
+    if s.front && s.topic is .Fae { return }
+    let .Some(a) = mootstone.making.app(s, s.watch.id) else { return }
+    s.watch.told.push(s.unix_ms)
+    let called = name(s, a)
+    if s.front { s.notice = "$called: $what" } else { s.watch.tell = .Some((called, what.clone())) }
+}
+
+/// Its line on Fae's page. Nothing while it has nothing to say.
+pub fn fill(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(a) = mootstone.making.app(s, s.watch.id) else { return }
+    let called = name(s, a)
+    if s.watch.rests is .Some((at, why)) {
+        out.push(.One { name: called, line: "stopped${if at.is_empty() { "" } else { " at $at" }}, so nobody is watching", topic: .Made(a.id.clone()), tick: "", on: false, wants: true })
+        if why != HEAVY { out.push(.Press([("Start it again", .Making(.Again))])) }
+        return
+    }
+    if s.watch.line.is_empty() { return }
+    let when = mootstone.pages.when(s, s.watch.at)
+    out.push(.One { name: called, line: if when.is_empty() { s.watch.line.clone() } else { "${s.watch.line} · $when" }, topic: .Made(a.id.clone()), tick: "", on: false, wants: false })
+}
+
+/// What is said of this on the pages of the app itself.
+pub fn about(s: mootstone.shore.State, a: mootstone.workshop.App, mut out: Vec<mootstone.shore.Block>) {
+    if !may(a) || s.watch.id.is_empty() { return }
+    if a.id != s.watch.id { out.push(.Hint("Another app keeps watch, and for now only one can.")); out.push(.Press([("Let this one watch", .Making(.Choose(a.id.clone())))])); return }
+    let .Some((_, why)) = s.watch.rests else { out.push(.Hint("It keeps watch while MootStone is open, and says on Fae's page what it finds.")); return }
+    out.push(.Say("Nobody is watching. $why"))
+    // It would only stop again.
+    if why != HEAVY { out.push(.Press([("Start it again", .Making(.Again))])) }
+}
+
+/// Tells the system's own notices on Linux. On macOS the window does it, and elsewhere such apps do not run.
+pub fn notice(path: str, called: str, what: str) needs { std.sys.Fs, std.sys.Process } {
+    for dir in path.split(":") {
+        let at = "$dir/notify-send"
+        if !dir.starts_with("/") || !(std.sys.Fs.exists(at) ?? false) { continue }
+        let cmd = std.sys.command(at)
+        cmd.args = ["--app-name=MootStone", "--urgency=low", "--hint=boolean:suppress-sound:true", "--", called.clone(), what.replace("&", "&amp;").replace("<", "&lt;")]
+        // Other work waits behind this.
+        cmd.timeout_ns = 3_000_000_000
+        let _ = try std.sys.Process.run_status(cmd)
+        return
+    }
+}
+
+/// An invented one, for the invented home, which has something to say, or `rests`.
+pub fn pose(mut s: mootstone.shore.State, how: str) {
+    s.making.apps = [mootstone.workshop.App { id: "app-3", wishes: ["Tell me when my laptop is back"], by: "Gemini", went: .Well, said: "Your watch is ready.", ready: true, called: "Machine watch", needs: ["machines", "line"] }]
+    s.watch = Watch { id: "app-3", line: "Laptop is back", at: s.unix_ms + 47_400_000, rests: if how == "rests" { .Some(("14:10", "It ended by itself.")) } else { .None } }
+}

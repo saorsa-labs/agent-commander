@@ -23,12 +23,13 @@ notarize() {
 }
 
 # Programs that were packaged beside the app are signed before what holds them.
-for BESIDE in fae x0x-lend llama-server; do
+for BESIDE in fae x0x-lend llama-server mootstone-ear; do
   if [[ -f "$BUNDLE/Contents/MacOS/$BESIDE" ]]; then
     codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE/Contents/MacOS/$BESIDE"
   fi
 done
-codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE"
+# Only the app itself may use the microphone and the camera, not the programs beside it.
+codesign --force --options runtime --timestamp --entitlements apps/mootstone/bundle/entitlements.plist --sign "$MACOS_SIGNING_IDENTITY" "$BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$BUNDLE"
 ZIP="$(mktemp -d)/app.zip"
 ditto -c -k --keepParent "$BUNDLE" "$ZIP"

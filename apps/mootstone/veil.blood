@@ -1,0 +1,433 @@
+/// What a look is told that may not know a name or a word: one that a friend sent, and one that can send something, which
+/// are its faces. In the place of every letter stands another one, used only once, and in the place of every id another id.
+/// So such a look can cut a name, take its first letter or draw it larger, without knowing whose it is. The window puts
+/// the letters back before it measures anything.
+///
+/// The marks of trust are never up to such a look. It says where a name goes, with the place for the mark beside it. The
+/// window looks where that is, compares it with what MootStone itself would draw at this moment, and draws the names
+/// and the marks itself, over all that the look draws.
+namespace mootstone.veil
+
+/// Letters that hardly anybody uses, in a row without a gap. Nothing takes them for a space, a mark or a sign.
+const FROM: u32 = 0x20000
+const MOST: u64 = 42_000
+
+/// What a told text is about.
+@derive(Copy, Eq)
+enum Sort { Line, Name, Mark }
+
+struct Told { sort: Sort, of: str }
+
+/// One letter: which it is, the text that it belongs to, and whether a word begins or the text does.
+@derive(Copy)
+struct Letter { c: u32, of: u64, word: bool, first: bool }
+
+pub struct Veil {
+    letters: Vec<Letter> = []
+    all: Vec<Told> = []
+    there: Map<str, str> = Map.new<str, str>()
+    back: Map<str, str> = Map.new<str, str>()
+    /// The first letters of those ids, which are drawn where somebody has no name.
+    pieces: Vec<(str, str)> = []
+}
+
+pub fn none() -> Veil { Veil {} }
+
+fn space(c: u32) -> bool { c == 0x20 || c == 0xB7 }
+
+fn Veil.put(mut v: Veil, x: str, sort: Sort, of: str) -> str {
+    let (out, first, word) = ("", true, true)
+    for c in x.chars() {
+        // Where a word ends, and where the piece of an id begins, stays to be seen, so that both can be cut.
+        if space(c) { std.text.push_scalar(mut out, c); word = true; continue }
+        std.text.push_scalar(mut out, FROM + std.num.min(v.letters.len(), MOST).to_u32())
+        v.letters.push(Letter { c, of: v.all.len(), word, first })
+        first = false
+        word = false
+    }
+    v.all.push(Told { sort, of: of.clone() })
+    out
+}
+
+impl home.model.Stands for Veil {
+    fn word(mut v: Veil, x: str) -> str { v.put(x, .Line, "") }
+    fn name(mut v: Veil, id: str, x: str) -> str { v.put(x, .Name, id) }
+    fn mark(mut v: Veil, id: str, x: str) -> str { v.put(x, .Mark, id) }
+    fn id(mut v: Veil, x: str) -> str {
+        if x.is_empty() { return "" }
+        if v.there.get_cloned(x) is .Some(y) { return y }
+        // Whoever has a colour or a kind of house by their id keeps it. There are five and four of them.
+        let (n, k) = (v.there.len(), 0u64)
+        let of: fn(u64, u64) -> str = { n, k => std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$n.$k").view_of())) }
+        while home.names.hue(of(n, k), 5) != home.names.hue(x, 5) || home.names.hue(of(n, k), 4) != home.names.hue(x, 4) { k += 1 }
+        let y = of(n, k)
+        v.there.insert(x.clone(), y.clone())
+        v.back.insert(y.clone(), x.clone())
+        v.pieces.push((home.model.short(y), home.model.short(x)))
+        y
+    }
+}
+
+/// There is more to read than there are letters to stand for it.
+pub fn Veil.full(v: Veil) -> bool { v.letters.len() > MOST }
+
+/// Something else is told from now on. Ids go on meaning the same, so that what moves goes on.
+pub fn Veil.clear(mut v: Veil) { v.letters = []; v.all = [] }
+
+fn turned(t: home.words.Topic, id: |str| -> Option<str>) -> Option<home.words.Topic> {
+    .Some(match t {
+        .Machine(x) => .Machine(id(x)?), .Agent(x) => .Agent(id(x)?), .Person(x) => .Person(id(x)?), .Share(x) => .Share(id(x)?), .Space(x) => .Space(id(x)?), .FaeOf(x) => .FaeOf(id(x)?)
+        .Made(x) => .Made(id(x)?), .Changed(x) => .Changed(id(x)?)
+        .Fae => .Fae, .You => .You, .Each(k) => .Each(k), .Together => .Together, .Unlinked => .Unlinked, .Can => .Can, .Models => .Models, .App => .App, .Panel => .Panel, .Making => .Making, .Changing => .Changing, .Files => .Files
+    })
+}
+
+pub fn Veil.topic(mut v: Veil, t: home.words.Topic) -> home.words.Topic { turned(t, { x => .Some(v.id(x)) }) ?? .You }
+
+pub fn Veil.was(v: Veil, id: str) -> Option<str> { v.back.get_cloned(id) }
+
+/// What this topic was before. Nothing when it was never told.
+pub fn Veil.before(v: Veil, t: home.words.Topic) -> Option<home.words.Topic> { turned(t, { x => v.was(x) }) }
+
+// ---- What comes back
+
+/// How much of a name there is: from which of its letters on, how many of them, and whether to its end.
+@derive(Eq, Show)
+struct Part { id: str, from: u64, n: u64, ends: bool }
+
+/// What stands in a text of a look, with the letters put back.
+@derive(Eq, Show)
+pub struct Said {
+    pub text: str = ""
+    /// What the look wrote itself, with a gap where it was told the words.
+    pub own: str = ""
+    /// Whose name is in it, and whose mark.
+    pub names: Vec<Part> = []
+    pub marks: Vec<str> = []
+    /// There is something in it that somebody chose and that is nobody's name.
+    pub line: bool = false
+}
+
+fn Said.names_one(x: Said, id: str) -> bool { x.names.any({ n => n.id == id }) }
+
+/// Letters of any script, digits and plain signs, which a look may write itself. A sign that stands for a mark, or looks
+/// like one, is none, and neither is a picture.
+fn plain(c: u32) -> bool {
+    if c == 0x0A { return true }
+    if home.names.vouches(c) || x0x_base.text.is_hidden(c) || x0x_base.text.is_mark(c) { return false }
+    (c >= 0x20 && c < 0x2000) || (c >= 0x2010 && c <= 0x2027) || c == 0x2039 || c == 0x203A || (c >= 0x3001 && c <= 0xD7A3) || (c >= 0xFF01 && c <= 0xFF5D)
+}
+
+/// What can stand right behind a name: a full stop, a comma, a colon, and what makes it somebody's.
+priv fn after(c: u32) -> bool { c == 0x0A || c == 0x22 || c == 0x27 || c == 0x29 || c == 0x2C || c == 0x2E || c == 0x3A || c == 0x2019 || c == 0x2026 }
+
+/// Which letter of its text this one is.
+fn Veil.nth(v: Veil, at: u64) -> u64 { let n: u64 = 0; while !v.letters[at - n].first { n += 1 }; n }
+
+/// Puts the letters back. What was told can only be said again as it was: from the beginning of one of its words and
+/// letter after letter. So nothing new can be put together out of it. The error says what is wrong.
+pub fn Veil.open(v: Veil, text: str) -> std.Result<Said, str> {
+    let out = Said {}
+    // The letter before, when it was one that stands for another.
+    let last: Option<u64> = .None
+    let n: u64 = 0
+    for c in text.chars() {
+        n += 1
+        if c < FROM || c > FROM + MOST.to_u32() {
+            if !plain(c) { return .Err("It draws a sign that only MootStone may draw.") }
+            if last.is_some() && !space(c) && !after(c) { return .Err("It writes on in a name.") }
+            last = .None
+            std.text.push_scalar(mut out.text, c)
+            std.text.push_scalar(mut out.own, c)
+            continue
+        }
+        let at = (c - FROM).to_u64()
+        if at >= v.letters.len() { return .Err("It writes a letter that it was not told.") }
+        let l = v.letters[at]
+        if last is .Some(b) { if at != b + 1 || l.first { return .Err("It puts words together out of others.") } } else if !l.word || !(out.text.is_empty() || [" ", "·", "(", "\""].any({ x => out.text.ends_with(x) })) { return .Err("It puts words together out of others.") }
+        std.text.push_scalar(mut out.text, l.c)
+        if last.is_none() { out.own.push(" ") }
+        let t = v.all[l.of]
+        last = .Some(at)
+        match t.sort {
+            .Name => {
+                let ends = at + 1 == v.letters.len() || v.letters[at + 1].first
+                if out.names.find_index({ n => n.id == t.of }) is .Some(i) { out.names[i].n += 1; out.names[i].ends = ends } else { out.names.push(Part { id: t.of.clone(), from: v.nth(at), n: 1, ends }) }
+            }
+            .Mark => out.marks.push(t.of.clone())
+            .Line => out.line = true
+        }
+    }
+    // One letter alone is a sign for whoever has it, and those are written large.
+    if n == 1 && last.is_some() { out.text = out.text.upper() }
+    for x in v.pieces { if out.text.contains(x.0) { out.text = out.text.replace(x.0, x.1) } }
+    .Ok(out)
+}
+
+// ---- What MootStone looks at
+
+/// Words with which MootStone says something that people go by.
+const OURS: [str; 17] = ["proven", "proof", "checked", "verif", "trust", "genuine", "official", "vouch", "unlinked", "unread", "wrote", "written to you", "calling", "in a call", "ringing", "x0x", "mootstone"]
+
+/// Whether there is such a word in this text. Letters that only look like others do not help. The answers are kept, since
+/// a look that moves is looked at many times in a second.
+struct Words { ours: Vec<str>, known: Map<str, bool> }
+
+fn words() -> Words { Words { ours: [home.names.fold(w) for w in OURS], known: Map.new<str, bool>() } }
+
+fn Words.ours(mut w: Words, x: str) -> bool {
+    if x.trim().is_empty() { return false }
+    if w.known.get_cloned(x) is .Some(b) { return b }
+    if w.known.len() > 4_000 { w.known = Map.new<str, bool>() }
+    let low = home.names.fold(x)
+    let found = w.ours.any({ o => low.contains(o) })
+    w.known.insert(x.clone(), found)
+    found
+}
+
+/// A name, a mark or such a word, where MootStone draws it itself, and what a press there does.
+/// `ground` when it could not be read on what the look paints beneath it.
+pub struct Label { pub at: ui.Rect, text: str, style: ui.Style, pub does: Option<mootstone.shore.Msg>, ground: bool }
+
+/// Lays out what a look draws, and what MootStone would, where nobody sees it.
+pub struct Judge {
+    /// How the window measures its letters. Without a window, every letter is as wide as another.
+    letters: Option<ui.engine.HostText>
+    scene: ui.Scene<mootstone.shore.Msg>
+    shell: ui.FakeShell
+    size: ui.Size
+    words: Words
+    /// What MootStone itself would draw of what the look was asked for.
+    own: Vec<mootstone.looking.Seen> = []
+}
+
+pub fn judge(letters: Option<ui.engine.HostText>) -> Judge { Judge { letters, scene: ui.Scene.open<mootstone.shore.Msg>(2048, 100.0, 100.0), shell: ui.FakeShell {}, size: ui.Size { w: 100.0, h: 100.0 }, words: words() } }
+
+/// Remembers what MootStone itself draws of this. The look is asked for the same, and answers when more may have happened.
+pub fn Judge.expect(mut j: Judge, s: mootstone.shore.State, size: ui.Size) needs { ui.WindowHost } {
+    let loch = mootstone.shore_view.loch_size(size.w, size.h)
+    let own = j.lay(s, size, { s, mut v => mootstone.shore_view.left(s, mut v, loch) })
+    j.own = [move own]
+}
+
+fn Judge.lay(mut j: Judge, s: mootstone.shore.State, size: ui.Size, draw: |mootstone.shore.State, mut ui.View<mootstone.shore.Msg>|) -> mootstone.looking.Seen needs { ui.WindowHost } {
+    if j.size.w != size.w || j.size.h != size.h {
+        j.size = size
+        let nothing: u8 = 0
+        j.scene.input_with(mut nothing, .Resize { width: size.w, height: size.h }, { _, mut _ => {} }, { mut _, move _, move c => c })
+    }
+    j.scene.invalidate()
+    let by = mootstone.looking.Drawn {}
+    if j.letters is .Some(t) {
+        let _ = j.scene.step_host_text_with(s, mut j.shell, t, { s, mut v => draw(s, mut v); by = mootstone.looking.drawn(v) })
+    } else {
+        let _ = j.scene.step_with(s, mut j.shell, ui.OutlineText {}, { s, mut v => draw(s, mut v); by = mootstone.looking.drawn(v) })
+    }
+    mootstone.looking.seen(j.scene, by, size.w, size.h)
+}
+
+/// How far the mark may stand from its name, and how much lighter or darker than the name it may be.
+const NEAR: f32 = 24.0
+const LIKE: f32 = 0.3
+/// How near two shades may be before one cannot be read on the other, and how much of such a shade is too much.
+const CLOSE: f32 = 0.35
+const MUCH: f32 = 0.3
+/// This many letters of a name are enough to go by, when it does not fit.
+const ENOUGH: u64 = 8
+
+fn far(a: ui.Rect, b: ui.Rect) -> f32 { std.f32.max(std.f32.max(b.x - a.x - a.w, a.x - b.x - b.w), std.f32.max(b.y - a.y - a.h, a.y - b.y - b.h)) }
+
+fn letters(x: str) -> u64 { let n: u64 = 0; for c in x.chars() { if !space(c) { n += 1 } }; n }
+
+fn mootstone.skin.Cover.style(c: mootstone.skin.Cover, node: u64) -> ui.Style { c.sheet.styles[c.sheet.nodes[node].style.to_u64()].clone() }
+
+fn light(c: Option<ui.Color>) -> f32 { let c = c ?? ui.Color.clear(); 0.3 * c.r + 0.59 * c.g + 0.11 * c.b }
+
+/// A text of the look as it was laid out: which node it is, what a press on it does, and how much of it shows.
+/// `same` is what MootStone itself has there, when that says the same and does the same.
+struct Line { node: u64, said: Said, at: ui.Rect, alpha: f32, does: Option<mootstone.shore.Msg>, ours: bool, whole: bool, same: Option<mootstone.looking.Text> }
+
+/// They belong together: one press for both, one beside the other, and this one can be seen as well as that one.
+fn Line.with(l: Line, m: Line) -> bool { m.does == l.does && far(l.at, m.at) < NEAR && m.alpha > l.alpha - 0.05 }
+
+fn does(v: mootstone.looking.Seen, t: mootstone.looking.Text) -> Option<mootstone.shore.Msg> { if t.of is .Some(p) { .Some(v.presses[p].does.clone()) } else { .None } }
+
+/// The first letters of a name, which are there however short it is cut.
+fn begins(name: str) -> str {
+    let (out, n) = ("", 0u64)
+    for c in name.chars() { if n < 3 { std.text.push_scalar(mut out, c); n += 1 } }
+    "${out.trim()}"
+}
+
+/// Whom a press is about, when it is about a person.
+fn whom(m: Option<mootstone.shore.Msg>) -> str { match m { .Some(.Open(.Person(id))) => id.clone(), .Some(.Open(.FaeOf(id))) => id.clone(), _ => "" } }
+
+/// By what a picture is kept of what a press is about.
+fn topic_of(m: mootstone.shore.Msg) -> str {
+    match m { .Open(.You) => "you", .Open(.Person(x)) => x.clone(), .Open(.FaeOf(x)) => x.clone(), .Open(.Machine(x)) => x.clone(), .Open(.Agent(x)) => x.clone(), .Open(.Space(x)) => x.clone(), .Open(.Share(x)) => x.clone(), _ => "" }
+}
+
+/// How much of what the look paints in this place is as light or as dark as `ink`. More than a little of it, and a text
+/// there needs a ground of its own.
+fn Judge.under(j: Judge, at: ui.Rect, ink: f32, water: u32) -> f32 {
+    let d = j.scene.slab.v.decl
+    let shown = j.scene.slab.shown
+    let in: ui.Rect = ui.Rect { x: at.x + 1.0, y: at.y + 1.0, w: at.w - 2.0, h: at.h - 2.0 }
+    let much: f32 = 0.0
+    let like: fn(simd<f16, 4>, f32) -> f32 = { c, ink => let k = std.simd.f16x4.to_array(c); let a = k[3].to_f32(); if std.f32.abs((0.3 * k[0].to_f32() + 0.59 * k[1].to_f32() + 0.11 * k[2].to_f32()) - ink) < CLOSE { a } else { 0.0 } }
+    for t in d.tris {
+        let k = std.f32.max(like(t.tri.ink_a, ink), std.f32.max(like(t.tri.ink_b, ink), like(t.tri.ink_c, ink))) * shown.alpha[t.node.to_u64()]
+        if k < 0.02 { continue }
+        let (a, b, c) = (std.simd.f32x2.to_array(t.tri.a), std.simd.f32x2.to_array(t.tri.b), std.simd.f32x2.to_array(t.tri.c))
+        let o = shown.presented[t.node.to_u64()]
+        let (x, y) = (std.f32.min(a[0], std.f32.min(b[0], c[0])), std.f32.min(a[1], std.f32.min(b[1], c[1])))
+        let r = ui.Rect { x: o.x + x, y: o.y + y, w: std.f32.max(a[0], std.f32.max(b[0], c[0])) - x, h: std.f32.max(a[1], std.f32.max(b[1], c[1])) - y }
+        if far(in, r) < 0.0 { much += k }
+    }
+    for r in d.canvases {
+        let o = shown.presented[r.node.to_u64()]
+        for i in r.from.to_u64()..r.to.to_u64() {
+            let k = like(d.strokes[i].ink, ink) * shown.alpha[r.node.to_u64()]
+            if k < 0.02 { continue }
+            let (a, b) = (std.simd.f32x4.to_array(d.strokes[i].ctrl), std.simd.f32x4.to_array(d.strokes[i].end_w))
+            let (x, y) = (std.f32.min(a[0], std.f32.min(a[2], b[0])), std.f32.min(a[1], std.f32.min(a[3], b[1])))
+            let r = ui.Rect { x: o.x + x - b[2] / 2.0, y: o.y + y - b[2] / 2.0, w: std.f32.max(a[0], std.f32.max(a[2], b[0])) - x + b[2], h: std.f32.max(a[1], std.f32.max(a[3], b[1])) - y + b[2] }
+            if far(in, r) < 0.0 { much += k }
+        }
+    }
+    for i in 0..d.id.len() {
+        if shown.alpha[i] < 0.02 || far(in, shown.presented[i]) >= 0.0 { continue }
+        let st = shown.style[i]
+        for c in [st.bg, if st.gradient is .Some(g) { .Some(g.from) } else { .None }, if st.gradient is .Some(g) { .Some(g.to) } else { .None }] { if c is .Some(c) && std.f32.abs(light(.Some(c)) - ink) < CLOSE { much += c.a * shown.alpha[i] } }
+    }
+    for x in d.images { if x.image.raw != water && shown.alpha[x.node.to_u64()] > 0.02 && far(in, shown.presented[x.node.to_u64()]) < 0.0 { much += 1.0 } }
+    much
+}
+
+/// Goes over what a look draws of the home as it was when the look was asked. What people go by is taken out of its hands:
+/// these texts are not drawn with the rest, and come back as labels. The error says why the drawing is not taken.
+pub fn Judge.over(mut j: Judge, mut c: mootstone.skin.Cover, said: Vec<(u64, Said)>, s: mootstone.shore.State, size: ui.Size) -> std.Result<Vec<Label>, str> needs { ui.WindowHost } {
+    let loch = mootstone.shore_view.loch_size(size.w, size.h)
+    let .Some(h) = s.home else { return .Ok([]) }
+    if j.own.is_empty() { return .Err("Nobody asked for it.") }
+    let v = j.lay(s, size, { s, mut v => mootstone.skin.put(c, s, mut v, loch) })
+    let own = j.own[0]
+    let d = j.scene.slab.v.decl
+    let shown = j.scene.slab.shown
+    // The texts as they were laid out come in the same order.
+    let at: Vec<u64> = [i for i in 0..d.id.len() if d.text_len[i] > 0]
+    if at.len() != said.len() { return .Err("Its texts cannot be found again.") }
+    let all: Vec<Line> = []
+    for k in 0..at.len() {
+        let (r, big, x) = (shown.presented[at[k]], j.scene.slab.laid.nat[at[k]], said[k].1.clone())
+        // A size that the look gives a text itself says nothing of what goes into it.
+        let n = c.sheet.nodes[said[k].0]
+        let (to, whole) = if v.texts.find({ t => t.node == at[k] }) is .Some(t) { (does(v, t), t.whole && !(n.w is .Fixed(_)) && !(n.h is .Fixed(_)) && big.w <= r.w + 1.5 && big.h <= r.h + 1.5) } else { (Option<mootstone.shore.Msg>.None, true) }
+        let mine = !x.names.is_empty() || !x.marks.is_empty() || j.words.ours(x.own)
+        let same = own.texts.find({ t => t.says == x.text && does(own, t) == to })
+        all.push(Line { node: said[k].0, said: move x, at: r, alpha: shown.alpha[at[k]], does: to, ours: mine, whole, same })
+    }
+    for l in all {
+        if l.alpha < 0.05 { continue }
+        // What somebody called a space or a machine is nothing that is said of a person.
+        if l.said.line && l.same.is_none() && (!whom(l.does).is_empty() || (l.does.is_none() && all.any({ m => !m.said.names.is_empty() && far(l.at, m.at) < NEAR }))) { return .Err("It says something of a person that is not about them.") }
+        if !l.ours { continue }
+        for x in l.said.names {
+            let id = x.id.clone()
+            if l.does != .Some(.Open(.Person(id.clone()))) { return .Err("A name stands where somebody else is.") }
+            // The mark is part of the same line, or stands right beside it.
+            if !all.any({ m => m.said.marks.contains(id) && l.with(m) }) { return .Err("A name has no mark beside it.") }
+            let whole = h.who(id) is .Some(p) && home.names.alone(p.name) == p.name && x.n >= ENOUGH
+            if !whole && !all.any({ m => m.said.names.any({ y => y.id == id && y.ends }) && l.with(m) }) { return .Err("A name is not written to its end.") }
+            // Beside a name nothing is written but what MootStone says there, so that no other name comes out of it.
+            for y in l.said.own.chars() { if l.same.is_none() && !space(y) && !after(y) { return .Err("It writes on in a name.") } }
+        }
+        // A mark is of the one at whose house it stands, or of the share that it is about.
+        if l.same.is_none() && l.said.marks.any({ id => l.does != .Some(.Open(.Person(id.clone()))) && l.does != .Some(.Open(.Share(id.clone()))) }) { return .Err("A mark stands where somebody else is.") }
+        // As much of it is to be seen as of MootStone's own at the same moment: all of it, and as clearly.
+        if !l.whole && !(l.same is .Some(t) && l.at.w >= t.at.w - 1.5 && l.at.h >= t.at.h - 1.5) { return .Err("What people go by is cut off.") }
+        let clear: f32 = 0.0
+        for t in own.texts { if t.alpha > clear && does(own, t) == l.does { clear = t.alpha } }
+        if l.alpha < clear * 0.6 { return .Err("What people go by can hardly be seen.") }
+        if l.same.is_none() && j.words.ours(l.said.own) { return .Err("It says something that only MootStone says.") }
+        let st = c.style(l.node)
+        let pt = st.font.effective_pt()
+        let whole = st.rotation == 0.0 && (st.scale == 0.0 || st.scale == 1.0) && st.font.letter_spacing > -0.8 && l.at.h > pt * 0.9
+        if pt < 9.0 || !whole || (st.color ?? ui.Color.clear()).a < 0.6 { return .Err("What people go by can hardly be seen.") }
+    }
+    // What stands beneath a plane is no name, even when somebody is called like the beginning of it.
+    let under = [x.under() for x in mootstone.flights.planes(s)]
+    for p in v.presses {
+        let .Open(.Person(id)) = p.does else { continue }
+        // A plane from somebody farther along the bank has no name beside it in MootStone's own drawing either.
+        let first = if h.who(id) is .Some(who) { begins(who.name) } else { "" }
+        if own.presses.any({ o => o.does == p.does }) && !own.texts.any({ t => does(own, t) == .Some(p.does.clone()) && t.says.contains(first) && !under.contains(t.says) }) { continue }
+        // The piece of an id is no name yet. It takes the beginning of what this person is called.
+        let least = if h.who(id) is .Some(x) { std.num.min(letters(home.names.alone(x.name)), ENOUGH) } else { 1 }
+        let .Some(name) = all.find({ l => l.does == .Some(p.does.clone()) && l.alpha > 0.2 && l.said.names.any({ x => x.id == id && x.from == 0 && x.n >= least }) }) else { return .Err("A house has no name.") }
+        // Nothing that the look says there itself is as much to be seen as who it is.
+        for l in all { if l.does == name.does && !l.said.own.trim().is_empty() && l.same.is_none() && l.said.names.is_empty() && c.style(l.node).font.effective_pt() >= c.style(name.node).font.effective_pt() { return .Err("It says something as large as a name.") } }
+    }
+    // The boat of a present lies before the house of whoever sent it, and is as small as MootStone's.
+    for p in v.presses {
+        let .Boat(id) = p.does else { continue }
+        let there = own.presses.any({ o => o.does == p.does && p.at.w < o.at.w * 1.5 + 8.0 && p.at.h < o.at.h * 1.5 + 8.0 }) && v.presses.any({ q => q.does == .Open(.Person(id.clone())) && far(p.at, q.at) < 80.0 })
+        if !there { return .Err("A boat lies where nobody sent one.") }
+    }
+    // Your own picture of somebody is only shown where they are.
+    for i in 0..c.sheet.nodes.len() {
+        let .Picture(x) = c.sheet.nodes[i].what else { continue }
+        let .Some(of) = s.pictures.find({ p => p.1.raw == x }) else { continue }
+        let there = false
+        for k in 0..i + 1 { if c.sheet.nodes[k].end.to_u64() > i && c.sheet.nodes[k].act is .Some(a) { there = there || (!of.0.is_empty() && topic_of(c.act(a)) == of.0) } }
+        if !there { return .Err("A picture stands where somebody else is.") }
+    }
+    // What is said of somebody who is drawn is not left out: that they wrote, that they call, and that nobody knows whose an
+    // agent is. The same is true of whether a share is theirs.
+    for t in own.texts {
+        let to = does(own, t)
+        let share = to is .Some(.Open(.Share(_))) && t.says.contains("~")
+        if t.alpha < 0.9 || !(share || j.words.ours(t.says)) { continue }
+        if to is .Some(m) && v.presses.any({ p => p.does == m }) && !all.any({ l => l.ours && l.does == to && l.alpha > 0.6 && (l.said.text == t.says || (share && l.said.text.contains("~"))) }) { return .Err("It leaves out what MootStone says of somebody.") }
+    }
+    let out: Vec<Label> = []
+    for l in all {
+        if !l.ours || l.alpha < 0.05 { continue }
+        let st = c.style(l.node)
+        // Whoever can read the name can read the mark.
+        if !l.said.marks.is_empty() && l.said.names.is_empty() && all.find({ m => l.said.marks.any({ id => m.said.names_one(id) }) && l.with(m) }) is .Some(m) {
+            let name = c.style(m.node).color
+            if std.f32.abs(light(name) - light(st.color)) > LIKE { st.color = name }
+        }
+        // As dark on a light loch, and as light on a dark one, as MootStone's own.
+        let own = if l.same is .Some(t) { t.ink } else { Option<ui.Color>.None }
+        let ink = x0x_base.palette.for_pref(s.theme, s.system_dark).ink
+        if st.color != own && std.f32.abs(light(st.color) - light(.Some(ui.Color.from_rgb(ink, 1.0)))) > LIKE { st.color = .Some(ui.Color.from_rgb(ink, 1.0)) }
+        st.opacity = l.alpha
+        out.push(Label { at: l.at, text: l.said.text.clone(), style: st.clone(), does: l.does.clone(), ground: j.under(l.at, light(st.color), s.loch.raw) > MUCH })
+        // It keeps its place there, and is not seen twice.
+        st.opacity = 0.0
+        c.sheet.styles.push(st)
+        c.sheet.nodes[l.node].style = (c.sheet.styles.len() - 1).to_u32()
+    }
+    // Aloud it says of everybody what MootStone says.
+    for i in 0..c.sheet.nodes.len() {
+        let .Some((k, t)) = c.sheet.nodes[i].told.clone() else { continue }
+        let to = if c.sheet.nodes[i].act is .Some(a) { Option<mootstone.shore.Msg>.Some(c.act(a)) } else { Option<mootstone.shore.Msg>.None }
+        if to is .Some(m) && own.presses.find({ p => p.does == m && !p.says.is_empty() }) is .Some(p) { c.sheet.nodes[i].told = .Some((k, p.says.clone())) } else if !whom(to).is_empty() { c.sheet.nodes[i].told = .Some((k, home.words.person_name(h, whom(to)))) } else if j.words.ours(t) { return .Err("It says something aloud that only MootStone says.") }
+    }
+    .Ok(out)
+}
+
+/// The names and the marks, over all that the look draws. A press goes through them to what is beneath.
+pub fn labels(all: [Label], bg: ui.Color, mut v: ui.View<mootstone.shore.Msg>) {
+    let on = v.style(ui.Style { bg: .Some(bg), radius: 5.0 })
+    for i in 0..all.len() {
+        let x = all[i]
+        if x.ground { v.col_at("ground", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(x.at.x - 4.0, 0.0), top: std.f32.max(x.at.y - 1.0, 0.0) } }) { mut v => v.spacer_styled("g", .Fixed(x.at.w + 8.0), .Fixed(x.at.h + 2.0), on); v.decorative() } }
+    }
+    for i in 0..all.len() {
+        let x = all[i]
+        v.col_at("ours", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x.at.x, top: x.at.y } }) { mut v => v.text_box("t", x.text, .Fixed(x.at.w + 1.0), .Fixed(x.at.h), v.style(x.style)); v.decorative() }
+    }
+}

@@ -1,0 +1,61 @@
+/// A program for the tests of `ext_host`: a counter with one button, that can be told to misbehave.
+namespace panel_probe
+
+/// Longer than any test waits, and still not for ever, so that nothing is left behind by one that broke off.
+/// The file `beat` shows from outside that it goes on.
+fn forever() needs { std.sys.Clock, std.sys.Fs } {
+    for i in 0..300 {
+        let _ = try std.sys.write_text("beat", "$i")
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+fn say(number: u32, what: ext_wire.page.Said) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(ext_wire.frame.cut(number, ext_wire.words.write_said(what), ext_wire.frame.MOST_FROM) ?? [])?
+}
+
+fn shows(count: u64) -> ext_wire.page.Said {
+    .View { title: "Counter", nodes: [.Text { value: "Pressed $count times." }, .Button { action_id: "more", label: "Once more" }] }
+}
+
+/// Misbehaves, when this is how it was told to.
+fn act(mode: str, number: u32) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    match mode {
+        "hang" => forever()
+        "flood" => for _ in 0..1_000_000 { say(number, shows(0))? }
+        "junk" => for _ in 0..1_000_000 { std.sys.Stdio.write_out("this is not a message at all\n")? }
+        "half" => { std.sys.Stdio.write_out(['M', 'S', 1, 1, 0, 0])?; forever() }
+        "huge" => { std.sys.Stdio.write_out(['M', 'S', 1, 1, 0, 0, 0, 2, 255, 255, 255, 255])?; forever() }
+        "wrong" => { say(number + 1, shows(0))?; forever() }
+        "pushy" => for _ in 0..1_000_000 { say(0, .Proposal { summary: "Let me do everything." })? }
+        "loud" => for _ in 0..2_000 { std.sys.Stdio.write_err_bytes("so many words on the wrong side of the door\n")? }
+        _ => {}
+    }
+}
+
+fn run() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, ext_wire.frame.Broken, ext_wire.words.Unclear } {
+    let mode = (std.sys.Fs.read_text("mode") ?? "").trim()
+    let joiner = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_TO)
+    let into = std.bytes.Bytes.new()
+    let count: u64 = 0
+    loop {
+        into.clear()
+        if std.sys.Stdio.read_in(mut into)? == 0 { return 0 }
+        for p in joiner.feed(into.view_of())? {
+            match ext_wire.words.read_told(p.body)? {
+                .Hello { .. } => match mode {
+                    "mute" => forever()
+                    "version" => { std.sys.Stdio.write_out(ext_wire.frame.cut(p.number, "{\"type\":\"ready\",\"version\":9}", 100) ?? [])?; forever() }
+                    "frame" => { std.sys.Stdio.write_out(['M', 'S', 2, 1])?; forever() }
+                    _ => say(p.number, .Ready { version: ext_wire.page.VERSION })?
+                }
+                .Render => { act(mode, p.number)?; say(p.number, shows(count))? }
+                .Square { .. } | .Typed { .. } | .Beat { .. } | .Machines { .. } => say(p.number, shows(count))?
+                .Action { .. } => { if mode == "crash" { return 3 }; count += 1; say(p.number, shows(count))? }
+                .Stop => { if mode == "deaf" { forever() }; say(p.number, .Stopped)?; return 0 }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } { try { run()? } catch { _ => 1 } }

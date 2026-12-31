@@ -1,6 +1,6 @@
 /// Puts a new MootStone in the place of the old one.
 ///
-/// 1. `fetch` downloads it, checks its seal and lays it down beside the app.
+/// 1. `take` checks what was fetched and lays it down beside the app, or keeps it packed on Windows and Linux.
 /// 2. `begin`, at the next start or when you ask, checks it again, swaps the two and starts the new one.
 /// 3. The new one says `well` once its first picture is drawn. If it does not within a minute, the old one comes
 ///    back, and that version is not tried again unless you ask.
@@ -37,9 +37,26 @@ pub struct Home {
     pub dir: str
     pub unit: x0x_base.upgrade.SwapUnit
     pub now: upkeep.version.Version
+    pub os: std.os.Os = .MacOs
+    /// Whose signatures count on Windows and Linux.
+    pub keys: Vec<str> = []
+    /// The packages that fit this machine, as `upkeep.offer.target` calls them.
+    pub target: str = ""
+    /// How the program looked on the disk when this one started, on Windows and Linux.
+    pub stamp: str = ""
+}
+
+/// What shows that a new version is ours.
+@derive(Eq, Show)
+pub enum Proof {
+    /// It has to meet this demand of Apple's.
+    Apple(str)
+    /// The signature that came beside it.
+    Signed(Vec<u8>)
 }
 
 const YEAR: u64 = 31_536_000
+const OTHER: str = "The MootStone on this machine is another version than this one by now. Close it and open it again."
 
 fn journal(h: Home) -> str { std.path.join(h.dir, "journal.json") }
 
@@ -51,15 +68,19 @@ pub fn keep(dir: str, m: Memo) needs { std.sys.Fs } {
 }
 
 /// Finds the app that `self_path` runs in. Fails with what to do when it cannot be replaced where it is.
-pub fn at(dir: str, self_path: str, now: upkeep.version.Version, os: std.os.Os) -> Home needs { std.sys.Fs, std.sys.Process } fails { Failed } {
-    if !(os is .MacOs) { fail Failed { why: "New versions are only made for Macs so far." } }
+pub fn at(dir: str, self_path: str, now: upkeep.version.Version, os: std.os.Os, keys: Vec<str> = upkeep.folder.keys()) -> Home needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    if !(os is .MacOs) && keys.is_empty() { fail Failed { why: "This early version does not replace itself on Windows or Linux yet." } }
     if dir.is_empty() { fail Failed { why: "MootStone cannot tell where your home folder is." } }
+    let path = x0x_base.places.slashed(os, self_path)
     if x0x_base.upgrade.is_app_translocation_path(self_path) || self_path.starts_with("/Volumes/") { fail Failed { why: "Move MootStone to the Applications folder and open it there. It cannot put a new version in place where it is now." } }
-    let unit = try { x0x_base.upgrade.resolve_swap_unit_for_os(self_path, os)? } catch { _ => fail Failed { why: "MootStone cannot tell where it is installed." } }
-    if !(unit.kind is .MacAppBundle) { fail Failed { why: "This copy runs outside of an app, so it does not replace itself." } }
+    let unit = try { x0x_base.upgrade.resolve_swap_unit_for_os(path, os)? } catch { _ => fail Failed { why: "MootStone cannot tell where it is installed." } }
+    let whole = if os is .MacOs { unit.kind is .MacAppBundle } else { (std.path.file_name(unit.live_path) ?? "").lower() == upkeep.folder.program(os) && upkeep.folder.is_kind(std.path.join(unit.parent_dir, upkeep.folder.parts(now)), .Dir) }
+    if !whole { fail Failed { why: if os is .MacOs { "This copy runs outside of an app, so it does not replace itself." } else { "This copy is not in the folder it came in, so it does not replace itself." } } }
     try { x0x_base.upgrade.check_parent_writable(unit.parent_dir)? } catch { _ => fail Failed { why: "Your account may not change the folder that MootStone is in. Ask whoever looks after this machine, or move it to a folder of your own." } }
-    Home { dir: dir.clone(), unit: move unit, now }
+    Home { dir: dir.clone(), unit: move unit, now, os, keys: keys.clone(), target: upkeep.offer.target(os, x0x_base.bootstrap.current_arch()), stamp: if os is .MacOs { "" } else { stamp(path) } }
 }
+
+fn stamp(path: str) -> str needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => "${st.len} ${st.modified}", .Err(_) => "" } }
 
 /// Only one window at a time changes what lies beside the app and what is kept about it. `.None` while another does.
 fn hold(h: Home) -> Option<x0x_base.upgrade.UpgradeLock> needs { std.sys.Fs, std.sys.Process } { try { .Some(x0x_base.upgrade.acquire_upgrade_lock(std.path.join(h.dir, "lock"))?) } catch { _ => .None } }
@@ -99,14 +120,23 @@ pub fn drop(h: Home) needs { std.sys.Fs, std.sys.Process } {
     let m = memo(h.dir)
     m.ready = .None
     keep(h.dir, m)
-    x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path)
+    forget(h)
     x0x_base.upgrade.release_upgrade_lock(move lock)
 }
 
+/// Clears away what lies ready, wherever that is.
+fn forget(h: Home) needs { std.sys.Fs } {
+    x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path)
+    if !(h.os is .MacOs) { for d in [shelf(h), "${shelf(h)}.new"] { let _ = try std.sys.Fs.remove_tree(d) } }
+}
+
+/// Where an archive waits on Windows and Linux. It is checked again when it is unpacked.
+fn shelf(h: Home) -> str { std.path.join(h.dir, "next") }
+
 /// Lays a version that was fetched down beside the app, and remembers it, or why not.
-pub fn take(h: Home, o: upkeep.offer.Offer, demand: str, archive: [u8], nonce: str) -> Ready needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+pub fn take(h: Home, o: upkeep.offer.Offer, proof: Proof, archive: [u8], nonce: str) -> Ready needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     let .Some(lock) = move hold(h) else { fail Failed { why: "Another window of MootStone is busy with a new version.", luck: true } }
-    let got = try lay(h, o, demand, archive, nonce)
+    let got = try lay(h, o, proof, archive, nonce)
     let m = memo(h.dir)
     match got {
         .Ok(r) => { m.ready = .Some(r.clone()); m.gave_up = ""; m.why = "" }
@@ -117,9 +147,10 @@ pub fn take(h: Home, o: upkeep.offer.Offer, demand: str, archive: [u8], nonce: s
     got?
 }
 
-/// Lays the archive down, if it holds what `o` says and carries this app's seal.
-fn lay(h: Home, o: upkeep.offer.Offer, demand: str, archive: [u8], nonce: str) -> Ready needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+/// Lays the archive down, if it holds what `o` says and is ours.
+fn lay(h: Home, o: upkeep.offer.Offer, proof: Proof, archive: [u8], nonce: str) -> Ready needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     if archive.len() != o.size || !x0x_base.bootstrap.verify_sha256(archive, o.sha256) { fail Failed { why: "The new version did not arrive whole.", luck: true } }
+    let demand = match proof { .Apple(d) => d.clone(), .Signed(signature) => return store(h, o, signature, archive)? }
     let path = x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, o.version.seq(), nonce)
     try {
         let _ = x0x_base.archive.extract_archive_unwrap_root_bytes(.TarGz, archive, path)?
@@ -130,21 +161,63 @@ fn lay(h: Home, o: upkeep.offer.Offer, demand: str, archive: [u8], nonce: str) -
     r
 }
 
-fn is_kind(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => st.kind == kind, .Err(_) => false } }
+fn store(h: Home, o: upkeep.offer.Offer, signature: Vec<u8>, archive: [u8]) -> Ready needs { std.sys.Fs } fails { Failed } {
+    let name = upkeep.offer.named(o.version, o.target)
+    let r = Ready { version: o.version.say(), path: std.path.join(shelf(h), name), sha256: o.sha256.clone() }
+    // Before what waits there already gives way to it.
+    let _ = vouch(h, r, name, archive, signature.view_of())?
+    let new = "${shelf(h)}.new"
+    try {
+        std.sys.Fs.remove_tree(new)?
+        std.sys.Fs.make_dir_all(new)?
+        std.sys.Fs.write_atomic(std.path.join(new, name), archive)?
+        std.sys.Fs.write_atomic(std.path.join(new, "$name.sig"), signature.view_of())?
+        std.sys.Fs.remove_tree(shelf(h))?
+        std.sys.Fs.rename(new, shelf(h))?
+    } catch { _ => { let _ = try std.sys.Fs.remove_tree(new); fail Failed { why: "The new version could not be kept. Is the disk full?", luck: true } } }
+    r
+}
 
-/// Everything that must be true of the new version, however long it has been lying there.
-fn vet(h: Home, r: Ready, demand: str) -> upkeep.version.Version needs { std.sys.Fs, std.sys.Process } fails { Failed } {
-    let .Some(v) = upkeep.version.parse(r.version) else { fail Failed { why: "The new version cannot say which one it is." } }
-    if !upkeep.version.follows(h.now, v) { fail Failed { why: "MootStone ${r.version} is not newer than this one." } }
-    if !x0x_base.upgrade.is_valid_sibling_staging_path(r.path, h.unit.live_path) { fail Failed { why: "The new version is not where it should be." } }
-    if !is_kind(r.path, .Dir) { fail Failed { why: "The new version is no longer there." } }
-    try { upkeep.seal.check(r.path, demand)? } catch { e => fail Failed { why: e.why.clone(), luck: e.luck } }
-    // Read after the seal was checked, which covers it: an older MootStone under a newer name goes no further.
-    if upkeep.seal.version_of(r.path) != .Some(v) { fail Failed { why: "What was offered as MootStone ${r.version} is another version, so it was thrown away." } }
-    if !is_kind(std.path.join(r.path, h.unit.executable_rel_path), .File) { fail Failed { why: "The new version has no program in it." } }
+/// Which version `archive` is, when it is ours, made for this machine and may be put in place.
+fn vouch(h: Home, r: Ready, name: str, archive: [u8], signature: [u8]) -> upkeep.version.Version needs { std.sys.Fs } fails { Failed } {
+    let v = fits(h, r)?
+    // The name says which version it is, and is signed with it: an older MootStone under a newer name goes no further.
+    if h.target.is_empty() || name != upkeep.offer.named(v, h.target) { fail Failed { why: "What was offered as MootStone ${r.version} is something else, so it was thrown away." } }
+    if !upkeep.folder.ours(h.keys, name, std.enc.hex_32(std.crypto.sha256(archive)), signature) { fail Failed { why: "The new version does not carry the signature of MootStone, so it was thrown away." } }
     let no = barred(h, v)
     if !no.is_empty() { fail Failed { why: no } }
     v
+}
+
+/// The version that `r` says it is, when it may follow this one.
+fn fits(h: Home, r: Ready) -> upkeep.version.Version fails { Failed } {
+    let .Some(v) = upkeep.version.parse(r.version) else { fail Failed { why: "The new version cannot say which one it is." } }
+    if !upkeep.version.follows(h.now, v) { fail Failed { why: "MootStone ${r.version} is not newer than this one." } }
+    v
+}
+
+/// Everything that must be true of the new version, however long it has been lying there.
+fn vet(h: Home, r: Ready, demand: str) -> upkeep.version.Version needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let v = fits(h, r)?
+    if !x0x_base.upgrade.is_valid_sibling_staging_path(r.path, h.unit.live_path) { fail Failed { why: "The new version is not where it should be." } }
+    if !upkeep.folder.is_kind(r.path, .Dir) { fail Failed { why: "The new version is no longer there." } }
+    try { upkeep.seal.check(r.path, demand)? } catch { e => fail Failed { why: e.why.clone(), luck: e.luck } }
+    // Read after the seal was checked, which covers it: an older MootStone under a newer name goes no further.
+    if upkeep.seal.version_of(r.path) != .Some(v) { fail Failed { why: "What was offered as MootStone ${r.version} is another version, so it was thrown away." } }
+    if !upkeep.folder.is_kind(std.path.join(r.path, h.unit.executable_rel_path), .File) { fail Failed { why: "The new version has no program in it." } }
+    let no = barred(h, v)
+    if !no.is_empty() { fail Failed { why: no } }
+    v
+}
+
+/// The program of the version that lies ready, when it is what it should be, or nothing. On Windows and Linux it is
+/// still packed.
+pub fn staged(h: Home) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if !(h.os is .MacOs) { return .None }
+    let .Some(r) = memo(h.dir).ready else { return .None }
+    let demand = try { upkeep.seal.demand(h.unit.live_path)? } catch { _ => return .None }
+    if (try vet(h, r, demand)) is .Err(_) { return .None }
+    .Some(std.path.join(r.path, h.unit.executable_rel_path))
 }
 
 /// What to do after `begin`.
@@ -199,13 +272,13 @@ pub fn begin(h: Home, args: Vec<str>, unix: u64) -> Begun needs { std.sys.Fs, st
     let newer = if ready is .Some(r) { if upkeep.version.parse(r.version) is .Some(v) { upkeep.version.follows(h.now, v) } else { false } } else { false }
     // It is taken off the list first, so that it is tried once, whatever happens.
     m.ready = .None
-    if ready is .Some(r) && newer { m.gave_up = r.version.clone(); m.why = "It did not start properly, so the one before it stayed." }
+    if ready is .Some(r) && newer { m.gave_up = r.version.clone(); m.why = "It could not be put in place or did not start properly, so the one before it stayed." }
     if ready.is_some() { keep(h.dir, m) }
     let got: std.Result<upkeep.version.Version, Failed> = if ready is .Some(r) && newer { try swap(h, r, unix) } else { .Err(Failed { why: "" }) }
     if got is .Err(e) && ready.is_some() {
         if e.luck { m.gave_up = ""; m.why = "" } else { m.why = e.why.clone() }
         keep(h.dir, m)
-        x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path)
+        forget(h)
     }
     // Let go of before the new one starts, which needs it.
     x0x_base.upgrade.release_upgrade_lock(move lock)
@@ -214,7 +287,7 @@ pub fn begin(h: Home, args: Vec<str>, unix: u64) -> Begun needs { std.sys.Fs, st
         .Ok(v) => v
         .Err(e) => return .Open(if e.why.is_empty() { "" } else { "MootStone $name was not put in place. ${e.why}" })
     }
-    let went = try { x0x_base.upgrade.supervise_restarted_v2(start(h, args), .Some(start(h, args)), journal(h), h.unit.live_path, v.seq(), h.now.seq(), .MacOs)? } catch { _ => return .Open("Nobody knows whether MootStone $name was put in place. Close this window and open the app again.") }
+    let went = try { x0x_base.upgrade.supervise_restarted_v2(start(h, args), .Some(start(h, args)), journal(h), h.unit.live_path, v.seq(), h.now.seq(), h.os)? } catch { _ => return .Open("Nobody knows whether MootStone $name was put in place. Close this window and open the app again.") }
     match went {
         .Confirmed { .. } => .Leave
         .RolledBack { relaunched_pid, .. } => if relaunched_pid.is_some() { .Leave } else { .Open("MootStone $name did not start properly, so this one is back.") }
@@ -223,14 +296,51 @@ pub fn begin(h: Home, args: Vec<str>, unix: u64) -> Begun needs { std.sys.Fs, st
 
 /// Only while `hold` is held.
 fn swap(h: Home, r: Ready, unix: u64) -> upkeep.version.Version needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+    if !(h.os is .MacOs) { return exchange(h, r, unix)? }
     // Another window may have changed it since this one was opened.
-    if upkeep.seal.version_of(h.unit.live_path) != .Some(h.now) { fail Failed { why: "The MootStone on this machine is another version than this one by now. Close it and open it again.", luck: true } }
+    if upkeep.seal.version_of(h.unit.live_path) != .Some(h.now) { fail Failed { why: OTHER, luck: true } }
     let demand = try { upkeep.seal.demand(h.unit.live_path)? } catch { e => fail Failed { why: e.why.clone(), luck: e.luck } }
     let v = vet(h, r, demand)?
-    try {
-        let _ = x0x_base.upgrade.swap_staged_for_restart(r.path, v.seq(), h.now.seq(), r.sha256, unix + YEAR, h.unit.live_path, journal(h), unix, .MacOs)?
-    } catch { _ => fail Failed { why: "The system did not let MootStone change its own folder." } }
+    change(h, r.path, v, r.sha256, unix)?
     v
+}
+
+/// The same on Windows and Linux, where only the program changes places.
+fn exchange(h: Home, r: Ready, unix: u64) -> upkeep.version.Version needs { std.sys.Fs, std.sys.Clock } fails { Failed } {
+    if stamp(h.unit.live_path) != h.stamp { fail Failed { why: OTHER, luck: true } }
+    let name = std.path.file_name(r.path) ?? ""
+    if r.path != std.path.join(shelf(h), name) { fail Failed { why: "The new version is not where it should be." } }
+    let archive = try { std.sys.Fs.read_regular_bounded_nofollow(r.path, upkeep.offer.FILE_MAX)? } catch { _ => fail Failed { why: "The new version is no longer there.", luck: true } }
+    let signature = try { std.sys.Fs.read_regular_bounded_nofollow("${r.path}.sig", upkeep.pgp.MOST)? } catch { _ => fail Failed { why: "The new version is no longer there.", luck: true } }
+    let v = vouch(h, r, name, archive.view_of(), signature.view_of())?
+    x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path)
+    let staged = x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, v.seq(), "program")
+    try { upkeep.folder.unpack(h.unit.live_path, v, h.os, archive.view_of(), x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, v.seq(), "room"), staged)? } catch {
+        upkeep.folder.Unfit.Strange => fail Failed { why: "What it holds is not MootStone ${r.version}, so it was thrown away." }
+        upkeep.folder.Unfit.Disk => fail Failed { why: "It could not be unpacked. Is the disk full, or does another program have one of its files open?", luck: true }
+    }
+    change(h, staged, v, r.sha256, unix)?
+    let _ = try std.sys.Fs.remove_tree(shelf(h))
+    v
+}
+
+fn change(h: Home, staged: str, v: upkeep.version.Version, sha256: str, unix: u64) needs { std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let before = try x0x_base.upgrade.read_journal(journal(h))
+    try {
+        let _ = x0x_base.upgrade.swap_staged_for_restart(staged, v.seq(), h.now.seq(), sha256, unix + YEAR, h.unit.live_path, journal(h), unix, h.os)?
+    // On Windows something may only look at the file for a moment, such as what looks for viruses.
+    } catch { _ => { if h.os is .Windows { unblame(h, if before is .Ok(.Some(j)) { .Some(j.clone()) } else { .None }) }; fail Failed { why: "The system did not let MootStone change its own folder.", luck: h.os is .Windows } } }
+}
+
+/// A version that never came into place did not fail, so it may be tried again.
+fn unblame(h: Home, before: Option<x0x_base.upgrade.UpgradeJournal>) needs { std.sys.Fs } {
+    if (try x0x_base.upgrade.read_journal(journal(h))) is .Ok(.Some(j)) && j.status == "rolled_back" {
+        let now = j.clone()
+        now.status = "aborted"
+        now.bad_seq = if before is .Some(b) { b.bad_seq } else { .None }
+        now.bad_seqs = if before is .Some(b) { b.bad_seqs.clone() } else { [] }
+        let _ = try x0x_base.upgrade.write_journal_atomic(journal(h), now)
+    }
 }
 
 /// The first picture is drawn, so this version works. Returns whether it was new.
@@ -246,13 +356,26 @@ pub fn well(h: Home, unix: u64) -> bool needs { std.sys.Fs } {
 }
 
 /// Clears away the version before this one. Another window of it may still be open: that keeps the program it runs.
-/// At worst a Fae that came with it does not start there any more.
+/// At worst a Fae that came with it does not start there any more. On Windows and Linux its parts stay until the next
+/// time, for such a window.
 pub fn tidy(h: Home) needs { std.sys.Fs, std.sys.Process } {
     let .Some(lock) = move hold(h) else { return }
-    if (try x0x_base.upgrade.read_journal(journal(h))) is .Ok(.Some(j)) && j.status == "applied" && j.seq == h.now.seq() {
-        let _ = try std.sys.Fs.remove_tree(x0x_base.upgrade.previous_backup_path(h.unit.live_path))
+    let last = try x0x_base.upgrade.read_journal(journal(h))
+    let applied = last is .Ok(.Some(j)) && j.status == "applied"
+    // Whether this version is the one that the last change left in place.
+    let settled = match last {
+        .Ok(.None) => true
+        .Ok(.Some(j)) => if unfinished(j) { false } else if applied { j.seq == h.now.seq() } else { j.previous_seq == h.now.seq() }
+        .Err(_) => false
     }
-    if memo(h.dir).ready.is_none() { x0x_base.upgrade.cleanup_superseded_stage_dirs(h.unit.live_path) }
+    let before = x0x_base.upgrade.previous_backup_path(h.unit.live_path)
+    // A window that keeps its files elsewhere has a list of changes of its own, so the program itself is looked at too.
+    let mine = !(h.os is .MacOs) && !h.stamp.is_empty() && stamp(h.unit.live_path) == h.stamp
+    if settled && mine && !(std.sys.Fs.exists(before) ?? true) { upkeep.folder.sweep(h.unit.live_path, h.now) }
+    if settled && applied { let _ = try std.sys.Fs.remove_tree(before) }
+    // Windows cannot delete a program that runs, so it was only moved aside.
+    if settled && mine { x0x_base.upgrade.cleanup_stale_files(h.unit.live_path) }
+    if memo(h.dir).ready.is_none() { forget(h) }
     x0x_base.upgrade.release_upgrade_lock(move lock)
 }
 

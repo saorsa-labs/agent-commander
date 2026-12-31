@@ -1,0 +1,123 @@
+/// Which part of the window a look changes. The loch and most of the page can be drawn by a process of its own. What asks,
+/// what is typed into and what does something to one thing is always drawn by the window. So this says whether a look
+/// leaves that alone, going by which lines the window can come to.
+namespace change
+
+/// A piece of a file that stands by itself: a function, a constant, a type.
+struct Item { home: str, name: str, text: str }
+
+fn Item.full(x: Item) -> str { "${x.home}.${x.name}" }
+/// How others with the same name in front call it. A field, or a name inside a function, can be written like a function.
+fn Item.called(x: Item) -> str { if x.text.starts_with("fn ") || x.text.contains(" fn ${x.name}") { "${x.name}(" } else { x.name.clone() } }
+
+/// What a look draws in its own process, which this never goes on to.
+fn Item.apart(x: Item) -> bool { x.home == PAGE && among(APART, x.name) }
+
+const PAGE: str = "shore_view"
+/// Where the window is put together, and the frame of the page.
+const ROOTS: [str; 2] = ["page", "draw"]
+/// Each is called by `mootstone.skin` and by nothing else.
+const APART: [str; 7] = ["left", "floor", "kinds", "deeds", "air", "said", "chips"]
+/// The pages of programs apart, which the window always draws.
+const OTHERS: str = "panel_view"
+const APP: str = "apps/mootstone/"
+
+/// Whether none of this can be seen but in what a look draws apart. When in doubt it is false.
+pub fn runs_apart(clean: str, c: Change) -> bool needs { std.sys.Fs } fails { Trouble } {
+    let olds: Vec<(str, str)> = []
+    let news: Vec<(str, str)> = []
+    if c.edits.any({ e => !among(LOOKS, e.path) }) { return false }
+    let was = before(clean, c)?
+    for path in LOOKS {
+        let name = path.clone().replace(APP, "").replace(".blood", "")
+        let at = c.edits.find_index({ e => e.path == path })
+        let old = if at is .Some(i) { std.text.from_utf8_lossy(was[i].view_of()) } else { std.text.from_utf8_lossy(bytes_of(clean, path, MOST_OLD)?.view_of()) }
+        let new: str = if at is .Some(i) { (c.edits[i].now.clone() ?? "") } else { old.clone() }
+        olds.push((name.clone(), old))
+        news.push((name, new))
+    }
+    // What the rest of the app calls runs in the window, and never in the look's own process.
+    let rest = ""
+    // Whoever shares the name of one of these files calls what is in it without a name in front.
+    let mates: Vec<(str, str)> = []
+    let there = try { std.sys.Fs.list("$clean/$APP")? } catch { _ => fail no_source() }
+    for f in there {
+        if !f.name.ends_with(".blood") || f.name.ends_with("_tests.blood") || among(LOOKS, "$APP${f.name}") { continue }
+        let text = std.text.from_utf8_lossy(bytes_of(clean, "$APP${f.name}", MOST_OLD)?.view_of())
+        // A file can have parts with several names.
+        for part in "\n$text".split("\nnamespace ") { for (home, _) in olds { if part.starts_with("mootstone.$home\n") { mates.push((home.clone(), part.clone())) } } }
+        rest.push(text)
+        rest.push("\n")
+    }
+    seen(olds, rest, mates) == seen(news, rest, mates)
+}
+
+/// Every piece that the page and the rest of the app can come to, by its name and without its remarks.
+fn seen(files: [(str, str)], rest: str, mates: [(str, str)]) -> Vec<str> {
+    let all: Vec<Item> = []
+    for (home, text) in files { items(home, text, mut all) }
+    let out: Vec<str> = []
+    let done: Vec<bool> = [false for _ in all]
+    let next: Vec<u64> = []
+    for i in 0..all.len() {
+        let x = all[i]
+        if !x.apart() && (x.name.is_empty() || x.home == OTHERS || (x.home == PAGE && among(ROOTS, x.name)) || mates.any({ m => m.0 == x.home && uses(m.1, x.called()) }) || uses(rest, x.full())) { next.push(i); done[i] = true }
+    }
+    while (try next.pop()) is .Ok(i) {
+        let x = all[i]
+        out.push("${x.full()}\n${x.text}")
+        for j in 0..all.len() {
+            let y = all[j]
+            // From another file only with its name in front.
+            if done[j] || y.apart() || !(uses(x.text, y.full()) || (y.home == x.home && uses(x.text, y.name))) { continue }
+            done[j] = true
+            next.push(j)
+        }
+    }
+    out.sort()
+    out
+}
+
+/// A name with "(" behind it is looked for only where it is called.
+/// Whether the name stands in the text as something that is called or handed on, and not as the name of a field.
+fn uses(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while (try text[from..].find(name)) is .Ok(i) {
+        let (at, end) = (from + i, from + i + name.len())
+        let field = end < text.len() && text.byte(end) == ':'
+        let part = at > 0 && (in_word(text.byte(at - 1)) || (text.byte(at - 1) == '.' && !name.contains(".")))
+        if !field && !part && (end == text.len() || !in_word(text.byte(end)) || name.ends_with("(")) { return true }
+        from = end
+    }
+    false
+}
+
+/// Cuts a file into its pieces. What is not inside any of them has no name, and counts as seen everywhere.
+fn items(home: str, text: str, mut out: Vec<Item>) {
+    let now = Item { home: home.clone(), name: "", text: "" }
+    for line in text.lines() {
+        if line.trim().is_empty() || line.trim().starts_with("//") { continue }
+        // A piece begins at the edge.
+        let inside = [" ", "}", "]", ")"].any({ x => line.starts_with(x) })
+        if !inside { out.push(move now); now = Item { home: home.clone(), name: named(line), text: "" } }
+        now.text.push(line)
+        now.text.push("\n")
+    }
+    out.push(move now)
+}
+
+/// What a line that begins a piece calls it, or `""`.
+fn named(line: str) -> str {
+    let after = false
+    for w in line.split(" ") {
+        if after {
+            let end: u64 = 0
+            while end < w.len() && in_word(w.byte(end)) { end += 1 }
+            // One that belongs to a type is called without its name, so it counts as seen everywhere.
+            if end < w.len() && w.byte(end) == '.' { return "" }
+            return w[..end].clone()
+        }
+        if among(["fn", "const", "struct", "enum", "trait", "type"], w) { after = true } else if !among(["pub", "priv"], w) { return "" }
+    }
+    ""
+}

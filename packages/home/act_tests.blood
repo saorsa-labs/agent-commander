@@ -28,6 +28,35 @@ test "a talk is read oldest first, with x0x's own word for each message" {
     }
 }
 
+test "what x0x's web app writes is shown as words" {
+    assert said("Hello") == "Hello"
+    assert said(r#"{"schema":"x0x.msg.v1","kind":"text","id":"m-1","body":"Tea?","text":"other","sender_name":"Rowan","ts":1}"#) == "Tea?"
+    assert said(r#"{"text":"From an older one","sender_name":"Rowan","ts":1}"#) == "From an older one"
+    assert said(r#"{"schema":"x0x.msg.v1","kind":"edit","id":"m-2","replaces_id":"m-1","body":"Coffee?","ts":1}"#) == "Coffee? (edited)"
+    assert said(r#"{"schema":"x0x.msg.v1","kind":"reaction","id":"m-3","parent_id":"m-1","emoji":"+1","body":"+1","ts":1}"#) == "Reacted +1"
+    assert said(r#"{"schema":"x0x.msg.v1","kind":"reaction","id":"m-3","parent_id":"m-1","emoji":"+1","action":"remove","body":"+1","ts":1}"#) == "Took back +1"
+    // A kind that comes later still has a body to show.
+    assert said(r#"{"schema":"x0x.msg.v1","kind":"poll","id":"m-4","body":"Which day?","ts":1}"#) == "Which day?"
+}
+
+test "what is no chat is left out, and what only looks like JSON is shown" {
+    for other in [r#"{"type":"typing"}"#, r#"{"text":7}"#, "{}", r#"{"schema":"x0x.msg.v1","kind":"text","text":"no body"}"#, r#"{"schema":"x0x.msg.v1","kind":"reaction","body":"+1"}"#] { assert said(other) == "" }
+    assert said("{ not JSON") == "{ not JSON"
+    assert said("[1, 2]") == "[1, 2]"
+    let sly = said("{\"schema\":\"x0x.msg.v1\",\"kind\":\"text\",\"body\":\"a\\u001b[31mb\\nc\"}")
+    assert !sly.contains("\u{1b}") && sly.contains("\nc")
+}
+
+test "a message that x0x shows only the start of is still words" {
+    assert glimpse("Hello") == "Hello"
+    assert glimpse(r#"{"schema":"x0x.msg.v1","kind":"text","id":"m-1","body":"May I \"join\"?","sender_id":"aaa"#) == "May I \"join\"?"
+    assert glimpse(r#"{"schema":"x0x.msg.v1","kind":"text","id":"m-1","body":"A long sto"#) == "A long sto"
+    assert glimpse(r#"{"schema": "x0x.msg.v1", "kind": "text", "body": "With spac"#) == "With spac"
+    assert glimpse(r#"{"schema":"x0x.msg.v1","kind":"text","id":"m-1"#) == ""
+    assert glimpse(r#"{"text":"cut in an escape \u00"#) == "cut in an escape"
+    assert glimpse(r#"{"schema":"x0x.msg.v1","kind":"te"#) == ""
+}
+
 test "a message is handed over with its own key, and only to a usable address" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_get("/health", 200, HEALTH)
@@ -87,5 +116,48 @@ test "the list of allowed commands says who may, and what stands in the settings
         let g = gate(door())?
         assert g.on && g.list.len() == 2 && g.list[0].fixed && !g.list[1].fixed && g.list[1].who.contains("lent")
         assert disallow(door(), "../grants") is .Refused(_)
+    }
+}
+
+test "only the names you changed are in the request, and one you emptied is there as empty" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_put("/profile", 200, r#"{"ok":true,"profile":{"human_name":"Fern"}}"#)
+        assert rename(door(), Selves { human_name: .Some("Fern"), machine_name: .Some("") }) == .Done { waiting: 0 }
+        assert body_of(last()) == r#"{"human_name":"Fern","machine_name":""}"#
+    }
+}
+
+test "x0x's reasons for not taking a name are told in plain words" {
+    for (status, answer, part) in [
+        (503u16, r#"{"ok":false,"error":"name store: owner label table is full","code":"name_store"}"#, "list of names is full, and nothing was changed")
+        (400u16, r#"{"ok":false,"error":"invalid label","code":"invalid_name"}"#, "cannot use this name")
+        (400u16, r#"{"ok":false,"error":"reserved","code":"reserved_label"}"#, "cannot use this name")
+        (409u16, r#"{"ok":false,"error":"label is pinned","code":"pin_mismatch","pinned":"aa","current":"bb"}"#, "for somebody else already")
+        (422u16, r#"{"ok":false,"error":"no certificate","code":"unverified_owner"}"#, "has not checked whose this is")
+    ] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+            http.ClientStubCtrl.on_post("/names/owners", status, answer)
+            let .Refused(why) = call_owner(door(), A, "heron-bay") else { assert false; return }
+            assert why.contains(part) && body_of(last()).contains("\"label\":\"heron-bay\"") && body_of(last()).contains(A)
+        }
+    }
+    // After any other trouble with the list the name can be there all the same.
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_post("/names/owners", 503, r#"{"ok":false,"error":"name store: applied, but durability is not confirmed","code":"name_store"}"#)
+        assert call_owner(door(), A, "heron-bay") == .Unknown
+    }
+}
+
+test "an agent's name changes nothing else about it, and goes only to a usable id" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, HEALTH)
+        http.ClientStubCtrl.on_patch("/contacts/$A", 200, r#"{"ok":true}"#)
+        assert call_agent(door(), A, "Heron Bay") == .Done { waiting: 0 }
+        assert body_of(last()) == r#"{"label":"Heron Bay"}"#
+        let n = http.ClientStubCtrl.requests().len()
+        assert call_agent(door(), "../x", "x") is .Refused(_) && call_owner(door(), "", "x") is .Refused(_) && http.ClientStubCtrl.requests().len() == n
     }
 }

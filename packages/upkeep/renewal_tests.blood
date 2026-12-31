@@ -55,16 +55,16 @@ test "only a newer, whole and sealed MootStone is laid down" {
         let demand = upkeep.seal.demand(LIVE)?
         let good = packed("0.1.0-pre.5", "ours")
         // Not whole.
-        assert (try lay(h, upkeep.offer.Offer { sha256: "00", ..offered("0.1.0-pre.5", good.view_of()) }, demand, good.view_of(), "a")).is_err()
+        assert (try lay(h, upkeep.offer.Offer { sha256: "00", ..offered("0.1.0-pre.5", good.view_of()) }, .Apple(demand.clone()), good.view_of(), "a")).is_err()
         // Another's seal.
         let strange = packed("0.1.0-pre.5", "theirs")
-        assert (try lay(h, offered("0.1.0-pre.5", strange.view_of()), demand, strange.view_of(), "b")) is .Err(e) && e.why.contains("signature")
+        assert (try lay(h, offered("0.1.0-pre.5", strange.view_of()), .Apple(demand.clone()), strange.view_of(), "b")) is .Err(e) && e.why.contains("signature")
         // An older one, sealed by us, that is offered as a newer one.
         let old = packed("0.1.0-pre.2", "ours")
-        assert (try lay(h, offered("0.1.0-pre.5", old.view_of()), demand, old.view_of(), "c")) is .Err(e) && e.why.contains("another version")
-        assert (try lay(h, offered("0.1.0-pre.2", old.view_of()), demand, old.view_of(), "d")).is_err()
+        assert (try lay(h, offered("0.1.0-pre.5", old.view_of()), .Apple(demand.clone()), old.view_of(), "c")) is .Err(e) && e.why.contains("another version")
+        assert (try lay(h, offered("0.1.0-pre.2", old.view_of()), .Apple(demand.clone()), old.view_of(), "d")).is_err()
         assert beside() == 0
-        let r = lay(h, offered("0.1.0-pre.5", good.view_of()), demand, good.view_of(), "e")?
+        let r = lay(h, offered("0.1.0-pre.5", good.view_of()), .Apple(demand.clone()), good.view_of(), "e")?
         assert r.version == "0.1.0-pre.5" && beside() == 1 && running() == "program 0.1.0-pre.4"
     }
 }
@@ -72,7 +72,7 @@ test "only a newer, whole and sealed MootStone is laid down" {
 /// Lays 0.1.0-pre.5 down and remembers it, as `upkeep.watch` does.
 fn readied(h: Home) needs { std.sys.Fs, std.sys.Process } fails { Failed, upkeep.seal.Refused } {
     let file = packed("0.1.0-pre.5", "ours")
-    keep(h.dir, Memo { ready: .Some(lay(h, offered("0.1.0-pre.5", file.view_of()), upkeep.seal.demand(LIVE)?, file.view_of(), "n")?) })
+    keep(h.dir, Memo { ready: .Some(lay(h, offered("0.1.0-pre.5", file.view_of()), .Apple(upkeep.seal.demand(LIVE)?), file.view_of(), "n")?) })
 }
 
 /// Where the version that is ready lies.

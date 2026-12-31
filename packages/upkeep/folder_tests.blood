@@ -1,0 +1,222 @@
+/// The same as in `renewal_tests`, on Windows and Linux: a folder with one program, and signatures of our own.
+namespace upkeep.renewal
+
+const ROOT: str = "/apps/MootStone"
+
+/// An archive with a program that says it is `version`, and a helper of that version.
+fn boxed(version: str, os: std.os.Os) -> Vec<u8> { packed_with(os, [(upkeep.folder.program(os), "program $version"), ("parts-$version/mootstone-ear", "ear $version")]) }
+
+fn packed_with(os: std.os.Os, files: Vec<(str, str)>) -> Vec<u8> {
+    let items: Vec<(x0x_base.archive.ArchiveEntry, Vec<u8>)> = []
+    for f in files { items.push((x0x_base.archive.ArchiveEntry { path: "MootStone/${f.0}", kind: .RegularFile, mode: 0o755u32, size: f.1.len() }, std.bytes.of_str(f.1))) }
+    if os is .Windows { x0x_base.archive.build_zip(items) } else { x0x_base.archive.build_ustar_gzip(items) }
+}
+
+/// As on a PC, whatever this test runs on.
+fn target_of(os: std.os.Os) -> str { upkeep.offer.target(os, .Some(.X64)) }
+
+fn offer_of(version: str, os: std.os.Os, file: [u8]) -> upkeep.offer.Offer { upkeep.offer.Offer { target: target_of(os), ..offered(version, file) } }
+
+fn signed(o: upkeep.offer.Offer, by: u64) -> Proof { .Signed(upkeep.pgp.sign(by, std.bytes.of_str(upkeep.folder.sworn(upkeep.offer.named(o.version, o.target), o.sha256)).view_of())) }
+
+fn live(os: std.os.Os) -> str { std.path.join(ROOT, upkeep.folder.program(os)) }
+
+/// Two keys count here: 1 is the usual one, and 2 the spare one.
+fn unpacked(os: std.os.Os) -> Home needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Failed } {
+    std.sys.Fs.make_dir_all("$ROOT/parts-0.1.0-pre.4")?
+    std.sys.Fs.make_dir_all("/home/update")?
+    std.sys.write_text(live(os), "program 0.1.0-pre.4")?
+    std.sys.write_text("$ROOT/parts-0.1.0-pre.4/mootstone-ear", "ear 0.1.0-pre.4")?
+    Home { target: target_of(os), ..at("/home/update", live(os), v("0.1.0-pre.4"), os, [upkeep.pgp.public(1), upkeep.pgp.public(2)])? }
+}
+
+fn runs(os: std.os.Os) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(live(os)) ?? "" }
+
+fn hears(version: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$ROOT/parts-$version/mootstone-ear") ?? "" }
+
+fn count(dir: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.list(dir) ?? []).len() }
+
+fn systems() -> Vec<std.os.Os> { [.Linux, .Windows] }
+
+test "a signature counts for one archive, and only from one of our keys" {
+    let text = std.bytes.of_str(upkeep.folder.sworn("a.zip", "00"))
+    let made = upkeep.pgp.sign(1, text.view_of())
+    let both: Vec<str> = [upkeep.pgp.public(2), upkeep.pgp.public(1)]
+    assert upkeep.folder.ours(both, "a.zip", "00", made.view_of())
+    assert !upkeep.folder.ours(both, "b.zip", "00", made.view_of()) && !upkeep.folder.ours(both, "a.zip", "01", made.view_of())
+    assert !upkeep.folder.ours([upkeep.pgp.public(2)], "a.zip", "00", made.view_of()) && !upkeep.folder.ours([], "a.zip", "00", made.view_of())
+    assert !upkeep.folder.ours(["", "zz", "00"], "a.zip", "00", made.view_of()) && !upkeep.folder.ours(both, "a.zip", "00", [])
+}
+
+test "on Windows and Linux only a newer, whole and signed MootStone is kept" {
+    for os in systems() {
+        provide { std.sys.MemFs, Signs } {
+            let h = unpacked(os)?
+            let good = boxed("0.1.0-pre.5", os)
+            let o = offer_of("0.1.0-pre.5", os, good.view_of())
+            assert (try take(h, upkeep.offer.Offer { sha256: "00", ..o.clone() }, signed(o, 1), good.view_of(), "a")).is_err()
+            assert (try take(Home { keys: [upkeep.pgp.public(1)], ..h.clone() }, o, signed(o, 2), good.view_of(), "a")) is .Err(e) && e.why.contains("signature")
+            // An older one that we signed, offered as a newer one.
+            let old = boxed("0.1.0-pre.2", os)
+            let past = offer_of("0.1.0-pre.2", os, old.view_of())
+            assert (try take(h, upkeep.offer.Offer { version: v("0.1.0-pre.5"), ..past.clone() }, signed(past, 1), old.view_of(), "a")) is .Err(e) && e.why.contains("signature")
+            assert (try take(h, past, signed(past, 1), old.view_of(), "a")).is_err()
+            // One for other machines.
+            let other = upkeep.offer.Offer { target: if os is .Windows { "linux-x64" } else { "windows-x64" }, ..o.clone() }
+            assert (try take(h, other, signed(other, 1), good.view_of(), "a")) is .Err(e) && e.why.contains("something else")
+            assert count(shelf(h)) == 0 && memo(h.dir).ready.is_none()
+            forgive(h)
+            for by in [1u64, 2] {
+                assert take(h, o, signed(o, by), good.view_of(), "a")?.version == "0.1.0-pre.5"
+                assert count(shelf(h)) == 2 && count(ROOT) == 2 && runs(os) == "program 0.1.0-pre.4"
+            }
+            // What comes later and is not ours leaves the one that waits alone.
+            let next = boxed("0.1.0-pre.6", os)
+            let six = offer_of("0.1.0-pre.6", os, next.view_of())
+            assert (try take(Home { keys: [upkeep.pgp.public(1)], ..h.clone() }, six, signed(six, 2), next.view_of(), "a")).is_err()
+            assert count(shelf(h)) == 2 && std.sys.Fs.exists(lies(h))?
+            drop(h)
+            assert count(shelf(h)) == 0 && memo(h.dir).ready.is_none()
+        }
+    }
+}
+
+fn shelved(h: Home) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let file = boxed("0.1.0-pre.5", h.os)
+    let o = offer_of("0.1.0-pre.5", h.os, file.view_of())
+    let _ = take(h, o, signed(o, 1), file.view_of(), "a")?
+}
+
+test "a new version brings its own parts, and the old ones go once it is well" {
+    for os in systems() {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+            let h = unpacked(os)?
+            shelved(h)?
+            if memo(h.dir).ready is .Some(r) { let _ = swap(h, r, 1_000)? }
+            assert runs(os) == "program 0.1.0-pre.5" && hears("0.1.0-pre.5") == "ear 0.1.0-pre.5"
+            // The old one can come back until then, and has all that it needs.
+            assert std.sys.Fs.read_text("${live(os)}.previous")? == "program 0.1.0-pre.4" && hears("0.1.0-pre.4") == "ear 0.1.0-pre.4"
+            tidy(h)
+            assert count(ROOT) == 4
+            let new = at("/home/update", live(os), v("0.1.0-pre.5"), os, [upkeep.pgp.public(1)])?
+            assert mend(new, [], 1_005) == .Open("") && well(new, 1_006)
+            // A window of the old one that is still open takes nothing from the new one.
+            tidy(h)
+            assert hears("0.1.0-pre.5") == "ear 0.1.0-pre.5"
+            // Nor does one that keeps its files elsewhere and so knows nothing of the change.
+            std.sys.Fs.make_dir_all("/other/update")?
+            tidy(Home { dir: "/other/update", ..h.clone() })
+            assert hears("0.1.0-pre.5") == "ear 0.1.0-pre.5"
+            // Its parts stay once more, for that window.
+            tidy(new)
+            assert count(ROOT) == 3 && hears("0.1.0-pre.4") == "ear 0.1.0-pre.4"
+            tidy(new)
+            assert count(ROOT) == 2 && runs(os) == "program 0.1.0-pre.5" && hears("0.1.0-pre.5") == "ear 0.1.0-pre.5"
+        }
+    }
+}
+
+test "on Windows and Linux too a version that does not start gives way to the old one" {
+    for os in systems() {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+            let h = unpacked(os)?
+            shelved(h)?
+            assert begin(h, [], 1_000) is .Open(why) && why.contains("0.1.0-pre.5")
+            assert runs(os) == "program 0.1.0-pre.4" && hears("0.1.0-pre.4") == "ear 0.1.0-pre.4"
+            assert memo(h.dir).gave_up == "0.1.0-pre.5" && !barred(h, v("0.1.0-pre.5")).is_empty()
+            tidy(h)
+            assert count(ROOT) == 2 && hears("0.1.0-pre.5").is_empty()
+        }
+    }
+}
+
+test "the power fails while the new parts are laid down, and the next start does it again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = unpacked(.Linux)?
+        shelved(h)?
+        // Half of them, and half of a room.
+        std.sys.Fs.make_dir_all("$ROOT/parts-0.1.0-pre.5")?
+        std.sys.write_text("$ROOT/parts-0.1.0-pre.5/half", "ea")?
+        std.sys.Fs.make_dir_all(x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, h.now.seq() + 1, "room"))?
+        if memo(h.dir).ready is .Some(r) { let _ = swap(h, r, 1_000)? }
+        assert runs(.Linux) == "program 0.1.0-pre.5" && hears("0.1.0-pre.5") == "ear 0.1.0-pre.5" && count("$ROOT/parts-0.1.0-pre.5") == 1
+    }
+}
+
+test "what waits is checked again, and an archive that holds anything else is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = unpacked(.Linux)?
+        shelved(h)?
+        std.sys.write_text(lies(h), "something else")?
+        assert begin(h, [], 1_000) is .Open(why) && why.contains("signature")
+        assert runs(.Linux) == "program 0.1.0-pre.4" && count(ROOT) == 2 && count(shelf(h)) == 0
+        // Signed by us, and still not what it should be.
+        forgive(h)
+        let wrong: Vec<Vec<(str, str)>> = [[("mootstone", "p"), ("parts-0.1.0-pre.6/x", "x")], [("mootstone", "p"), ("parts-0.1.0-pre.5/x", "x"), ("more", "m")], [("parts-0.1.0-pre.5/x", "x"), ("parts-0.1.0-pre.5/y", "y")]]
+        for files in wrong {
+            let file = packed_with(.Linux, files)
+            let o = offer_of("0.1.0-pre.5", .Linux, file.view_of())
+            let _ = take(h, o, signed(o, 1), file.view_of(), "a")?
+            assert begin(h, [], 1_000) is .Open(why) && why.contains("not MootStone")
+            // Not fetched again and again.
+            assert memo(h.dir).gave_up == "0.1.0-pre.5"
+            forgive(h)
+            assert runs(.Linux) == "program 0.1.0-pre.4" && hears("0.1.0-pre.5").is_empty()
+        }
+    }
+}
+
+test "a window that is older than the program on the disk changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Signs } {
+        let h = unpacked(.Linux)?
+        shelved(h)?
+        std.sys.write_text(live(.Linux), "program 0.1.0-pre.6 and more")?
+        assert begin(h, [], 1_000) is .Open(why) && why.contains("open it again")
+        assert runs(.Linux) == "program 0.1.0-pre.6 and more"
+    }
+}
+
+test "without keys, or outside of its folder, a copy does not replace itself and says why" {
+    provide { std.sys.MemFs, Signs } {
+        let _ = unpacked(.Linux)?
+        let now = v("0.1.0-pre.4")
+        assert (try at("/home/update", live(.Linux), now, .Linux, [])) is .Err(e) && e.why.contains("yet")
+        assert (try at("/home/update", "/usr/bin/mootstone", now, .Linux, [upkeep.pgp.public(1)])) is .Err(e) && e.why.contains("folder")
+        assert (try at("/home/update", "$ROOT/other", now, .Linux, [upkeep.pgp.public(1)])).is_err()
+        assert !upkeep.folder.keys().is_empty()
+        for k in upkeep.folder.keys() { assert k.len() == upkeep.pgp.KEY * 2 && std.enc.is_lower_hex(k) }
+    }
+}
+
+test "on Windows a version that could not come into place may be tried again, and one that failed may not" {
+    provide { std.sys.MemFs, Signs } {
+        let h = unpacked(.Windows)?
+        let j = x0x_base.upgrade.UpgradeJournal { status: "rolled_back", seq: v("0.1.0-pre.5").seq(), previous_seq: h.now.seq(), live_path: h.unit.live_path.clone(), previous_path: "${h.unit.live_path}.previous", staged_path: x0x_base.upgrade.sibling_staging_dir(h.unit.live_path, 5, "a"), sha256_hex: std.enc.hex_32(std.crypto.sha256([])), started_at: 1, deadline: 2, bad_seq: .Some(v("0.1.0-pre.5").seq()), bad_seqs: [v("0.1.0-pre.5").seq()] }
+        x0x_base.upgrade.write_journal_atomic(journal(h), j)?
+        assert !barred(h, v("0.1.0-pre.5")).is_empty()
+        unblame(h, .Some(j.clone()))
+        assert !barred(h, v("0.1.0-pre.5")).is_empty()
+        x0x_base.upgrade.write_journal_atomic(journal(h), j)?
+        unblame(h, .None)
+        assert barred(h, v("0.1.0-pre.5")).is_empty() && mend(h, [], 3) == .Open("")
+    }
+}
+
+test "what a cut power left behind is cleared away" {
+    provide { std.sys.MemFs, Signs } {
+        let h = unpacked(.Windows)?
+        std.sys.write_text("${live(.Windows)}.stale-restore-1", "x")?
+        std.sys.Fs.make_dir_all(shelf(h))?
+        std.sys.write_text(std.path.join(shelf(h), "old.zip"), "x")?
+        tidy(h)
+        assert count(ROOT) == 2 && count(shelf(h)) == 0
+    }
+}
+
+test "Windows writes the way to the app with backslashes" {
+    provide { std.sys.MemFs, Signs } {
+        let h = unpacked(.Windows)?
+        let there = at("/home/update", "\\apps\\MootStone\\mootstone.exe", h.now, .Windows, [upkeep.pgp.public(1)])?
+        assert there.unit == h.unit && there.stamp == h.stamp
+    }
+}

@@ -1,0 +1,321 @@
+/// The small robots, computers and houses on the loch. Each is drawn from the top left corner in its own size, times
+/// `Pen.f`, in the colours of the shore and lit from the upper left.
+namespace mootstone.folk
+
+/// How large to draw, and whether what is drawn is silent: then it is pale, with a dashed edge. `left` is what stays
+/// free on the left. `aboard` leaves out the feet and the shadow: the boat hides them, but they would show through it
+/// while it is dimmed. `cast` is the light that a house stands in.
+pub struct Pen { pub f: f32 = 1.0, pub dark: bool = false, pub silent: bool = false, pub aboard: bool = false, left: f32 = 0.0, pub cast: loch.Cast = loch.Cast {} }
+
+pub const ROBOT_W: f32 = 40.0
+pub const ROBOT_H: f32 = 44.0
+pub const COMPUTER_W: f32 = 60.0
+pub const COMPUTER_H: f32 = 42.0
+/// The house itself is 62 wide. What grows beside it stands in what is free on both sides.
+pub const HOUSE_LEFT: f32 = 19.0
+pub const HOUSE_W: f32 = 62.0 + 2.0 * HOUSE_LEFT
+pub const HOUSE_H: f32 = 40.0
+pub const YOURS_W: f32 = 96.0
+pub const YOURS_H: f32 = 66.0
+/// The round window of your house: its middle and how wide it is.
+pub const WINDOW: (f32, f32, f32) = (55.0, 47.0, 21.0)
+/// The middle of a robot's face, and of a computer's screen.
+pub const HEAD: (f32, f32) = (20.0, 16.0)
+pub const SCREEN: (f32, f32) = (30.0, 17.5)
+
+const PI: f32 = 3.14159265
+
+struct Tones { shell: u32, limb: u32, frame: u32, face: u32, eye: u32, lamp: u32, screen: u32, line: u32, warm: u32, embers: u32, edge: u32 }
+
+priv fn tones(dark: bool) -> Tones {
+    if dark { Tones { shell: 0x8FB0AA, limb: 0x7A9C97, frame: 0x587A7B, face: 0xF1E7D8, eye: 0x1B292C, lamp: 0xF0B06C, screen: 0x9FBDB8, line: 0x6E918C, warm: 0xF3CDB0, embers: 0xCF9874, edge: 0xC6D3D0 } } else { Tones { shell: 0x7FA29C, limb: 0x6A8F8A, frame: 0x3F6466, face: 0xF7F1E6, eye: 0x213034, lamp: 0xE9A15B, screen: 0xDCEAE5, line: 0xA9C7C1, warm: 0xF3CDB0, embers: 0xDDA27E, edge: 0x3F6466 } }
+}
+
+/// The band on a robot's chest. It comes from the id, so that two robots are told apart.
+const BANDS: [u32; 5] = [0xC98F7A, 0x8C4E51, 0xD9B36A, 0x5E8FA3, 0x7A9A6B]
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+priv fn pt(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new((p.left + x) * p.f, y * p.f) }
+
+priv fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, k: ui.Color) {
+    // The shared edge is sharp, so no seam shows down the middle.
+    c.tri_solid(a, b, d, k, ui.engine.TRI_SHARP_CA)
+    c.tri_solid(a, d, e, k, ui.engine.TRI_SHARP_AB)
+}
+
+/// A colour, or what is left of it on something silent: most of it has gone into the sand.
+priv fn tint(p: Pen, rgb: u32) -> ui.Color {
+    if !p.silent { return ink(rgb) }
+    let sand: u32 = if p.dark { 0x3A4A4B } else { 0xEDE4D5 }
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { out |= ((((rgb >> shift) & 0xFF) * 3 + ((sand >> shift) & 0xFF) * 7) / 10) << shift }
+    ink(out)
+}
+
+/// A rectangle with round corners. It is made of lines, because those lie above everything that is not.
+priv fn slab(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: u32) {
+    let r = std.f32.min(r, std.f32.min(w, h) / 2.0)
+    let k = tint(p, rgb)
+    let st = ui.canvas.StrokeStyle { width: r * 2.0 * p.f, ink: k, caps: ui.CAP_ROUND }
+    // A line has to have some length to be drawn.
+    let far = std.f32.max(w - r, r + 0.05)
+    c.line(pt(p, x + r, y + r), pt(p, x + far, y + r), st)
+    if h > r * 2.0 {
+        c.line(pt(p, x + r, y + h - r), pt(p, x + far, y + h - r), st)
+        c.line(pt(p, x, y + h / 2.0), pt(p, x + w, y + h / 2.0), ui.canvas.StrokeStyle { width: (h - r * 2.0) * p.f, ink: k })
+    }
+}
+
+/// The dashed edge of something silent.
+priv fn edge(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    if !p.silent { return }
+    let st = ui.canvas.StrokeStyle { width: 1.3, ink: ink(tones(p.dark).edge), caps: ui.CAP_DASH, dash_period: 5.0, dash_duty: 0.6 }
+    c.line(pt(p, x + r, y), pt(p, x + w - r, y), st)
+    c.line(pt(p, x + r, y + h), pt(p, x + w - r, y + h), st)
+    c.line(pt(p, x, y + r), pt(p, x, y + h - r), st)
+    c.line(pt(p, x + w, y + r), pt(p, x + w, y + h - r), st)
+    for (cx, cy, from) in [(x + r, y + r, PI), (x + w - r, y + r, PI * 1.5), (x + w - r, y + h - r, 0.0f32), (x + r, y + h - r, PI * 0.5)] { c.arc(pt(p, cx, cy), r * p.f, from, from + PI * 0.5, st) }
+}
+
+priv fn box(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, w: f32, h: f32, k: ui.Color) { quad(mut c, pt(p, x, y), pt(p, x + w, y), pt(p, x + w, y + h), pt(p, x, y + h), k) }
+
+priv fn dot(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32, k: ui.Color) { c.arc(pt(p, x, y), r * 0.5 * p.f, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: r * p.f, ink: k }) }
+
+/// What it stands on: a soft shadow, `w` wide.
+priv fn ground(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, w: f32) {
+    if !p.silent && !p.aboard { c.line(pt(p, x - w / 2.0, y), pt(p, x + w / 2.0, y), ui.canvas.StrokeStyle { width: 3.2 * p.f, ink: ui.Color.from_rgb(0x213034, if p.dark { 0.3 } else { 0.13 }), caps: ui.CAP_ROUND }) }
+}
+
+/// An agent, 40 by 44. `id` gives it its band. Its lamp breathes while it `works`. A silent one sleeps.
+pub fn robot(mut c: ui.canvas.Ctx, p: Pen, id: str, works: bool) {
+    let k = tones(p.dark)
+    ground(mut c, p, 20.0, 41.8, 18.0)
+    c.line(pt(p, 20.0, 8.0), pt(p, 20.0, 4.5), ui.canvas.StrokeStyle { width: 1.6 * p.f, ink: tint(p, k.frame) })
+    if works { c.arc(pt(p, 20.0, 3.4), 3.6 * p.f, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 1.4 * p.f, ink: ink(k.lamp), drift: .Breathe { period_ns: 1_800_000_000, low: 0.1 } }) }
+    dot(mut c, p, 20.0, 3.4, 2.3, tint(p, if p.silent { k.frame } else { k.lamp }))
+    for (x, y, w, h, r, rgb) in [(4.6f32, 13.0f32, 3.6f32, 7.0f32, 1.6f32, k.frame), (31.8, 13.0, 3.6, 7.0, 1.6, k.frame), (17.0, 24.0, 6.0, 4.0, 0.5, k.frame), (6.6, 28.0, 3.6, 8.0, 1.8, k.limb), (29.8, 28.0, 3.6, 8.0, 1.8, k.limb)] { slab(mut c, p, x, y, w, h, r, rgb) }
+    if !p.aboard { for x in [13.0f32, 21.4] { slab(mut c, p, x, 37.0, 5.6, 4.2, 1.6, k.frame) } }
+    slab(mut c, p, 11.0, 26.6, 18.0, 11.6, 4.5, k.shell)
+    slab(mut c, p, 7.0, 7.0, 26.0, 18.0, 8.0, k.shell)
+    slab(mut c, p, 15.0, 30.2, 10.0, 4.0, 2.0, BANDS[home.names.hue(id, BANDS.len())])
+    slab(mut c, p, 10.5, 10.8, 19.0, 10.6, 5.3, k.face)
+    edge(mut c, p, 7.0, 7.0, 26.0, 18.0, 8.0)
+    for x in [16.0f32, 24.0] { if p.silent { c.line(pt(p, x - 1.8, 16.5), pt(p, x + 1.8, 16.5), ui.canvas.StrokeStyle { width: 1.4 * p.f, ink: ink(k.edge), caps: ui.CAP_ROUND }) } else { dot(mut c, p, x, 16.1, 1.8, ink(k.eye)) } }
+}
+
+/// What a machine looks like. Only its name says so.
+@derive(Copy, Eq, Show)
+pub enum Form { Laptop, Desktop, Box }
+
+pub fn form(name: str, this: bool) -> Form {
+    let low = name.lower()
+    for (form, words) in [(Form.Laptop, ["book", "laptop", "notebook", "thinkpad"]), (Form.Desktop, ["desktop", "imac", "studio", "mini"])] {
+        for w in words { if low.contains(w) { return form } }
+    }
+    if this { .Desktop } else { .Box }
+}
+
+/// A computer, 60 by 42. The one you are at has a warm screen, and a silent one is dark.
+pub fn computer(mut c: ui.canvas.Ctx, p: Pen, form: Form, this: bool) {
+    let k = tones(p.dark)
+    let (glass, line) = if p.silent { (k.edge, k.edge) } else if this { (k.warm, k.embers) } else { (k.screen, k.line) }
+    ground(mut c, p, 30.0, 39.6, match form { .Laptop => 50.0, .Desktop => 34.0, .Box => 42.0 })
+    let st = ui.canvas.StrokeStyle { width: 1.7 * p.f, ink: tint(p, if form is .Box { k.frame } else { line }), caps: ui.CAP_ROUND }
+    match form {
+        .Laptop => {
+            slab(mut c, p, 10.0, 4.0, 40.0, 28.0, 3.5, k.frame)
+            slab(mut c, p, 4.0, 32.0, 52.0, 5.4, 2.7, k.shell)
+            slab(mut c, p, 13.0, 7.0, 34.0, 21.5, 1.8, glass)
+            slab(mut c, p, 25.0, 32.0, 10.0, 1.8, 0.9, k.frame)
+            c.line(pt(p, 18.0, 15.0), pt(p, 29.0, 15.0), st)
+            c.line(pt(p, 24.0, 20.5), pt(p, 40.0, 20.5), st)
+            edge(mut c, p, 10.0, 4.0, 40.0, 28.0, 3.5)
+        }
+        .Desktop => {
+            slab(mut c, p, 26.5, 28.0, 7.0, 9.0, 0.5, k.limb)
+            if !p.aboard { slab(mut c, p, 18.0, 35.0, 24.0, 4.0, 2.0, k.shell) }
+            slab(mut c, p, 7.0, 2.0, 46.0, 29.0, 3.8, k.frame)
+            slab(mut c, p, 10.0, 5.0, 40.0, 23.0, 1.8, glass)
+            c.line(pt(p, 16.0, 13.5), pt(p, 29.0, 13.5), st)
+            c.line(pt(p, 23.0, 19.5), pt(p, 42.0, 19.5), st)
+            edge(mut c, p, 7.0, 2.0, 46.0, 29.0, 3.8)
+        }
+        .Box => {
+            slab(mut c, p, 13.0, 34.0, 7.0, 4.6, 1.4, k.frame)
+            slab(mut c, p, 40.0, 34.0, 7.0, 4.6, 1.4, k.frame)
+            slab(mut c, p, 8.0, 9.0, 44.0, 27.0, 6.0, k.shell)
+            c.line(pt(p, 15.0, 19.0), pt(p, 34.0, 19.0), st)
+            c.line(pt(p, 15.0, 26.0), pt(p, 34.0, 26.0), st)
+            dot(mut c, p, 43.5, 22.5, 2.4, tint(p, if p.silent { k.frame } else { k.lamp }))
+            edge(mut c, p, 8.0, 9.0, 44.0, 27.0, 6.0)
+        }
+    }
+}
+
+struct Paint { wall: u32, rock: u32, roof: u32, slope: u32, lit: u32, leaf: u32, bark: u32 }
+
+priv fn paint(dark: bool, c: loch.Cast) -> Paint {
+    let k = if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, slope: 0x101B1E, lit: 0xF6D3B4, leaf: 0x4C6A61, bark: 0x4A4136 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, slope: 0x37605F, lit: 0xE9B9A6, leaf: 0xA3BD9F, bark: 0xB79C7C } }
+    Paint { wall: c.on(k.wall), rock: c.on(k.rock), roof: c.on(k.roof), slope: c.on(k.slope), leaf: c.on(k.leaf), bark: c.on(k.bark), ..k }
+}
+
+/// A cabbage palm, `h` high: they grow along the street of a village on a mild western loch.
+priv fn palm(mut c: ui.canvas.Ctx, p: Pen, x: f32, h: f32, k: Paint) {
+    let (cx, cy) = (x + h * 0.05, HOUSE_H - h * 0.66)
+    c.line(pt(p, x, HOUSE_H), pt(p, cx, cy), ui.canvas.StrokeStyle { width: h * 0.075 * p.f, ink: ink(k.bark) })
+    for i in 0..9 {
+        // Its leaves fall over to both sides, the lower ones farther.
+        let side = i.to_f32() / 4.0 - 1.0
+        let up = h * (0.34 - 0.36 * side * side)
+        c.quad_bezier(pt(p, cx, cy), pt(p, cx + side * h * 0.18, cy - up * 0.8 - h * 0.06), pt(p, cx + side * h * 0.34, cy - up), ui.canvas.StrokeStyle { width: h * 0.055 * p.f, ink: ink(k.leaf), caps: ui.CAP_ROUND })
+    }
+}
+
+/// Somebody's house on the far bank, 100 by 40, with a chimney at each gable. The windows are lit when its person is
+/// here. Beside every other house there are palms, and `id` says which.
+pub fn house(mut c: ui.canvas.Ctx, p: Pen, id: str, here: bool) {
+    let k = paint(p.dark, p.cast)
+    let p = Pen { f: p.f, dark: p.dark, left: HOUSE_LEFT }
+    let glass = ink(if here { k.lit } else { k.roof })
+    for x in [14.0f32, 39.0] {
+        box(mut c, p, x, 4.0, 6.0, 8.0, ink(k.wall))
+        box(mut c, p, x - 0.7, 2.6, 7.4, 2.2, ink(k.roof))
+    }
+    box(mut c, p, 6.0, 23.0, 42.0, 17.0, ink(k.wall))
+    box(mut c, p, 48.0, 23.0, 8.0, 17.0, ink(k.rock))
+    quad(mut c, pt(p, 2.0, 24.0), pt(p, 11.0, 9.0), pt(p, 45.0, 9.0), pt(p, 52.0, 24.0), ink(k.roof))
+    quad(mut c, pt(p, 45.0, 9.0), pt(p, 50.0, 9.0), pt(p, 58.0, 24.0), pt(p, 52.0, 24.0), ink(k.slope))
+    box(mut c, p, 24.0, 29.0, 7.0, 11.0, ink(k.roof))
+    box(mut c, p, 11.0, 28.0, 8.0, 7.0, glass)
+    box(mut c, p, 36.0, 28.0, 8.0, 7.0, glass)
+    let kind = home.names.hue(id, 4)
+    if kind < 2 { palm(mut c, p, -5.0, 27.0, k) }
+    if kind == 0 { palm(mut c, p, -12.0, 20.0, k) }
+}
+
+/// Your own house, 96 by 66, on this side of the water: the door stands open and there is light in it. The picture you
+/// chose, or your letter, is put into the round window.
+pub fn yours(mut c: ui.canvas.Ctx, p: Pen) {
+    let (wall, side, roof, slope, rim) = if p.dark { (0xB9C9C4u32, 0x8FA39Fu32, 0x3E5B5Eu32, 0x314A4Du32, 0x3E5B5Eu32) } else { (0xFBF8F2u32, 0xDDD2C1u32, 0x3F5F61u32, 0x35595Au32, 0x3F5F61u32) }
+    let (wall, side, roof, slope) = (p.cast.on(wall), p.cast.on(side), p.cast.on(roof), p.cast.on(slope))
+    box(mut c, p, 10.0, 62.4, 77.0, 2.0, ui.Color.from_rgb(0x213034, if p.dark { 0.3 } else { 0.13 }))
+    box(mut c, p, 64.0, 1.0, 8.0, 13.0, ink(roof))
+    box(mut c, p, 62.6, 0.0, 10.8, 3.0, ink(slope))
+    box(mut c, p, 12.0, 32.0, 62.0, 31.0, ink(wall))
+    box(mut c, p, 74.0, 32.0, 11.0, 31.0, ink(side))
+    quad(mut c, pt(p, 6.0, 33.0), pt(p, 19.0, 10.0), pt(p, 68.0, 10.0), pt(p, 79.0, 33.0), ink(roof))
+    quad(mut c, pt(p, 68.0, 10.0), pt(p, 75.0, 10.0), pt(p, 90.0, 33.0), pt(p, 79.0, 33.0), ink(slope))
+    // The light falls out over the doorstep.
+    quad(mut c, pt(p, 23.0, 63.0), pt(p, 36.0, 63.0), pt(p, 43.0, 66.0), pt(p, 15.0, 66.0), ui.Color.from_rgb(0xF3CDB0, 0.75))
+    box(mut c, p, 23.0, 41.0, 13.0, 22.0, ink(0xF3C6A2))
+    box(mut c, p, 33.0, 41.0, 3.0, 22.0, ink(0xC98F6B))
+    dot(mut c, p, WINDOW.0, WINDOW.1, 11.0, ink(0xF3CDB0))
+    c.arc(pt(p, WINDOW.0, WINDOW.1), 11.0 * p.f, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 2.2 * p.f, ink: ink(rim) })
+}
+
+/// A rowing boat that carries what somebody lent, 72 by 44, with its waterline at 36. The cargo stands between its two
+/// halves.
+pub const SKIFF_W: f32 = 72.0
+pub const SKIFF_H: f32 = 44.0
+
+/// The paint of a boat. `low` is its lower planks, and `image` is how strongly it shows in the water.
+struct Boards { hull: u32, low: u32, rim: u32, inside: u32, image: f32 }
+
+/// What they lent you is painted like the far bank, and what you lent is wood and sand like yours.
+priv fn boards(dark: bool, theirs: bool) -> Boards {
+    match (dark, theirs) {
+        (false, true) => Boards { hull: 0x2E7072, low: 0x205558, rim: 0xF4EDE0, inside: 0x173B3E, image: 0.26 }
+        (false, false) => Boards { hull: 0xF0E4CF, low: 0xD3BF9E, rim: 0x8A6F52, inside: 0x7A6046, image: 0.30 }
+        (true, true) => Boards { hull: 0x4C8C8C, low: 0x356B6D, rim: 0xBFD6D0, inside: 0x16292C, image: 0.30 }
+        (true, false) => Boards { hull: 0xCDBD9F, low: 0xA5947A, rim: 0x6E5943, inside: 0x3F3429, image: 0.26 }
+    }
+}
+
+/// A bend from `a` to `b`, drawn towards `m`.
+@derive(Copy)
+struct Bend { a: (f32, f32), m: (f32, f32), b: (f32, f32) }
+
+fn Bend.at(x: Bend, t: f32) -> (f32, f32) {
+    let u = 1.0 - t
+    (u * u * x.a.0 + 2.0 * u * t * x.m.0 + t * t * x.b.0, u * u * x.a.1 + 2.0 * u * t * x.m.1 + t * t * x.b.1)
+}
+
+/// The far edge of the boat, the near one, and its keel.
+const FAR: Bend = Bend { a: (6.0, 23.5), m: (36.0, 25.0), b: (71.0, 15.5) }
+const NEAR: Bend = Bend { a: (6.0, 23.5), m: (36.0, 31.5), b: (71.0, 15.5) }
+const KEEL: Bend = Bend { a: (9.0, 36.0), m: (60.0, 39.0), b: (71.0, 15.5) }
+/// Where the lower planks begin.
+const PLANK: Bend = Bend { a: (7.8, 31.0), m: (49.0, 35.5), b: (71.0, 15.5) }
+/// Where the boat meets the water, and how far down its image reaches.
+const WATERLINE: Bend = Bend { a: (9.0, 36.0), m: (40.0, 36.0), b: (61.0, 35.0) }
+const IMAGE: Bend = Bend { a: (9.0, 36.0), m: (36.0, 48.0), b: (61.0, 35.0) }
+
+/// The point of a boat that lies with its bow to the right, or to the left when it is theirs.
+priv fn on(p: Pen, theirs: bool, x: (f32, f32)) -> ui.canvas.Pt { pt(p, if theirs { SKIFF_W - x.0 } else { x.0 }, x.1) }
+
+/// What lies between two bends that run beside each other.
+priv fn between(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, over: Bend, under: Bend, k: ui.Color) {
+    for i in 0..14 {
+        let (t, n) = (i.to_f32() / 14.0, (i + 1).to_f32() / 14.0)
+        let (a, b, d, e) = (on(p, theirs, over.at(t)), on(p, theirs, over.at(n)), on(p, theirs, under.at(n)), on(p, theirs, under.at(t)))
+        c.tri_solid(a, b, d, k, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+        c.tri_solid(a, d, e, k, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+}
+
+/// The far side of the boat and its inside, with its image in the water. One that leaves soon flies a small `pennant`.
+pub fn skiff_back(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, pennant: Option<ui.Color>) {
+    if pennant is .Some(red) {
+        c.line(on(p, theirs, (9.0, 25.0)), on(p, theirs, (9.0, 7.0)), ui.canvas.StrokeStyle { width: 1.3 * p.f, ink: ink(tones(p.dark).frame), caps: ui.CAP_ROUND })
+        c.tri_solid(on(p, theirs, (9.0, 6.5)), on(p, theirs, (19.0, 10.0)), on(p, theirs, (9.0, 13.5)), red, 0)
+    }
+    far_side(mut c, p, theirs, boards(p.dark, theirs))
+}
+
+priv fn far_side(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, k: Boards) {
+    between(mut c, p, theirs, WATERLINE, IMAGE, ui.Color.from_rgb(k.low, k.image))
+    between(mut c, p, theirs, FAR, NEAR, ink(k.inside))
+}
+
+/// The near side, which hides the feet of the cargo.
+pub fn skiff_front(mut c: ui.canvas.Ctx, p: Pen, theirs: bool) { near_side(mut c, p, theirs, boards(p.dark, theirs)) }
+
+priv fn near_side(mut c: ui.canvas.Ctx, p: Pen, theirs: bool, k: Boards) {
+    between(mut c, p, theirs, NEAR, KEEL, ink(k.hull))
+    between(mut c, p, theirs, PLANK, KEEL, ink(k.low))
+    c.quad_bezier(on(p, theirs, NEAR.a), on(p, theirs, NEAR.m), on(p, theirs, NEAR.b), ui.canvas.StrokeStyle { width: 1.7 * p.f, ink: ink(k.rim), caps: ui.CAP_ROUND })
+}
+
+/// The boat of a present, in the colour of heather, so that nobody takes it for one that was lent.
+priv fn rosy(dark: bool) -> Boards {
+    if dark { Boards { hull: 0xB57F7E, low: 0x8B5A5C, rim: 0xE6D2C4, inside: 0x33201F, image: 0.30 } } else { Boards { hull: 0xB87B7A, low: 0x96595B, rim: 0xFAF0E3, inside: 0x552F32, image: 0.24 } }
+}
+
+/// The small boat with something that a friend sent, as large as the others: its far side.
+pub fn present_back(mut c: ui.canvas.Ctx, p: Pen) { far_side(mut c, p, true, rosy(p.dark)) }
+
+/// What lies in it: a parcel in pale paper, tied with a ribbon and a bow.
+pub fn present(mut c: ui.canvas.Ctx, p: Pen) {
+    let (paper, shade, lid, band, knot) = if p.dark { (0xE8DAC3u32, 0xBBA98Eu32, 0xF3E8D5u32, 0xDDA057u32, 0xF0C07Eu32) } else { (0xFBF3E4u32, 0xDDCBAFu32, 0xFFFBF2u32, 0xD9964Au32, 0xEBB069u32) }
+    box(mut c, p, 24.0, 14.0, 19.0, 17.0, ink(paper))
+    box(mut c, p, 43.0, 14.0, 6.0, 17.0, ink(shade))
+    quad(mut c, pt(p, 24.0, 14.0), pt(p, 29.0, 10.5), pt(p, 54.0, 10.5), pt(p, 49.0, 14.0), ink(lid))
+    let tie = ui.canvas.StrokeStyle { width: 2.8 * p.f, ink: ink(band) }
+    c.line(pt(p, 34.5, 14.0), pt(p, 34.5, 31.0), tie)
+    c.line(pt(p, 34.5, 14.0), pt(p, 39.0, 10.6), tie)
+    // The two loops of the bow.
+    for x in [-9.0f32, 9.0] {
+        c.cubic_bezier(pt(p, 36.6, 11.6), pt(p, 36.6 + x, 3.1), pt(p, 36.6 + x * 1.3, 10.75), pt(p, 36.6, 11.6), ui.canvas.StrokeStyle { width: 2.5 * p.f, ink: ink(knot), caps: ui.CAP_ROUND })
+    }
+    dot(mut c, p, 36.6, 11.4, 2.0, ink(band))
+}
+
+/// Its near side, and the water that laps at it, which rests while everything is `still`.
+pub fn present_front(mut c: ui.canvas.Ctx, p: Pen, still: bool) {
+    near_side(mut c, p, true, rosy(p.dark))
+    let light = if p.dark { 0xBFD3CF } else { 0xFFFFFF }
+    for (i, x, y, long) in [(0u64, 37.0f32, 38.6f32, 25.0f32), (1, 27.0, 41.2, 12.0), (2, 46.0, 42.4, 9.0)] {
+        let drift: ui.canvas.Drift = if still { .Still } else { .Breathe { period_ns: 3_200_000_000 + i * 700_000_000, low: 0.15 } }
+        c.line(pt(p, x - long, y), pt(p, x + long, y), ui.canvas.StrokeStyle { width: 1.3 * p.f, ink: ui.Color.from_rgb(light, if p.dark { 0.3 } else { 0.5 }), caps: ui.CAP_ROUND, drift })
+    }
+}

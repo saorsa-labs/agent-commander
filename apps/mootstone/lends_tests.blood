@@ -210,7 +210,14 @@ test "a card that comes to mean another agent of the same person has to stand ag
         if h.people.find_index({ p => p.id == "u-rowan" }) is .Some(i) { h.people[i].agents.push("b-rowan") }
         s.home = .Some(move h)
     }
-    s.talks.push(home.letters.Talk { agent: "b-rowan", newest: 9, lines: [home.act.Line { id: 9, mine: false, to: "", text: "hello", at_ms: s.unix_ms, state: "" }] })
+    // x0x has not heard that one since it started, so nothing goes to it.
+    let talk = home.letters.Talk { agent: "b-rowan", newest: 9, lines: [home.act.Line { id: 9, mine: false, to: "", text: "hello", at_ms: s.unix_ms, state: "" }] }
+    assert (says(s).ok() ?? "").contains("their agent a-rowan.")
+    if std.mem.take(mut s.home) is .Some(h) {
+        if h.people.find_index({ p => p.id == "u-rowan" }) is .Some(i) { h.people[i].sure.push("b-rowan") }
+        s.home = .Some(move h)
+    }
+    s.talks.push(move talk)
     mootstone.pages.agree(mut s, true)
     assert s.jobs.is_empty() && s.lends.card.is_some()
     s.now_ms += mootstone.shore.DWELL_MS
@@ -427,4 +434,16 @@ test "the program goes on for your own machines when nothing is lent" {
     b.own = .Some(home.lend.Own { on: false, problem: .None })
     hear(mut s, b)
     assert !s.kept.lends
+}
+
+test "a model from an unlinked agent claims no more than is known, and can be asked about" {
+    let s = mootstone.shore.State {}
+    s.take(home.model.make(home.demo.restarted(), home.demo.NOW), "20:41")
+    let id = home.lend.offer_of("g8")
+    s.lends.book = .Some(home.lend.Book { here: true, runs: true, ways: .Some(home.lend.Ways { on: true, file: upkeep.steps.ways(std.os.target()) }), offers: [home.lend.Offer { id: id.clone(), lender: "7be1d20c55aa", ends: home.demo.NOW + 86_400 }] })
+    s.go_to(.Share("g8"))
+    assert mootstone.shore.marks(s) == "~" && mootstone.shore.title(s) == .Some(("Lantern", "in Lantern's name"))
+    assert says_so(s, "Lantern lends you a model, if the share is theirs.") && !says_so(s, "Only Lantern can end it") && can(s, .Model(.See(id)))
+    s.go_to(.Person("7be1d20c55aa"))
+    assert mootstone.shore.page(s).any({ b => b is .Row(t, _) && t.contains("Lantern lends you a model, if the share is theirs.") }) && mootstone.shore.marks(s) == "~"
 }

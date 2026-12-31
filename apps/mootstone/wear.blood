@@ -1,0 +1,254 @@
+/// Wearing a look: the changed MootStone runs in the place of the plain one, with the same memory, until you put it
+/// back. The plain one always starts first. It lets the look go on alone once that has drawn itself, and stays when
+/// it does not, or when the look was made for another version, or ended badly twice.
+///
+///     changes/worn.json          which look is worn, and how it went
+///     changes/ID/bin/*.app       the look's program, dressed as an app, so that it has the name and the picture
+namespace mootstone.wear
+
+@derive(Eq, Show, std.Json)
+pub struct Worn {
+    /// The look, or `""` for none.
+    pub id: str = ""
+    /// What was worn before a look of a friend, which lies on plain MootStone alone. It comes back when that one goes.
+    pub before: str = ""
+    /// It was started, and has not drawn itself yet.
+    pub begun: bool = false
+    /// How often it ended without saying so.
+    pub fell: u64 = 0
+    /// It was put on just now, and not at the start of the app.
+    pub fresh: bool = false
+    /// It runs in a process of its own beside this window, and not in its place.
+    pub apart: bool = false
+    /// The number of its program while it runs.
+    pub pid: u32 = 0
+    /// The version of MootStone that this was worn in.
+    pub at: str = ""
+    /// Those that do not go with this version, and what MootStone does by itself now.
+    pub rests: Vec<mootstone.lasting.Rest> = []
+    pub gone: Vec<str> = []
+    /// You have not answered yet what is to become of them.
+    pub untold: bool = false
+}
+
+/// What came through to the version `at` is worn there.
+fn Worn.of(c: mootstone.lasting.Carried, at: str) -> Worn { Worn { id: c.id.clone(), before: c.before.clone(), at: at.clone(), rests: c.rests.clone(), gone: c.gone.clone(), untold: !c.rests.is_empty() || !c.gone.is_empty() } }
+
+/// Nothing is worn, and what rests goes on resting.
+fn Worn.bare(w: Worn) -> Worn { Worn { before: w.before.clone(), at: w.at.clone(), rests: w.rests.clone(), gone: w.gone.clone(), untold: w.untold, ..Worn {} } }
+
+/// The same with this look on, which is for the version `at`. Whatever was worn in another one and was not carried over
+/// rests from now on, and is not forgotten.
+fn Worn.with(w: Worn, own: str, id: str) -> Worn needs { std.sys.Fs } {
+    let n = w.bare()
+    n.id = id.clone()
+    n.before = if !guest(own, id) { "" } else if w.id.is_empty() || guest(own, w.id) { w.before.clone() } else { w.id.clone() }
+    let at = if mootstone.bench.read(own, id) is .Some(a) { a.at.clone() } else { "" }
+    if !at.is_empty() && at != w.at {
+        for x in mootstone.lasting.stack(own, w) { if !n.rests.any({ r => r.id == x }) { n.rests.push(mootstone.lasting.Rest { id: x.clone(), why: "It is for another version of MootStone." }) } }
+        n.at = at
+        n.before = ""
+    }
+    n.rests.retain({ r => r.id != id })
+    n
+}
+
+/// What to do at the start.
+@derive(Eq, Show)
+pub enum First {
+    /// MootStone without a look, and why, if there is something to say.
+    Plain(str)
+    On(str)
+    /// Why the look of a friend is not on any more, or `""`. What was worn before it is.
+    Back(str, str)
+    /// This is another version than the one in which they were worn, and they are still to be carried over.
+    Carry
+}
+
+fn guest(own: str, id: str) -> bool needs { std.sys.Fs } { !id.is_empty() && mootstone.bench.read(own, id) is .Some(a) && a.guest }
+
+/// How long a look may take to draw itself.
+const DRAW_MS: u64 = 8_000
+/// How often one that runs apart may stop before it is left off.
+const MOST_STOPS: u64 = 2
+
+fn place(own: str) -> str { std.path.join(own, "changes/worn.json") }
+
+pub fn read(own: str) -> Worn needs { std.sys.Fs } { if own.is_empty() { return Worn {} }; try { std.json.decode<Worn>(std.sys.Fs.read_text(place(own))?)? } catch { _ => Worn {} } }
+
+fn write(own: str, w: Worn) -> bool needs { std.sys.Fs } { !own.is_empty() && (try std.sys.Fs.write_atomic(place(own), std.bytes.of_str(std.json.encode(w)))).is_ok() }
+
+/// What the plain one does at its start: the look to put on, or why there is none. `at` is the code of this version.
+pub fn first(own: str, at: str) -> First needs { std.sys.Fs } {
+    mootstone.lasting.mend(own)
+    let w = read(own)
+    if w.id.is_empty() && w.before.is_empty() && w.rests.is_empty() { return .Plain("") }
+    // Without its code nothing can be said of a version, so all stays as it is until there is some.
+    if at.is_empty() { return .Plain(if w.id.is_empty() { "" } else { "Your look waits, because this MootStone was not told where its code is." }) }
+    // From before this was written down.
+    if w.at.is_empty() && mootstone.bench.read(own, w.id) is .Some(a) { w.at = a.at.clone() }
+    if w.at != at {
+        let .Some(n) = mootstone.lasting.turn(own, w, at) else { return .Carry }
+        w = n
+        if !write(own, w) { return .Plain("Your look could not be put on, because the disk is full.") }
+    }
+    // Only when it is written down which ones are worn here do they take their places.
+    mootstone.lasting.bring(own, at)
+    let all = mootstone.bench.all(own, "")
+    if w.id.is_empty() { return worn_before(own, w, all, "") }
+    let one = all.find({ a => a.id == w.id })
+    let name = if one is .Some(a) { "\"${mootstone.changing.name(a)}\"" } else { "Your look" }
+    let why = if w.begun || w.fell > (if w.apart { MOST_STOPS } else { 1 }) { "$name did not go well, so this is MootStone without it." } else if one is .Some(a) && a.quick && a.stage is .Ready && a.at == at && (!a.guest || a.apart) { "" } else { "$name was made for another version of MootStone. You can ask for it again." }
+    if why.is_empty() { return .On(w.id.clone()) }
+    worn_before(own, w, all, why)
+}
+
+/// The look on top is off. Whatever was worn before a friend's comes back.
+fn worn_before(own: str, w: Worn, all: Vec<mootstone.bench.Alter>, why: str) -> First needs { std.sys.Fs } {
+    let n = Worn { before: "", ..w.bare() }
+    let one = all.find({ a => a.id == w.before && a.quick && !a.guest && a.stage is .Ready && a.at == w.at })
+    if one is .Some(a) { n.id = a.id.clone(); n.apart = a.apart }
+    let _ = write(own, n)
+    if n.id.is_empty() { .Plain(why.clone()) } else { .Back(n.id.clone(), why.clone()) }
+}
+
+/// The look has drawn itself.
+pub fn well(own: str, id: str) needs { std.sys.Fs, std.sys.Process } { let w = read(own); if w.id == id && w.begun { w.begun = false; w.fresh = false; w.pid = std.sys.Process.pid(); let _ = write(own, w) } }
+
+/// A look is put on that runs apart: `begun`. Then it has drawn itself, or it stopped.
+pub fn begun(own: str, id: str) needs { std.sys.Fs } { let was = read(own); let _ = write(own, Worn { begun: true, fell: if was.id == id { was.fell } else { 0 }, apart: true, ..was.with(own, id) }) }
+pub fn drew(own: str, id: str) needs { std.sys.Fs } { let w = read(own); if w.id == id && w.begun { w.begun = false; let _ = write(own, w) } }
+/// False when it stopped too often, and is not worn any more.
+pub fn stopped(own: str, id: str) -> bool needs { std.sys.Fs } {
+    // Nothing is kept in an invented home.
+    if own.is_empty() { return true }
+    let w = read(own)
+    if w.id != id { return false }
+    w.fell += 1
+    w.begun = false
+    let on = w.fell <= MOST_STOPS
+    let _ = write(own, if on { w } else { w.bare() })
+    on
+}
+pub fn none(own: str) -> bool needs { std.sys.Fs } { write(own, read(own).bare()) }
+/// You took it off, so what was before it does not come back by itself.
+pub fn forget(own: str) needs { std.sys.Fs } { let w = read(own); if !w.before.is_empty() { let _ = write(own, Worn { before: "", ..w }) } }
+
+/// Puts on what another machine of yours wears, which is ready for the version `at`. What was worn stays in the list.
+pub fn came(own: str, c: mootstone.bench.Came, at: str) -> bool needs { std.sys.Fs } {
+    let was = read(own)
+    let c = c.clone()
+    let news = was.untold || !c.got.gone.is_empty() || c.got.rests.any({ r => !was.rests.any({ x => x.id == r.id }) })
+    // What rests only here goes on resting.
+    for r in was.rests { if r.id != c.got.id && !c.got.rests.any({ x => x.id == r.id }) && !worn_on(own, c.got).contains(r.id) { c.got.rests.push(r.clone()) } }
+    write(own, Worn { begun: was.begun && c.got.id == was.id, pid: was.pid, untold: news, apart: mootstone.bench.read(own, c.got.id) is .Some(a) && a.apart, ..Worn.of(c.got, at) })
+}
+
+fn worn_on(own: str, c: mootstone.lasting.Carried) -> Vec<str> needs { std.sys.Fs } { [a.id.clone() for a in mootstone.lasting.worn(own, Worn { id: c.id.clone(), before: c.before.clone() })] }
+
+/// The look `id` runs on, because the one that was to take its place did not start.
+pub fn stays(own: str, id: str) needs { std.sys.Fs, std.sys.Process } { let w = read(own); if !id.is_empty() && w.id.is_empty() { let _ = write(own, Worn { pid: std.sys.Process.pid(), ..w.with(own, id) }) } }
+
+/// You have been told what rests, and what MootStone does by itself now.
+pub fn told(own: str) needs { std.sys.Fs } { let w = read(own); w.untold = false; w.gone = []; let _ = write(own, w) }
+
+/// The look was closed as it should be.
+pub fn closed(own: str, id: str) needs { std.sys.Fs } { let w = read(own); if w.id == id { w.fell = 0; w.pid = 0; let _ = write(own, w) } }
+
+/// Whether the look that is worn runs already. Then it comes to the front.
+pub fn here(own: str) -> bool needs { std.sys.Fs, desktop.Native } { let w = read(own); !w.id.is_empty() && w.pid != 0 && desktop.bring(w.pid, "/changes/${w.id}/bin/") }
+
+/// How the program is started: which one, with what, and which one is the plain one.
+pub struct Start { pub own: str, pub plain: str, pub args: Vec<str> }
+
+/// What the plain one was started with, without what is only for a look.
+pub fn args(all: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let skip = false
+    for a in all {
+        if skip { skip = false; continue }
+        if a == "--worn" || a == "--plain" || a == "--size" { skip = true; continue }
+        if a == "--wake" { continue }
+        out.push(a.clone())
+    }
+    out
+}
+
+/// The program that takes this one's place, in a window as big.
+fn again(program: str, s: Start, more: [str], size: (u64, u64), awake: bool) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = s.args.clone()
+    for x in more { cmd.args.push(x.clone()) }
+    cmd.args.push("--size")
+    cmd.args.push("${size.0}x${size.1}")
+    if awake { cmd.args.push("--wake") }
+    cmd
+}
+
+/// Puts this look on and waits until it is there. When it does not come it is false, and what was worn
+/// before is still worn, unless that was this same one.
+pub fn on(s: Start, id: str, fresh: bool, size: (u64, u64), awake: bool) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    // What a friend made never runs in the place of this program.
+    if guest(s.own, id) { return false }
+    let was = read(s.own)
+    let back = if was.id == id { was.bare() } else { was.clone() }
+    if !write(s.own, Worn { begun: true, fell: if was.id == id { was.fell + 1 } else { 1 }, fresh, ..was.with(s.own, id) }) { return false }
+    let cmd = again(dressed(s, id), s, ["--worn", id.clone(), "--plain", s.plain.clone()], size, awake)
+    let kid = try { std.sys.spawn_io(cmd, x0x_base.upgrade.detached_spawn_options())? } catch { _ => { let _ = write(s.own, back); return false } }
+    let until = std.sys.Clock.now() / 1_000_000 + DRAW_MS
+    while std.sys.Clock.now() / 1_000_000 < until {
+        if !read(s.own).begun {
+            match (move kid).detach() {
+                .Ok(_) => return true
+                .Err(std.sys.IoDetachError { child: c, .. }) => { (move c).abort(); let _ = write(s.own, back); return false }
+            }
+        }
+        if !((try kid.try_wait()) is .Ok(.None)) { break }
+        let _ = try std.tasks.sleep(std.time.millis(30))
+    }
+    kid.abort()
+    let _ = write(s.own, back)
+    false
+}
+
+/// Goes back to the plain one.
+pub fn off(s: Start, size: (u64, u64), awake: bool) -> bool needs { std.sys.Fs, std.sys.Process } { gives_way(s, Worn { before: "", ..read(s.own).bare() }, size, awake) }
+
+/// Goes back to the plain one, which puts on the look of a friend beside itself.
+pub fn over(s: Start, id: str, size: (u64, u64), awake: bool) -> bool needs { std.sys.Fs, std.sys.Process } { gives_way(s, Worn { apart: true, fresh: true, ..read(s.own).with(s.own, id) }, size, awake) }
+
+fn gives_way(s: Start, now: Worn, size: (u64, u64), awake: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let was = read(s.own)
+    // First, because the plain one looks there what to put on.
+    if !write(s.own, now) { return false }
+    let well = (try x0x_base.upgrade.spawn_detached(again(s.plain, s, [], size, awake))).is_ok()
+    if !well { let _ = write(s.own, was) }
+    well
+}
+
+/// The program of a look. When the plain one is an app, the look is one too: macOS shows its name and its picture, and
+/// closes a program that uses the microphone without having said why it does.
+fn dressed(s: Start, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let bare = mootstone.bench.program(s.own, id)
+    let at = s.plain.rfind(".app/Contents/MacOS/") ?? return bare
+    let from = "${s.plain[..at]}.app/Contents"
+    let to = "${mootstone.bench.folder(s.own, id)}/bin/MootStone.app/Contents"
+    let exe = "$to/MacOS/${s.plain[at + 20..]}"
+    if std.sys.Fs.exists(exe) ?? false { return exe }
+    try {
+        std.sys.Fs.make_dir_all("$to/MacOS")?
+        // Under a name of its own, so that the system never opens it in place of the plain one.
+        let plist = std.sys.Fs.read_text("$from/Info.plist")?
+        std.sys.Fs.write_atomic("$to/Info.plist", std.bytes.of_str(renamed(plist)))?
+        if std.sys.Fs.exists("$from/Resources") ?? false { mootstone.bench.copy("$from/Resources", "$to/Resources")? }
+        mootstone.bench.copy(bare, exe)?
+        exe
+    } catch { _ => { let _ = try std.sys.Fs.remove_tree("${mootstone.bench.folder(s.own, id)}/bin/MootStone.app"); bare } }
+}
+
+/// The same list with `.look` at the end of the app's own name for the system.
+fn renamed(plist: str) -> str {
+    let key = plist.find("<key>CFBundleIdentifier</key>") ?? return plist.clone()
+    let end = plist[key..].find("</string>") ?? return plist.clone()
+    "${plist[..key + end]}.look${plist[key + end..]}"
+}

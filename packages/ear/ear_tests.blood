@@ -1,0 +1,143 @@
+namespace ear.tests
+
+/// Stands in for the real program: a small script that takes its place, and `/bin/sh` that of the program.
+fn pretend(script: str) -> (str, str) needs { std.sys.Fs, std.sys.Clock } {
+    let dir = "/tmp/mootstone-ear-${std.sys.Clock.now()}"
+    assert try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write("$dir/ear.sh", std.bytes.of_str(script))?; true } catch { _ => false }
+    (dir.clone(), "$dir/ear.sh")
+}
+
+fn wait(mut e: ear.Ear, n: u64, now: u64 = 1_000) -> Vec<ear.Heard> needs { std.sys.Process, std.sys.Clock } {
+    let out: Vec<ear.Heard> = []
+    for _ in 0..500 {
+        for h in move e.look(now) { out.push(move h) }
+        if out.len() >= n { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    out
+}
+
+fn hex(all: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for x in all { out.push_hex(x.to_u64(), 2, .Lower) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@target(os: "macos", os: "linux")
+test "it is handed sound in the way that it reads, and what it says comes back" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        // Three samples are 9 + 5 + 12 + 5 bytes.
+        let (dir, script) = pretend("echo ready\nhead -c 31 > \"$$0.got\"\necho 'part 1 it is'\nprintf 'said 1 it is caf\\303'\nsleep 0.1\nprintf '\\251\\n'\ncat > /dev/null\n")
+        let e = ear.Ear.none()
+        assert e.look(0) == [] && !e.runs()
+        assert e.wake("/bin/sh", script, 1_000) == "" && e.runs()
+        e.begin(1_000)
+        e.hand([0.5, -0.25, 0.0])
+        e.end(1_000)
+        // What it had heard so far does not matter once they have finished.
+        assert wait(mut e, 1) == [.Said("it is café")]
+        e.stop()
+        assert !e.runs()
+        (move e).close()
+        let got = std.sys.Fs.read("$script.got")?
+        assert hex(got) == "420400000001000000530c0000000000003f000080be000000004500000000"
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "what was dropped is never heard of, and the next is" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (dir, script) = pretend("echo ready\necho 'part 1 no'\necho 'said 1 no'\necho 'part 2 yes'\ncat > /dev/null\n")
+        let e = ear.Ear.none()
+        assert e.wake("/bin/sh", script, 1_000) == ""
+        e.begin(1_000)
+        e.drop()
+        e.begin(1_000)
+        assert wait(mut e, 1) == [.Part("yes")]
+        (move e).close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "one that ends, never answers, or cannot read its model says so once" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        for (script, says) in [("exit 1\n", "stopped"), ("echo ready\necho 'part 1 x'\ncat > /dev/null\n", "did not answer")] {
+            let (dir, at) = pretend(script)
+            let e = ear.Ear.none()
+            assert e.wake("/bin/sh", at, 1_000) == ""
+            e.begin(1_000)
+            let later: u64 = if says.contains("answer") { assert wait(mut e, 1) == [.Part("x")]; 30_000 } else { 1_000 }
+            e.end(1_000)
+            let all = wait(mut e, 1, later)
+            assert all.len() == 1 && (if all[0] is .Failed(w) { w.contains(says) } else { false })
+            assert e.look(later) == []
+            (move e).close()
+            std.sys.Fs.remove_tree(dir)?
+        }
+        let e = ear.Ear.none()
+        assert e.wake("/nowhere/mootstone-ear", "x", 1_000).contains("could not be started") && !e.runs()
+        e.begin(1_000)
+        assert e.look(1_000).len() == 1
+        (move e).close()
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "it is ended when nobody speaks for a while, and not while somebody does" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (dir, script) = pretend("echo ready\necho 'part 1 x'\ncat > /dev/null\n")
+        let e = ear.Ear.none()
+        assert e.wake("/bin/sh", script, 1_000) == ""
+        e.begin(1_000)
+        assert wait(mut e, 1) == [.Part("x")]
+        let _ = e.look(400_000)
+        assert e.runs()
+        e.drop()
+        let _ = e.look(400_000)
+        assert !e.runs()
+        (move e).close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a model that does not work is told of at once, also when nobody speaks" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (dir, script) = pretend("echo 'bad 0 gguf load error'\nexit 1\n")
+        let e = ear.Ear.none()
+        assert e.wake("/bin/sh", script, 1_000) == ""
+        assert wait(mut e, 1) == [.Broken]
+        let _ = e.look(1_000)
+        assert !e.runs() || e.look(1_000) == []
+        (move e).close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a processor that is too old is not the fault of the model" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (dir, script) = pretend("echo old\nexit 1\n")
+        let e = ear.Ear.none()
+        assert e.wake("/bin/sh", script, 1_000) == ""
+        assert wait(mut e, 1) == [.Old]
+        (move e).close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "words that waited for a slow start are not given up the moment it is ready" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (dir, script) = pretend("echo ready\nhead -c 14 > /dev/null\nsleep 0.2\necho 'said 1 at last'\ncat > /dev/null\n")
+        let e = ear.Ear.none()
+        assert e.wake("/bin/sh", script, 1_000) == ""
+        e.begin(1_000)
+        e.end(2_000)
+        assert wait(mut e, 1, 40_000) == [.Said("at last")]
+        (move e).close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

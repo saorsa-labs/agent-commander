@@ -1,0 +1,210 @@
+/// Runs a program apart from this app: in its own process, inside the sandbox of the system, and spoken with only
+/// over a pipe. Whatever happens to it, this app reads a bounded amount at a time and never waits for it. Only at the end,
+/// when the window has gone, does it give it half a second.
+///
+/// What the sandbox does not do: neither macOS nor Linux limits here how much memory it takes. On macOS a program
+/// that hangs goes on when this app is killed, because nobody is left to end it. One that only waits for its input
+/// ends by itself, and on Linux the sandbox ends it. A program that it started itself and that leaves its process group
+/// is not ended on macOS either. All of them stay in the sandbox.
+namespace ext_host
+
+/// The program in the folder of an extension.
+pub const PROGRAM: str = "bin/panel"
+
+/// How long it may take to end after it was asked to.
+const ENDING_NS: u64 = 500_000_000
+/// How long it may take before that to hear what you typed last, in steps.
+const HEARD_NS: u64 = 25_000_000
+const HEARD_TURNS: u64 = 12
+/// How much of the end of its error output is kept.
+const KEPT: u64 = 1_500
+/// How much can wait for it: a few fields full of text.
+const MOST_WAITING: u64 = 262_144
+/// How many lines of a view are drawn, and how many characters of one.
+const MOST_LINES: u64 = 400
+const MOST_CHARS: u64 = 2_000
+
+const NO_SANDBOX: str = "This system has no sandbox that MootStone can use yet, so it was not started."
+
+/// Finds out whether the sandbox works here, and what to start. It runs two small programs and may take a moment, so
+/// it is not for the window's own thread. `dir` is the folder of the extension, which it can read. `keep` is where
+/// this app keeps such things: each folder gets one of its own there, the only one that it can write.
+pub fn prepare(os: std.os.Os, dir: str, keep: str, program: str = PROGRAM, args: Vec<str> = []) -> std.Result<std.sys.Command, str> needs { std.sys.Fs, std.sys.Process } {
+    if x0x_base.sandbox.backend_for_os(os) is .WindowsUnsupported { return .Err(NO_SANDBOX) }
+    if keep.is_empty() { return .Err("There is no folder of this app to keep its files in.") }
+    let real = try { std.sys.Fs.resolve(dir)? } catch { _ => return .Err("The folder was not found.") }
+    if !(std.sys.Fs.exists(std.path.join(real, program)) ?? false) { return .Err("There is no $program in that folder.") }
+    try {
+        let _ = x0x_base.sandbox.probe_backend(os, keep)?
+        let own = std.path.join(keep, own_name(real))
+        .Ok(x0x_base.sandbox.build_command(x0x_base.sandbox.build_invocation_for_os(os, real, own, program, args)?))
+    } catch {
+        x0x_base.sandbox.SandboxError.UnsupportedPlatform(_) => .Err(NO_SANDBOX)
+        x0x_base.sandbox.SandboxError.MissingPrimitive { instructions, .. } => .Err("The sandbox is missing, so it was not started. $instructions")
+        x0x_base.sandbox.SandboxError.ProbeFailed { instructions, .. } => .Err("The sandbox does not work here, so it was not started. $instructions")
+        x0x_base.sandbox.SandboxError.UnsafePath(_) => .Err("The name of that folder cannot be used.")
+        x0x_base.sandbox.SandboxError.IoError(_) => .Err("Its folder could not be made ready.")
+    }
+}
+
+/// The name of its own folder. Two extensions never share one.
+pub fn own_name(real: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(real).view_of()))[0..32].clone() }
+
+pub struct Apart {
+    priv kid: Vec<std.sys.IoChild> = []
+    priv talk: ext_wire.session.Session
+    priv complaint: str = ""
+    /// What it could not be handed yet, because its pipe is full.
+    priv rest: Vec<u8> = []
+    /// The view as it may be drawn: without what cannot be seen, and within the limits. None when it has none.
+    pub shows: Option<ext_wire.session.View> = .None
+}
+
+/// Starts it. This belongs on the main thread: on Linux it ends together with the thread that started it.
+pub fn start(cmd: std.sys.Command, now_ms: u64) -> Apart needs { std.sys.Process } {
+    let a = Apart { talk: ext_wire.session.Session.new(now_ms) }
+    try { a.kid.push(std.sys.spawn_io(cmd, x0x_base.sandbox.talk_spawn_options())?) } catch { _ => a.talk.end(.WontStart("It could not be started.")) }
+    a.send()
+    a
+}
+
+/// None at all, until one is started.
+pub fn nobody() -> Apart { Apart { talk: ext_wire.session.Session.new(0) } }
+
+/// One that was never started, and why.
+pub fn never(why: str) -> Apart {
+    let a = nobody()
+    a.talk.end(.WontStart(why.clone()))
+    a
+}
+
+pub fn Apart.stands(a: Apart) -> ext_wire.session.Stands { a.talk.stands.clone() }
+
+/// Only for tests: kills it, as the system does when it runs out of memory.
+pub fn Apart.kill(a: Apart) needs { std.sys.Process } { if !a.kid.is_empty() { let _ = try std.sys.Process.kill(a.kid[0].pid().to_u64(), 9) } }
+
+/// The end of what it wrote to its error output, for whoever makes it. Never for the page.
+pub fn Apart.complained(a: Apart) -> str { a.complaint.clone() }
+
+/// Lets it say what it has to say by now, and judges it. Never waits. True when there is something new to draw.
+pub fn Apart.turn(mut a: Apart, now_ms: u64) -> bool needs { std.sys.Process } {
+    if a.kid.is_empty() { return false }
+    let into = std.bytes.Bytes.new()
+    // Bounded, so that a flood cannot hold the window.
+    for _ in 0..64 {
+        if a.talk.gone() { break }
+        into.clear()
+        let n = try { a.kid[0].read_stdout_within(mut into, 0)? } catch { e => { if !(e.kind is .TimedOut) { a.talk.end(.Ended) }; break } }
+        if n == 0 { a.talk.end(.Ended); break }
+        a.talk.hear(into.view_of(), now_ms)
+    }
+    a.complain()
+    a.talk.tick(now_ms)
+    a.send()
+    if a.talk.gone() { a.shows = .None; release(move std.mem.take(mut a.kid)); return true }
+    if a.talk.view is .Some(v) && !(a.shows is .Some(w) && w.number == v.number) { a.shows = .Some(tidy(v)); return true }
+    false
+}
+
+/// Presses a button, or a square of a board. False when there is no such thing any more.
+pub fn Apart.press(mut a: Apart, id: str, now_ms: u64) -> bool needs { std.sys.Process } { let done = a.talk.press(id, now_ms); a.send(); done }
+pub fn Apart.square(mut a: Apart, id: str, index: u64, now_ms: u64) -> bool needs { std.sys.Process } { let done = a.talk.square(id, index, now_ms); a.send(); done }
+/// A field holds this now. It is handed on after a pause.
+pub fn Apart.write(mut a: Apart, id: str, text: str, now_ms: u64) { a.talk.write(id, text, now_ms) }
+/// Enter was pressed in it.
+pub fn Apart.enter(mut a: Apart, id: str, now_ms: u64) needs { std.sys.Process } { let _ = a.talk.enter(id, now_ms); a.send() }
+/// What stands in its fields.
+pub fn Apart.fields(a: Apart) -> Vec<ext_wire.session.Written> { a.talk.fields.clone() }
+/// Its page is in front, or not. Without it there is no beat.
+pub fn Apart.seen(mut a: Apart, yes: bool) { a.talk.seen = yes }
+/// These of your machines it may know of. It is told when they are others than before.
+pub fn Apart.know(mut a: Apart, move all: Vec<ext_wire.page.Machine>) { a.talk.machines = .Some(move all) }
+/// What it has to say on Fae's page, in one line that can be drawn.
+pub fn Apart.line(a: Apart) -> str { x0x_base.text.clean_capped(a.talk.line, ext_wire.page.MOST_LINE) }
+
+/// Tells it what you typed last, asks it to stop, gives it a moment for each, and ends it. Returns how it stood at last.
+pub fn Apart.end(move a: Apart, now_ms: u64) -> ext_wire.session.Stands needs { std.sys.Process } {
+    if a.talk.stands is .Up {
+        let into = std.bytes.Bytes.new()
+        for _ in 0..HEARD_TURNS {
+            if a.talk.gone() || a.talk.heard_all(now_ms) { break }
+            a.send()
+            into.clear()
+            let n = try { a.kid[0].read_stdout_within(mut into, HEARD_NS)? } catch { _ => 0 }
+            if n > 0 { a.talk.hear(into.view_of(), now_ms) }
+        }
+    }
+    if a.talk.stop(now_ms) {
+        a.send()
+        if !a.talk.gone() { let _ = try { a.kid[0].wait_within(ENDING_NS)? } catch { _ => .None } }
+    }
+    a.talk.end(.Stopped)
+    let Apart { kid, talk, .. } = move a
+    release(move kid)
+    talk.stands
+}
+
+/// Never waits. What does not fit into the pipe now goes with the next turn.
+fn Apart.send(mut a: Apart) {
+    a.rest.append_move(a.talk.take_out())
+    // It does not read what it is told.
+    if a.rest.len() > MOST_WAITING { a.talk.end(.NoAnswer); a.rest = []; return }
+    if a.kid.is_empty() || a.rest.is_empty() { a.rest = []; return }
+    match try a.kid[0].write_some(a.rest) {
+        .Ok(n) => a.rest = a.rest[n..].to_vec()
+        .Err(e) => if !(e.kind is .WouldBlock) { a.talk.end(.Ended) }
+    }
+}
+
+/// Ends it, and everything that it started in its group.
+fn release(move kid: Vec<std.sys.IoChild>) needs { std.sys.Process } { for c in move kid { c.abort() } }
+
+fn Apart.complain(mut a: Apart) {
+    let into = std.bytes.Bytes.new()
+    for _ in 0..4 {
+        into.clear()
+        let n = try { a.kid[0].read_stderr_within(mut into, 0)? } catch { _ => 0 }
+        if n == 0 { break }
+        a.complaint.push(std.text.from_utf8_lossy(into.view_of()[n - std.num.min(n, KEPT)..]))
+        if a.complaint.len() > KEPT { a.complaint = a.complaint[a.complaint.floor_char_boundary(a.complaint.len() - KEPT)..].clone() }
+    }
+}
+
+/// Every line of it without what cannot be seen.
+fn lines_of(value: str, mut left: u64) -> str {
+    let out: Vec<str> = []
+    for line in value.split("\n") {
+        if left == 0 { break }
+        left -= 1
+        out.push(x0x_base.text.clean(line, MOST_CHARS))
+    }
+    std.text.join(out, "\n")
+}
+
+/// The view as it may be drawn. A button that would have no words is left out.
+pub fn tidy(v: ext_wire.session.View) -> ext_wire.session.View {
+    let out: Vec<ext_wire.page.Part> = []
+    let left = MOST_LINES
+    for n in v.nodes {
+        match n {
+            // One without words still keeps the buttons before and after it apart.
+            .Text { value, look } => { let text = lines_of(value, mut left); if !text.trim().is_empty() || (!out.is_empty() && out[out.len() - 1] is .Button { .. }) { out.push(.Text { value: text.trim().clone(), look: look }) } }
+            .Button { action_id, label } => {
+                let text = x0x_base.text.clean_capped(label, 40)
+                if !text.is_empty() { out.push(.Button { action_id: action_id.clone(), label: move text }) }
+            }
+            .Board { id, across, squares } => {
+                let all: Vec<ext_wire.page.Square> = []
+                for q in squares { all.push(ext_wire.page.Square { label: x0x_base.text.clean_capped(q.label, 12), look: q.look, still: q.still }) }
+                out.push(.Board { id: id.clone(), across, squares: move all })
+            }
+            .Tick { id, label, on, away } => {
+                let text = x0x_base.text.clean_capped(label, 200)
+                if !text.is_empty() { out.push(.Tick { id: id.clone(), label: move text, on, away: away.clone() }) }
+            }
+            // What stands in it is kept apart from the view.
+            .Field { id, hint, tall, .. } => out.push(.Field { id: id.clone(), value: "", hint: x0x_base.text.clean_capped(hint, 80), tall })
+        }
+    }
+    ext_wire.session.View { number: v.number, title: x0x_base.text.clean_capped(v.title, 60), nodes: move out }
+}

@@ -1,0 +1,44 @@
+namespace local_discovery.tools
+
+test "the usual folders are looked in, also when the app was told of none" {
+    let mac = folders(.MacOs, "/usr/bin:relative::/usr/bin", "/home/fern", "")
+    assert mac[0] == "/usr/bin" && mac.filter({ d => d == "/usr/bin" }).len() == 1 && mac.all({ d => d.starts_with("/") })
+    assert mac.contains("/home/fern/.local/bin") && mac.contains("/opt/homebrew/bin")
+    let win = folders(.Windows, "C:\\Tools;relative;C:half", "C:\\Users\\fern", "C:\\Users\\fern\\AppData\\Roaming")
+    assert win[0] == "C:\\Tools" && win.contains("C:\\Users\\fern\\AppData\\Roaming/npm") && !win.contains("relative") && !win.contains("C:half") && !win.contains("/usr/local/bin")
+    assert folders(.Linux, "", "", "") == ["/opt/homebrew/bin", "/usr/local/bin"]
+}
+
+fn put(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?)?
+}
+
+// On real files, because the pretend ones know nothing of what may be run. Neither does Windows.
+@target(os: "macos", os: "linux")
+test "a tool is found by a program that can be run" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("tools")?
+        defer { let _ = try t.close() }
+        let (a, b) = ("${t.path()}/a", "${t.path()}/b")
+        for name in ["gemini", "claude", "pi", "pi-acp", "real"] { put("$b/$name", 0o755)? }
+        // Many are links to where the program really is.
+        std.sys.Fs.symlink("$b/real", "$b/codex")?
+        std.sys.Fs.symlink("$b/nowhere", "$b/amp")?
+        // Neither a folder, nor a file that cannot be run, is a program.
+        std.sys.Fs.make_dir_all("$a/goose")?
+        put("$b/grok", 0o644)?
+        let got = find(.Linux, [a.clone(), b.clone()])
+        let none = find(.Linux, [])
+        put("$b/goose.exe", 0o644)?
+        let win = find(.Windows, [b.clone()])
+        put("${t.path()}/.nvm/versions/node/v24.0.0/bin/junie", 0o755)?
+        assert look(.Linux, "", t.path(), "").any({ x => x.name == "Junie" })
+        let seen: Vec<(str, bool)> = []
+        for x in got { seen.push((x.name.clone(), x.lacks)) }
+        assert seen == [("Claude Code", true), ("Gemini", false), ("Codex", true), ("Pi", false)]
+        // How each is asked for work: itself, its helper, or not at all.
+        assert got[1].run == ["$b/gemini", "--acp"] && got[1].maker == "Google" && got[1].at > 0 && got[3].run == ["$b/pi-acp"] && got[0].run.is_empty()
+        assert none.is_empty() && win.len() == 1 && win[0].name == "Goose" && win[0].run == ["$b/goose.exe", "acp"]
+    }
+}

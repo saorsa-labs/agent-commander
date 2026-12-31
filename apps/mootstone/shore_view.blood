@@ -4,6 +4,7 @@ namespace mootstone.shore_view
 
 /// The serif face, loaded by `main`.
 pub const SERIF: u8 = ui.FACE_USER
+pub const SERIF_FILE: str = if std.os.target() == .MacOs { "/System/Library/Fonts/NewYork.ttf" } else { "serif" }
 
 const PI: f32 = 3.14159265
 
@@ -26,25 +27,33 @@ fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
 fn at(x: f32, y: f32) -> ui.Insets { ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0) } }
 
+/// The letters for names and headings.
+pub fn fonts<W>(mut r: ui.app.Runner<W, mootstone.shore.Msg>) needs { ui.WindowHost } { r.font(SERIF, SERIF_FILE) }
+
 /// The loch's size in a window of `w` by `h`.
 pub fn loch_size(w: f32, h: f32) -> ui.Size {
     if w >= WIDE { ui.Size { w: std.f32.floor(w * 0.574), h } } else { ui.Size { w, h: std.f32.floor(h * 0.54) } }
 }
 
+/// A page that is about this app, or you, and so about everything.
+fn of_app(t: home.words.Topic) -> bool { match t { .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) | .Files | .You => true, _ => false } }
+
 /// Whether `t` has to do with the open page. Everything else stands back while one is open.
-priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
+fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
     if s.topic is .Each(k) { return k.holds(t) }
+    if t is .Unlinked && s.topic is .Person(id) && h.unlinked.any({ p => p.id == id }) { return true }
     if s.topic is .Together || t is .Together {
         let other = if s.topic is .Together { t } else { s.topic }
-        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Fae | .App | .Can | .Models | .You | .Together => true, _ => false }
+        return match other { .Person(id) | .FaeOf(id) => h.gathered().contains(id), .Space(id) => h.spaces.any({ x => x.id == id && !x.faes.is_empty() }), .Together => true, _ => of_app(other) }
     }
     if s.topic is .FaeOf(id) { return t == s.topic || (t is .Person(p) && p == id) }
-    if t is .FaeOf(id) { return s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || (s.topic is .Person(p) && p == id) }
-    if s.topic is .Fae || s.topic is .App || s.topic is .Can || s.topic is .Models || s.topic is .You || t == s.topic { return true }
+    if t is .FaeOf(id) { return of_app(s.topic) || (s.topic is .Person(p) && p == id) }
+    if of_app(s.topic) || t == s.topic { return true }
     for x in h.shares {
         let linked: Vec<home.words.Topic> = [.Share(x.id.clone()), .Person(x.person.clone())]
         let host = h.machines.find({ m => mootstone.shore.about_machine(m, x) })
         if host is .Some(m) { linked.push(.Machine(m.id.clone())) }
+        if h.unlinked.any({ p => p.id == x.person }) { linked.push(.Unlinked) }
         if !x.theirs { for a in x.agents { linked.push(.Agent(a.clone())) } }
         if linked.contains(s.topic) && linked.contains(t) { return true }
     }
@@ -60,9 +69,18 @@ priv fn near(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) 
 
 /// Something on the loch that opens its page: `w` wide, centred on `x`.
 priv fn thing(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, key: str, ix: u64, x: f32, y: f32, w: f32, topic: home.words.Topic, spoken: str, body: |mut ui.View<mootstone.shore.Msg>| -> ()) {
-    let dim = v.style(ui.Style { opacity: if near(s, h, topic) { 1.0 } else { 0.32 } })
+    seen(s, h, mut v, key, ix, x, y, w, 1.0, 0.0, topic, spoken, body)
+}
+
+/// A number for an id.
+fn own_key(id: str) -> u64 { let n = 0xcbf2_9ce4_8422_2325u64; for b in std.bytes.of_str(id) { n = (n ^ b.to_u64()).wrapping_mul(0x100_0000_01b3) }; n }
+
+/// The same, while `f` of it can be seen, on a bank that can be pulled along when `pitch` is not 0.
+priv fn seen(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, key: str, ix: u64, x: f32, y: f32, w: f32, f: f32, pitch: f32, topic: home.words.Topic, spoken: str, body: |mut ui.View<mootstone.shore.Msg>| -> ()) {
+    let dim = v.style(ui.Style { opacity: f * (if near(s, h, topic) { 1.0 } else { 0.32 }) })
     v.col_at(key, ix, ui.Box { w: .Hug, pad: at(x - w / 2.0, y) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(w), align: .Center, style: dim }) { mut v =>
+            if pitch > 0.0 { pulled(mut v, pitch, .Some(topic.clone())) }
             v.on_click(.Open(topic.clone()))
             v.describe(if topic == s.topic { ui.SELECTED } else { 0u8 }, spoken)
             body(mut v)
@@ -72,7 +90,7 @@ priv fn thing(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<moots
 
 fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
 
-priv fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, k: ui.Color) {
+fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, k: ui.Color) {
     // The shared edge is sharp, so no seam shows down the middle.
     c.tri_solid(a, b, d, k, ui.engine.TRI_SHARP_CA)
     c.tri_solid(a, d, e, k, ui.engine.TRI_SHARP_AB)
@@ -94,24 +112,33 @@ priv fn half(mut c: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, up: bool,
     }
 }
 
-struct Paint { wall: u32, rock: u32, roof: u32, pine: u32, lit: u32, moss: u32, moss2: u32 }
+struct Paint { wall: u32, roof: u32, lit: u32, rock: u32, weed: u32, pine: u32, bark: u32, moss: u32, moss2: u32, heather: u32, mast: u32 }
 
-priv fn paint(dark: bool) -> Paint {
-    if dark { Paint { wall: 0xA9B7B6, rock: 0x54625F, roof: 0x0F181B, pine: 0x101B1E, lit: 0xF6D3B4, moss: 0x2B4247, moss2: 0x1C2E32 } } else { Paint { wall: 0xFCFBF8, rock: 0xD9CDB9, roof: 0x4A6468, pine: 0x37605F, lit: 0xE9B9A6, moss: 0x7E9F98, moss2: 0x5E857F } }
+/// In the light `c`. A window or a lamp has its own.
+priv fn paint(dark: bool, c: loch.Cast) -> Paint {
+    let k = if dark { Paint { wall: 0xA9B7B6, roof: 0x0F181B, lit: 0xF6D3B4, rock: 0x54625F, weed: 0x222E2D, pine: 0x101B1E, bark: 0x3A3631, moss: 0x2F484A, moss2: 0x23383B, heather: 0x5A4850, mast: 0x74827E } } else { Paint { wall: 0xFCFBF8, roof: 0x4A6468, lit: 0xE9B9A6, rock: 0xD9CDB9, weed: 0x8A8B76, pine: 0x37605F, bark: 0x9C7F63, moss: 0x8FAE9F, moss2: 0x6F9489, heather: 0xBC929A, mast: 0x4A6468 } }
+    Paint { wall: c.on(k.wall), roof: c.on(k.roof), rock: c.on(k.rock), weed: c.on(k.weed), pine: c.on(k.pine), bark: c.on(k.bark), moss: c.on(k.moss), moss2: c.on(k.moss2), heather: c.on(k.heather), mast: c.on(k.mast), ..k }
 }
 
-/// A croft, 62 by 40. The windows are lit when its person is here.
-priv fn croft(mut c: ui.canvas.Ctx, dark: bool, here: bool) {
-    let k = paint(dark)
-    let glass = ink(if here { k.lit } else { k.roof })
-    block(mut c, 14.0, 3.0, 6.0, 9.0, ink(k.roof))
-    block(mut c, 6.0, 23.0, 42.0, 17.0, ink(k.wall))
-    block(mut c, 48.0, 23.0, 8.0, 17.0, ink(k.rock))
-    quad(mut c, pt(2.0, 24.0), pt(11.0, 9.0), pt(45.0, 9.0), pt(52.0, 24.0), ink(k.roof))
-    quad(mut c, pt(45.0, 9.0), pt(50.0, 9.0), pt(58.0, 24.0), pt(52.0, 24.0), ink(k.pine))
-    block(mut c, 24.0, 29.0, 7.0, 11.0, ink(k.roof))
-    block(mut c, 11.0, 28.0, 8.0, 7.0, glass)
-    block(mut c, 36.0, 28.0, 8.0, 7.0, glass)
+/// Two mooring posts with a rope between them, 62 by 40. All unlinked agents share them.
+priv fn moorings(mut c: ui.canvas.Ctx, dark: bool, cast: loch.Cast) {
+    let (wood, top, rope) = if dark { (0x5E4D3Bu32, 0x7C6A55u32, 0xA9B7B6u32) } else { (0x8A6F52u32, 0xB79C7Cu32, 0x4A6468u32) }
+    let (wood, top, rope) = (cast.on(wood), cast.on(top), cast.on(rope))
+    for (x, y) in [(16.0f32, 14.0f32), (38.0, 9.0)] {
+        block(mut c, x, y, 8.0, 40.0 - y, ink(wood))
+        block(mut c, x, y, 3.0, 40.0 - y, ink(top))
+        block(mut c, x - 1.5, y - 3.0, 11.0, 4.0, ink(top))
+    }
+    c.quad_bezier(pt(20.0, 20.0), pt(31.0, 34.0), pt(42.0, 16.0), ui.canvas.StrokeStyle { width: 1.8, ink: ink(rope) })
+    c.quad_bezier(pt(42.0, 18.0), pt(50.0, 30.0), pt(56.0, 39.0), ui.canvas.StrokeStyle { width: 1.8, ink: ink(rope) })
+}
+
+/// The colours of a circle without a picture, each dark enough for pale letters.
+const TINTS: [u32; 5] = [0x245B5E, 0x8C4E51, 0x7A6046, 0x4A6468, 0x55704F]
+
+/// The picture you chose for somebody, or the first letters of their name in a colour that comes from their id.
+pub fn face(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, p: home.model.Person, size: f32) {
+    if s.picture(p.id) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, size, .Circle) } else { ui.kit.avatar_initials(mut v, "a", home.words.first(p), size, ink(TINTS[home.names.hue(p.id, TINTS.len())]), ink(0xF9F7F3), .Circle) }
 }
 
 /// Smoke from a chimney, 44 by 44: somebody has written to you and you have not read it yet. The chimney is at
@@ -136,35 +163,110 @@ priv fn smoke(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
     }
 }
 
-priv fn pine(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, k: ui.Color) {
-    c.tri_solid(pt(x, y - h), pt(x + h * 0.22, y - h * 0.5), pt(x - h * 0.22, y - h * 0.5), k, 0)
-    c.tri_solid(pt(x, y - h * 0.72), pt(x + h * 0.32, y), pt(x - h * 0.32, y), k, 0)
+/// Fills what is under a line of points, down to its lowest. They are shares of `rx` to the side of `cx`, and of `ry`
+/// above `y`. A canvas holds 128 triangles and 256 strokes, and leaves out the rest without a word.
+priv fn crest(mut c: ui.canvas.Ctx, line: [(f32, f32)], cx: f32, y: f32, rx: f32, ry: f32, k: ui.Color) {
+    let low = line[0].1
+    for p in line { low = std.f32.min(low, p.1) }
+    let foot = y - low * ry
+    for i in 1..line.len() {
+        let a = pt(cx + line[i - 1].0 * rx, y - line[i - 1].1 * ry)
+        let b = pt(cx + line[i].0 * rx, y - line[i].1 * ry)
+        c.tri_solid(a, b, pt(b.x, foot), k, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+        c.tri_solid(a, pt(b.x, foot), pt(a.x, foot), k, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+}
+
+const ROCK: [(f32, f32); 8] = [(-1.0, 0.0), (-0.97, 0.22), (-0.88, 0.38), (-0.72, 0.34), (0.76, 0.34), (0.86, 0.44), (0.95, 0.24), (1.0, 0.0)]
+const TURF: [(f32, f32); 9] = [(-0.80, 0.30), (-0.66, 0.60), (-0.42, 0.74), (-0.10, 0.98), (0.18, 1.0), (0.44, 0.80), (0.60, 0.66), (0.72, 0.56), (0.82, 0.30)]
+const SHADE: [(f32, f32); 6] = [(0.02, 0.30), (0.16, 0.62), (0.40, 0.68), (0.58, 0.60), (0.70, 0.50), (0.82, 0.30)]
+const SLABS: [(f32, f32); 9] = [(-0.80, 0.28), (-0.64, 0.50), (-0.50, 0.30), (-0.22, 0.26), (-0.04, 0.42), (0.10, 0.24), (0.34, 0.28), (0.52, 0.48), (0.82, 0.28)]
+const BELT: [(f32, f32); 6] = [(-1.04, -0.05), (-0.94, 0.14), (-0.46, 0.07), (0.20, 0.18), (0.92, 0.11), (1.04, -0.05)]
+/// A boulder, or a tuft of heather.
+const HUMP: [(f32, f32); 5] = [(-1.0, 0.0), (-0.66, 0.74), (-0.10, 1.0), (0.56, 0.70), (1.0, 0.0)]
+
+/// The ground of every island, `rx` to each side of `cx` and `ry` high, in water at `y`: turf between pale slabs, a belt of seaweed
+/// where the tide comes, and its image in the water.
+priv fn ground(mut c: ui.canvas.Ctx, k: Paint, cx: f32, y: f32, rx: f32, ry: f32) {
+    half(mut c, cx, y, rx * 0.96, ry * 0.42, false, ui.Color.from_rgb(k.moss2, 0.28))
+    for (line, of) in [(ROCK[..], k.rock), (TURF[..], k.moss), (SHADE[..], k.moss2), (SLABS[..], k.rock), (BELT[..], k.weed)] { crest(mut c, line, cx, y, rx, ry, ink(of)) }
+}
+
+/// A Scots pine: a bare leaning trunk, and flat clouds of needles at the top.
+priv fn pine(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, k: Paint) {
+    c.quad_bezier(pt(x, y), pt(x - h * 0.03, y - h * 0.5), pt(x + h * 0.05, y - h * 0.74), ui.canvas.StrokeStyle { width: h * 0.075, ink: ink(k.bark) })
+    for (dx, up, long, thick) in [(-0.20f32, 0.52f32, 0.12f32, 0.11f32), (0.22, 0.60, 0.13, 0.12), (0.02, 0.70, 0.25, 0.15), (0.03, 0.82, 0.13, 0.17)] {
+        let (cx, cy) = (x + dx * h, y - up * h)
+        c.quad_bezier(pt(cx - long * h, cy), pt(cx, cy - long * h * 0.7), pt(cx + long * h, cy), ui.canvas.StrokeStyle { width: thick * h, ink: ink(k.pine), caps: ui.CAP_ROUND })
+    }
 }
 
 /// An island, 140 by 60, in one of three shapes.
-priv fn isle(mut c: ui.canvas.Ctx, dark: bool, shape: u64) {
-    let k = paint(dark)
-    half(mut c, 70.0, 53.0, 65.0, 6.0, false, ink(k.rock))
-    half(mut c, 70.0, 53.0, 65.0, 18.0, true, ink(k.moss))
-    half(mut c, 94.0, 53.0, 32.0, 10.0, true, ink(k.moss2))
-    let green = ink(k.pine)
+priv fn isle(mut c: ui.canvas.Ctx, dark: bool, cast: loch.Cast, shape: u64) {
+    let k = paint(dark, cast)
+    ground(mut c, k, 70.0, 53.0, 64.0, 18.0)
     match shape {
         0 => {
-            pine(mut c, 38.0, 41.0, 26.0, green)
-            pine(mut c, 50.0, 37.0, 32.0, green)
-            pine(mut c, 61.0, 38.0, 22.0, green)
-            block(mut c, 96.0, 44.0, 40.0, 3.0, green)
-            for x in [104.0f32, 116.0, 128.0] { block(mut c, x, 46.0, 3.0, 8.0, green) }
+            crest(mut c, HUMP, 86.0, 39.5, 9.0, 4.0, ink(k.heather))
+            pine(mut c, 36.0, 42.0, 27.0, k)
+            pine(mut c, 63.0, 37.0, 25.0, k)
+            pine(mut c, 48.0, 39.0, 36.0, k)
+            block(mut c, 100.0, 45.0, 36.0, 2.6, ink(k.pine))
+            for x in [108.0f32, 119.0, 130.0] { block(mut c, x, 46.0, 2.6, 8.0, ink(k.pine)) }
         }
         1 => {
-            pine(mut c, 48.0, 40.0, 17.0, green)
+            crest(mut c, HUMP, 59.0, 39.5, 10.0, 4.4, ink(k.heather))
+            pine(mut c, 40.0, 41.0, 22.0, k)
             quad(mut c, pt(76.0, 40.0), pt(79.0, 14.0), pt(87.0, 14.0), pt(90.0, 40.0), ink(k.wall))
             block(mut c, 78.0, 7.0, 10.0, 8.0, ink(k.lit))
             c.tri_solid(pt(76.0, 7.0), pt(83.0, 1.0), pt(90.0, 7.0), ink(k.roof), 0)
         }
         _ => {
-            c.tri_solid(pt(50.0, 42.0), pt(62.0, 24.0), pt(82.0, 42.0), ink(k.rock), 0)
-            c.tri_solid(pt(82.0, 44.0), pt(92.0, 33.0), pt(104.0, 44.0), ink(k.rock), 0)
+            crest(mut c, HUMP, 71.0, 42.0, 14.0, 17.0, ink(k.rock))
+            crest(mut c, HUMP[2..], 71.0, 42.0, 14.0, 17.0, ui.Color.from_rgb(k.moss2, 0.30))
+            crest(mut c, HUMP, 88.0, 43.0, 8.0, 8.0, ink(k.rock))
+            crest(mut c, HUMP, 50.0, 42.0, 11.0, 5.0, ink(k.heather))
+            crest(mut c, HUMP, 103.0, 44.0, 9.0, 4.0, ink(k.heather))
+        }
+    }
+}
+
+/// A sailing boat at its mooring, with its sail down: its waterline at `x`, `y`, and `h` to the top of the mast.
+priv fn boat(mut c: ui.canvas.Ctx, x: f32, y: f32, h: f32, hull: u32, k: Paint) {
+    let mast = x + h * 0.06
+    quad(mut c, pt(x - h * 0.50, y - h * 0.17), pt(x + h * 0.52, y - h * 0.21), pt(x + h * 0.36, y), pt(x - h * 0.40, y), ink(hull))
+    block(mut c, x - h * 0.16, y - h * 0.27, h * 0.30, h * 0.10, ink(k.wall))
+    half(mut c, x, y, h * 0.42, h * 0.16, false, ui.Color.from_rgb(hull, 0.35))
+    c.line(pt(mast, y - h * 0.2), pt(mast, y - h), ui.canvas.StrokeStyle { width: 0.9, ink: ink(k.mast) })
+    c.line(pt(mast, y - h), pt(x + h * 0.52, y - h * 0.21), ui.canvas.StrokeStyle { width: 0.5, ink: ui.Color.from_rgb(k.mast, 0.6) })
+    c.line(pt(x + h * 0.04, y - h * 0.34), pt(x - h * 0.38, y - h * 0.32), ui.canvas.StrokeStyle { width: h * 0.07, ink: ink(k.rock), caps: ui.CAP_ROUND })
+}
+
+/// Two boats in the strip of water that is always free, between the names on the bank and the first island. One that has
+/// come with a present, at `there`, has the place to itself.
+priv fn boats(mut v: ui.View<mootstone.shore.Msg>, w: f32, horizon: f32, dark: bool, cast: loch.Cast, there: [f32]) {
+    v.canvas_static("boats", ui.Size { w, h: horizon + 96.0 }) { mut c =>
+        let k = paint(dark, cast)
+        for (x, y, h, hull) in [(w * 0.17, horizon + 84.0, 18.0f32, k.wall), (w * 0.87, horizon + 78.0, 15.0, k.heather)] { if !there.any({ t => std.f32.abs(t - x) < 46.0 }) { boat(mut c, x, y, h, hull, k) } }
+    }
+}
+
+/// How large the boat of a present is, and how far below the far bank it lies: under the names, and above the islands.
+const PRESENT: f32 = 0.74
+const PRESENT_Y: f32 = 53.0
+
+/// The small boat with a look that `who` sent you, before their house. `f` of it can be seen.
+priv fn present(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, who: home.model.Person, x: f32, y: f32, f: f32) {
+    let dim = v.style(ui.Style { opacity: f * (if near(s, h, .Person(who.id.clone())) { 1.0 } else { 0.32 }) })
+    let of = ui.Size { w: mootstone.folk.SKIFF_W * PRESENT, h: mootstone.folk.SKIFF_H * PRESENT }
+    let pen = mootstone.folk.Pen { f: PRESENT, dark: s.dark() }
+    v.col_at("present", own_key(who.id), ui.Box { w: .Hug, pad: at(x - of.w / 2.0, y) }) { mut v =>
+        v.stack("boat", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h), style: dim }) { mut v =>
+            v.on_click(.Boat(who.id.clone()))
+            v.describe(0u8, "${who.name} sent you a look. Shows it.")
+            v.canvas_static("back", of) { mut c => mootstone.folk.present_back(mut c, pen) }
+            v.canvas_static("in", of) { mut c => mootstone.folk.present(mut c, pen) }
+            v.canvas("front", of) { mut c, _ => mootstone.folk.present_front(mut c, pen, s.still) }
         }
     }
 }
@@ -181,26 +283,25 @@ priv fn breath(still: bool, n: u64) -> ui.canvas.Drift { if still { .Still } els
 
 const GOLD: (u32, u32) = (0xF3BE78, 0xF6C98A)
 
-/// The island of the Fae, `MOOT_ISLE_W` by `MOOT_ISLE_H`: a ring of standing stones with a light in it. Three layers,
-/// because one canvas holds 256 shapes: the land and the far stones, the light, and the near stones.
-priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool) {
+/// The island of the Fae, `MOOT_ISLE_W` by `MOOT_ISLE_H`: a ring of standing stones with a light in it. In layers:
+/// the land and the far stones, the light, and the near stones.
+priv fn moot(mut v: ui.View<mootstone.shore.Msg>, dark: bool, still: bool, cast: loch.Cast) {
     let size = ui.Size { w: home.place.MOOT_ISLE_W, h: home.place.MOOT_ISLE_H }
     let gold = if dark { GOLD.1 } else { GOLD.0 }
-    let (lit, shade) = (ink(if dark { 0x8D9B97 } else { 0xEFE6D6 }), ink(if dark { 0x46534F } else { 0x9F9079 }))
+    let (lit, shade) = (ink(cast.on(if dark { 0x8D9B97 } else { 0xEFE6D6 })), ink(cast.on(if dark { 0x46534F } else { 0x9F9079 })))
     v.stack("land", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
         v.canvas_static("far", size) { mut c =>
-            let k = paint(dark)
-            half(mut c, 115.0, 66.0, 107.0, 8.0, false, ink(k.rock))
-            half(mut c, 115.0, 66.0, 107.0, 25.0, true, ink(k.moss))
-            half(mut c, 150.0, 66.0, 58.0, 14.0, true, ink(k.moss2))
+            let k = paint(dark, cast)
+            ground(mut c, k, 115.0, 68.0, 107.0, 26.0)
             for (x, y, h, lean) in [(82.0f32, 49.0f32, 25.0f32, 2.0f32), (104.0, 46.0, 31.0, -1.0), (127.0, 46.0, 27.0, 1.5), (148.0, 49.0, 23.0, -2.5)] { menhir(mut c, x, y, h, lean, lit, shade) }
         }
-        v.canvas_static("glow", size) { mut c =>
-            for i in 0..7 {
-                let f = i.to_f32() / 6.0
-                let k = ui.Color.from_rgb(gold, (if dark { 0.05 } else { 0.09 }) + 0.09 * f)
-                half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, 24.0 - 15.0 * f, true, k)
-                half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, 9.0 - 5.0 * f, false, k)
+        // The upper and the lower half apart, because together they are too many triangles for one canvas.
+        for (key, tall, less, up) in [("glow-up", 24.0f32, 15.0f32, true), ("glow-down", 9.0, 5.0, false)] {
+            v.canvas_static(key, size) { mut c =>
+                for i in 0..7 {
+                    let f = i.to_f32() / 6.0
+                    half(mut c, 115.0, 54.0, 56.0 - 44.0 * f, tall - less * f, up, ui.Color.from_rgb(gold, (if dark { 0.05 } else { 0.09 }) + 0.09 * f))
+                }
             }
         }
         v.canvas("near", size) { mut c, _ =>
@@ -257,23 +358,11 @@ priv fn wing(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootst
 /// How far a Fae is on her way to the others. It rests where it is when first asked, so nobody flies only because
 /// the app was opened, and each takes a little longer than the one before her.
 priv fn way(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, who: str, ix: u64, there: bool) -> f32 {
-    let to = if there { 1.0 } else { 0.0 }
-    let slow = ui.motion.Spring { duration: 1.5 + 0.22 * ix.to_f32(), bounce: 0.0 }
-    let now = v.spring("way-$who", to, ui.motion.Token { enter: slow, exit: slow })
-    if s.still { to } else { now }
+    ease(s, mut v, "way-$who", if there { 1.0 } else { 0.0 }, 1.5 + 0.22 * ix.to_f32())
 }
 
 priv fn glide(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, to: f32) -> f32 {
-    let slow = ui.motion.Spring { duration: 1.5, bounce: 0.0 }
-    let now = v.spring(key, to, ui.motion.Token { enter: slow, exit: slow })
-    if s.still { to } else { now }
-}
-
-/// The boat, 78 by 34: you.
-priv fn boat(mut c: ui.canvas.Ctx) {
-    c.line(ui.canvas.Pt.new(26.0, 19.0), ui.canvas.Pt.new(64.0, 3.0), ui.canvas.StrokeStyle { width: 3.0, ink: ink(0x8A6F52) })
-    half(mut c, 39.0, 14.0, 36.0, 17.0, false, ink(0x245B5E))
-    half(mut c, 39.0, 14.0, 36.0, 4.0, false, ink(0xEFE8DB))
+    ease(s, mut v, key, to, 1.5)
 }
 
 /// A Fae's picture. Without her light she is faint: she sleeps, or nobody has introduced her to you.
@@ -285,64 +374,65 @@ priv fn fae(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: 
     }
 }
 
-/// Your own Fae, over your boat. She opens her page, or turns the box to her while something else is open. `gone` is
+/// Your own Fae, over your house. She opens her page, or turns the box to her while something else is open. `gone` is
 /// how far she is on her way to an island; then her light stays here, and still opens her page.
 priv fn mine(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, name: ui.StyleId, gone: f32) {
-    let asks = s.talk.asking()
+    let asks = s.asks()
     let big = home.place.fae_size(size.h)
     let y = home.place.fae_y(size.h)
     if asks {
         // A ring of light spreads from her until she has her answer.
-        v.col("ring", ui.Box { w: .Hug, pad: at(home.place.boat_x(size.w) - big * 0.65, y - big * 0.15) }) { mut v =>
+        v.col("ring", ui.Box { w: .Hug, pad: at(home.place.yours_x(size.w) - big * 0.65, y - big * 0.15) }) { mut v =>
             v.canvas("c", ui.Size { w: big * 1.3, h: big * 1.3 }) { mut c, _ =>
                 c.arc(pt(big * 0.65, big * 0.65), big * 0.6, 0.0, PI * 2.0, ui.canvas.StrokeStyle { width: 2.0, ink: ink(0xE4A24A), drift: if s.still { ui.canvas.Drift.Still } else { ui.canvas.Drift.Breathe { period_ns: 2_400_000_000, low: 0.2 } } })
             }
         }
     }
-    v.col("fae", ui.Box { w: .Hug, pad: at(home.place.boat_x(size.w) - 48.0, y) }) { mut v =>
+    v.col("fae", ui.Box { w: .Hug, pad: at(home.place.yours_x(size.w) - 48.0, y) }) { mut v =>
         v.col("t", ui.Box { w: .Fixed(96.0), align: .Center }) { mut v =>
             v.on_click(.Open(.Fae))
-            v.describe(if s.topic is .Fae { ui.SELECTED } else { 0u8 }, if asks { "Your Fae has a question for you." } else if gone > 0.5 { "Your Fae is out on the loch. Opens her page." } else if s.talk.awake() { "Your Fae. Opens her page." } else { "Your Fae, asleep. Opens her page." })
+            v.describe(if s.topic is .Fae { ui.SELECTED } else { 0u8 }, if asks { "Your Fae has a question for you." } else if gone > 0.5 { "Your Fae is out on the loch. Opens her page." } else if s.awake() { "Your Fae. Opens her page." } else { "Your Fae, asleep. Opens her page." })
             if gone > 0.004 {
                 v.col("p", ui.Box { w: .Fixed(big), h: .Fixed(big), align: .Center, justify: .End }) { mut v => lantern(mut v, s.still, gone * 2.0) }
-            } else { fae(s, mut v, "p", big, s.talk.awake() || asks) }
+            } else { fae(s, mut v, "p", big, s.awake() || asks) }
             v.text("n", if asks { "Fae asks" } else { "Fae" }, name)
         }
     }
 }
 
-/// The dashed edge of something that is not answering.
-priv fn dashes(mut c: ui.canvas.Ctx, w: f32, h: f32, k: ui.Color) {
-    let st = ui.canvas.StrokeStyle { width: 1.5, ink: k, caps: ui.CAP_DASH, dash_period: 7.0, dash_duty: 0.55 }
-    let r = h / 2.0 - 1.0
-    c.line(pt(r + 1.0, 1.0), pt(w - r - 1.0, 1.0), st)
-    c.line(pt(r + 1.0, h - 1.0), pt(w - r - 1.0, h - 1.0), st)
-    c.arc(pt(r + 1.0, h / 2.0), r, PI * 0.5, PI * 1.5, st)
-    c.arc(pt(w - r - 1.0, h / 2.0), r, -PI * 0.5, PI * 0.5, st)
-}
-
-/// A stone's face: sandstone is yours, loch green is theirs.
-priv fn stone(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, w: f32, h: f32, name: str, under: str, theirs: bool, silent: bool, open: bool, face_of: str) {
-    let p = s.palette()
-    let own = s.picture(face_of)
-    let k = if silent { ink(p.ink) } else { ink(if theirs { 0xF9F7F3 } else { 0x213034 }) }
-    let r = h * 0.54
-    let base = ui.Style { radii: .Some(ui.CornerRadii { tl: r, tr: r * 0.9, br: r * 0.78, bl: r * 0.95 }), border_w: if open { 2.0 } else { 0.0 }, border: .Some(ink(p.heather)) }
-    let face = if silent { ui.Style { bg: .Some(ui.Color.from_rgb(p.bg, 0.55)), ..base } } else {
-        ui.Style { gradient: .Some(ui.Gradient { from: ink(if theirs { 0x3F7B7C } else { 0xFBF7EF }), to: ink(if theirs { 0x1D4F52 } else { 0xDACDB8 }), vertical: true }), shadow_blur: 13.0, shadow_dy: 8.0, shadow_alpha: 0.32, ..base }
-    }
-    let look = v.style(face)
-    v.stack("s", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.col("f", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: look }) { mut v =>
-            v.text("n", x0x_base.text.clean_capped(name, std.f32.floor((w - if own.is_some() { 66.0 } else { 22.0 }) / 7.6).to_u64()), v.style(ui.Style { color: .Some(k), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }))
-            if !under.is_empty() { v.text("u", under, v.style(ui.Style { color: .Some(k), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })) }
+/// A share is a rowing boat with a machine or an agent in it. Its paint says whose it is: green like the far bank is
+/// theirs, wood and sand like yours is yours. When it ends soon it says so.
+priv fn share(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, x: home.model.Share, machine: bool, open: bool, bold: ui.StyleId, small: ui.StyleId, told: ui.StyleId) {
+    let pen = mootstone.folk.Pen { dark: s.dark() }
+    let soon = x.days <= 2
+    let size = ui.Size { w: mootstone.folk.SKIFF_W, h: mootstone.folk.SKIFF_H }
+    v.stack("boat", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        v.canvas_static("back", size) { mut c =>
+            mootstone.folk.skiff_back(mut c, pen, x.theirs, if soon { .Some(ink(s.palette().heather)) } else { .None })
+            if open {
+                let st = ui.canvas.StrokeStyle { width: 2.0, ink: ink(s.palette().heather), caps: ui.CAP_ROUND }
+                c.quad_bezier(pt(1.5, 34.0), pt(36.0, 50.0), pt(70.5, 34.0), st)
+            }
         }
-        if silent { v.canvas_static("d", ui.Size { w, h }) { mut c => dashes(mut c, w, h, ink(p.ink)) } }
-        if own is .Some(id) { v.col("own", ui.Box { w: .Hug, pad: at(5.0, h / 2.0 - 13.0) }) { mut v => ui.kit.avatar_image(mut v, "a", id, 26.0, .Circle) } }
+        // The cargo stands with its feet at `foot`, below the near edge, and a little towards the stern.
+        let (cw, ch, f, foot) = if machine { (mootstone.folk.COMPUTER_W, mootstone.folk.COMPUTER_H, 0.6f32, 28.5f32) } else { (mootstone.folk.ROBOT_W, mootstone.folk.ROBOT_H, 0.62f32, 31.0f32) }
+        let of = ui.Size { w: cw * f, h: ch * f }
+        let astern: f32 = if x.theirs { 2.0 } else { -2.0 }
+        v.col("on", ui.Box { pad: at((size.w - of.w) / 2.0 + astern, foot - of.h) }) { mut v =>
+            v.canvas_static("g", of) { mut c =>
+                let pen = mootstone.folk.Pen { f, aboard: true, ..pen }
+                if machine { mootstone.folk.computer(mut c, pen, .Desktop, false) } else { mootstone.folk.robot(mut c, pen, x.id, false) }
+            }
+        }
+        v.canvas_static("front", size) { mut c => mootstone.folk.skiff_front(mut c, pen, x.theirs) }
     }
+    v.text("n", home.words.share_name(x, 13), bold)
+    v.text("w", lasts(x), if soon { told } else { small })
 }
 
-priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool) {
+priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool, cast: loch.Cast) {
+    // There is no light on the water to glitter.
+    if cast.glow < 0.02 { return }
     let top = home.place.horizon(size.h)
     let deep = home.place.shore(size.h) - top
     v.canvas("glints", size) { mut c, _ =>
@@ -350,9 +440,9 @@ priv fn glints(mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, dark: bool) {
             let f = i.to_f32()
             let d = (f * 0.61803) % 1.0
             let y = top + 8.0 + d * d * (deep - 36.0)
-            let x = size.w * loch.SUN_X + ((f * 0.7548) % 1.0 - 0.5) * 2.0 * (8.0 + 62.0 * d)
+            let x = size.w * cast.x + ((f * 0.7548) % 1.0 - 0.5) * 2.0 * (8.0 + 62.0 * d)
             let long = 3.0 + 13.0 * d
-            let k = ui.Color.from_rgb(if dark { 0xDCEBE6 } else { 0xFFFFFF }, 0.18 + 0.14 * d)
+            let k = ui.Color.from_rgb(cast.on(if dark { 0xDCEBE6 } else { 0xFFFFFF }), (0.18 + 0.14 * d) * cast.glow)
             let drift = ui.canvas.Drift.Breathe { period_ns: 3_100_000_000 + i * 170_000_000, low: 0.0 }
             for n in 0..3 {
                 let g = 1.0 - n.to_f32() * 0.3
@@ -424,18 +514,24 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     let dark = s.dark()
     let p = s.palette()
     if !s.loch.is_none() { v.image("water", size, s.loch) }
-    if !s.still { glints(mut v, size, dark) }
+    if !s.still { glints(mut v, size, dark, s.cast) }
     let name = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(21.0, SERIF) })
     let small = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let bold = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
     let told = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let .Some(h) = s.home else { mine(s, mut v, size, bold, 0.0); return }
-    let where = home.place.place(h, size.w, size.h)
+    let where = home.place.place_at(h, size.w, size.h, mootstone.bank.resting(s))
+    let bank = home.place.bank(h, size.w)
+    let row = along(s, h, mut v, bank, where.horizon)
+    // On a very low loch they would lie on the sand.
+    let deep = where.shore > where.horizon + PRESENT_Y + 40.0
+    let brought = [x for x in row.all if deep && mootstone.handing.brings(s, h.people[x.at])]
+    if where.shore > where.horizon + 120.0 { boats(mut v, size.w, where.horizon, dark, s.cast, [x.x for x in brought]) }
     // Those whose house is drawn come first, when there are more than can hover there.
     let met: Vec<str> = []
     if where.moot.is_some() {
-        for x in where.people { if h.gathered().contains(h.people[x.at].id) { met.push(h.people[x.at].id.clone()) } }
-        for id in h.gathered() { if met.len() < home.place.MAX_PEOPLE && !met.contains(id) { met.push(id.clone()) } }
+        for x in where.houses.all { if met.len() < home.place.MAX_FAE && h.gathered().contains(h.people[x.at].id) { met.push(h.people[x.at].id.clone()) } }
+        for id in h.gathered() { if met.len() < home.place.MAX_FAE && !met.contains(id) { met.push(id.clone()) } }
     }
     // Yours hovers in the middle of them. The rest are in the order of their houses.
     let all = met.len() + 1
@@ -451,58 +547,100 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     // From one island to another she goes straight.
     let end = (glide(s, mut v, "mine-x", end.0), glide(s, mut v, "mine-y", end.1))
     let ways: Vec<(u64, Way)> = []
-    // A line of light over the water, from your boat, while something you sent is on its way.
+    // A line of light over the water, from your house, while something you sent is on its way.
     let bound: Vec<ui.canvas.Pt> = []
-    for x in where.people { if mootstone.pages.sending(s, h, .Person(h.people[x.at].id.clone())) { bound.push(pt(x.x, x.y + 88.0)) } }
-    for x in where.machines { if mootstone.pages.sending(s, h, .Machine(h.machines[x.at].id.clone())) { bound.push(pt(x.x + 40.0, x.y - 50.0)) } }
+    for x in row.all { if mootstone.pages.sending(s, h, .Person(h.people[x.at].id.clone())) { bound.push(pt(x.x, where.horizon + 51.0)) } }
+    for x in where.machines { if mootstone.pages.sending(s, h, .Machine(h.machines[x.at].id.clone())) { bound.push(pt(x.x + 24.0, x.y - 70.0)) } }
     if !bound.is_empty() {
         v.canvas("way", size) { mut c, _ =>
             for to in bound {
-                let from = pt(home.place.boat_x(size.w) - 40.0, size.h - 62.0)
+                let from = pt(home.place.yours_x(size.w) - 44.0, size.h - 50.0)
                 let bend = pt((from.x + to.x) / 2.0 - 30.0, (from.y + to.y) / 2.0 + 40.0)
                 c.quad_bezier(from, bend, to, ui.canvas.StrokeStyle { width: 1.4, ink: ui.Color.from_rgb(p.surface, if dark { 0.25 } else { 0.75 }) })
                 c.quad_bezier(from, bend, to, ui.canvas.StrokeStyle { width: 3.0, ink: ink(0xE4A24A), s1: if s.still { 1.0 } else { 0.16 }, tail_feather_px: 30.0, caps: ui.CAP_ROUND, drift: if s.still { ui.canvas.Drift.Still } else { ui.canvas.Drift.Slide { period_ns: 2_600_000_000 } } })
             }
         }
     }
-    for i in 0..where.people.len() {
-        let spot = where.people[i]
-        let who = h.people[spot.at]
-        let letter = mootstone.pages.waiting(s, who).is_some()
-        if letter { v.col_at("chimney", i, ui.Box { w: .Hug, pad: at(spot.x - 31.0 + 5.0, spot.y - 41.0) }) { mut v => smoke(mut v, dark, s.still) } }
-        thing(s, h, mut v, "person", i, spot.x, spot.y, 132.0, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
-            v.stack("house", ui.Box { w: .Fixed(62.0), h: .Fixed(40.0) }) { mut v =>
-                v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => croft(mut c, dark, who.standing.here()) }
-                // In front of the right half, so that the chimney can still be seen.
-                if s.picture(who.id) is .Some(id) { v.col("own", ui.Box { w: .Hug, pad: at(30.0, 8.0) }) { mut v => ui.kit.avatar_image(mut v, "a", id, 32.0, .Circle) } }
+    let f = row.scale
+    let big: f32 = (if f == 1.0 { 21.0 } else if f > 0.8 { 18.5 } else { 16.5 }) + (if s.kept.larger { 5.0 } else { 0.0 })
+    let head = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(big, SERIF) })
+    // Not 0 when the bank goes on beyond its ends.
+    let pitch = if row.left + row.right > 0 { row.pitch } else { 0.0 }
+    v.stack("bank", ui.Box { w: .Fixed(bank), h: .Fixed(where.horizon + 68.0) }) { mut v =>
+        if pitch > 0.0 { pulled(mut v, pitch, .None) }
+        for i in 0..row.all.len() {
+            let spot = row.all[i]
+            let who = h.people[spot.at]
+            // Its own, so that a press stays with the one it began on when somebody new comes.
+            let key = own_key(who.id)
+            let clear = row.seen(spot.x, bank)
+            let wide = std.f32.min(row.pitch - 4.0, 132.0)
+            let letter = mootstone.pages.waiting(s, who).is_some()
+            let call = mootstone.phone.house(s, who.id)
+            if !call.is_empty() { v.col_at("call", key, ui.Box { w: .Hug, pad: at(spot.x - 75.0, spot.y - 72.0 + 40.0 * f), style: v.style(ui.Style { opacity: clear }) }) { mut v => mootstone.phone_view.light(mut v, dark, s.still) } }
+            if letter { v.col_at("chimney", key, ui.Box { w: .Hug, pad: at(spot.x - 26.0 * f, spot.y - 44.0 + 3.0 * f), style: v.style(ui.Style { opacity: clear }) }) { mut v => smoke(mut v, dark, s.still) } }
+            seen(s, h, mut v, "person", key, spot.x, spot.y, wide, clear, pitch, .Person(who.id.clone()), if letter { "${who.name} has written to you. ${home.words.person_line(who)}" } else { home.words.person_line(who) }) { mut v =>
+                let of = ui.Size { w: mootstone.folk.HOUSE_W * f, h: mootstone.folk.HOUSE_H * f }
+                v.stack("house", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
+                    v.canvas_static("c", of) { mut c => mootstone.folk.house(mut c, mootstone.folk.Pen { f, dark, cast: s.cast }, who.id, who.standing.here() || !call.is_empty()) }
+                    // In front of the right half, so that the left chimney, the one that smokes, can still be seen.
+                    chosen(s, mut v, who.id, (mootstone.folk.HOUSE_LEFT + 30.0) * f, 8.0 * f, 32.0 * f)
+                }
+                v.row("nm", ui.Box { w: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
+                    // The piece of the id is small, like the mark, so that the name keeps to one line. A long name is
+                    // written smaller and never cut shorter than elsewhere, because then two could look the same.
+                    let all = home.names.cut(who.name, home.names.LEAST)
+                    let bare = home.names.alone(all)
+                    let tail = "${all[bare.len()..]} ${home.words.mark(who)}"
+                    let tail = if f == 1.0 { tail } else { tail.replace(" · ", "") }.trim().clone()
+                    let fits = (wide - 5.0 - 7.0 * letters(tail).to_f32()) / (0.7 * std.num.max(letters(bare), 1).to_f32())
+                    v.text("n", bare, if fits >= big { head } else { v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(std.f32.max(fits, 12.5), SERIF) }) })
+                    v.text("m", tail, small)
+                }
+                if !call.is_empty() || letter { v.text("w", if call.is_empty() { "wrote to you" } else { call }, told) } else {
+                    let now = home.words.person_state(who)
+                    v.text("w", if f == 1.0 { now } else { now.replace("last here ", "") }, small)
+                }
             }
-            v.text("n", x0x_base.text.clean_capped(who.name, 13), name)
-            v.text("w", if letter { "wrote to you" } else { home.words.person_state(who) }, if letter { told } else { small })
+            // Their Fae is always there once they have shared her. Otherwise she is only hinted at, on their own page.
+            let known = mootstone.pages.their_fae(h, who.id).is_some()
+            let open = s.topic == .Person(who.id.clone()) || s.topic == .FaeOf(who.id.clone())
+            if known || open {
+                let them = home.words.Topic.FaeOf(who.id.clone())
+                let turn = met.find_index({ x => x == who.id })
+                let fay = home.place.THEIR_FAE * (if f == 1.0 { 1.0 } else { 0.84 })
+                let out = way(s, mut v, who.id, i + 1, turn.is_some())
+                // One who leaves, or makes room for another, does not jump.
+                let b = there(where, size, all, seat(turn ?? all / 2, all))
+                let b = (glide(s, mut v, "x-${who.id}", b.0), glide(s, mut v, "y-${who.id}", b.1))
+                let spoken = if known { "${who.name}'s Fae. Opens a talk with her." } else { "${who.name}'s Fae, if there is one. x0x cannot tell." }
+                if out > 0.004 {
+                    ways.push((spot.at, Way { a: (spot.x + home.place.THEIR_FAE_X * f, spot.y - 27.0 * f + fay / 2.0), b, f: out, home: turn.is_none(), from: fay, to: home.place.THERE }))
+                }
+                seen(s, h, mut v, "their-fae", spot.at, spot.x + home.place.THEIR_FAE_X * f, spot.y - 27.0 * f, fay, clear, pitch, them, spoken) { mut v =>
+                    if out > 0.004 {
+                        v.col("p", ui.Box { w: .Fixed(fay), h: .Fixed(fay), align: .Center, justify: .Center }) { mut v => lantern(mut v, s.still, out * 2.0) }
+                    } else { fae(s, mut v, "p", fay, known) }
+                }
+            }
         }
-        // Their Fae is always there once they have shared her. Otherwise she is only hinted at, on their own page.
-        let known = mootstone.pages.their_fae(h, who.id).is_some()
-        let open = s.topic == .Person(who.id.clone()) || s.topic == .FaeOf(who.id.clone())
-        if known || open {
-            let them = home.words.Topic.FaeOf(who.id.clone())
-            let turn = met.find_index({ x => x == who.id })
-            let f = way(s, mut v, who.id, i + 1, turn.is_some())
-            // One who leaves, or makes room for another, does not jump.
-            let b = there(where, size, all, seat(turn ?? all / 2, all))
-            let b = (glide(s, mut v, "x-${who.id}", b.0), glide(s, mut v, "y-${who.id}", b.1))
-            let spoken = if known { "${who.name}'s Fae. Opens a talk with her." } else { "${who.name}'s Fae, if there is one. x0x cannot tell." }
-            if f > 0.004 {
-                ways.push((i, Way { a: (spot.x + home.place.THEIR_FAE_X, spot.y - 27.0 + home.place.THEIR_FAE / 2.0), b, f, home: turn.is_none(), from: home.place.THEIR_FAE, to: home.place.THERE }))
-            }
-            thing(s, h, mut v, "their-fae", i, spot.x + home.place.THEIR_FAE_X, spot.y - 27.0, home.place.THEIR_FAE, them, spoken) { mut v =>
-                if f > 0.004 {
-                    v.col("p", ui.Box { w: .Fixed(home.place.THEIR_FAE), h: .Fixed(home.place.THEIR_FAE), align: .Center, justify: .Center }) { mut v => lantern(mut v, s.still, f * 2.0) }
-                } else { fae(s, mut v, "p", home.place.THEIR_FAE, known) }
-            }
+    }
+    if pitch > 0.0 { rolled(mut v, pitch) }
+    for x in brought { present(s, h, mut v, h.people[x.at], x.x, where.horizon + PRESENT_Y, row.seen(x.x, bank)) }
+    if row.left > 0 { farther(s, h, mut v, row, where.horizon, bank, false) }
+    if row.right > 0 { farther(s, h, mut v, row, where.horizon, bank, true) }
+    if where.post is .Some((x, y)) {
+        let wrote = h.unlinked.filter({ p => mootstone.pages.waiting(s, p).is_some() }).len()
+        let many = home.words.count(h.unlinked.len(), "unlinked agent")
+        thing(s, h, mut v, "post", 0, x, y, home.place.POST_W, .Unlinked, if wrote > 0 { "$many. $wrote of them wrote to you." } else { "$many that you know. Nobody has proven whose they are." }) { mut v =>
+            v.canvas_static("c", ui.Size { w: 62.0, h: 40.0 }) { mut c => moorings(mut c, dark, s.cast) }
+            v.text("n", "Unlinked agents", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets { top: 6.0 } }))
+            v.text("w", if wrote > 0 { "$wrote wrote to you" } else { "${h.unlinked.len()} you know" }, if wrote > 0 { told } else { small })
         }
     }
     if where.moot is .Some((x, y)) {
         thing(s, h, mut v, "moot", 0, x, y + home.place.HOVER, home.place.MOOT_ISLE_W, .Together, "The Fae: ${home.words.whose_fae(h, h.gathered())}, for ${home.words.cause(h)}.") { mut v =>
-            moot(mut v, dark, s.still)
+            moot(mut v, dark, s.still, s.cast)
             v.text("n", "The Fae", name)
             v.text("w", x0x_base.text.clean_capped(home.words.cause(h), 24), small)
         }
@@ -512,48 +650,41 @@ priv fn shore(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
         let x = h.spaces[spot.at]
         thing(s, h, mut v, "space", i, spot.x, spot.y, home.place.ISLE_W, .Space(x.id.clone()), home.words.space_line(x)) { mut v =>
             v.stack("land", ui.Box { w: .Fixed(140.0), h: .Fixed(60.0) }) { mut v =>
-                v.canvas_static("c", ui.Size { w: 140.0, h: 60.0 }) { mut c => isle(mut c, dark, i) }
-                if s.picture(x.id) is .Some(id) { v.col("own", ui.Box { w: .Hug, pad: at(76.0, 14.0) }) { mut v => ui.kit.avatar_image(mut v, "a", id, 36.0, .Circle) } }
+                v.canvas_static("c", ui.Size { w: 140.0, h: 60.0 }) { mut c => isle(mut c, dark, s.cast, i) }
+                chosen(s, mut v, x.id, 76.0, 14.0, 36.0)
             }
             v.text("n", x0x_base.text.clean_capped(x.name, 18), bold)
             v.text("w", if x.members <= 1 { "only you" } else { home.words.count(x.members, "member") }, small)
         }
     }
+    // What lies on the water waits until the bank has come to rest, and then lies before its people again.
+    let calm = std.f32.clamp(ease(s, mut v, "calm", if s.bank.moving() { 0.0 } else { 1.0 }, 0.35), 0.0, 1.0)
     for i in 0..where.shares.len() {
         let spot = where.shares[i]
         let x = h.shares[spot.at]
         let topic = home.words.Topic.Share(x.id.clone())
-        thing(s, h, mut v, "share", i, spot.x, spot.y, home.place.STONE_W, topic, home.words.share_line(h, x)) { mut v =>
-            stone(s, mut v, home.place.STONE_W, home.place.STONE_H, x.name, x0x_base.text.clean_capped("${x.may}, ${home.words.count(x.days, "day")}", 23), x.theirs, false, s.topic == topic, "")
+        seen(s, h, mut v, "share", i, spot.x, spot.y, home.place.SHARE_W, calm, 0.0, topic, home.words.share_line(h, x)) { mut v =>
+            share(s, mut v, x, of_machine(h, x), s.topic == topic, bold, small, told)
         }
     }
-    for i in 0..where.machines.len() { cairn(s, h, mut v, i, h.machines[where.machines[i].at], where.machines[i], where.rows) }
-    v.col("boat", ui.Box { w: .Hug, pad: at(home.place.boat_x(size.w) - 39.0, size.h - 74.0) }) { mut v =>
-        v.col("t", ui.Box { w: .Fixed(78.0), align: .Center }) { mut v =>
-            v.on_click(.Open(.You))
-            v.describe(0u8, "You")
-            v.stack("me", ui.Box { w: .Fixed(78.0), h: .Fixed(34.0) }) { mut v =>
-                v.canvas_static("c", ui.Size { w: 78.0, h: 34.0 }) { mut c => boat(mut c) }
-                if s.picture("you") is .Some(id) { v.col("own", ui.Box { w: .Hug, pad: at(24.0, 0.0) }) { mut v => ui.kit.avatar_image(mut v, "a", id, 30.0, .Circle) } }
-            }
-            v.text("n", "You", bold)
-        }
-    }
+    for i in 0..where.machines.len() { machine(s, h, mut v, i, where, bold, small) }
+    croft(s, h, mut v, size, bold, small)
     mine(s, mut v, size, bold, own)
     // Above everything, because they fly over it.
+    mootstone.flights_view.draw(s, h, mut v, size, where, row, bank)
     for x in ways {
-        let id = h.people[where.people[x.0].at].id
+        let id = h.people[x.0].id
         wing(s, h, mut v, "wing", x.0, size, x.1, .FaeOf(id.clone()), "${home.words.person_name(h, id)}'s Fae, with the others. Opens a talk with her.")
     }
     // One whose house there is no room for is there all the same.
     for i in 0..met.len() {
-        if where.people.any({ x => h.people[x.at].id == met[i] }) { continue }
+        if row.all.any({ x => h.people[x.at].id == met[i] }) { continue }
         let b = there(where, size, all, seat(i, all))
         wing(s, h, mut v, "guest", i, size, Way { a: b, b, f: 1.0, home: false, from: home.place.THERE, to: home.place.THERE }, .FaeOf(met[i].clone()), "${home.words.person_name(h, met[i])}'s Fae, with the others. Opens a talk with her.")
     }
     if own > 0.004 {
         let big = home.place.fae_size(size.h)
-        wing(s, h, mut v, "own-wing", 0, size, Way { a: (home.place.boat_x(size.w), home.place.fae_y(size.h) + big / 2.0), b: end, f: own, home: place.is_none(), from: big, to: home.place.THERE + 10.0 }, .Fae, if goal.is_empty() { "Your Fae, with the others. Opens her page." } else { "Your Fae, in ${mootstone.shore.space_name(s, goal)}. Opens her page." })
+        wing(s, h, mut v, "own-wing", 0, size, Way { a: (home.place.yours_x(size.w), home.place.fae_y(size.h) + big / 2.0), b: end, f: own, home: place.is_none(), from: big, to: home.place.THERE + 10.0 }, .Fae, if goal.is_empty() { "Your Fae, with the others. Opens her page." } else { "Your Fae, in ${mootstone.shore.space_name(s, goal)}. Opens her page." })
     }
 }
 
@@ -568,47 +699,174 @@ priv fn there(where: home.place.Places, size: ui.Size, n: u64, i: u64) -> (f32, 
     (x + dx, y + dy)
 }
 
-/// A machine with its agents stacked on it.
-priv fn cairn(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, ix: u64, m: home.model.Machine, spot: home.place.Spot, rows: u64) {
-    let shown = if m.agents.len() <= rows { m.agents.len() } else { rows - 1 }
-    let rest = m.agents.len() - shown
-    let y = spot.y - 48.0
+priv fn letters(text: str) -> u64 { let n: u64 = 0; for _ in text.chars() { n += 1 }; n }
+
+/// What it allows and for how long, in one short line. The days are never cut off.
+fn lasts(x: home.model.Share) -> str {
+    let days = " · ${x.days}d"
+    "${x0x_base.text.clean_capped(x.may.replace(" and ", ", "), std.num.max(19 - letters(days), 8))}$days"
+}
+
+/// Whether a share is of a machine, and not of an agent that runs on one.
+priv fn of_machine(h: home.model.Home, x: home.model.Share) -> bool {
+    if h.machines.any({ m => x.agents.contains(m.own) }) { return true }
+    // Commands run on a machine of theirs, whatever answers there.
+    x.theirs && x.caps.contains("exec")
+}
+
+/// The houses as they stand now. They follow the hand, and glide when nobody holds them.
+priv fn along(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, bank: f32, y: f32) -> home.place.Houses {
+    let first = ease(s, mut v, "bank", s.bank.at.first, if s.bank.held() || s.bank.moving() { 0.04 } else { 0.45 })
+    home.place.houses(h, bank, y, home.place.Bank { order: s.bank.at.order.clone(), sorted: s.bank.at.sorted, first, held: s.bank.held() })
+}
+
+fn ease(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, key: str, to: f32, secs: f32) -> f32 {
+    let how = motion.Spring { duration: secs, bounce: 0.0 }
+    let now = v.spring(key, to, motion.Token { enter: how, exit: how })
+    if s.still { to } else { now }
+}
+
+/// Something that the bank can be pulled along by, `pitch` for each house. If it opens a page as well, a press that
+/// went nowhere is a click.
+priv fn pulled(mut v: ui.View<mootstone.shore.Msg>, pitch: f32, opens: Option<home.words.Topic>) { v.on_drag { e => pull(e, pitch, opens) } }
+
+fn pull(e: ui.DragEvent, pitch: f32, opens: Option<home.words.Topic>) -> Option<mootstone.shore.Msg> {
+    match e.kind {
+        .Start => .Some(.Walk(.Grab))
+        .Move => .Some(.Walk(.Pull(-e.dx / pitch)))
+        .End => if opens is .Some(t) && std.f32.abs(e.dx) < 4.0 && std.f32.abs(e.dy) < 4.0 { .Some(.Open(t.clone())) } else { .Some(.Walk(.Let)) }
+        .Cancel => .Some(.Walk(.Let))
+    }
+}
+
+/// The bank can be rolled along with two fingers. To be told right after its block.
+priv fn rolled(mut v: ui.View<mootstone.shore.Msg>, pitch: f32) { v.on_input { move e => roll(e, pitch) } }
+
+fn roll(e: ui.InputEvent, pitch: f32) -> ui.Reply<mootstone.shore.Msg> {
+    match e.kind {
+        .Wheel { dx, dy, precise } => if std.f32.abs(dx) > std.f32.abs(dy) { .Send(.Walk(.Roll((if precise { dx } else { dx * 40.0 }) / pitch))) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// How many live farther along, at that end of the bank. When one of them writes or calls, there is a light over it
+/// that leads there. It does not say who it is, because a name without its marks could be somebody else's.
+priv fn farther(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, row: home.place.Houses, y: f32, bank: f32, right: bool) {
+    let p = s.palette()
+    let n = if right { row.right } else { row.left }
+    let line = home.place.along(h, s.bank.at.order)
+    let caller: Option<home.model.Person> = .None
+    for i in (if right { line.len() - n } else { 0 })..(if right { line.len() } else { n }) {
+        let who = h.people[line[i]]
+        if mootstone.pages.waiting(s, who).is_some() || !mootstone.phone.house(s, who.id).is_empty() { caller = .Some(who.clone()); break }
+    }
+    let w: f32 = home.place.END_W + 14.0
+    v.col(if right { "farther" } else { "nearer" }, ui.Box { w: .Fixed(w), h: .Hug, pad: at(if right { bank - w } else { 2.0 }, y - 52.0) }) { mut v =>
+        v.col("light", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, justify: .End }) { mut v =>
+            if caller is .Some(who) {
+                v.on_click(.Walk(.To(who.id.clone())))
+                v.describe(0u8, "Wants you, farther along: ${home.words.person_line(who)} Goes there.")
+                v.stack("lit", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => lantern(mut v, s.still, 1.0) }
+            }
+        }
+        v.col("t", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+            v.on_click(.Walk(.Page(right)))
+            v.describe(0u8, "${if n == 1 { "1 more person" } else { "$n more people" }} to the ${if right { "right" } else { "left" }}.")
+            let plate = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(p.surface, 0.86)), radius: 10.0, pad: ui.Insets.xy(7.0, 2.0) })
+            v.col("plate", ui.Box { w: .Hug, style: plate }) { mut v => v.text("n", if right { "$n ›" } else { "‹ $n" }, v.style(ui.Style { color: .Some(ink(if caller.is_some() { p.heather } else { p.ink })), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })) }
+        }
+    }
+}
+
+/// The picture you chose for `of`, laid over its drawing at `x`, `y`.
+priv fn chosen(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, of: str, x: f32, y: f32, size: f32) {
+    if s.picture(of) is .Some(id) { v.col("own", ui.Box { w: .Hug, pad: at(x, y) }) { mut v => ui.kit.avatar_image(mut v, "a", id, size, .Circle) } }
+}
+
+/// Your own house, on this side of the water, with your picture or your letter in its window.
+priv fn croft(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size, bold: ui.StyleId, small: ui.StyleId) {
+    let f = home.place.yours_scale(size.h)
+    let of = ui.Size { w: mootstone.folk.YOURS_W * f, h: mootstone.folk.YOURS_H * f }
+    v.col("yours", ui.Box { w: .Hug, pad: at(home.place.yours_x(size.w) - 70.0, home.place.yours_y(size.h)) }) { mut v =>
+        v.col("t", ui.Box { w: .Fixed(140.0), align: .Center }) { mut v =>
+            v.on_click(.Open(.You))
+            v.describe(if s.topic is .You { ui.SELECTED } else { 0u8 }, "You, ${h.me}. Your own house.")
+            v.stack("me", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
+                v.canvas_static("c", of) { mut c => mootstone.folk.yours(mut c, mootstone.folk.Pen { f, dark: s.dark(), cast: s.cast }) }
+                let (x, y, wide) = mootstone.folk.WINDOW
+                v.col("own", ui.Box { w: .Hug, pad: at((x - wide / 2.0) * f, (y - wide / 2.0) * f) }) { mut v =>
+                    if s.picture("you") is .Some(id) { ui.kit.avatar_image(mut v, "a", id, wide * f, .Circle) } else {
+                        v.col("l", ui.Box { w: .Fixed(wide * f), h: .Fixed(wide * f), align: .Center, justify: .Center }) { mut v => v.text("i", first_letter(h.me), v.style(ui.Style { color: .Some(ink(0x17262A)), font: ui.Font.sized(17.0 * f, SERIF) })) }
+                    }
+                }
+            }
+            v.row("nm", ui.Box { w: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
+                v.text("n", home.names.cut(h.me, 14), bold)
+                v.text("y", "you", small)
+            }
+        }
+    }
+}
+
+priv fn first_letter(name: str) -> str { home.names.initials(name.split(" ")[0]) }
+
+/// A machine, with its agents standing behind it.
+priv fn machine(s: mootstone.shore.State, h: home.model.Home, mut v: ui.View<mootstone.shore.Msg>, ix: u64, where: home.place.Places, bold: ui.StyleId, small: ui.StyleId) {
+    let spot = where.machines[ix]
+    let m = h.machines[spot.at]
+    let dark = s.dark()
     let topic = home.words.Topic.Machine(m.id.clone())
     let silent = !m.standing.here()
-    thing(s, h, mut v, "machine", ix, spot.x, y, 128.0, topic, "${m.name}. ${home.words.machine_state(m)}") { mut v =>
-        let name = if m.unnamed && !m.this { home.model.short(m.id) } else { m.name.clone() }
-        stone(s, mut v, 128.0, 48.0, name, if silent { "not answering" } else if m.this { "this machine" } else if m.unnamed { "no name yet" } else { "" }, false, silent, s.topic == topic, m.id)
-    }
-    let lean: [f32; 3] = [-7.0, 8.0, -4.0]
-    for i in 0..shown {
+    let shown = where.crew(m.agents.len())
+    let rest = m.agents.len() - shown
+    let places = where.taken(m.agents.len())
+    let wide = home.place.CREW_W
+    // The first row is the one nearest to the machine.
+    for i in 0..places {
+        let row = i / where.seats
+        let in_row = std.num.min(places - row * where.seats, where.seats)
+        let x = spot.x + ((i % where.seats).to_f32() - (in_row - 1).to_f32() / 2.0) * wide
+        let y = spot.y - home.place.MACHINE_H - home.place.CREW_H * (row + 1).to_f32()
+        if i == shown {
+            thing(s, h, mut v, "rest", ix, x, y, wide, topic, "$rest more agents on ${m.name}") { mut v =>
+                v.col("r", ui.Box { h: .Fixed(home.place.CREW_H), justify: .Center, align: .Center }) { mut v => v.text("n", if shown == 0 { "$rest agents" } else { "+$rest" }, bold) }
+            }
+            continue
+        }
         let a = m.agents[i]
-        let who = home.words.Topic.Agent(a.id.clone())
-        y -= 36.0
-        thing(s, h, mut v, "agent-$ix", i, spot.x + lean[i], y, 108.0, who, "${a.name}, on ${m.name}.") { mut v =>
-            stone(s, mut v, 108.0, 37.0, a.name, "", false, silent, s.topic == who, a.id)
+        thing(s, h, mut v, "agent-$ix", i, x, y, wide, .Agent(a.id.clone()), "${a.name}, on ${m.name}.") { mut v =>
+            let f: f32 = 0.88
+            let of = ui.Size { w: mootstone.folk.ROBOT_W * f, h: mootstone.folk.ROBOT_H * f }
+            v.stack("robot", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
+                let works = !s.still && !silent && mootstone.pages.sending(s, h, .Agent(a.id.clone()))
+                v.canvas("c", of) { mut c, _ => mootstone.folk.robot(mut c, mootstone.folk.Pen { f, dark, silent }, a.id, works) }
+                chosen(s, mut v, a.id, mootstone.folk.HEAD.0 * f - 9.0, mootstone.folk.HEAD.1 * f - 9.0, 18.0)
+            }
+            v.text("n", x0x_base.text.clean_capped(a.name, 9), small)
         }
     }
-    if rest > 0 {
-        thing(s, h, mut v, "rest", ix, spot.x + lean[2], y - 34.0, 104.0, topic, "$rest more agents on ${m.name}") { mut v =>
-            stone(s, mut v, 104.0, 34.0, "and $rest more", "", false, silent, false, "")
+    thing(s, h, mut v, "machine", ix, spot.x, spot.y - home.place.MACHINE_H, 116.0, topic, "${m.name}. ${home.words.machine_state(m)}") { mut v =>
+        let of = ui.Size { w: mootstone.folk.COMPUTER_W, h: mootstone.folk.COMPUTER_H }
+        v.stack("pc", ui.Box { w: .Fixed(of.w), h: .Fixed(of.h) }) { mut v =>
+            v.canvas_static("c", of) { mut c => mootstone.folk.computer(mut c, mootstone.folk.Pen { dark, silent }, mootstone.folk.form(if m.form.is_empty() { m.name } else { m.form }, m.this), m.this) }
+            chosen(s, mut v, m.id, mootstone.folk.SCREEN.0 - 10.0, mootstone.folk.SCREEN.1 - 10.0, 20.0)
         }
+        v.text("n", x0x_base.text.clean_capped(if m.unnamed && !m.this { home.model.short(m.id) } else { m.name.clone() }, 14), bold)
+        // On a low loch nobody stands behind it, so it says how many there are.
+        let hidden = places == 0 && rest > 0
+        let crew = home.words.count(m.agents.len(), "agent")
+        v.text("u", if silent { "not answering" } else if m.this && hidden { "this one, $crew" } else if m.this { "this machine" } else if m.unnamed { "no name yet" } else if hidden { crew } else { "answering" }, small)
     }
 }
 
-struct Look { body: ui.StyleId, hers: ui.StyleId, bubble: ui.StyleId, press: ui.StyleId, head: ui.StyleId, row: ui.StyleId, time: ui.StyleId, fact: ui.StyleId, tiny: ui.StyleId, chip: ui.StyleId, code: ui.StyleId, plate: ui.StyleId, lit: ui.StyleId, under: ui.StyleId, on: ui.StyleId }
-
-/// A filled button, or the same one held back.
-priv fn press(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, live: bool) -> ui.StyleId {
-    let p = s.palette()
-    let base = ui.Style { radius: 14.0, border_w: 1.0, pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
-    v.style(if live { ui.Style { bg: .Some(ink(p.btn_bg)), hover_bg: .Some(ink(p.btn_bg_hover)), color: .Some(ink(p.btn_ink)), border: .Some(ink(p.btn_bg)), ..base } } else { ui.Style { bg: .Some(ink(p.bg_alt)), color: .Some(ink(p.muted)), border: .Some(ink(p.line_ui)), ..base } })
-}
+struct Look { body: ui.StyleId, hers: ui.StyleId, bubble: ui.StyleId, press: ui.StyleId, head: ui.StyleId, row: ui.StyleId, time: ui.StyleId, fact: ui.StyleId, tiny: ui.StyleId, chip: ui.StyleId, code: ui.StyleId, plate: ui.StyleId, lit: ui.StyleId, under: ui.StyleId }
 
 fn look(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) -> Look {
     let p = s.palette()
+    let own = plain(s, mut v)
     Look {
-        body: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(15.5, ui.FACE_REGULAR) })
-        hers: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.0, SERIF), pad: ui.Insets { bottom: 6.0 } })
+        body: own.body
+        hers: own.hers
         bubble: v.style(ui.Style { bg: .Some(ink(p.code_bg)), radius: 16.0, pad: ui.Insets.xy(16.0, 9.0) })
         press: press(s, mut v, true)
         head: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(23.0, SERIF), pad: ui.Insets { top: 14.0, bottom: 2.0 } })
@@ -616,87 +874,82 @@ fn look(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) -> Look {
         time: v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
         fact: v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(13.0, ui.FACE_MONO) })
         tiny: v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
-        chip: v.style(ui.Style { pad: ui.Insets.xy(13.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.surface)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
-        code: v.style(ui.Style { bg: .Some(ink(p.code_bg)), color: .Some(ink(p.ink)), radius: 10.0, pad: ui.Insets.xy(14.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_MONO) })
+        chip: own.chip
+        code: own.code
         plate: v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(p.line)), hover_border: .Some(ink(p.accent)), radius: 14.0, pad: ui.Insets.xy(14.0, 10.0) })
         lit: v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.5, border: .Some(ink(p.heather)), radius: 14.0, pad: ui.Insets.xy(14.0, 10.0) })
-        on: v.style(ui.Style { pad: ui.Insets.xy(13.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.btn_bg)), color: .Some(ink(p.btn_ink)), bg: .Some(ink(p.btn_bg)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
-        under: v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        under: own.under
     }
 }
 
-fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone.shore.Msg>, list: [mootstone.shore.Block]) {
-    for i in 0..list.len() {
-        match list[i] {
-            .Say(text) => v.col_at("say", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.body) }
-            .Yours(text) => v.row_at("yours", i, ui.Box {}) { mut v =>
-                v.space()
-                v.col("c", ui.Box { w: .Hug, max_w: 460.0, style: k.bubble }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
-            }
-            .Hers(text) => v.col_at("hers", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.hers) }
-            .Wake => v.col_at("wake", i, ui.Box { pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v => v.button_box("b", "Wake Fae", .Hug, .Fixed(42.0), k.press, .Wake) }
-            .Head(text) => v.col_at("head", i, ui.Box {}) { mut v => { v.text("t", text, k.head); v.describe_heading() } }
-            .Small(text) => v.col_at("small", i, ui.Box {}) { mut v => v.text_box("t", x0x_base.text.clean_capped(text, 240), .Fill, .Hug, k.tiny) }
-            .Fact(when, text) => v.row_at("fact", i, ui.Box { gap: 12.0 }) { mut v =>
-                v.text("w", when, k.time)
-                v.text_box("t", text, .Fill, .Hug, k.fact)
-            }
-            .Row(text, topic) => v.col_at("row", i, ui.Box {}) { mut v =>
-                v.text_box("t", text, .Fill, .Hug, k.row)
-                v.on_click(.Open(topic.clone()))
-            }
-            .Press(list) => buttons(k, mut v, i, wide, list)
-            .Bar(part) => v.row_at("bar", i, ui.Box { h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ink(s.palette().line)), radius: 2.0 }) }) { mut v =>
-                v.describe(0u8, "${(std.num.clamp(part, 0.0, 1.0) * 100.0).to_u64()}%")
-                v.col("f", ui.Box { w: .Fixed(std.num.clamp(part, 0.0, 1.0) * wide), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ink(s.palette().accent)), radius: 2.0 }) }) { _ => {} }
-            }
-            .Theirs(text, when) => v.col_at("theirs", i, ui.Box { gap: 3.0 }) { mut v =>
-                v.col("c", ui.Box { w: .Hug, max_w: 460.0, style: k.plate }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
-                if !when.is_empty() { v.text("w", when, k.under) }
-            }
-            .Mine(text, state) => v.row_at("mine", i, ui.Box {}) { mut v =>
-                v.space()
-                v.col("c", ui.Box { w: .Hug, gap: 3.0, align: .End }) { mut v =>
-                    v.col("b", ui.Box { w: .Hug, max_w: 460.0, style: k.bubble }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
-                    v.text("w", state, k.under)
-                }
-            }
-            .Code(text) => v.col_at("code", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.code) }
-            .Held(text, topic, id, done) => v.col_at("held", i, ui.Box { gap: 6.0, style: k.plate }) { mut v =>
-                v.text_box("t", text, .Fill, .Hug, k.body)
-                if s.topic != topic && done.is_empty() { v.on_click(.Open(topic.clone())) }
-                if done.is_empty() { v.button_box("b", "Take it back", .Hug, .Fixed(32.0), k.chip, .Do(.TakeBack(id.clone()))) } else { v.text_box("d", done, .Fill, .Hug, k.under) }
-            }
-            .One { name, line, topic, tick, on, wants } => v.row_at("one", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                if !tick.is_empty() { v.button_box("tick", if on { "Ticked" } else { "Tick" }, .Fixed(78.0), .Fixed(34.0), if on { k.on } else { k.chip }, .Mark(tick.clone())) }
-                v.row("c", ui.Box { gap: 10.0, align: .Center, style: if wants { k.lit } else { k.plate } }) { mut v =>
-                    v.on_click(.Open(topic.clone()))
-                    v.describe(0u8, "$name, $line")
-                    let key = match topic { .Person(id) => id.clone(), .Machine(id) => id.clone(), .Agent(id) => id.clone(), .Space(id) => id.clone(), _ => "" }
-                    if s.picture(key) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 30.0, .Circle) }
-                    v.text("n", name, k.body)
-                    v.text_box("l", line, .Fill, .Hug, k.under)
-                }
-            }
-            .Find(hint) => v.col_at("seek", i, ui.Box { style: k.plate }) { mut v =>
-                let p = s.palette()
-                v.field("f", hint, s.seek, ui.FieldSpec { h: .Fixed(28.0), style: v.style(ui.Style { color: .Some(ink(if s.seek.is_empty() { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(15.0, ui.FACE_REGULAR) }) }) { move text => .Seek(move text) }
+fn blocks(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone.shore.Msg>, list: [mootstone.shore.Block]) { for i in 0..list.len() { spoken(s, k, wide, mut v, list[i], i) } }
+
+/// One piece of a page, the `i`th.
+fn spoken(s: mootstone.shore.State, k: Look, wide: f32, mut v: ui.View<mootstone.shore.Msg>, b: mootstone.shore.Block, i: u64) {
+    match b {
+        .Say(text) => v.col_at("say", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.body) }
+        .Yours(text) => v.row_at("yours", i, ui.Box {}) { mut v =>
+            v.space()
+            v.col("c", ui.Box { w: .Hug, max_w: 460.0, style: k.bubble }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
+        }
+        .Hers(text) => v.col_at("hers", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.hers) }
+        .Wake => v.col_at("wake", i, ui.Box { pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v => v.button_box("b", "Wake Fae", .Hug, .Fixed(42.0), k.press, .Wake) }
+        .Head(text) => v.col_at("head", i, ui.Box {}) { mut v => { v.text("t", text, k.head); v.describe_heading() } }
+        .Hint(text) => v.col_at("hint", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.under) }
+        .Small(text) => v.col_at("small", i, ui.Box {}) { mut v => v.text_box("t", x0x_base.text.clean_capped(text, 240), .Fill, .Hug, k.tiny) }
+        .Fact(when, text) => v.row_at("fact", i, ui.Box { gap: 12.0 }) { mut v =>
+            v.text("w", when, k.time)
+            v.text_box("t", text, .Fill, .Hug, k.fact)
+        }
+        .Row(text, topic) => v.col_at("row", i, ui.Box {}) { mut v =>
+            v.text_box("t", text, .Fill, .Hug, k.row)
+            v.on_click(.Open(topic.clone()))
+        }
+        .Press(list) => buttons(k, mut v, i, wide, list)
+        .Framed(inside) => mootstone.panel_view.framed(s, mut v, i) { mut v => blocks(s, k, wide - 36.0, mut v, inside) }
+        .Bar(part) => v.row_at("bar", i, ui.Box { h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ink(s.palette().line)), radius: 2.0 }) }) { mut v =>
+            v.describe(0u8, "${(std.num.clamp(part, 0.0, 1.0) * 100.0).to_u64()}%")
+            v.col("f", ui.Box { w: .Fixed(std.num.clamp(part, 0.0, 1.0) * wide), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ink(s.palette().accent)), radius: 2.0 }) }) { _ => {} }
+        }
+        .Theirs(text, when) => v.col_at("theirs", i, ui.Box { gap: 3.0 }) { mut v =>
+            v.col("c", ui.Box { w: .Hug, max_w: 460.0, style: k.plate }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
+            if !when.is_empty() { v.text("w", when, k.under) }
+        }
+        .Mine(text, state) => v.row_at("mine", i, ui.Box {}) { mut v =>
+            v.space()
+            v.col("c", ui.Box { w: .Hug, gap: 3.0, align: .End }) { mut v =>
+                v.col("b", ui.Box { w: .Hug, max_w: 460.0, style: k.bubble }) { mut v => v.text_box("t", text, .Hug, .Hug, k.body) }
+                if !state.is_empty() { v.text("w", state, k.under) }
             }
         }
+        .Code(text) => v.col_at("code", i, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, k.code) }
+        // What the window draws itself, wherever this is drawn.
+        .Held(_, _, _, _) | .Entry(_, _, _) | .Find(_) | .Own => mootstone.piece.draw(s, mut v, b, i)
+        .One { tick, .. } if !tick.is_empty() => mootstone.piece.draw(s, mut v, b, i)
+        .One { name, line, topic, wants, .. } => v.row_at("one", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let box = ui.Box { gap: 10.0, align: .Center }
+            // What an app says among Fae's words is only a line, unless it needs you.
+            if wants { box.style = k.lit } else if !(s.topic is .Fae) { box.style = k.plate } else { box.align = .Baseline }
+            v.row("c", box) { mut v =>
+                v.on_click(.Open(topic.clone()))
+                let who: Option<home.model.Person> = if topic is .Person(id) && s.home is .Some(h) { h.who(id) } else { .None }
+                v.describe(0u8, if who is .Some(p) { "$name, $line. ${p.proof}" } else { "$name, $line" })
+                let key = match topic { .Person(id) => id.clone(), .Machine(id) => id.clone(), .Agent(id) => id.clone(), .Space(id) => id.clone(), _ => "" }
+                if who is .Some(p) { face(s, mut v, p, 30.0) } else if s.picture(key) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 30.0, .Circle) }
+                v.row("nm", ui.Box { w: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
+                    v.text("n", name, k.body)
+                    if who is .Some(p) { v.text("m", home.words.marks(p), k.under) }
+                }
+                v.text_box("l", line, .Fill, .Hug, k.under)
+            }
+        }
+        .Found(name, line) => v.row_at("found", i, ui.Box { gap: 10.0, align: .Baseline, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
+            v.describe(0u8, "$name, $line")
+            v.text("n", name, k.body)
+            v.text_box("l", line, .Fill, .Hug, k.under)
+        }
+        .Big(_) | .Board(_, _, _) | .Field(_, _, _) | .Tick(_, _, _, _) | .Paper(_, _) => mootstone.panel_view.piece(s, mut v, wide, b, i)
     }
-}
-
-/// Where a line of buttons that starts at `from` ends.
-priv fn line_end(from: u64, n: u64, wide: f32, width: |u64| -> f32) -> u64 {
-    let to = from
-    let used: f32 = 0.0
-    while to < n {
-        let w = width(to)
-        if to > from && used + w > wide { break }
-        used += w
-        to += 1
-    }
-    to
 }
 
 /// Buttons side by side, and below each other where they do not fit.
@@ -724,149 +977,36 @@ priv fn sheet(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, siz
     }
 }
 
+/// How far what is on a page stands from its sides, how wide the page is, and how wide what is said on it.
+fn sides(v: ui.View<mootstone.shore.Msg>) -> (f32, f32, f32) {
+    let wide = v.vp().w >= WIDE
+    let side: f32 = if wide { 32.0 } else { 20.0 }
+    let all = v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }
+    (side, std.f32.min(all, 684.0) - side * 2.0, std.f32.min(all, 640.0) - side * 2.0)
+}
+
+/// What a page stands on.
+pub fn floor(s: mootstone.shore.State) -> ui.Color { ink(s.palette().bg) }
+
+/// What you can do with the thing on the page.
+pub fn deeds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let side = sides(v).0
+    let all = mootstone.pages.deeds(s)
+    if !all.is_empty() { v.col("deeds", ui.Box { pad: ui.Insets { left: side, right: side, bottom: 8.0 } }) { mut v => buttons(look(s, mut v), mut v, 0, 560.0, all) } }
+}
+
+/// The room around what is said on a page, and between two pieces of it.
+pub fn air(v: ui.View<mootstone.shore.Msg>) -> (ui.Insets, f32) { let side = sides(v).0; (ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 }, 12.0) }
+
+/// All that is said on a page.
+pub fn said(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, list: [mootstone.shore.Block]) { let k = look(s, mut v); let room = sides(v).2; blocks(s, k, room, mut v, list) }
+
 /// The scroll area with what was said.
 pub fn log_id() -> ui.Id { ui.key("root").child("page").child("log") }
 
-/// The scroll area with the question. Each question gets its own, so that none starts out scrolled to where the
-/// one before it was left.
-pub fn asked_id(rev: u64) -> ui.Id { ui.key("root").child("page").child("question").child("card").child("asked$rev") }
-
-/// Whether the end of the question's text is on screen, given where its scroll area and the text are.
-pub fn end_visible(area: ui.Rect, text: ui.Rect) -> bool {
-    // Half a point of rounding must not keep Approve locked.
-    area.h > 0.0 && text.h > 0.0 && text.y + text.h <= area.y + area.h + 0.5
-}
-
-/// Swallows auto-repeat of the keys that press a focused button; a fresh press goes through.
-priv fn once(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
-    match e.kind {
-        .Key { key: ui.KeyIn.Enter, repeat: true } | .Key { key: ui.KeyIn.Space, repeat: true } => .Take
-        _ => .Pass
-    }
-}
-
-/// What an edit of the box is, if it got `e` just before. The box reports only its new text, but every key and
-/// every piece of typed text passes here first.
-pub fn edit_after(e: ui.InputEvent) -> fae_client.draft.Edit {
-    match e.kind {
-        .Key { key, .. } => match ui.edit_key(key, e.mods) {
-            .Paste => .Pasted
-            .Undo | .Redo => .History
-            _ => .Typed { inserted: if key is ui.KeyIn.Space { 1 } else { 0 } }
-        }
-        // Return is a key, so nobody types a line break: some tool put this text in.
-        .Text { text } => if text.contains("\n") || text.contains("\r") { .Pasted } else { .Typed { inserted: ui.field_single_line(text).len() } }
-        _ => .Typed { inserted: 0 }
-    }
-}
-
-/// Fae's question: her exact words, and the two answers. It stands apart from the log, so that nothing said later
-/// can push it away.
-priv fn question(s: mootstone.shore.State, k: Look, card: fae_client.talk.Card, mut v: ui.View<mootstone.shore.Msg>, side: f32) {
-    let p = s.palette()
-    let rev = s.talk.rev
-    let ready = s.talk.can_approve(s.now_ms)
-    let face = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 2.0, border: .Some(ink(p.heather)), radius: 18.0, pad: ui.Insets.xy(18.0, 14.0) })
-    let ask = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(19.0, SERIF) })
-    let hint = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.col("question", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 4.0 } }) { mut v =>
-        v.col("card", ui.Box { gap: 10.0, style: face }) { mut v =>
-            v.describe(0u8, "Fae asks for your approval. ${card.shown}")
-            v.text("h", "Fae asks: shall I do this?", ask)
-            v.scroll("asked$rev", ui.Box { max_h: std.f32.max(v.vp().h * 0.26, 80.0) }) { mut v => v.text_box("shown", card.shown, .Fill, .Hug, k.body) }
-            v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.button_box("yes", "Approve", .Hug, .Fixed(40.0), press(s, mut v, ready), .Approve(rev))
-                if !ready { v.describe(ui.DISABLED, "") }
-                v.on_input { move e => once(e) }
-                v.button_box("no", "Decline", .Hug, .Fixed(40.0), v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), bg: .Some(ink(p.surface)), color: .Some(ink(p.ink)), pad: ui.Insets.xy(20.0, 10.0), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }), .Decline(rev))
-                v.on_input { move e => once(e) }
-                v.text_box("hint", if !s.front { "Click here first, to answer." } else if s.talk.end_unseen() { "Read it to the end to approve it." } else { "" }, .Fill, .Hug, hint)
-            }
-        }
-    }
-}
-
-/// A card above the box that waits for your yes: sharing something, or asking several at once.
-priv fn card(s: mootstone.shore.State, k: Look, mut v: ui.View<mootstone.shore.Msg>, side: f32) {
-    let p = s.palette()
-    let face = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 2.0, border: .Some(ink(p.accent)), radius: 18.0, pad: ui.Insets.xy(18.0, 14.0) })
-    let ask = v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(19.0, SERIF) })
-    v.col("agree", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 4.0 } }) { mut v =>
-        v.col("card", ui.Box { gap: 10.0, style: face }) { mut v =>
-            let ready = false
-            let yes = "Share"
-            if s.linking is .Some(since) {
-                ready = mootstone.pages.ripe(s, since)
-                yes = "Link this machine"
-                v.text("h", "Tell everyone that this machine is yours?", ask)
-                v.text_box("t", mootstone.links.WARNING, .Fill, .Hug, k.body)
-            } else if s.lends.card is .Some(c) {
-                ready = mootstone.lends.ready(s)
-                yes = match c { .Lend(_) => "Lend it", .Take(_) => "Use it" }
-                v.text("h", match c { .Lend(_) => "Lend a model", .Take(_) => "Use this model" }, ask)
-                if c is .Lend(l) && s.home is .Some(h) {
-                    v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
-                        if !l.fixed_what && s.lends.book is .Some(b) { choices(mut v, k, "What", { mut out => for x in b.servers { for m in x.models { out.push((home.lend.nice(m), x.url == l.server && m == l.model, mootstone.shore.Choice.Model(x.url.clone(), m.clone()))) } } }) }
-                        if !l.fixed_who { choices(mut v, k, "To", { mut out => for x in h.people { out.push((x.name.clone(), x.id == l.person, mootstone.shore.Choice.Who(x.id.clone()))) } }) }
-                        choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == l.days, mootstone.shore.Choice.Days(d))) } })
-                        choices(mut v, k, "Requests", { mut out => for n in mootstone.lends.DAILY { out.push(("$n a day", n == l.requests, mootstone.shore.Choice.Daily(n))) } })
-                    } }
-                }
-                v.text_box("t", match mootstone.lends.says(s) { .Ok(x) => x.clone(), .Err(why) => why.clone() }, .Fill, .Hug, k.body)
-            } else if s.many is .Some(m) {
-                ready = mootstone.pages.ripe(s, m.since)
-                yes = if m.run { "Run on ${m.to.len()}" } else { "Ask ${m.to.len()}" }
-                v.text("h", if m.run { "Run this on all of them?" } else { "Ask all of them?" }, ask)
-                v.text_box("w", m.text, .Fill, .Hug, k.code)
-                v.text_box("t", mootstone.pages.plan(s), .Fill, .Hug, k.body)
-            } else if s.offering is .Some(o) {
-                let .Some(h) = s.home else { return }
-                ready = mootstone.pages.can_share(s)
-                v.text("h", "Share", ask)
-                v.scroll("choices", ui.Box { max_h: std.f32.max(v.vp().h * 0.4, 120.0) }) { mut v => v.col("in", ui.Box { gap: 8.0 }) { mut v =>
-                    if !o.fixed_what { choices(mut v, k, "What", { mut out => for x in home.deed.things(h) { out.push((if x.machine { "${x.name}, the machine" } else { "${x.name} on ${x.host}" }, x.id == o.terms.thing, mootstone.shore.Choice.What(x.id.clone()))) } }) }
-                    if !o.fixed_who { choices(mut v, k, "With", { mut out => for x in h.people { out.push((x.name.clone(), x.id == o.terms.person, mootstone.shore.Choice.Who(x.id.clone()))) } }) }
-                    choices(mut v, k, "They may", { mut out => { out.push(("message it", o.terms.message, mootstone.shore.Choice.Can(.Message))); out.push(("call it", o.terms.call, mootstone.shore.Choice.Can(.Call))) } })
-                    choices(mut v, k, "For", { mut out => for d in home.deed.DAYS { out.push(("$d days", d == o.terms.days, mootstone.shore.Choice.Days(d))) } })
-                } }
-                v.text_box("t", match home.deed.settle(h, o.terms) { .Ok(x) => "${x.says} You can take it back at any time.", .Err(why) => why }, .Fill, .Hug, k.body)
-            }
-            v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.button_box("yes", yes, .Hug, .Fixed(40.0), press(s, mut v, ready), .Agree(true))
-                if !ready { v.describe(ui.DISABLED, "") }
-                v.on_input { move e => once(e) }
-                v.button_box("no", "Not now", .Hug, .Fixed(40.0), k.chip, .Agree(false))
-                v.on_input { move e => once(e) }
-            }
-        }
-    }
-}
-
-/// One line of the sharing card: what is being chosen, and what there is.
-priv fn choices(mut v: ui.View<mootstone.shore.Msg>, k: Look, name: str, fill: |mut Vec<(str, bool, mootstone.shore.Choice)>| -> ()) {
-    let list: Vec<(str, bool, mootstone.shore.Choice)> = []
-    fill(mut list)
-    let wide = std.f32.min(v.vp().w, 560.0) - 150.0
-    v.row(name, ui.Box { gap: 8.0 }) { mut v =>
-        v.col("n", ui.Box { w: .Fixed(68.0), pad: ui.Insets { top: 8.0 } }) { mut v => v.text("t", name, k.under) }
-        v.col("all", ui.Box { gap: 6.0 }) { mut v =>
-            let from: u64 = 0
-            while from < list.len() {
-                let to = line_end(from, list.len(), wide, { i => list[i].0.len().to_f32() * 7.6 + 36.0 })
-                v.row_at("r", from, ui.Box { gap: 6.0 }) { mut v =>
-                    for i in from..to { v.col_at("c", i, ui.Box { w: .Hug }) { mut v =>
-                        v.button_box("b", x0x_base.text.clean_capped(list[i].0, 34), .Hug, .Fixed(34.0), if list[i].1 { k.on } else { k.chip }, .Choose(list[i].2.clone()))
-                        if list[i].1 { v.describe(ui.SELECTED, "") }
-                    } }
-                }
-                from = to
-            }
-        }
-    }
-}
-
 /// Everything, or one kind of thing: what the list shows, and who the box can write to.
-priv fn kinds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, side: f32) {
+pub fn kinds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let side = sides(v).0
     let .Some(h) = s.home else { return }
     let p = s.palette()
     let base = ui.Style { pad: ui.Insets.xy(11.0, 6.0), corners: .Capsule, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(ink(p.line_ui)), color: .Some(ink(p.muted)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }
@@ -876,7 +1016,7 @@ priv fn kinds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, sid
         for i in 0..home.words.KINDS.len() {
             let k = home.words.KINDS[i]
             let n = k.count(h)
-            if n == 0 && !(k is .All) { continue }
+            if n == 0 && !(k is .All) && k != s.kind { continue }
             v.col_at("k", i, ui.Box { w: .Hug }) { mut v =>
                 v.button_box("b", if k is .All { "All" } else { "${k.name()} $n" }, .Hug, .Fixed(32.0), if k == s.kind { on } else { off }, .Only(k))
                 if k == s.kind { v.describe(ui.SELECTED, "") }
@@ -886,34 +1026,52 @@ priv fn kinds(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, sid
 }
 
 /// What can be pressed above the box: names that match, or the questions that need no typing.
-priv fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+pub fn chips(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let wide = sides(v).1
     let p = s.palette()
     let chip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 7.0), corners: .Capsule, border_w: 1.0, border: .Some(ink(p.line_ui)), hover_border: .Some(ink(p.accent)), color: .Some(ink(p.accent)), bg: .Some(ink(p.bg)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
-    let found = mootstone.shore.matches(s)
-    if found.is_empty() && !(s.draft.text.is_empty() && s.topic is .Fae && s.talk.awake()) { return }
-    v.row("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-        if found.is_empty() {
-            for i in 0..mootstone.shore.QUICK.len() { v.col_at("q", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", mootstone.shore.QUICK[i].0, .Hug, .Fixed(32.0), chip, .Quick(i)) } }
+    let all = mootstone.shore.chips(s)
+    if all.is_empty() { return }
+    v.col("chips", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        let from: u64 = 0
+        while from < all.len() {
+            let to = line_end(from, all.len(), wide, { i => all[i].0.len().to_f32() * 7.6 + 30.0 })
+            v.row_at("r", from, ui.Box { gap: 6.0 }) { mut v =>
+                for i in from..to { v.col_at("q", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", all[i].0, .Hug, .Fixed(32.0), chip, all[i].1.clone()) } }
+            }
+            from = to
         }
-        for i in 0..found.len() { v.col_at("f", i, ui.Box { w: .Hug }) { mut v => v.button_box("b", x0x_base.text.clean_capped(found[i].0, 20), .Hug, .Fixed(32.0), chip, .Pick(found[i].1.clone())) } }
     }
 }
 
+/// The frame of the page. How it looks is in `floor`, `kinds`, `deeds`, `air`, `said` and `chips`: a look that changes only
+/// those, and the loch in `left`, is on at once. One that changes this frame has to take the place of the whole program.
+///
 /// `edit` belongs to the caller and has to outlive the drawing: Blood draws once to offer the box an event and
 /// again to collect the edit it caused.
-priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui.View<mootstone.shore.Msg>) {
+pub fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui.View<mootstone.shore.Msg>) {
     let p = s.palette()
-    let k = look(s, mut v)
     let wide = v.vp().w >= WIDE
-    let side: f32 = if wide { 32.0 } else { 20.0 }
-    let ground = v.style(ui.Style { bg: .Some(ink(p.bg)) })
+    let (side, inner, _) = sides(v)
+    let ground = v.style(ui.Style { bg: .Some(mootstone.skin.ground(s)) })
     let soft = v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(14.5, ui.FACE_REGULAR) })
     let (name, beside) = mootstone.shore.title(s) ?? ("Fae", "")
     v.col("page", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-        kinds(s, mut v, side)
-        v.row("head", ui.Box { gap: 12.0, align: .Baseline, pad: ui.Insets { left: side, top: if wide { 10.0 } else { 6.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
-            v.text("h", x0x_base.text.clean_capped(name, 20), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(29.0, SERIF) }))
+        mootstone.phone_view.bar(s, mut v, side, inner)
+        // A small window has no room for a call and the page at once, so the choice of devices has the place to itself.
+        let calling = !mootstone.phone.strips(s).is_empty()
+        if !wide && s.phone.menu && calling { return }
+        // With their picture there is room for more, because the loch is not drawn then.
+        if wide || !calling || s.phone.looks() { mootstone.skin.part(.Kinds, s, mut v) }
+        let marks = mootstone.shore.marks(s)
+        v.row("head", ui.Box { gap: 12.0, align: if marks.is_empty() { .Baseline } else { .Center }, pad: ui.Insets { left: side, top: if wide { 10.0 } else { 6.0 }, right: side - 12.0, bottom: 10.0 } }) { mut v =>
+            if s.topic is .Person(id) && s.home is .Some(h) && h.who(id) is .Some(who) { face(s, mut v, who, 34.0) }
+            // A long name is written smaller before it is cut.
+            let long = name.len() > 18
+            let size: f32 = match (v.vp().w < 460.0, long) { (true, true) => 18.0, (true, false) => 23.0, (false, true) => 22.0, (false, false) => 29.0 }
+            v.text("h", home.names.cut(name, if long { 28 } else { 20 }), v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(size, SERIF) }))
             v.describe_heading()
+            if !marks.is_empty() { v.text("m", marks, soft) }
             v.text_box("b", beside, .Fill, .Hug, soft)
             if s.topic is .Fae && s.talk.awake() { pill(s, mut v, "sleep", "Let her sleep", .Sleep) }
             if s.topic != .Fae { if s.talk.asking() { pill(s, mut v, "back", "Fae has a question", .Open(.Fae)) } else { pill(s, mut v, "back", "Back", .Back) } }
@@ -923,23 +1081,36 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
             let old = v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { left: side, right: side, bottom: 8.0 } })
             v.text_box("old", warning, .Fill, .Hug, old)
         }
-        let deeds = mootstone.pages.deeds(s)
-        if !deeds.is_empty() { v.col("deeds", ui.Box { pad: ui.Insets { left: side, right: side, bottom: 8.0 } }) { mut v => buttons(k, mut v, 0, 560.0, deeds) } }
+        // While names are being changed, their fields stand here instead.
+        if s.naming.is_none() { mootstone.skin.part(.Deeds, s, mut v) }
+        let names = mootstone.shore.names(s)
+        if !names.is_empty() { v.scroll("names", ui.Box { max_h: std.f32.max(v.vp().h * 0.3, 80.0) }) { mut v => v.col("in", ui.Box { gap: 6.0, max_w: 640.0, pad: ui.Insets { left: side, right: side, bottom: 8.0 } }) { mut v => mootstone.skin.said(.Names, s, mut v, names) } } }
         v.scroll("log", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             // Fae's page is a conversation, so its newest line sits by the box you type in.
-            v.col("in", ui.Box { gap: 12.0, max_w: 640.0, min_h: if s.topic is .Fae { s.log_h } else { 0.0 }, justify: if s.topic is .Fae { .End } else { .Start }, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 16.0 } }) { mut v => blocks(s, k, std.f32.min(v.vp().w - if wide { loch_size(v.vp().w, v.vp().h).w } else { 0.0 }, 640.0) - side * 2.0, mut v, mootstone.shore.page(s)) }
+            let (pad, gap) = mootstone.skin.air(s, v)
+            v.col("in", ui.Box { gap, max_w: 640.0, min_h: if s.topic is .Fae { s.log_h } else { 0.0 }, justify: if s.topic is .Fae { .End } else { .Start }, pad }) { mut v => mootstone.skin.said(.Log, s, mut v, mootstone.shore.page(s)) }
         }
-        if s.topic is .Fae && s.talk.card() is .Some(c) { question(s, k, c, mut v, side) }
-        if s.card_open() { card(s, k, mut v, side) }
+        if s.topic is .Fae && s.talk.card() is .Some(c) { question(s, c, mut v, side) }
+        if s.card_open() { card(s, mut v, side, inner) }
         let to = s.to()
         let fae_box = to is .Fae || to is .About(_)
         let (hint, does) = mootstone.pages.box(s)
         let dock = v.style(ui.Style { bg: .Some(ink(p.surface)), border_w: 1.0, border: .Some(ink(if s.to_fae { p.heather } else { p.line_ui })), radius: 20.0, pad: ui.Insets { left: 18.0, top: 6.0, right: 7.0, bottom: 6.0 } })
         v.col("dock", ui.Box { max_w: 684.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 20.0 } }) { mut v =>
-            if to is .Fae && !s.talk.asking() { chips(s, mut v) }
+            mootstone.skin.part(.Chips, s, mut v)
             if to is .Several(_) && s.many.is_none() { v.text_box("plan", mootstone.pages.plan(s), .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.muted)), font: ui.Font.sized(13.5, ui.FACE_REGULAR), pad: ui.Insets { bottom: 8.0 } })) }
             if !s.notice.is_empty() { v.text_box("notice", s.notice, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(p.heather)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets { bottom: 8.0 } })) }
+            // What you are saying, where your eyes are anyway. It comes into the box when you let go.
+            if mootstone.hearing.line(s) is .Some((words, live)) {
+                let quiet = words.is_empty()
+                v.row("said", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 4.0, right: 4.0, top: 12.0, bottom: 12.0 } }) { mut v =>
+                    if live { v.col("light", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(p.accent)) }) }) { _ => } }
+                    v.text_box("words", if quiet { "Listening" } else { words }, .Fill, .Hug, v.style(ui.Style { color: .Some(ink(if quiet { p.muted } else { p.ink })), font: ui.Font.sized(19.0, SERIF) }))
+                    v.describe_live_polite()
+                }
+            }
             v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let hint = mootstone.phone_view.hint(s, mut v, v.scope_id(), hint)
                 if !(to is .Fae) {
                     // Your Fae is at every box. Pressing her turns it to her, and says so.
                     let ring = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(if s.to_fae { p.heather } else { p.line_ui })), hover_border: .Some(ink(p.heather)), bg: .Some(ink(if s.to_fae { p.code_bg } else { p.surface })) })
@@ -961,9 +1132,10 @@ priv fn page(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: u
                             .Pass
                         }
                         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Go)
-                        v.button_box("go", does, .Hug, .Fixed(42.0), k.press, .Go)
+                        v.button_box("go", does, .Hug, .Fixed(42.0), press(s, mut v, true), .Go)
                     }
                 }
+                mootstone.phone_view.beside_message(s, mut v)
             }
         }
     }
@@ -983,11 +1155,11 @@ priv fn sight(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, ix:
 }
 
 /// The loch, or the same in words, with the few controls that stand over it.
-priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
+pub fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size: ui.Size) {
     let p = s.palette()
     let ground = v.style(ui.Style { bg: .Some(ink(p.code_bg)), clip_children: true })
     let short = size.h < SHORT
-    let more: u64 = if s.home is .Some(h) && !s.words && s.sight is .Loch { home.place.place(h, size.w, size.h).more } else { 0 }
+    let more: u64 = if s.home is .Some(h) && !s.words && s.sight is .Loch { home.place.place_at(h, size.w, size.h, mootstone.bank.resting(s)).more } else { 0 }
     v.stack("loch", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
         match s.sight {
             .Loch => if s.words { sheet(s, mut v, size) } else { shore(s, mut v, size) }
@@ -999,16 +1171,16 @@ priv fn left(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, size
                 // The mark in its own colours, on the plate it has on mootstone.com.
                 v.row("about", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
                     v.on_click(.Open(.Can))
-                    v.describe(if s.topic is .Can || s.topic is .App { ui.SELECTED } else { 0u8 }, "MootStone. Opens what you can do.")
+                    v.describe(if s.topic is .Can || s.topic is .App || s.topic is .Panel { ui.SELECTED } else { 0u8 }, "MootStone. Opens what you can do.")
                     v.stack("plate", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(ink(p.crest_plate)), border_w: 1.0, border: .Some(ink(p.crest_plate_border)), radius: 7.0 }) }) { mut v =>
                         v.canvas_static("m", ui.Size { w: 28.0, h: 28.0 }) { mut c => mootstone.mark.draw(mut c, 14.0, 4.0, 20.0, mootstone.mark.BRAND) }
                     }
-                    if size.w >= ROOMY { v.col("mark", ui.Box { w: .Fixed(102.0) }) { mut v => v.text("t", "MootStone", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF), pad: ui.Insets { left: 6.0 } })) } }
+                    if size.w >= ROOMY { v.col("mark", ui.Box { w: .Hug }) { mut v => v.text("t", "MootStone", v.style(ui.Style { color: .Some(ink(p.ink)), font: ui.Font.sized(18.5, SERIF), pad: ui.Insets { left: 6.0 } })) } }
                 }
             }
             v.space()
             // On the left, so that the views keep their places when it goes.
-            if s.sight is .Loch && size.w >= 400.0 { pill(s, mut v, "words", if s.words { "As drawn" } else if more > 0 && size.w >= ROOMY { "$more more, in words" } else { "In words" }, .ToggleWords) }
+            if s.sight is .Loch && size.w >= 400.0 { pill(s, mut v, "words", if s.words { "As drawn" } else if more > 0 && (size.w >= ROOMY || s.crowded()) { "$more more, in words" } else { "In words" }, .ToggleWords) }
             for i in 0..SIGHTS.len() { sight(s, mut v, i, SIGHTS[i].0, SIGHTS[i].1) }
             light(s, mut v)
         }
@@ -1025,9 +1197,11 @@ pub fn draw(s: mootstone.shore.State, mut edit: fae_client.draft.Edit, mut v: ui
     let views: [u8; 3] = ['6', '7', '8']
     for i in 0..3 { v.key(ui.KeyIn.Char { ch: views[i].to_u32() }, ui.Mods { cmd: true }, .See(SIGHTS[i].0)) }
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    if mootstone.phone_view.cinema(s, mut v) { return }
     if vp.w >= WIDE {
-        v.row("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
+        v.row("root", ui.Box { h: .Fill }) { mut v => { mootstone.skin.left(s, mut v, size); page(s, mut edit, mut v) } }
     } else {
-        v.col("root", ui.Box { h: .Fill }) { mut v => { left(s, mut v, size); page(s, mut edit, mut v) } }
+        // In a small window the picture of a call has the place of the loch.
+        v.col("root", ui.Box { h: .Fill }) { mut v => { if !s.phone.looks() { mootstone.skin.left(s, mut v, size) }; page(s, mut edit, mut v) } }
     }
 }

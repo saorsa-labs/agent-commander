@@ -1,0 +1,278 @@
+/// One file that carries a small app to a friend: its source, and the program itself, as JSON.
+///
+/// What comes in was made by another person, so all of it is checked before anything is written. Opening one runs
+/// nothing. The program in it is still theirs, and belongs in the sandbox like any other.
+namespace parcel
+
+/// The program of an app. Every parcel has one.
+pub const PROGRAM: str = "bin/panel"
+
+/// How large the file itself may be.
+pub const MOST_RAW: u64 = 12_582_912
+pub const MOST_FILES: u64 = 200
+/// How large one file in it may be, and all of them together.
+pub const MOST_ONE: u64 = 6_291_456
+pub const MOST_ALL: u64 = 8_388_608
+/// In characters.
+pub const MOST_NAME: u64 = 60
+pub const MOST_WORDS: u64 = 600
+
+const FORMAT: u64 = 1
+const MOST_PATH: u64 = 200
+const MOST_DEEP: u64 = 8
+const MOST_SYSTEM: u64 = 40
+
+/// Names that stay at home, in small letters: what an app remembers, what is built again, and what an agent would obey.
+/// Hidden names stay too.
+const AT_HOME: [str; 12] = ["state.json", "app.json", "node_modules", "target", "build", "dist", "agents.md", "claude.md", "claude.local.md", "gemini.md", "opencode.json", "opencode.jsonc"]
+
+/// The ends of names that source files have. Anything else, such as a database or a key, is not sent.
+const SOURCE: [str; 61] = [
+    "blood", "lock", "toml", "json", "yaml", "yml", "xml", "ini", "cfg", "md", "txt", "rst", "html", "css", "scss", "svg", "sql"
+    "rs", "go", "mod", "sum", "zig", "zon", "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "m", "mm", "swift", "py", "pyi", "rb", "lua", "pl", "php"
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "tsx", "vue", "java", "kt", "kts", "gradle", "cs", "dart", "hs", "ml", "mli", "sh", "cmake", "glsl", "wgsl", "metal"
+]
+/// Source files whose names have no such end.
+const PLAIN: [str; 7] = ["makefile", "justfile", "dockerfile", "license", "notice", "readme", "copying"]
+
+@derive(Eq, Show)
+pub struct Trouble {
+    /// In plain words.
+    pub why: str
+}
+
+@derive(Eq)
+pub struct File {
+    pub path: str
+    pub bytes: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Parcel {
+    pub name: str
+    /// What the app does.
+    pub words: str
+    /// The system that the program is for, such as `macos-arm64`.
+    pub system: str
+    pub files: Vec<File>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Wire {
+    format: u64
+    name: str
+    words: str
+    system: str
+    files: Vec<Piece>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Piece {
+    path: str
+    base64: str
+}
+
+/// The name of a system, as a parcel has it.
+pub fn system(os: std.os.Os, arch: std.os.CpuArch) -> str {
+    let o = match os { .MacOs => "macos", .Linux => "linux", .Windows => "windows", .Wasm => "wasm" }
+    let a = match arch { .Aarch64 => "arm64", .X86_64 => "x86_64" }
+    "$o-$a"
+}
+
+/// Whether the program in it says that it is for this system.
+pub fn fits(p: Parcel, os: std.os.Os = std.os.target(), arch: std.os.CpuArch = std.os.host_cpu()) -> bool { p.system == system(os, arch) }
+
+/// Puts the app in this folder into a parcel. `words` say what it does.
+pub fn pack(dir: str, name: str, words: str, os: std.os.Os = std.os.target(), arch: std.os.CpuArch = std.os.host_cpu()) -> Vec<u8> needs { std.sys.Fs } fails { Trouble } {
+    let name = tidy(name)
+    let words = tidy(words)
+    fair(name, words)?
+    if !(kind(dir) is .Some(.Dir)) { fail Trouble { why: "The folder of the app was not found." } }
+    let files: Vec<File> = []
+    let all: u64 = 0
+    gather(dir, "", mut files, mut all)?
+    whole(files)?
+    let pieces = [Piece { path: f.path.clone(), base64: std.enc.base64_str(f.bytes.view_of(), .Standard) } for f in files]
+    // With the limits on its files it always stays below MOST_RAW.
+    std.bytes.of_str(std.json.encode(Wire { format: FORMAT, name, words, system: system(os, arch), files: pieces }))
+}
+
+/// Reads one from a file, which is not a link and not too large.
+pub fn read(path: str) -> Parcel needs { std.sys.Fs } fails { Trouble } {
+    let st = try { std.sys.Fs.lstat(path)? } catch { _ => fail Trouble { why: "The file was not found." } }
+    if !(st.kind is .File) { fail Trouble { why: "That is not a file." } }
+    if st.len > MOST_RAW { fail too_large() }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, MOST_RAW)? } catch { _ => fail Trouble { why: "The file could not be read." } }
+    open(bytes.view_of())?
+}
+
+/// Reads one, and trusts nothing in it.
+pub fn open(bytes: [u8]) -> Parcel fails { Trouble } {
+    if bytes.len > MOST_RAW { fail too_large() }
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { _ => fail no_parcel() }
+    let w = try { std.json.decode<Wire>(text)? } catch { _ => fail if newer(bytes) { from_later() } else { no_parcel() } }
+    if w.format > FORMAT { fail from_later() }
+    if w.format != FORMAT || !sound_system(w.system) { fail no_parcel() }
+    let name = tidy(w.name)
+    let words = tidy(w.words)
+    fair(name, words)?
+    if w.files.len() > MOST_FILES { fail too_many() }
+    let files: Vec<File> = []
+    for x in w.files {
+        let b = try { std.enc.base64_decode_vec(std.bytes.of_str(x.base64).view_of(), .Standard)? } catch { _ => fail Trouble { why: "One of its files is damaged: ${shown(x.path)}" } }
+        files.push(File { path: x.path.clone(), bytes: move b })
+    }
+    whole(files)?
+    Parcel { name, words, system: w.system.clone(), files }
+}
+
+/// Writes it into a new folder. Nothing may be there yet, and nothing stays there when it goes wrong.
+pub fn lay(p: Parcel, dir: str) needs { std.sys.Fs } fails { Trouble } {
+    whole(p.files)?
+    let above = std.path.parent(dir) ?? ""
+    if above.is_empty() || !(kind(above) is .Some(.Dir)) { fail Trouble { why: "There is no folder to put the app in." } }
+    // This fails when anything is there, also a link that leads nowhere.
+    try { std.sys.Fs.create_dir_mode(dir, 0o755)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail Trouble { why: "There is something in that place already." }
+        _ => fail unwritten()
+    }
+    try { fill(p, dir)? } catch {
+        _ => {
+            let _ = try std.sys.Fs.remove_tree(dir)
+            fail unwritten()
+        }
+    }
+}
+
+/// The folder is new, so each folder and file in it is made here, and none is found there.
+fn fill(p: Parcel, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    set_mode(dir, 0o755)?
+    let made: Set<str> = Set.new()
+    for f in p.files {
+        for i in 0..f.path.len() {
+            if f.path.byte(i) != '/' { continue }
+            let at = f.path[0..i].clone()
+            if !made.insert(at.clone()) { continue }
+            std.sys.Fs.create_dir_mode("$dir/$at", 0o755)?
+            set_mode("$dir/$at", 0o755)?
+        }
+        let mode: u32 = if f.path == PROGRAM { 0o755 } else { 0o644 }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/${f.path}"), .CreateNew, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, f.bytes.view_of())?
+        if keeps_modes() { std.sys.set_file_mode(fd, mode)? }
+    }
+}
+
+/// Makes it exact, because a mask takes some of it away when a folder is made.
+fn set_mode(dir: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !keeps_modes() { return }
+    let fd = std.sys.Fs.open(dir, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+
+fn keeps_modes() -> bool needs { std.sys.Fs } { !(std.os.target() is .Windows) && std.sys.allows_native_watch() }
+
+/// What is there itself, not what a link leads to.
+fn kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } { match try std.sys.Fs.lstat(path) { .Ok(st) => .Some(st.kind), .Err(_) => .None } }
+
+/// Adds what a parcel takes from this folder. `under` is its path in the app, empty for the app itself.
+fn gather(dir: str, under: str, mut files: Vec<File>, mut all: u64) needs { std.sys.Fs } fails { Trouble } {
+    for e in try { std.sys.Fs.list(if under.is_empty() { dir } else { "$dir/$under" })? } catch { _ => fail Trouble { why: "A folder of the app could not be read: ${shown(under)}" } } {
+        let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+        if e.kind is .Dir && !stays(path, true) { gather(dir, path, mut files, mut all)? }
+        if !(e.kind is .File) || stays(path, false) { continue }
+        if !sound(path) { fail Trouble { why: "The name of one of its files cannot be sent: ${shown(path)}" } }
+        if files.len() == MOST_FILES { fail too_many() }
+        let st = try { std.sys.Fs.lstat("$dir/$path")? } catch { _ => fail unread(path) }
+        if st.len > MOST_ONE { fail one_too_large(path) }
+        let b = try { std.sys.Fs.read_regular_bounded_nofollow("$dir/$path", MOST_ONE)? } catch { _ => fail unread(path) }
+        all += b.len()
+        if all > MOST_ALL { fail too_large() }
+        files.push(File { path, bytes: std.bytes.Bytes.into_vec(move b) })
+    }
+}
+
+/// Whether a file or folder with this path stays at home.
+fn stays(path: str, folder: bool) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    let parts = low.split("/")
+    for p in parts { if p.starts_with(".") || among(AT_HOME, p) { return true } }
+    // The program is the only thing in there that goes along.
+    if parts[0] == "bin" { return if folder { path != "bin" } else { path != PROGRAM } }
+    if folder { return false }
+    let name = parts[parts.len() - 1].clone()
+    let ends = name.split(".")
+    if ends.len() < 2 { !among(PLAIN, name) } else { !among(SOURCE, ends[ends.len() - 1]) }
+}
+
+fn among(names: [str], x: str) -> bool {
+    for n in names { if n == x { return true } }
+    false
+}
+
+/// Whether it is a path that means the same everywhere, and leads nowhere but down. Only ASCII, because a disk can take
+/// two other spellings for one name.
+fn sound(path: str) -> bool { path.len() <= MOST_PATH && path.split("/").len() <= MOST_DEEP && x0x_base.archive.is_safe_path(path) }
+
+/// Checks the files of a parcel, each and together.
+fn whole(files: Vec<File>) fails { Trouble } {
+    if files.len() > MOST_FILES { fail too_many() }
+    let all: u64 = 0
+    let names: Set<str> = Set.new()
+    for f in files {
+        if !sound(f.path) || stays(f.path, false) { fail Trouble { why: "There is a file in it that does not belong there: ${shown(f.path)}" } }
+        if f.bytes.len() > MOST_ONE { fail one_too_large(f.path) }
+        all += f.bytes.len()
+        if all > MOST_ALL { fail too_large() }
+        if !names.insert(std.text.ascii_lower_str(f.path)) { fail twice(f.path) }
+    }
+    // Each folder, as it is spelled the first time.
+    let folders: Map<str, str> = Map.new()
+    for f in files {
+        for i in 0..f.path.len() {
+            if f.path.byte(i) != '/' { continue }
+            let at = f.path[0..i].clone()
+            let low = std.text.ascii_lower_str(at)
+            if names.contains(low) { fail twice(at) }
+            if folders.get_view(low) is .Some(seen) { if seen != at { fail twice(at) } else { continue } }
+            folders.insert(low, at)
+        }
+    }
+    for f in files { if f.path == PROGRAM && !f.bytes.is_empty() { return } }
+    fail Trouble { why: "There is no program in it. The app has to be finished first." }
+}
+
+/// Without what cannot be seen, and in one line.
+fn tidy(s: str) -> str { x0x_base.text.clean(s.replace("\n", " ").replace("\t", " "), std.u64.MAX) }
+
+fn fair(name: str, words: str) fails { Trouble } {
+    if name.is_empty() { fail Trouble { why: "The app has no name." } }
+    if longer(name, MOST_NAME) { fail Trouble { why: "The name of the app is too long. $MOST_NAME characters are the most." } }
+    if longer(words, MOST_WORDS) { fail Trouble { why: "What it says about the app is too long. $MOST_WORDS characters are the most." } }
+}
+
+fn longer(s: str, most: u64) -> bool {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1; if n > most { return true } }
+    false
+}
+
+fn sound_system(s: str) -> bool { !s.is_empty() && s.len() <= MOST_SYSTEM && std.bytes.of_str(s).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' }) }
+
+/// Whether it says that it has a later format, whatever else is in it.
+fn newer(bytes: [u8]) -> bool { try { std.json.Cursor.new(bytes).field("format")?.as_u64()? > FORMAT } catch { _ => false } }
+
+fn shown(path: str) -> str { x0x_base.text.clean(path, 60) }
+
+fn no_parcel() -> Trouble { Trouble { why: "This is not an app from MootStone, or it is damaged." } }
+fn from_later() -> Trouble { Trouble { why: "It was made with a later MootStone. Bring yours up to date first." } }
+fn too_many() -> Trouble { Trouble { why: "The app has too many files. $MOST_FILES are the most." } }
+fn too_large() -> Trouble { Trouble { why: "The app is too large. ${MOST_ALL / 1_048_576} MB are the most." } }
+fn one_too_large(path: str) -> Trouble { Trouble { why: "One of its files is larger than ${MOST_ONE / 1_048_576} MB: ${shown(path)}" } }
+fn twice(path: str) -> Trouble { Trouble { why: "There are two things with the same name in it: ${shown(path)}" } }
+fn unread(path: str) -> Trouble { Trouble { why: "One of its files could not be read: ${shown(path)}" } }
+fn unwritten() -> Trouble { Trouble { why: "The app could not be written to the disk." } }

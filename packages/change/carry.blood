@@ -1,0 +1,243 @@
+/// Carries a look over to another version of MootStone, without asking anybody.
+///
+/// A look is known by what it changed: the text of each file beneath it, and with it. Both and the new version are cut
+/// into their pieces, a piece is found again by its name, also when it has moved to another of these files, and inside
+/// a piece what the look changed and what the new version changed are put together word by word. Lines are long here,
+/// so by line nearly everything would collide. Where both changed the same place nothing is guessed.
+namespace change
+
+/// One file, as it was beneath the look and with it.
+@derive(Eq, Show, std.Json)
+pub struct Side { pub path: str, pub was: str, pub now: str }
+
+/// A piece of a file with everything that stands before it, so that all pieces together are the file again.
+struct Piece { name: str, text: str }
+
+/// The files of the new version with the look in them, or the pieces where that did not go.
+pub fn carry(look: [Side], news: [(str, str)]) -> std.Result<Vec<(str, str)>, Vec<str>> {
+    let files: Vec<(str, Vec<Piece>)> = [(n.0.clone(), pieces(n.1)) for n in news]
+    let hit: Vec<str> = []
+    for s in look {
+        let (old, mine) = (pieces(s.was), pieces(s.now))
+        for i in 0..mine.len() {
+            let m = mine[i]
+            let .Some(at) = one(old, m.name) else {
+                // A new piece comes after the one that it stands behind.
+                let .Some(f) = files.find_index({ x => x.0 == s.path }) else { hit.push(m.name.clone()); continue }
+                if one(files[f].1, m.name) is .Some(there) { if files[f].1[there].text.trim() != m.text.trim() { hit.push(m.name.clone()) }; continue }
+                let put = files[f].1.len()
+                for j in 0..i { if one(files[f].1, mine[i - 1 - j].name) is .Some(there) { put = there + 1; break } }
+                let _ = try files[f].1.insert(put, Piece { name: m.name.clone(), text: whole_lines(m.text) })
+                continue
+            }
+            if old[at].text == m.text { continue }
+            if found(files, s.path, m.name) is .Some((f, there)) && together(old[at].text, files[f].1[there].text, m.text) is .Some(t) { files[f].1[there].text = t; continue }
+            if elsewhere(old[at].text, m.text, files) is .Some(all) { files = all } else { hit.push(m.name.clone()) }
+        }
+        for o in old {
+            if one(mine, o.name).is_some() { continue }
+            let .Some((f, there)) = found(files, s.path, o.name) else { continue }
+            if files[f].1[there].text.trim() == o.text.trim() { let _ = try files[f].1.remove(there) } else { hit.push(o.name.clone()) }
+        }
+    }
+    if !hit.is_empty() { return .Err(hit) }
+    .Ok([(x.0.clone(), std.text.join([p.text.clone() for p in x.1], "")) for x in files])
+}
+
+/// The files with what the look made of this piece, where the very lines that it changed stand now, when each of them
+/// stands in exactly one place. Pieces are cut in two at times, and lines go with one of the halves.
+fn elsewhere(old: str, mine: str, files: [(str, Vec<Piece>)]) -> Option<Vec<(str, Vec<Piece>)>> {
+    let out = files.to_vec()
+    let (o, m) = (old.lines(), mine.lines())
+    for s in differ(edges(o), edges(m)) {
+        // Lines that only came in are found by the ones around them.
+        let (from, to) = if s.a0 < s.a1 { (s.a0, s.a1) } else { (s.a0.saturating_sub(1), std.num.min(s.a1 + 1, o.len())) }
+        if s.b0 < s.a0 - from || s.b1 + (to - s.a1) > m.len() { return .None }
+        let lines: Vec<str> = [x.trim().clone() for x in o[from..to]]
+        let now = [x.clone() for x in m[s.b0 - (s.a0 - from)..s.b1 + (to - s.a1)]]
+        // Too little to know it by.
+        if std.text.join(lines, "").len() < 24 { return .None }
+        let at: Option<(u64, u64, u64)> = .None
+        for f in 0..out.len() { for i in 0..out[f].1.len() {
+            let has = out[f].1[i].text.lines()
+            if has.len() < lines.len() { continue }
+            for k in 0..has.len() - lines.len() + 1 {
+                if !has[k].trim().starts_with(lines[0]) || edges(has[k..k + lines.len()]) != edges(lines) { continue }
+                if at.is_some() { return .None }
+                at = .Some((f, i, k))
+            }
+        } }
+        let .Some((f, i, k)) = at else { return .None }
+        let has: Vec<str> = [x.clone() for x in out[f].1[i].text.lines()]
+        let next = has[..k].to_vec()
+        for x in now { next.push(x.clone()) }
+        for x in has[k + lines.len()..] { next.push(x.clone()) }
+        out[f].1[i].text = "${std.text.join(next, "\n")}\n"
+    }
+    .Some(out)
+}
+
+/// The lines, for what compares them, without how far in they stand.
+fn edges(all: [str]) -> str { let out = ""; for x in all { out.push(x.trim()); out.push("\n") }; out }
+
+/// The one with this name. Two with the same one are told apart by nothing, so there is none.
+fn one(all: [Piece], name: str) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..all.len { if all[i].name == name { if out.is_some() { return .None }; out = .Some(i) } }
+    out
+}
+
+/// Where this piece is now: in the same file, or in the only other one that has it.
+fn found(files: [(str, Vec<Piece>)], path: str, name: str) -> Option<(u64, u64)> {
+    let out: Option<(u64, u64)> = .None
+    for f in 0..files.len {
+        let .Some(at) = one(files[f].1, name) else { continue }
+        if files[f].0 == path { return .Some((f, at)) }
+        // What belongs to every file, as its first line does, is not looked for in another.
+        if out.is_some() || name.starts_with("#") { return .None }
+        out = .Some((f, at))
+    }
+    out
+}
+
+fn whole_lines(t: str) -> str { if t.ends_with("\n") { t.clone() } else { "$t\n" } }
+
+/// Cuts a file. A piece begins at the edge, and remarks and marks in front of it belong to it.
+fn pieces(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let now = Piece { name: "#top", text: "" }
+    let ahead = ""
+    let from: u64 = 0
+    while from < text.len() {
+        let end = if (try text[from..].find("\n")) is .Ok(i) { from + i + 1 } else { text.len() }
+        let line = text[from..end].clone()
+        from = end
+        let bare = line.trim()
+        if bare.is_empty() || line.starts_with("//") || line.starts_with("@") { ahead.push(line); continue }
+        if ![" ", "\t", "}", "]", ")"].any({ x => line.starts_with(x) }) {
+            if !now.text.is_empty() { out.push(move now) }
+            now = Piece { name: known_as(line), text: "" }
+        }
+        now.text.push(ahead)
+        now.text.push(line)
+        ahead = ""
+    }
+    now.text.push(ahead)
+    if !now.text.is_empty() { out.push(move now) }
+    out
+}
+
+/// What the first line of a piece calls it. A function that belongs to a type has the name of that in front.
+fn known_as(line: str) -> str {
+    let after = false
+    for w in line.split(" ") {
+        if after {
+            let end: u64 = 0
+            while end < w.len() && (in_word(w.byte(end)) || w.byte(end) == '.') { end += 1 }
+            return w[..end].clone()
+        }
+        if among(["fn", "const", "struct", "enum", "trait", "type"], w) { after = true } else if !among(["pub", "priv"], w) { break }
+    }
+    "#${line.trim()}"
+}
+
+/// What the look made of `old` and what the new version made of it, in one. Nothing where they are at the same place.
+fn together(old: str, new: str, mine: str) -> Option<str> {
+    if old == new || new == mine { return .Some(mine.clone()) }
+    let (o, n, m) = (tokens(old), tokens(new), tokens(mine))
+    let (a, b) = (apart(o, n), apart(o, m))
+    let out = ""
+    let (i, j, at): (u64, u64, u64) = (0, 0, 0)
+    // Where the new version stands beside `at`. What nobody changed is taken from it, for the lines may stand further in.
+    let beside: u64 = 0
+    while i < a.len() || j < b.len() {
+        // All that lies too close together is one place.
+        let lo = if i < a.len() && (j == b.len() || a[i].a0 <= b[j].a0) { a[i].a0 } else { b[j].a0 }
+        let hi = lo
+        let (i0, j0) = (i, j)
+        loop {
+            if i < a.len() && (a[i].a0 <= hi || near(o, hi, a[i].a0)) { hi = std.num.max(hi, a[i].a1); i += 1; continue }
+            if j < b.len() && (b[j].a0 <= hi || near(o, hi, b[j].a0)) { hi = std.num.max(hi, b[j].a1); j += 1; continue }
+            break
+        }
+        let (theirs, ours) = (in_place(n, a[i0..i], lo, hi), in_place(m, b[j0..j], lo, hi))
+        for x in n[beside..beside + (lo - at)] { out.push(x) }
+        beside += lo - at
+        if i > i0 && j > j0 && bare(theirs) != bare(ours) { return .None }
+        out.push(if j > j0 { ours } else { theirs })
+        beside = if i > i0 { a[i - 1].b1 + (hi - a[i - 1].a1) } else { beside + (hi - lo) }
+        at = hi
+    }
+    for x in n[beside..] { out.push(x) }
+    .Some(out)
+}
+
+/// What stands in the place of `lo..hi` after these changes.
+fn in_place(t: [str], all: [change.lines.Span], lo: u64, hi: u64) -> str {
+    if all.len == 0 { return "" }
+    std.text.join(t[all[0].b0 - (all[0].a0 - lo)..all[all.len - 1].b1 + (hi - all[all.len - 1].a1)].to_vec(), "")
+}
+
+/// Whether so little lies between two places that they are one.
+fn near(o: [str], from: u64, to: u64) -> bool {
+    if from >= to { return true }
+    if o[from..to].any({ x => x.contains("\n") }) { return false }
+    let n: u64 = 0
+    for x in o[from..to] { if !x.trim().is_empty() { n += 1 } }
+    n < 2
+}
+
+/// Where the words of two texts differ. First the lines are compared, and then the words of those that are not the same.
+fn apart(o: [str], x: [str]) -> Vec<change.lines.Span> {
+    let out: Vec<change.lines.Span> = []
+    let (a, b) = (rows(o), rows(x))
+    for r in differ(texts(o, a), texts(x, b)) {
+        let (a0, a1, b0, b1) = (a[r.a0], a[r.a1], b[r.b0], b[r.b1])
+        for s in differ(listed(o[a0..a1]), listed(x[b0..b1])) {
+            let s = change.lines.Span { a0: s.a0 + a0, a1: s.a1 + a0, b0: s.b0 + b0, b1: s.b1 + b0 }
+            let last = out.len()
+            if last > 0 && near(o, out[last - 1].a1, s.a0) { out[last - 1] = change.lines.Span { a1: s.a1, b1: s.b1, ..out[last - 1] } } else { out.push(s) }
+        }
+    }
+    out
+}
+
+fn differ(a: str, b: str) -> Vec<change.lines.Span> { let left = change.lines.WORK; change.lines.spans(a, b, mut left) }
+
+/// At which word each line begins, and where the last one ends.
+fn rows(t: [str]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..t.len { if t[i].contains("\n") { out.push(i + 1) } }
+    if out[out.len() - 1] != t.len { out.push(t.len) }
+    out
+}
+
+/// The lines, without how far in they stand.
+fn texts(t: [str], at: [u64]) -> str {
+    let out = ""
+    for i in 1..at.len { out.push(std.text.join(t[at[i - 1]..at[i]].to_vec(), "").replace("\n", " ").trim()); out.push("\n") }
+    out
+}
+
+fn bare(t: str) -> str { std.text.join([x.trim().clone() for x in t.lines()], "\n") }
+
+/// One word on each line, for what compares lines. How far in a line stands makes no difference.
+fn listed(all: [str]) -> str { let out = ""; for x in all { out.push(if x.contains("\n") { "\\n" } else { x.clone() }); out.push("\n") }; out }
+
+/// Words, numbers, what is empty between them, and every other sign by itself.
+fn tokens(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < t.len() {
+        let end = at + 1
+        let b = t.byte(at)
+        if blank(b) { while end < t.len() && blank(t.byte(end)) { end += 1 } } else if b >= '0' && b <= '9' {
+            while end < t.len() && (in_word(t.byte(end)) || (t.byte(end) == '.' && end + 1 < t.len() && t.byte(end + 1) >= '0' && t.byte(end + 1) <= '9')) { end += 1 }
+        } else if in_word(b) || b >= 0x80 { while end < t.len() && (in_word(t.byte(end)) || t.byte(end) >= 0x80) { end += 1 } }
+        out.push(t[at..end].clone())
+        at = end
+    }
+    out
+}
+
+fn blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }

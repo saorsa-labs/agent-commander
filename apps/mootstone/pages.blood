@@ -36,18 +36,20 @@ fn alone(h: home.model.Home, p: home.model.Person) -> home.model.Person {
 
 /// The message of a person that you have not read, if there is one.
 pub fn waiting(s: mootstone.shore.State, p: home.model.Person) -> Option<home.act.Line> {
+    if s.far is .Some(f) { return if f.wrote.contains(p.id) { .Some(home.act.Line { id: 0, mine: false, to: "", text: "", at_ms: 0, state: "" }) } else { .None } }
     let .Some(h) = s.home else { return .None }
     home.letters.waiting(alone(h, p), s.talks, s.kept.read, s.kept.since)
 }
 
-/// Which of a person's x0x agents a message goes to: the one they wrote from last, or the first one known. What
-/// they lent you is written to only when they have nothing else.
+/// Which of a person's x0x agents a message goes to: the one they wrote from last, or the first one known. One that x0x
+/// has heard since it started comes before the others. What they lent you is written to only when they have nothing else.
 pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Person) -> str {
     let who = alone(h, p)
     let own = who.clone()
     own.agents.retain({ a => !h.shares.any({ x => x.theirs && x.person == p.id && x.agents.contains(a) }) })
     if !own.agents.is_empty() { who = move own }
     if !s.draft.text.is_empty() && who.agents.contains(s.bound) { return s.bound.clone() }
+    if who.agents.any({ a => p.sure.contains(a) }) { who.agents.retain({ a => p.sure.contains(a) }) }
     let (best, at) = ("", 0u64)
     for t in s.talks { if who.agents.contains(t.agent) { for l in t.lines { if !l.mine && l.to.is_empty() && l.at_ms > at { best = t.agent.clone(); at = l.at_ms } } } }
     if !best.is_empty() { return best }
@@ -57,19 +59,32 @@ pub fn address(s: mootstone.shore.State, h: home.model.Home, p: home.model.Perso
 
 pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
     if s.topic is .App { return .Nobody("This page is about the app itself.") }
+    if s.topic is .Panel && s.panel.id.is_empty() { return .Nobody("This page belongs to another program.") }
+    if s.topic is .Making || s.topic is .Made(_) || s.topic is .Panel {
+        if s.making.now is .Some(w) { return .Nobody("${w.by} is at work on ${if mootstone.making.here(s) == w.id { "this" } else { "another app" }}.") }
+        if mootstone.making.app(s, mootstone.making.here(s)) is .Some(a) && !a.from.is_empty() { return .Nobody("${a.from} made this, so it stays as it is.") }
+        if !mootstone.making.can() || (s.tools.is_some() && mootstone.making.chosen(s).is_none()) { return .Nobody("There is nobody here to ask yet.") }
+        return .Maker
+    }
+    if s.topic is .Changing || s.topic is .Changed(_) {
+        if !s.changing.now.is_empty() { return .Nobody("One change at a time.") }
+        return .Changer
+    }
     if s.topic is .Models { return if s.lends.book is .Some(b) && !b.here { .Nobody("There is nothing to look for.") } else { .Address } }
     let .Some(h) = s.home else { return .Fae }
     if s.topic is .Fae || s.topic is .Can { return .Fae }
     let name = if mootstone.shore.title(s) is .Some(t) { t.0.clone() } else { "" }
     if s.to_fae { return .About(name, s.topic.clone()) }
     match s.topic {
-        .Fae | .App | .Can | .Models => .Fae
+        .Fae | .App | .Can | .Models | .Panel | .Making | .Made(_) | .Changing | .Changed(_) => .Fae
+        .Files => .Nobody("Sending a file from here is not here yet.")
         .You => .Nobody("This is you.")
+        .Unlinked => .Nobody("Open one of them to write.")
         .Each(k) => if k is .Agents || k is .Machines { .Several(k) } else { .Nobody("Open one of them to write.") }
         .Space(_) => .Nobody("Writing in a space is not here yet.")
         .Together => .Nobody("Open one of them to write to her.")
         .Person(id) => {
-            let .Some(p) = h.people.find({ p => p.id == id }) else { return .Nobody("") }
+            let .Some(p) = h.who(id) else { return .Nobody("") }
             let a = address(s, h, p)
             if a.is_empty() { .Nobody("x0x has not told us where ${p.name} can be reached.") } else { .Person(p.name.clone(), a) }
         }
@@ -84,6 +99,7 @@ pub fn to(s: mootstone.shore.State) -> mootstone.shore.To {
             if x.caps.contains("exec") { return .Machine(x.name.clone(), x.agents[0].clone()) }
             if !x.door().is_empty() { return .Lent(x.name.clone(), home.words.person_name(h, x.person), x.door()) }
             if x.caps.contains("dm") { return .Nobody("Your agents can write to this one. You cannot yet.") }
+            if x.unsure { return .Nobody("There is nobody to write to here.") }
             .Nobody("You may ${x.verb} it, and not write to it.")
         }
         .Agent(id) => if home.letters.door(h, id) is .Some(d) { .Agent(d) } else { .Nobody("x0x has not told us where this agent can be reached.") }
@@ -105,6 +121,8 @@ pub fn box(s: mootstone.shore.State) -> (str, str) {
         .Machine(name, _) => ("Run one command on $name", "Run")
         .Here => ("A command to allow here", "Allow")
         .Address => ("The address of a model you have", "Look")
+        .Maker => if !mootstone.making.here(s).is_empty() { ("Change something", if mootstone.making.goes_on(s) is .Some(t) { "Ask ${t.name}" } else { "Ask" }) } else { ("What should the app do?", "Ask") }
+        .Changer => (if s.topic is .Changing { "What should be different?" } else { "Ask for another change" }, "Ask")
         .Several(k) => if k is .Agents { ("Ask the ticked agents", "Ask") } else { ("Run on the ticked machines", "Run") }
         .Nobody(why) => (why, "")
     }
@@ -147,9 +165,22 @@ fn put(mut s: mootstone.shore.State, n: u64, move job: mootstone.desk.Job) {
     if s.slips.find_index({ x => x.n == n }) is .Some(i) { s.slips[i].stage = .Refused("This home is invented, so nothing was done.") }
 }
 
+/// A letter from here that x0x tries to bring for as long as it `lasts_ms`.
+fn letter(s: mootstone.shore.State, to: str, sub: str, text: str, lasts_ms: u64) -> home.act.Letter {
+    home.act.Letter { to: to.clone(), sub: sub.clone(), text: text.clone(), key: "moot-${s.unix_ms}-${s.next}", until_ms: s.unix_ms + lasts_ms }
+}
+
+/// Sends what belongs to no page and what nobody waits for a receipt of.
+pub fn pass(mut s: mootstone.shore.State, to: str, text: str, lasts_ms: u64) {
+    let it = letter(s, to, "", text, lasts_ms)
+    let n = s.next
+    s.next += 1
+    if !s.demo { s.jobs.push(.Send(n, move it)) }
+}
+
 /// `name` is whose answer it will be, for one of several.
-fn write(mut s: mootstone.shore.State, to: str, sub: str, name: str, text: str, group: u64) {
-    let letter = home.act.Letter { to: to.clone(), sub: sub.clone(), text: text.clone(), key: "moot-${s.unix_ms}-${s.next}", until_ms: s.unix_ms + 82_800_000 }
+pub fn write(mut s: mootstone.shore.State, to: str, sub: str, name: str, text: str, group: u64) {
+    let letter = letter(s, to, sub, text, 82_800_000)
     let n = slip(mut s, .Letter, text, if sub.is_empty() { to } else { sub })
     let i = s.slips.len() - 1
     s.slips[i].letter = .Some(letter.clone())
@@ -180,6 +211,8 @@ pub fn go(mut s: mootstone.shore.State) {
             .Err(why) => s.notice = why
         }
         .Address => mootstone.lends.add(mut s, text)
+        .Maker => mootstone.making.ask(mut s, text)
+        .Changer => mootstone.changing.ask(mut s, text)
         .Here => match home.act.split(text) {
             .Ok(argv) => { let n = slip(mut s, .Rule, "Allow $text", text); put(mut s, n, .Allow(n, argv)); s.clear() }
             .Err(why) => s.notice = why
@@ -195,90 +228,14 @@ pub fn go(mut s: mootstone.shore.State) {
     }
 }
 
-/// Whether a card that has stood since `since` can be agreed to.
-pub fn ripe(s: mootstone.shore.State, since: u64) -> bool { s.front && s.now_ms >= since + mootstone.shore.DWELL_MS }
-
-/// The window came to the front, perhaps by a press on an open card. The card has to stand again before it counts.
-pub fn again(mut s: mootstone.shore.State) {
-    let now = s.now_ms
-    if s.linking.is_some() { s.linking = .Some(now) }
-    s.lends.since = now
-    if std.mem.take(mut s.many) is .Some(m) { m.since = now; s.many = .Some(move m) }
-    if std.mem.take(mut s.offering) is .Some(o) { o.since = now; s.offering = .Some(move o) }
-}
-
-/// The answer to the card that is open.
-pub fn agree(mut s: mootstone.shore.State, yes: bool) {
-    if s.linking is .Some(since) {
-        if yes && !ripe(s, since) { return }
-        s.linking = .None
-        s.kept.not_now = !yes
-        s.keep = true
-        if yes { mootstone.links.ask(mut s, true) }
-        return
-    }
-    if s.lends.card.is_some() { mootstone.lends.agree(mut s, yes); return }
-    if s.many.clone() is .Some(m) {
-        if yes && !ripe(s, m.since) { return }
-        s.many = .None
-        if !yes { return }
-        let .Some(h) = s.home else { return }
-        let group = s.next
-        for (id, name) in m.to {
-            if m.run { if home.act.split(m.text) is .Ok(argv) { command(mut s, id, name, m.text, argv, group) } } else if home.letters.door(h, id) is .Some(d) { write(mut s, d.host, d.sub, name, m.text, group) }
-        }
-        s.clear()
-        return
-    }
-    let .Some(o) = s.offering else { return }
-    if !yes { s.offering = .None; return }
-    if !can_share(s) { return }
-    // Exactly what the card said.
-    let .Some(offer) = o.offer.clone() else { return }
-    s.offering = .None
-    let n = slip(mut s, .Share, offer.says, offer.to)
-    let i = s.slips.len() - 1
-    s.slips[i].said = offer.done.clone()
-    put(mut s, n, .Give(n, offer))
-}
-
-/// Whether the sharing card can be agreed to now.
-pub fn can_share(s: mootstone.shore.State) -> bool {
-    let .Some(o) = s.offering else { return false }
-    let .Some(h) = s.home else { return false }
-    ripe(s, o.since) && h.missing.is_empty() && s.trouble.is_empty() && o.offer.is_some() && !s.slips.any({ x => (x.sort is .Share || x.sort is .TakeBack) && x.open() })
-}
-
-/// Works out again what the open card would share. When that is not what it was, the card counts as new.
-pub fn offered(mut s: mootstone.shore.State) {
-    let .Some(o) = std.mem.take(mut s.offering) else { return }
-    let now: Option<home.deed.Offer> = if s.home is .Some(h) { home.deed.settle(h, o.terms).ok() } else { .None }
-    if now != o.offer { o.since = s.now_ms; o.offer = move now }
-    s.offering = .Some(move o)
-}
-
-pub fn choose(mut s: mootstone.shore.State, move c: mootstone.shore.Choice) {
-    if s.lends.card.is_some() { mootstone.lends.choose(mut s, move c); return }
-    let now = s.now_ms
-    let .Some(o) = std.mem.take(mut s.offering) else { return }
-    match move c {
-        .Who(id) => if !o.fixed_who { o.terms.person = id }
-        .What(id) => if !o.fixed_what { o.terms.thing = id }
-        .Can(m) => match m { .Message => o.terms.message = !o.terms.message, .Call => o.terms.call = !o.terms.call }
-        .Days(n) => o.terms.days = n
-        .Model(_, _) | .Daily(_) => {}
-    }
-    o.since = now
-    s.offering = .Some(move o)
-    offered(mut s)
-}
-
 /// The same thing was pressed a moment ago, and x0x has not answered yet.
 fn asking(s: mootstone.shore.State, sort: mootstone.desk.Sort, key: str) -> bool { s.slips.any({ x => x.sort == sort && x.key == key && x.open() }) }
 
 pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
     match move d {
+        .Nth(_) => {}
         .X0x(ask) => s.tend.push(ask)
+        .Wish(p) => mootstone.wish.press(mut s, move p)
         .Version(ask) => {
             if ask is .ByItself(yes) { s.kept.by_hand = !yes; s.keep = true }
             if ask is .Look { mootstone.gift.look(mut s) }
@@ -286,6 +243,7 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         }
         .Gift(ask) => mootstone.gift.press(mut s, ask)
         .NoGift => mootstone.gift.refuse(mut s)
+        .Hearing(p) => mootstone.hearing.press(mut s, p)
         .Renew => s.renew = true
         .TakeBack(id) => {
             // Narrowing is done at once. A second press while it runs does nothing.
@@ -341,6 +299,16 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
         // The one on the page, whatever comes later.
         .TakeStep => { if s.errand is .Shown(x) { let script = x.clone(); s.jobs.push(.Open(script.clone())); s.errand = .Opened(script) } }
         .NoStep => { s.errand = .None; s.lends.wanted = false }
+        .Making(p) => mootstone.making.press(mut s, move p)
+        .Changing(p) => mootstone.changing.press(mut s, move p)
+        .Handing(p) => mootstone.handing.press(mut s, move p)
+        .Files(p) => mootstone.files.press(mut s, move p)
+        .Panel(what) => mootstone.panel.touch(mut s, move what)
+        .Rename(who) => mootstone.naming.open(mut s, who)
+        .SaveNames(too) => mootstone.naming.save(mut s, too)
+        .NoNames => s.naming = .None
+        .NoClaim => { s.kept.no_claim = true; s.keep = true }
+        .NoOwner => { s.kept.no_owner = true; s.keep = true }
         .Picture(key) => {
             // One file window at a time.
             if !s.choosing.is_empty() { return }
@@ -360,6 +328,14 @@ pub fn press(mut s: mootstone.shore.State, move d: mootstone.shore.Deed) {
 // ---- What came of it
 
 pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
+    // Any of it can change whom Fae would ask, while a card stands open.
+    let was = mootstone.making.asked(s)
+    heard(mut s, move news)
+    mootstone.making.steady(mut s, was)
+    if mootstone.making.asked(s) != was { mootstone.changing.stand(mut s) }
+}
+
+fn heard(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
     match move news {
         .Came(n, o) => came(mut s, n, o)
         .Started(n, id) => { if s.slips.find_index({ x => x.n == n }) is .Some(i) { s.slips[i].stage = .Running(id.clone()); s.jobs.push(.Look(n, id)) } }
@@ -384,8 +360,19 @@ pub fn hear(mut s: mootstone.shore.State, move news: mootstone.desk.News) {
         .Lent(b) => mootstone.lends.hear(mut s, move b)
         .Told(n, got) => mootstone.lends.told(mut s, n, move got)
         .Minds(id, got) => mootstone.minds.hear(mut s, id, move got)
-        .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, h.where, s.net, s.now_ms)); s.net_why = "" } }
+        .Net(raw) => { if s.home is .Some(h) { s.net = .Some(home.net.make(raw, h, s.net, s.now_ms)); s.net_why = "" } }
         .NoNet(why) => s.net_why = why
+        .Tools(all) => { s.tools = .Some(all); if s.making.waits { mootstone.making.soon(mut s) } }
+        .Near(all) => mootstone.wish.found(mut s, move all)
+        .Carried(n) => mootstone.handing.hear(mut s, move n)
+        .Alike(n) => mootstone.alike.hear(mut s, move n)
+        .Files(n) => mootstone.files.hear(mut s, move n)
+        .Change(d) => mootstone.changing.found(mut s, move d)
+        .App(.Apps(all)) => mootstone.making.found(mut s, move all)
+        .App(.Nothing) => {}
+        .App(.Watch(n, how)) => if n == s.watch.n { s.watch.how = .Some(move how) }
+        .App(.Heavy(n, yes)) => mootstone.watch.weighed(mut s, n, yes)
+        .App(.Ready(n, how)) => if n == s.panel.n { s.panel.how = .Some(move how) }
     }
 }
 
@@ -420,6 +407,7 @@ fn came(mut s: mootstone.shore.State, n: u64, o: home.wire.Outcome) {
         .Model => { let line = mootstone.lends.became(what, o); s.slips[i].said = line.clone(); if o is .Done { .. } { if !line.is_empty() { s.note(at, line) }; mootstone.lends.done(mut s, key) }; mootstone.lends.again(mut s) }
         .Caller => if o is .Done { .. } { s.callers.retain({ c => c.id != key }) }
         .Command => s.slips[i].said = match o { .Refused(why) => why.clone(), _ => "" }
+        .Name => { if o is .Done { .. } { mootstone.naming.took(mut s, key) }; s.slips[i].said = mootstone.naming.became(what, o) }
         .Letter => {}
     }
 }
@@ -452,7 +440,7 @@ fn seconds(ms: u64) -> str { if ms < 1000 { "$ms ms" } else { home.words.count(m
 
 /// What x0x keeps of your talks, as it is now.
 pub fn listen(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>, move callers: Vec<home.act.Caller>) {
-    s.talks = move talks
+    s.talks = mootstone.phone.sift(mut s, move talks)
     s.callers = move callers
     // A message that x0x keeps needs no receipt of ours any more. Each line there stands for one of them.
     let kept: Vec<u64> = []
@@ -460,20 +448,24 @@ pub fn listen(mut s: mootstone.shore.State, move talks: Vec<home.letters.Talk>, 
     for x in s.slips {
         let .Some(l) = x.letter else { continue }
         if !(x.stage is .Done) && !(x.stage is .Unknown) { continue }
+        // As the talk shows it: only a message to x0x's own agent there is read for JSON.
+        let shown = if l.sub.is_empty() { home.act.said(l.text) } else { home.act.plain(l.text) }
         for t in s.talks {
             if t.agent != l.to { continue }
-            if t.lines.find({ y => y.mine && y.at_ms + 5000 >= x.at_ms && y.to == l.sub && !used.contains(y.id) && y.text == home.act.plain(l.text) }) is .Some(y) { kept.push(x.n); used.push(y.id) }
+            if t.lines.find({ y => y.mine && y.at_ms + 5000 >= x.at_ms && y.to == l.sub && !used.contains(y.id) && y.text == shown }) is .Some(y) { kept.push(x.n); used.push(y.id) }
         }
     }
     s.slips.retain({ x => !kept.contains(x.n) || x.group > 0 })
+    mootstone.handing.heard(mut s)
+    mootstone.flights.wrote(mut s)
     wrote(mut s)
 }
 
-/// Notes who has written to you, so that they are drawn.
+/// Notes who has written to you, or offers you a file, so that they are drawn.
 pub fn wrote(mut s: mootstone.shore.State) {
     let .Some(h) = s.home else { return }
     let who: Vec<str> = []
-    for p in h.people { if waiting(s, p).is_some() { who.push(p.id.clone()) } }
+    for p in h.everyone() { if waiting(s, p).is_some() || mootstone.files.offers(s, p) { who.push(p.id.clone()) } }
     let .Some(now) = std.mem.take(mut s.home) else { return }
     now.wrote = move who
     s.home = .Some(move now)
@@ -481,9 +473,10 @@ pub fn wrote(mut s: mootstone.shore.State) {
 
 /// Whether something you sent there is still on its way.
 pub fn sending(s: mootstone.shore.State, h: home.model.Home, t: home.words.Topic) -> bool {
+    if s.far is .Some(f) { return f.sends.contains(t) }
     if s.slips.any({ x => x.open() && x.about == t }) { return true }
     let .Person(id) = t else { return false }
-    let .Some(p) = h.people.find({ p => p.id == id }) else { return false }
+    let .Some(p) = h.who(id) else { return false }
     let lines = home.letters.with(alone(h, p), s.talks)
     if lines.is_empty() { return false }
     // What waits for somebody who is away is said on their page. The light is for what moves now.
@@ -496,7 +489,7 @@ pub fn look(mut s: mootstone.shore.State) {
     if !s.front || s.demo || s.to_fae { return }
     let .Some(h) = s.home else { return }
     let .Person(id) = s.topic else { return }
-    let .Some(p) = h.people.find({ p => p.id == id }) else { return }
+    let .Some(p) = h.who(id) else { return }
     let who = alone(h, p)
     if !home.letters.read(who, s.talks, mut s.kept.read) { return }
     s.keep = true
@@ -507,11 +500,19 @@ pub fn look(mut s: mootstone.shore.State) {
 
 /// What you can do with the thing on the page. It stands under the name, however long the page is.
 pub fn deeds(s: mootstone.shore.State) -> Vec<(str, mootstone.shore.Deed)> {
+    if s.leaf is .Some(l) { return [(x.says.clone(), .Nth(x.n)) for x in l.deeds] }
     let out: Vec<(str, mootstone.shore.Deed)> = []
     let .Some(h) = s.home else { return out }
     let key = match s.topic {
-        .You => { out.push(("Share something", .Offer("", ""))); "you" }
-        .Person(id) => { out.push(("Share something", .Offer(id.clone(), ""))); if mootstone.lends.any(s) { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) }; id.clone() }
+        .You => { out.push(("Share something", .Offer("", ""))); out.push(("Names", .Rename("you"))); "you" }
+        .Person(id) => {
+            if h.who(id) is .Some(p) && p.can_get() {
+                out.push(("Share something", .Offer(id.clone(), "")))
+                if mootstone.lends.any(s) { out.push(("Lend a model", .Model(.Lend { to: id.clone(), server: "", model: "" }))) }
+            }
+            out.push(("Name", .Rename(id.clone())))
+            id.clone()
+        }
         .Agent(id) => { out.push(("Share", .Offer("", id.clone()))); id.clone() }
         .Machine(id) => {
             if h.machines.find({ m => m.id == id }) is .Some(m) { if !m.own.is_empty() { out.push(("Share", .Offer("", m.own.clone()))) } }
@@ -566,11 +567,15 @@ fn held(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.sho
 fn unsent(s: mootstone.shore.State, key: str, mut out: Vec<mootstone.shore.Block>) {
     for p in s.slips {
         if !(p.sort is .Letter) || p.key != key { continue }
+        // One about an app is shown as the app.
+        let what = mootstone.handing.plain(p.what) ?? p.what.clone()
+        if what.is_empty() && (p.stage is .Going || p.stage is .Done) { continue }
+        if what.is_empty() { what = "Your answer about the app" }
         match p.stage {
-            .Going => out.push(.Mine(p.what.clone(), "sending"))
-            .Refused(why) => { out.push(.Mine(p.what.clone(), "not sent")); out.push(.Say(why.clone())); out.push(.Press([("Put away", .Away(p.n))])) }
-            .Unknown => { out.push(.Mine(p.what.clone(), "x0x did not answer; it may have gone")); out.push(.Press([("Send again", .Again(p.n)), ("Put away", .Away(p.n))])) }
-            _ => if p.group == 0 { out.push(.Mine(p.what.clone(), "handed to x0x")) }
+            .Going => out.push(.Mine(what.clone(), "sending"))
+            .Refused(why) => { out.push(.Mine(what.clone(), "not sent")); out.push(.Say(why.clone())); out.push(.Press([("Put away", .Away(p.n))])) }
+            .Unknown => { out.push(.Mine(what.clone(), "x0x did not answer; it may have gone")); out.push(.Press([("Send again", .Again(p.n)), ("Put away", .Away(p.n))])) }
+            _ => if p.group == 0 { out.push(.Mine(what.clone(), "handed to x0x")) }
         }
     }
 }
@@ -579,6 +584,12 @@ fn said(s: mootstone.shore.State, lines: [home.act.Line], who: str, mut out: Vec
     for l in lines {
         if l.mine { out.push(.Mine(l.text.clone(), "${when(s, l.at_ms)}, ${home.letters.state(l, who)}")) } else { out.push(.Theirs(l.text.clone(), when(s, l.at_ms))) }
     }
+}
+
+/// The x0x agent whose talk this line is in.
+fn agent_of(s: mootstone.shore.State, l: home.act.Line) -> str {
+    for t in s.talks { if t.lines.any({ x => x.id == l.id && x.at_ms == l.at_ms && x.mine == l.mine && x.text == l.text }) { return t.agent.clone() } }
+    ""
 }
 
 /// What you and Fae said here since you turned to her, with a button on what she wrote.
@@ -649,9 +660,15 @@ const NOT_YET: str = "Voice, video and screen sharing are not here yet."
 
 pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
     match s.topic {
-        .Fae | .App | .Can => {}
+        .Fae | .App | .Can | .Panel => {}
+        .Making => mootstone.making.list(s, mut out)
+        .Made(id) => mootstone.making.one(s, id, mut out)
+        .Changing => mootstone.changing.list(s, mut out)
+        .Changed(id) => mootstone.changing.page(s, id, mut out)
+        .Files => mootstone.files.fill(s, h, mut out)
         .Models => mootstone.lends.own(s, h, mut out)
         .You => {
+            mootstone.naming.claim(s, h, mut out)
             out.push(.Say("${h.me}, on ${h.machines[0].name}. Everything that is yours is under Yours."))
             held(s, h, mut out, "Others can reach these")
             out.push(.Row("What you can do", .Can))
@@ -689,18 +706,22 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             out.push(.Small("Agent id: $id"))
         }
         .Person(id) => {
-            let .Some(p) = h.people.find({ p => p.id == id }) else { return }
-            if !p.yours { out.push(.Say("You have not named them. This is what they call themselves.")) }
-            out.push(.Row("${p.name}'s Fae", .FaeOf(id.clone())))
+            let .Some(p) = h.who(id) else { return }
+            if !p.proven && p.agents.any({ a => s.sought.any({ x => x.0 == a }) }) { out.push(.Say("Waiting for x0x to hear whose this is.")) }
+            if !p.lone { out.push(.Row("${p.name}'s Fae", .FaeOf(id.clone()))); has(h, p, mut out) }
             mootstone.shore.shares(h, mut out, "Shared with you", { x => x.theirs && x.person == id })
             held(s, h, mut out, "Shared by you")
             mootstone.lends.slips(s, mut out)
             let lines = home.letters.with(alone(h, p), s.talks)
-            if lines.is_empty() { out.push(.Say("Write to ${p.name} below. $NOT_YET")) }
-            said(s, lines, p.name, mut out)
+            if lines.is_empty() { out.push(.Say("Write to ${p.name} below.${if s.phone.shown.can { "" } else { " $NOT_YET" }}")) }
+            for l in lines { if !mootstone.handing.show(s, l, agent_of(s, l), p.name, mut out) { said(s, [l.clone()], p.name, mut out) } }
+            mootstone.flights.page(s, h, id, mut out)
             let a = address(s, h, p)
             unsent(s, a, mut out)
-            if !a.is_empty() { out.push(.Small("Messages go to their agent ${home.model.short(a)}.")) }
+            // The page opens at its end, so it stands there, as a new message does.
+            if mootstone.files.offers(s, p) { out.push(.Row("${p.name} offers you a file", .Files)) }
+            if !a.is_empty() && !p.lone { out.push(.Small("Messages go to their agent ${home.model.short(a)}.")) }
+            out.push(.Small(if p.lone { "Agent id: $id" } else { "Person id: $id" }))
         }
         .FaeOf(id) => {
             let name = home.words.person_name(h, id)
@@ -726,7 +747,7 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             if x.theirs {
                 out.push(.Say(home.words.share_line(h, x)))
                 if x.caps.contains("model") { mootstone.lends.offer(s, h, x, mut out) }
-                out.push(.Say("It allows that and nothing else, and ends by itself. Only ${home.words.person_name(h, x.person)} can end it before."))
+                out.push(.Say("It allows that and nothing else, and ends by itself.${if x.unsure { "" } else { " Only ${home.words.person_name(h, x.person)} can end it before." }}"))
             } else { held(s, h, mut out, "What it allows") }
             out.push(.Row(home.words.person_name(h, x.person), .Person(x.person.clone())))
             if x.theirs && !x.agents.is_empty() {
@@ -736,6 +757,13 @@ pub fn fill(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone
             }
             // x0x's id of a share is also the key to a model behind it, so that one is not shown.
             out.push(.Small(if x.caps.contains("model") { "Offer id: ${home.lend.offer_of(id)}" } else { "Share id: $id" }))
+        }
+        .Unlinked => {
+            out.push(.Say("Nobody has proven whose these are, so they stand apart from people."))
+            let (first, rest): (Vec<mootstone.shore.Block>, Vec<mootstone.shore.Block>) = ([], [])
+            for p in h.unlinked { one(s, p, mut first, mut rest) }
+            out.append_move(move first)
+            out.append_move(move rest)
         }
         .Together => {
             for x in h.spaces {
@@ -820,6 +848,25 @@ fn spell(argv: [str]) -> str {
 
 fn fits(s: mootstone.shore.State, name: str) -> bool { s.seek.trim().is_empty() || name.lower().contains(s.seek.trim().lower()) }
 
+/// A line of a list for somebody you know, among the first ones when they wrote to you.
+fn one(s: mootstone.shore.State, p: home.model.Person, mut first: Vec<mootstone.shore.Block>, mut rest: Vec<mootstone.shore.Block>) {
+    if !fits(s, p.name) { return }
+    let news = waiting(s, p)
+    let line = if news is .Some(l) { "\"${x0x_base.text.clean_capped(l.text, 70)}\"" } else { home.words.person_state(p) }
+    let b = mootstone.shore.Block.One { name: p.name.clone(), line, topic: .Person(p.id.clone()), tick: "", on: false, wants: news.is_some() }
+    if news.is_some() { first.push(b) } else { rest.push(b) }
+}
+
+/// The machines of a person and what is on them, with those they share with somebody else.
+fn has(h: home.model.Home, p: home.model.Person, mut out: Vec<mootstone.shore.Block>) {
+    let there = p.machines.filter({ m => !m.unnamed || m.agents.len() > 1 })
+    let both = h.common.filter({ m => m.owners.contains(p.id) })
+    if there.is_empty() && both.is_empty() { return }
+    out.push(.Head("Theirs"))
+    for m in there { out.push(.Say("${m.name}, with ${home.model.join(m.agents.map({ a => a.name.clone() }))} on it.")) }
+    for m in both { out.push(.Say("${m.name}, where ${home.words.several(h, m)} have agents. x0x cannot tell whose machine it is.")) }
+}
+
 /// One kind as a list, with what wants you first.
 fn list(s: mootstone.shore.State, h: home.model.Home, k: home.words.Kind, mut out: Vec<mootstone.shore.Block>) {
     out.push(.Find("Find in ${k.name().lower()}"))
@@ -828,13 +875,8 @@ fn list(s: mootstone.shore.State, h: home.model.Home, k: home.words.Kind, mut ou
         .All => {}
         .People => {
             callers(s, mut out)
-            for p in h.people {
-                if !fits(s, p.name) { continue }
-                let news = waiting(s, p)
-                let line = if news is .Some(l) { "\"${x0x_base.text.clean_capped(l.text, 70)}\"" } else { home.words.person_state(p) }
-                let one = mootstone.shore.Block.One { name: p.name.clone(), line, topic: .Person(p.id.clone()), tick: "", on: false, wants: news.is_some() }
-                if news.is_some() { first.push(one) } else { rest.push(one) }
-            }
+            for p in h.people { one(s, p, mut first, mut rest) }
+            if !h.unlinked.is_empty() && s.seek.trim().is_empty() { rest.push(.Row("Unlinked agents: ${h.unlinked.len()}", .Unlinked)) }
         }
         .Agents => {
             for m in h.machines { for a in m.agents {
@@ -852,13 +894,55 @@ fn list(s: mootstone.shore.State, h: home.model.Home, k: home.words.Kind, mut ou
         }
         .Spaces => for x in h.spaces { if fits(s, x.name) { rest.push(.One { name: x.name.clone(), line: if x.members <= 1 { "only you" } else { home.words.count(x.members, "member") }, topic: .Space(x.id.clone()), tick: "", on: false, wants: false }) } }
     }
-    if first.is_empty() && rest.is_empty() { out.push(.Say(if s.seek.trim().is_empty() { "Nothing here yet." } else { "Nothing here has that name." })) }
+    if first.is_empty() && rest.is_empty() && !(k is .Agents && s.tools.is_some()) { out.push(.Say(if s.seek.trim().is_empty() { "Nothing here yet." } else { "Nothing here has that name." })) }
     out.append_move(move first)
     out.append_move(move rest)
     if k is .Agents || k is .Machines {
-        if k is .Agents { mootstone.shore.shares(h, mut out, "Lent to you", { x => x.theirs }) }
+        if k is .Agents { tools(s, h, mut out); mootstone.shore.shares(h, mut out, "Lent to you", { x => x.theirs }) } else { around(s, h, mut out) }
         together(s, h, mut out)
     }
+}
+
+/// The AI tools on this computer that are not agents of yours yet.
+fn tools(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    let .Some(all) = s.tools else { return }
+    let first = true
+    for t in all {
+        if h.machines[0].agents.any({ a => !t.x0x.is_empty() && a.tool.lower() == t.x0x }) || !fits(s, t.name) { continue }
+        if first { out.push(.Head("Also on this computer")); first = false }
+        out.push(.Found(t.name.clone(), if t.lacks { "needs a small helper to work with other apps" } else { "works with other apps, over ACP" }))
+    }
+    if !first {
+        out.push(.Hint("Found by the names of their files, so one may be another program of that name. Nothing was started."))
+    } else if s.seek.trim().is_empty() {
+        out.push(.Hint(if all.is_empty() { "No AI tools were found in the usual folders of this computer." } else { "Every AI tool found on this computer is one of your agents." }))
+    }
+}
+
+/// Machines that are not yours, once they were looked for.
+fn around(s: mootstone.shore.State, h: home.model.Home, mut out: Vec<mootstone.shore.Block>) {
+    if !s.searched_net { return }
+    mootstone.shore.shares(h, mut out, "Lent to you", { x => x.theirs && x.caps.contains("exec") })
+    let first = true
+    for p in h.people {
+        for m in p.machines {
+            if !fits(s, "${p.name} ${m.name}") { continue }
+            if first { out.push(.Head("Of people you know")); first = false }
+            let which = if p.machines.len() == 1 { "their machine" } else { m.name.clone() }
+            out.push(.One { name: p.name.clone(), line: if m.standing.here() { "$which, answering" } else { "$which, not answering" }, topic: .Person(p.id.clone()), tick: "", on: false, wants: false })
+        }
+    }
+    for m in h.common {
+        let who = home.words.several(h, m)
+        if !fits(s, "${m.name} $who") { continue }
+        if first { out.push(.Head("Of people you know")); first = false }
+        out.push(.Found(m.name.clone(), "used by $who"))
+    }
+    if !s.seek.trim().is_empty() { return }
+    if h.machines.len() == 1 { out.push(.Row("Add another machine of yours", .Machine(h.machines[0].id.clone()))) }
+    if !s.net_why.is_empty() { out.push(.Say("The network could not be read. ${s.net_why}")); return }
+    let .Some(n) = s.net else { out.push(.Hint("Looking.")); return }
+    out.push(.Hint(if n.strangers == 0 { "x0x has heard of no other machines." } else { "x0x has heard of ${home.words.count(n.strangers, "more machine")}, nameless until somebody shares one with you." }))
 }
 
 /// What came of asking, or running, several at once: the newest group, side by side.

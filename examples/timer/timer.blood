@@ -1,0 +1,64 @@
+/// A timer that counts down: a page with a clock.
+namespace timer
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub left_ms: u64, pub set_ms: u64, pub on: bool = false }
+
+const CHOICES: [u64; 4] = [1, 3, 5, 10]
+
+fn clock(ms: u64) -> str {
+    // The second that has begun is still shown.
+    let s = (ms + 999) / 1_000
+    let rest = s % 60
+    "${s / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+impl small_app.App for State {
+    fn start() -> State { State { left_ms: 180_000, set_ms: 180_000 } }
+
+    fn beat(mut s: State, ms: u64) {
+        if !s.on { return }
+        s.left_ms = s.left_ms.saturating_sub(ms)
+        if s.left_ms == 0 { s.on = false }
+    }
+
+    fn press(mut s: State, id: str) {
+        match id {
+            "go" => { if s.left_ms == 0 { s.left_ms = s.set_ms }; s.on = true }
+            "pause" => s.on = false
+            "again" => { s.left_ms = s.set_ms; s.on = false }
+            _ => for m in CHOICES { if id == "set-$m" { s.set_ms = m * 60_000; s.left_ms = s.set_ms; s.on = false } }
+        }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Timer")
+        page.big(if s.left_ms == 0 { "Time is up" } else { clock(s.left_ms) })
+        if s.on { page.button("pause", "Pause"); page.every(250) } else { page.button("go", if s.left_ms == 0 { "Once more" } else { "Start" }) }
+        if s.left_ms != s.set_ms && s.left_ms > 0 { page.button("again", "From the start") }
+        if !s.on {
+            page.quiet("How long?")
+            for m in CHOICES { page.button("set-$m", if m == 1 { "1 minute" } else { "$m minutes" }) }
+        }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "it counts down, waits and ends" {
+    let s = State.start()
+    assert State.view(s).every == 0
+    State.press(mut s, "set-1")
+    State.press(mut s, "go")
+    State.beat(mut s, 250)
+    assert s.left_ms == 59_750 && clock(s.left_ms) == "1:00" && State.view(s).every == 250
+    State.press(mut s, "pause")
+    State.beat(mut s, 5_000)
+    assert s.left_ms == 59_750
+    State.press(mut s, "go")
+    // The page was away for a while.
+    State.beat(mut s, 600_000)
+    assert s.left_ms == 0 && !s.on && State.view(s).wrong().is_none()
+    assert clock(9_000) == "0:09"
+}

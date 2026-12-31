@@ -1,0 +1,59 @@
+/// A shopping list: a field to add to it, and one line for each thing, to be ticked off.
+namespace shopping
+
+@derive(std.Json, Eq, Show)
+pub struct Item { pub name: str, pub got: bool = false }
+
+@derive(std.Json, Eq, Show)
+pub struct State { pub items: Vec<Item> = [], pub typing: str = "" }
+
+fn add(mut s: State) {
+    let name = s.typing.trim().clone()
+    if name.is_empty() || name.len() > 200 || s.items.len() >= 80 { return }
+    // The newest first, where it is seen.
+    let _ = try s.items.insert(0, Item { name })
+    s.typing = ""
+}
+
+impl small_app.App for State {
+    fn start() -> State { State {} }
+
+    fn typed(mut s: State, id: str, text: str) { if id == "item" { s.typing = text.clone() } }
+
+    fn enter(mut s: State, id: str) { if id == "item" { add(mut s) } }
+
+    fn press(mut s: State, id: str) {
+        if id == "add" { add(mut s); return }
+        if id == "clear" { s.items.retain({ x => !x.got }); return }
+        for i in 0..s.items.len() {
+            if id == "item-$i" { s.items[i].got = !s.items[i].got; return }
+            if id == "away-$i" { let _ = try s.items.remove(i); return }
+        }
+    }
+
+    fn view(s: State) -> small_app.Page {
+        let page = small_app.Page.new("Shopping list")
+        page.field("item", s.typing, "What do you need?")
+        page.button("add", "Add")
+        // They keep their places when they are ticked, so nothing moves under the pointer.
+        for i in 0..s.items.len() { page.tick("item-$i", s.items[i].name, s.items[i].got, "away-$i") }
+        let got: u64 = 0
+        for x in s.items { if x.got { got += 1 } }
+        if got > 0 { page.quiet(if got == s.items.len() { "That is everything." } else { "$got of ${s.items.len()} done" }); page.button("clear", "Take the ticked ones off") }
+        page
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { small_app.run<State>() }
+
+test "things are added, ticked and taken off" {
+    let s = State.start()
+    for x in ["Milk", "Bread", "  "] { State.typed(mut s, "item", x); State.enter(mut s, "item") }
+    assert s.items.len() == 2 && s.items[0].name == "Bread"
+    State.press(mut s, "item-1")
+    assert s.items[1].got && State.view(s).wrong().is_none()
+    State.press(mut s, "clear")
+    assert s.items.len() == 1 && s.items[0].name == "Bread"
+    State.press(mut s, "away-0")
+    assert s.items.is_empty() && State.view(s).wrong().is_none()
+}

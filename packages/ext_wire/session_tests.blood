@@ -1,0 +1,347 @@
+namespace ext_wire.session
+
+fn says(mut s: Session, number: u32, what: ext_wire.page.Said, now: u64) {
+    s.hear(ext_wire.frame.cut(number, ext_wire.words.write_said(what), ext_wire.frame.MOST_FROM) ?? [], now)
+}
+
+/// What the app sent last, with its number.
+fn sent(mut s: Session) -> (u32, ext_wire.page.Told) fails { ext_wire.frame.Broken, ext_wire.words.Unclear } {
+    let j = ext_wire.frame.Joiner.new(ext_wire.frame.MOST_TO)
+    let got = j.feed(s.take_out())?
+    assert got.len() == 1
+    (got[0].number, ext_wire.words.read_told(got[0].body)?)
+}
+
+fn view(text: str, ids: [str]) -> ext_wire.page.Said {
+    let nodes: Vec<ext_wire.page.Part> = [.Text { value: text.clone() }]
+    for id in ids { nodes.push(.Button { action_id: id.clone(), label: "Press" }) }
+    .View { title: "Panel", nodes: move nodes }
+}
+
+/// One that is up and shows a view with one button, at the time 0.
+fn up() -> Session {
+    let s = Session.new(0)
+    let _ = s.take_out()
+    says(mut s, 1, .Ready { version: 2 }, 0)
+    s.tick(0)
+    let _ = s.take_out()
+    says(mut s, 2, view("one", ["go"]), 0)
+    s
+}
+
+test "it starts, shows, is pressed and stops" {
+    let s = Session.new(0)
+    let first = sent(mut s)?
+    assert first == (1, .Hello { version: ext_wire.page.VERSION })
+    s.tick(4_999)
+    assert s.stands is .Starting && s.take_out().is_empty()
+    says(mut s, 1, .Ready { version: 2 }, 4_999)
+    assert s.stands is .Up
+    s.tick(5_000)
+    let asked = sent(mut s)?
+    assert asked == (2, .Render)
+    says(mut s, 2, view("one", ["go"]), 5_100)
+    assert s.view is .Some(v) && v.number == 1 && v.nodes.len() == 2
+    // It is not asked again before its time.
+    s.tick(6_099)
+    assert s.take_out().is_empty()
+    assert s.press("go", 6_099)
+    let pressed = sent(mut s)?
+    assert pressed == (3, .Action { action_id: "go" })
+    says(mut s, 3, view("two", []), 6_200)
+    assert s.view is .Some(v) && v.number == 2
+    assert s.stop(6_300)
+    let stop = sent(mut s)?
+    assert stop == (4, .Stop)
+    says(mut s, 4, .Stopped, 6_400)
+    assert s.stands == .Gone(.Stopped) && s.view.is_none()
+}
+
+test "one that is late is ended, and what came in time is heard first" {
+    let s = Session.new(0)
+    s.tick(START_MS)
+    assert s.stands == .Gone(.SlowStart)
+    let s = up()
+    s.tick(EVERY_MS)
+    assert !s.take_out().is_empty()
+    s.tick(EVERY_MS + ANSWER_MS - 1)
+    assert s.stands is .Up
+    s.tick(EVERY_MS + ANSWER_MS)
+    assert s.stands == .Gone(.NoAnswer) && s.view.is_none()
+}
+
+test "what came is heard, however late this app looks" {
+    let s = up()
+    s.tick(EVERY_MS)
+    says(mut s, 3, view("in time, but read late", []), EVERY_MS + ANSWER_MS * 3)
+    s.tick(EVERY_MS + ANSWER_MS * 3)
+    assert s.stands is .Up && s.view is .Some(v) && v.number == 2
+    // The half of an answer that is still on its way counts for it, though not for ever.
+    let b = ext_wire.frame.cut(4, ext_wire.words.write_said(view("in two halves", [])), ext_wire.frame.MOST_FROM) ?? []
+    let from = EVERY_MS * 2 + ANSWER_MS * 3
+    s.tick(from)
+    s.hear(b[..20], from + ANSWER_MS - 1)
+    s.tick(from + ANSWER_MS)
+    assert s.stands is .Up
+    s.hear(b[20..], from + ANSWER_MS + 10)
+    assert s.view is .Some(v) && v.number == 3
+}
+
+test "it may say how it is" {
+    let s = up()
+    says(mut s, 0, .Health { ok: true }, 10)
+    assert s.stands is .Up
+    for _ in 0..UNASKED { says(mut s, 0, .Health { ok: true }, 11) }
+    assert s.stands == .Gone(.Pushy)
+}
+
+test "half a piece does not wait for ever" {
+    let s = up()
+    s.hear(['M', 'S'], 100)
+    s.tick(100 + ANSWER_MS)
+    assert s.stands == .Gone(.NoAnswer)
+}
+
+test "what was not asked for ends it" {
+    let s = up()
+    says(mut s, 3, view("again", []), 10)
+    assert s.stands == .Gone(.Unasked)
+    let s = up()
+    says(mut s, 0, .Stopped, 10)
+    assert s.stands == .Gone(.Unasked)
+    let s = up()
+    s.tick(EVERY_MS)
+    says(mut s, 2, view("an old number", []), EVERY_MS)
+    assert s.stands == .Gone(.Unasked)
+    let s = up()
+    s.tick(EVERY_MS)
+    says(mut s, 3, .Ready { version: 2 }, EVERY_MS)
+    assert s.stands == .Gone(.Unasked)
+    // Not even a proposal before it is up.
+    let s = Session.new(0)
+    says(mut s, 0, .Proposal { summary: "Do it" }, 0)
+    assert s.stands == .Gone(.Unasked)
+}
+
+test "another version is refused" {
+    let s = Session.new(0)
+    s.hear(ext_wire.frame.cut(1, std.bytes.of_str("{\"type\":\"ready\",\"version\":9}").view_of(), 100) ?? [], 0)
+    assert s.stands == .Gone(.Version(9))
+    let s = Session.new(0)
+    s.hear(['M', 'S', 2, 1], 0)
+    assert s.stands is .Gone(.Garbled(_))
+}
+
+test "a press waits its turn, and counts only while there is such a button" {
+    let s = up()
+    assert !s.press("other", 10)
+    s.tick(EVERY_MS)
+    let _ = s.take_out()
+    // An answer is awaited.
+    assert s.press("go", EVERY_MS) && s.press("go", EVERY_MS)
+    assert s.take_out().is_empty()
+    says(mut s, 3, view("one", ["go"]), EVERY_MS)
+    s.tick(EVERY_MS)
+    assert sent(mut s)? == (4, .Action { action_id: "go" })
+    says(mut s, 4, view("two", ["go"]), EVERY_MS)
+    s.tick(EVERY_MS)
+    assert sent(mut s)? == (5, .Action { action_id: "go" })
+    let went: u64 = 0
+    for _ in 0..20 { if s.press("go", EVERY_MS) { went += 1 } }
+    assert went == MOST_WAITING
+}
+
+fn sheet(value: str, note: str) -> ext_wire.page.Said {
+    .View { title: "Sheet", nodes: [
+        .Text { value: note.clone() }
+        .Field { id: "f", value: value.clone() }
+        .Board { id: "b", across: 2, squares: [ext_wire.page.Square { label: "X", still: true }, ext_wire.page.Square {}] }
+        .Button { action_id: "add", label: "Add" }
+    ] }
+}
+
+/// One that is up and shows that sheet, at the time 0.
+fn written() -> Session {
+    let s = Session.new(0)
+    says(mut s, 1, .Ready { version: 2 }, 0)
+    s.tick(0)
+    says(mut s, 2, sheet("", "-"), 0)
+    let _ = s.take_out()
+    s
+}
+
+test "what is typed is told while you go on typing, and before a press" {
+    let s = written()
+    s.write("f", "mil", 10)
+    s.write("f", "milk", 20)
+    s.tick(10 + TYPED_MS - 1)
+    assert s.take_out().is_empty()
+    s.tick(10 + TYPED_MS)
+    assert sent(mut s)? == (3, .Typed { id: "f", text: "milk", enter: false })
+    // More is typed while it thinks, so its answer is old.
+    s.write("f", "milk and", 700)
+    says(mut s, 3, sheet("milk", "-"), 710)
+    assert s.fields[0].text == "milk and"
+    assert s.press("add", 720)
+    assert sent(mut s)? == (4, .Typed { id: "f", text: "milk and", enter: false })
+    says(mut s, 4, sheet("milk and", "-"), 730)
+    s.tick(730)
+    assert sent(mut s)? == (5, .Action { action_id: "add" })
+    // The press is answered, and with it the field is emptied.
+    says(mut s, 5, sheet("", "milk and"), 740)
+    assert s.fields[0].text.is_empty()
+}
+
+test "a program that forgets what was typed does not wipe it out, until a press" {
+    let s = written()
+    s.write("f", "milk", 10)
+    s.tick(10 + TYPED_MS)
+    let _ = s.take_out()
+    says(mut s, 3, sheet("", "-"), 700)
+    s.tick(5_000)
+    let _ = s.take_out()
+    says(mut s, 4, sheet("", "-"), 5_000)
+    assert s.fields[0].text == "milk"
+    assert s.enter("f", 5_010)
+    assert sent(mut s)? == (5, .Typed { id: "f", text: "milk", enter: true })
+    says(mut s, 5, sheet("", "-"), 5_020)
+    assert s.fields[0].text.is_empty()
+}
+
+test "a program that tidies what it is told does not take the space that you just typed" {
+    let s = written()
+    s.write("f", "milk ", 10)
+    s.tick(10 + TYPED_MS)
+    let _ = s.take_out()
+    says(mut s, 3, sheet("milk", "-"), 700)
+    assert s.fields[0].text == "milk "
+}
+
+test "a square can be pressed, but not a still one or one that is not there" {
+    let s = written()
+    assert !s.square("b", 0, 10) && !s.square("b", 2, 10) && !s.square("a", 1, 10) && !s.press("b", 10)
+    assert s.square("b", 1, 10)
+    assert sent(mut s)? == (3, .Square { id: "b", index: 1 })
+}
+
+test "a beat comes as often as it was asked for, and only while the page is seen" {
+    let s = up()
+    s.tick(EVERY_MS)
+    let _ = s.take_out()
+    says(mut s, 3, .View { title: "Clock", nodes: [], every: 250 }, 1_000)
+    s.tick(1_249)
+    assert s.take_out().is_empty()
+    s.tick(1_260)
+    assert sent(mut s)? == (4, .Beat { ms: 260 })
+    says(mut s, 4, .View { title: "Clock", nodes: [], every: 250 }, 1_270)
+    s.seen = false
+    s.tick(2_000)
+    assert s.take_out().is_empty()
+    s.seen = true
+    s.tick(2_010)
+    assert sent(mut s)? == (5, .Beat { ms: 750 })
+}
+
+test "it hears the rest before it ends" {
+    let s = written()
+    s.write("f", "last words", 10)
+    assert !s.heard_all(11)
+    assert sent(mut s)? == (3, .Typed { id: "f", text: "last words", enter: false })
+    says(mut s, 3, sheet("last words", "-"), 12)
+    assert s.heard_all(13) && s.stop(13)
+}
+
+test "a view that breaks a limit ends it" {
+    let long = ""
+    for _ in 0..ext_wire.page.MOST_TEXT + 1 { long.push("a") }
+    let many: Vec<ext_wire.page.Part> = []
+    for _ in 0..ext_wire.page.MOST_PARTS + 1 { many.push(.Text { value: "" }) }
+    let bad: Vec<ext_wire.page.Said> = [
+        view("two of one", ["go", "go"])
+        view("no name", [""])
+        view("hidden", ["g\u{200b}o"])
+        view(long, [])
+        .View { title: "", nodes: [] }
+        .View { title: "Panel", nodes: move many }
+        .View { title: "Panel", nodes: [.Button { action_id: "go", label: "" }] }
+        .View { title: "Panel", nodes: [], every: 10 }
+        .View { title: "Panel", nodes: [.Board { id: "b", across: 0, squares: [ext_wire.page.Square {}] }] }
+        .View { title: "Panel", nodes: [.Button { action_id: "b", label: "B" }, .Field { id: "b", value: "" }] }
+    ]
+    for b in bad {
+        let s = up()
+        s.tick(EVERY_MS)
+        says(mut s, 3, b, EVERY_MS)
+        assert s.stands is .Gone(.Garbled(_)) && s.view.is_none()
+    }
+}
+
+test "it may propose, but not without end" {
+    let s = up()
+    for i in 0..UNASKED { says(mut s, 0, .Proposal { summary: "Number $i" }, 10 + i) }
+    assert s.stands is .Up
+    says(mut s, 0, .Proposal { summary: "More" }, 60_009)
+    assert s.stands == .Gone(.Pushy)
+    let s = up()
+    for i in 0..20u64 {
+        says(mut s, 0, .Proposal { summary: "Slowly" }, i * 20_000)
+        assert s.stands is .Up
+    }
+}
+
+test "after its end nothing counts" {
+    let s = up()
+    s.end(.Ended)
+    says(mut s, 0, .Proposal { summary: "Still here" }, 10)
+    s.tick(1_000_000)
+    assert !s.press("go", 10) && !s.stop(10) && s.take_out().is_empty()
+    s.end(.Pushy)
+    assert s.stands == .Gone(.Ended)
+}
+
+fn mine(name: str, here: bool) -> ext_wire.page.Machine { ext_wire.page.Machine { id: "m1", name: name.clone(), here } }
+
+test "it is told of your machines before it shows a page, and again only when something changed" {
+    let s = Session.new(0)
+    s.machines = .Some([mine("Laptop", false)])
+    let _ = s.take_out()
+    says(mut s, 1, .Ready { version: 3 }, 0)
+    s.tick(0)
+    assert sent(mut s)? == (2, .Machines { all: [mine("Laptop", false)] })
+    says(mut s, 2, .View { title: "Watch", nodes: [], line: "" }, 5)
+    s.machines = .Some([mine("Laptop", false)])
+    s.tick(10)
+    assert s.take_out().is_empty() && s.line.is_empty()
+    // Also while nobody looks at its page.
+    s.seen = false
+    s.machines = .Some([mine("Laptop", true)])
+    s.tick(20)
+    assert sent(mut s)? == (3, .Machines { all: [mine("Laptop", true)] })
+    says(mut s, 3, .View { title: "Watch", nodes: [], line: "Laptop is back" }, 25)
+    assert s.line == "Laptop is back"
+    // Then it is asked less often, and at once again when you open its page.
+    s.tick(25 + EVERY_MS)
+    assert s.take_out().is_empty()
+    s.seen = true
+    s.tick(26 + EVERY_MS)
+    s.tick(26 + 2 * EVERY_MS)
+    assert sent(mut s)? == (4, .Render)
+    s.end(.Ended)
+    assert s.line.is_empty()
+}
+
+test "one that may not know your machines, or is older, is never told of them" {
+    let s = up()
+    s.machines = .Some([mine("Laptop", true)])
+    s.tick(EVERY_MS)
+    assert sent(mut s)? == (3, .Render)
+    let s = Session.new(0)
+    let _ = s.take_out()
+    says(mut s, 1, .Ready { version: 3 }, 0)
+    s.tick(0)
+    assert sent(mut s)? == (2, .Render)
+    let long = ""
+    for _ in 0..ext_wire.page.MOST_LINE + 1 { long.push("a") }
+    says(mut s, 2, .View { title: "Watch", nodes: [], line: long }, 5)
+    assert s.stands is .Gone(.Garbled(_))
+}

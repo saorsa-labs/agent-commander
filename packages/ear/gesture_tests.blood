@@ -1,0 +1,107 @@
+namespace ear.gesture.tests
+
+const UP: ear.gesture.Keys = ear.gesture.Keys {}
+const BOTH: ear.gesture.Keys = ear.gesture.Keys { one: true, two: true }
+const ONE: ear.gesture.Keys = ear.gesture.Keys { one: true }
+
+/// Holds each of these for so many milliseconds, looked at every 20, and gives back what came of it.
+fn play(steps: [(ear.gesture.Keys, u64)], behind: bool = false) -> Vec<ear.gesture.Deed> {
+    let g = ear.gesture.idle()
+    let out: Vec<ear.gesture.Deed> = []
+    let now: u64 = 1_000
+    for (k, long) in steps {
+        let until = now + long
+        while now < until {
+            let d = g.step(k, now, behind)
+            if d != .Nothing { out.push(d) }
+            now += 20
+        }
+    }
+    out
+}
+
+test "held, they listen until one is let go" {
+    assert play([(UP, 100), (ONE, 40), (BOTH, 900), (ONE, 60), (UP, 100)]) == [.Begin, .End]
+    assert play([(UP, 100), (BOTH, 900), (UP, 100), (BOTH, 900), (UP, 100)]) == [.Begin, .End, .Begin, .End]
+}
+
+test "behind another app they are held longer" {
+    assert play([(BOTH, 400), (UP, 600)], true) == []
+    assert play([(BOTH, 400), (UP, 600)]) == [.Begin, .Drop]
+    assert play([(BOTH, 900), (UP, 100)], true) == [.Begin, .End]
+}
+
+test "pressed twice quickly they send, and once or slowly they do nothing" {
+    assert play([(BOTH, 100), (UP, 120), (BOTH, 100), (UP, 100)]) == [.Twice]
+    assert play([(BOTH, 100), (ONE, 40), (UP, 120), (ONE, 20), (BOTH, 100), (ONE, 40), (UP, 100)], true) == [.Twice]
+    assert play([(BOTH, 100), (UP, 900)]) == []
+    assert play([(BOTH, 100), (UP, 600), (BOTH, 100), (UP, 900)]) == []
+    // Three times is once, and the third is the first of another two.
+    assert play([(BOTH, 100), (UP, 120), (BOTH, 100), (UP, 120), (BOTH, 100), (UP, 900)]) == [.Twice]
+    // One key held and the other tapped twice is something else.
+    assert play([(BOTH, 100), (ONE, 120), (BOTH, 100), (ONE, 120), (UP, 100)]) == []
+}
+
+test "a tap and then holding listens" { assert play([(BOTH, 100), (UP, 120), (BOTH, 900), (UP, 100)]) == [.Begin, .End] }
+
+test "a command of another app is never ours" {
+    let v = ear.gesture.Keys { one: true, two: true, others: 1 }
+    let after = ear.gesture.Keys { others: 1 }
+    assert play([(BOTH, 100), (v, 900), (after, 200)]) == []
+    // It came late, so listening had begun. Nothing of it is kept, and nothing begins again while they are down.
+    assert play([(BOTH, 600), (v, 2_000), (after, 200)]) == [.Begin, .Drop]
+    assert play([(BOTH, 100), (UP, 60), (after, 60), (v, 100), (after, 400)]) == []
+    // Two commands in a row are not two taps.
+    let w = ear.gesture.Keys { one: true, two: true, others: 2 }
+    assert play([(BOTH, 60), (v, 60), (after, 100), (v, 60), (w, 60), (ear.gesture.Keys { others: 2 }, 400)]) == []
+}
+
+test "with a third key they are not ours, and not when it is let go either" {
+    for x in [ear.gesture.Keys { one: true, two: true, wrong: true }] {
+        assert play([(x, 900), (UP, 100)]) == []
+        assert play([(x, 200), (BOTH, 900), (UP, 100)]) == []
+        assert play([(BOTH, 600), (x, 200), (BOTH, 900), (UP, 100)]) == [.Begin, .Drop]
+    }
+    assert play([(ear.gesture.Keys { wrong: true }, 100), (BOTH, 900), (UP, 100)]) == []
+}
+
+test "a password is never listened to" {
+    let s = ear.gesture.Keys { one: true, two: true, secret: true }
+    assert play([(s, 900), (UP, 100)]) == []
+    assert play([(BOTH, 600), (s, 200), (BOTH, 900), (UP, 100)]) == [.Begin, .Drop]
+}
+
+test "it ends by itself, and starts again only after both were let go" {
+    assert play([(BOTH, 125_000), (UP, 100)]) == [.Begin, .End]
+}
+
+test "a microphone that takes long to open is no sleep" {
+    let g = ear.gesture.idle()
+    let _ = g.step(BOTH, 1_000, false)
+    assert g.step(BOTH, 1_400, false) == .Begin
+    g.caught_up(4_000)
+    assert g.step(BOTH, 4_020, false) == .Nothing && g.talking() && g.step(UP, 4_500, false) == .End
+}
+
+test "after a sleep nothing goes on" {
+    let g = ear.gesture.idle()
+    let _ = g.step(BOTH, 1_000, false)
+    assert g.step(BOTH, 1_400, false) == .Begin && g.talking()
+    assert g.step(BOTH, 60_000, false) == .Drop && !g.near()
+    assert g.step(BOTH, 60_400, false) == .Nothing && g.step(BOTH, 61_000, false) == .Nothing
+    let _ = g.step(UP, 61_100, false)
+    let _ = g.step(BOTH, 61_200, false)
+    assert g.step(BOTH, 61_600, false) == .Begin
+    g.stop()
+    assert g.step(BOTH, 61_700, false) == .Nothing && !g.talking()
+}
+
+test "a key that stands for pressing both twice sends once for each press, and never while somebody speaks" {
+    let send = ear.gesture.Keys { send: true }
+    assert play([(send, 900), (UP, 100), (send, 100), (UP, 100)]) == [.Twice, .Twice]
+    let g = ear.gesture.idle()
+    let _ = g.step(BOTH, 1_000, false)
+    assert g.step(BOTH, 1_400, false) == .Begin
+    assert g.step(ear.gesture.Keys { one: true, two: true, send: true }, 1_700, false) == .Nothing && g.talking()
+    assert g.step(UP, 1_900, false) == .End
+}

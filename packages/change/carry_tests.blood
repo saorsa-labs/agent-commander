@@ -1,0 +1,60 @@
+/// Tests of carrying a look over to another version.
+namespace change
+
+const OLD: str = "namespace x\n\n/// How big.\nconst BIG: f32 = 21.0\n\nfn names(all: [str]) {\n    for n in all { text(n, size: BIG, ink: DARK) }\n}\n\nfn roof() { fill(RED) }\n"
+
+fn side(now: str) -> Vec<Side> { [Side { path: "a", was: OLD, now: now.clone() }] }
+
+test "what a look changed and what a version changed are put together" {
+    let look = side(OLD.replace("size: BIG", "size: BIG * 1.3").replace("fill(RED) }", "fill(RED) }\n\nfn dot() { circle(4.0) }"))
+    let new = OLD.replace("ink: DARK", "ink: DARK, bold: true").replace("21.0", "22.0")
+    let .Ok(got) = carry(look, [("a", new.clone())]) else { std.test.fail_msg("it did not go"); return }
+    assert got[0].1 == new.replace("size: BIG", "size: BIG * 1.3").replace("fill(RED) }", "fill(RED) }\n\nfn dot() { circle(4.0) }")
+    // Moved to another file, with something new in front of it.
+    let there = "namespace y\n\npub fn names(all: [str]) {\n    for n in all { text(n, size: BIG, ink: DARK) }\n}\n"
+    let .Ok(got) = carry(look, [("a", OLD.replace("fn names(all: [str]) {\n    for n in all { text(n, size: BIG, ink: DARK) }\n}\n\n", "")), ("b", there.clone())]) else { std.test.fail_msg("it did not move"); return }
+    assert got[1].1 == there.replace("size: BIG", "size: BIG * 1.3") && got[0].1.contains("fn dot()")
+}
+
+test "nothing is guessed where both changed the same place" {
+    let look = side(OLD.replace("size: BIG", "size: 30.0"))
+    assert carry(look, [("a", OLD.replace("size: BIG", "size: LARGE"))]) == .Err(["names"])
+    // One word lies between them.
+    assert carry(look, [("a", OLD.replace("(n, size", "(m, size"))]).is_ok() && carry(look, [("a", OLD.replace("BIG, ink", "BIG + 1.0, ink"))]) == .Err(["names"])
+    // It has another name now, but the line is still the only one of its kind.
+    assert carry(look, [("a", OLD.replace("fn names", "fn people"))]).is_ok()
+    // The new version did the same by itself.
+    assert carry(look, [("a", look[0].now.clone())]) == .Ok([("a", look[0].now.clone())])
+    assert carry(side(OLD.replace("21.0", "28.0")), [("a", OLD.replace("21.0", "21.5"))]) == .Err(["BIG"])
+}
+
+test "lines that only stand further in are the same lines" {
+    let look = side(OLD.replace("size: BIG", "size: 30.0"))
+    let moved = OLD.replace("    for n in all { text(n, size: BIG, ink: DARK) }", "    if all.len > 0 {\n        for n in all { text(n, size: BIG, ink: DARK) }\n    }")
+    assert carry(look, [("a", moved.clone())]) == .Ok([("a", moved.replace("size: BIG", "size: 30.0"))])
+    // The look put it further in, and the new version changed a word of it.
+    let look = side(OLD.replace("    for n in all { text(n, size: BIG, ink: DARK) }", "    faded {\n        for n in all { text(n, size: BIG, ink: DARK) }\n    }"))
+    let .Ok(got) = carry(look, [("a", OLD.replace("size: BIG", "size: HUGE"))]) else { std.test.fail_msg("it did not go"); return }
+    assert got[0].1.contains("faded {") && got[0].1.contains("size: HUGE") && !got[0].1.contains("size: BIG")
+}
+
+test "lines that went into another piece are found by their words" {
+    let old = "namespace x\n\nfn all(list: [str]) {\n    for x in list {\n        title(x, size: BIG, ink: DARK)\n        body(x, size: SMALL)\n    }\n}\n"
+    let new = "namespace x\n\nfn all(list: [str]) { for x in list { piece(x) } }\n\nfn piece(x: str) {\n    title(x, size: BIG, ink: DARK)\n    body(x, size: SMALL)\n}\n"
+    let look = [Side { path: "a", was: old.clone(), now: old.replace("size: BIG", "size: 30.0") }]
+    assert carry(look, [("a", new.clone())]) == .Ok([("a", "namespace x\n\nfn all(list: [str]) { for x in list { piece(x) } }\n\nfn piece(x: str) {\n        title(x, size: 30.0, ink: DARK)\n    body(x, size: SMALL)\n}\n")])
+    // There are two such lines now, or it says something else.
+    assert carry(look, [("a", new.replace("    body(x, size: SMALL)\n", "    title(x, size: BIG, ink: DARK)\n"))]).is_err()
+    assert carry(look, [("a", new.replace("ink: DARK", "ink: LIGHT"))]).is_err()
+}
+
+test "the pieces of a file are the file" {
+    provide { std.sys.SystemFs } {
+        for path in LOOKS {
+            let t = std.sys.Fs.read_text("${top()}/$path")?
+            let all = pieces(t)
+            assert std.text.join([p.text.clone() for p in all], "") == t && std.text.join(tokens(t), "") == t
+            for p in all { if one(all, p.name).is_none() { std.test.fail_msg("$path has two called ${p.name}") } }
+        }
+    }
+}

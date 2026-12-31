@@ -1,0 +1,65 @@
+/// The pieces of a page that the window draws itself, whatever look is worn: those with a box to type in, and those with a
+/// button that belongs to one thing, which must not come to stand beside another. Nothing here is drawn with the help of a
+/// file that a look may change.
+namespace mootstone.piece
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// Whether this is one of them.
+pub fn own(b: mootstone.shore.Block) -> bool { match b { .Held(_, _, _, _) | .Entry(_, _, _) | .Find(_) | .Own => true, .One { tick, .. } => !tick.is_empty(), _ => false } }
+
+/// Those of a program apart. A page with one of them is not told to a look.
+pub fn foreign(b: mootstone.shore.Block) -> bool { match b { .Big(_) | .Board(_, _, _) | .Field(_, _, _) | .Tick(_, _, _, _) | .Paper(_, _) | .Framed(_) => true, _ => false } }
+
+fn plate(p: x0x_base.palette.Palette, lit: bool) -> ui.Style { ui.Style { bg: .Some(ink(p.surface)), border_w: if lit { 1.5 } else { 1.0 }, border: .Some(ink(if lit { p.heather } else { p.line })), hover_border: if lit { .None } else { .Some(ink(p.accent)) }, radius: 14.0, pad: ui.Insets.xy(14.0, 10.0) } }
+
+fn typed(p: x0x_base.palette.Palette, empty: bool) -> ui.Style { ui.Style { color: .Some(ink(if empty { p.muted } else { p.ink })), caret_ink: .Some(ink(p.heather)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(15.0, ui.FACE_REGULAR) } }
+
+/// The `i`th piece of a page.
+pub fn draw(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>, b: mootstone.shore.Block, i: u64) {
+    let k = mootstone.shore_view.plain(s, mut v)
+    let p = s.palette()
+    let box = v.style(plate(p, false))
+    match b {
+        .Held(text, topic, id, done) => v.col_at("held", i, ui.Box { gap: 6.0, style: box }) { mut v =>
+            v.text_box("t", text, .Fill, .Hug, k.body)
+            if s.topic != topic && done.is_empty() { v.on_click(.Open(topic.clone())) }
+            if done.is_empty() { v.button_box("b", "Take it back", .Hug, .Fixed(32.0), k.chip, .Do(.TakeBack(id.clone()))) } else { v.text_box("d", done, .Fill, .Hug, k.under) }
+        }
+        .One { name, line, topic, tick, on, wants } => v.row_at("one", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.button_box("tick", if on { "Ticked" } else { "Tick" }, .Fixed(78.0), .Fixed(34.0), if on { k.on } else { k.chip }, .Mark(tick.clone()))
+            v.row("c", ui.Box { gap: 10.0, align: .Center, style: v.style(plate(p, wants)) }) { mut v =>
+                v.on_click(.Open(topic.clone()))
+                v.describe(0u8, "$name, $line")
+                let key = match topic { .Machine(id) => id.clone(), .Agent(id) => id.clone(), _ => "" }
+                if s.picture(key) is .Some(id) { ui.kit.avatar_image(mut v, "a", id, 30.0, .Circle) }
+                v.row("nm", ui.Box { w: .Hug, gap: 5.0, align: .Baseline }) { mut v => v.text("n", name, k.body) }
+                v.text_box("l", line, .Fill, .Hug, k.under)
+            }
+        }
+        .Entry(at, what, hint) => v.row_at("name", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let text = if s.naming is .Some(n) && at < n.lines.len() { n.lines[at].now.clone() } else { "" }
+            v.col("w", ui.Box { w: .Fixed(92.0) }) { mut v => v.text("t", what, k.under) }
+            v.col("p", ui.Box { style: box }) { mut v =>
+                v.field("f", hint, text, ui.FieldSpec { h: .Fixed(26.0), style: v.style(typed(p, text.is_empty())) }) { move t => .Name(at, move t) }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Do(.SaveNames(false)))
+            }
+        }
+        .Find(hint) => v.col_at("seek", i, ui.Box { style: box }) { mut v => v.field("f", hint, s.seek, ui.FieldSpec { h: .Fixed(28.0), style: v.style(typed(p, s.seek.is_empty())) }) { move text => .Seek(move text) } }
+        // Only its place, for the window to fill, or what this window has to show there.
+        _ => v.row_at("own", i, ui.Box { gap: 10.0 }) { mut v =>
+            for (key, says, one) in [("a", "MootStone without it", s.guest.before), ("b", "With it", s.guest.now)] {
+                let .Some(x) = one else { continue }
+                let vp = v.vp()
+                let loch = mootstone.shore_view.loch_size(vp.w, vp.h).w
+                // Half as wide as the page each, with its edges left free, so that the question beneath them is seen too.
+                let wide = std.f32.clamp(((if loch < vp.w { vp.w - loch } else { vp.w }) - 84.0) / 2.0, 60.0, 420.0)
+                let size = ui.Size { w: wide, h: wide * x.h.to_f32() / std.num.max(x.w, 1).to_f32() }
+                v.col(key, ui.Box { w: .Fixed(size.w), gap: 6.0 }) { mut v =>
+                    v.text_box("t", says, .Fill, .Hug, k.under)
+                    v.stack("p", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: v.style(ui.Style { radius: 10.0, clip_children: true, border_w: 1.0, border: .Some(ink(p.line)) }) }) { mut v => v.image("i", size, x.id); v.describe_image(says) }
+                }
+            }
+        }
+    }
+}

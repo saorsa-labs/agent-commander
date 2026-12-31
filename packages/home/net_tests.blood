@@ -8,26 +8,79 @@ fn raw(rx: u64) -> Raw {
     Raw { status: status(3), wires: [wire("m-laptop", rx), wire("m-heron", 0), wire("m-x", 0), wire(SEEDS[0].machine, 0)], machines: [Known { machine_id: "m-x" }, Known { machine_id: "m-y" }, Known { machine_id: "m-desktop" }] }
 }
 
-const SEEN: [(str, str); 3] = [("a-rowan", "m-heron"), ("a-stranger", "m-x"), ("a-tam", "")]
-
 test "you, yours, people you know and the seeds have names; everybody else is only counted" {
-    let n = make(raw(0), home.demo.make(), SEEN, .None, 1000)
-    assert many(n.nodes, .Yours) == 2 && many(n.nodes, .Theirs) == 1 && many(n.nodes, .Seed) == 1 && many(n.nodes, .Other) == 2 && n.strangers == 2
+    let n = make(raw(0), home.demo.make(), .None, 1000)
+    assert many(n.nodes, .Yours) == 2 && many(n.nodes, .Theirs) == 3 && many(n.nodes, .Seed) == 1 && many(n.nodes, .Other) == 2 && n.strangers == 2
     for x in n.nodes { assert (x.role == .Other) == x.name.is_empty() && x.x * x.x + x.y * x.y <= 1.0 }
     assert !n.nodes.any({ x => x.machine == "m-desktop" })
 }
 
 test "speed is measured between two readings, and nobody moves" {
-    let a = make(raw(1000), home.demo.make(), SEEN, .None, 1000)
+    let a = make(raw(1000), home.demo.make(), .None, 1000)
     let where = a.nodes.map({ x => (x.x, x.y) })
-    let b = make(raw(5000), home.demo.make(), SEEN, .Some(a), 3000)
+    let b = make(raw(5000), home.demo.make(), .Some(a), 3000)
     assert b.down == 2000.0
     for i in 0..b.nodes.len() { assert b.nodes[i].x == where[i].0 && b.nodes[i].y == where[i].1 }
     assert (reach(b, "m-laptop") ?? "").contains("40 ms") && (reach(b, "m-wren") ?? "").contains("Not connected")
 }
 
 test "a network that is down says so first" {
-    let n = make(Raw { status: status(0) }, home.demo.make(), SEEN, .None, 1)
+    let n = make(Raw { status: status(0) }, home.demo.make(), .None, 1)
     assert health(n).len() == 1 && health(n)[0].starts_with("Not connected to anybody")
     assert size(820.0) == "820 bytes" && size(12_340.0) == "12 kB" && size(3_400_000.0) == "3.4 MB"
+}
+
+test "a person's machines stand together, a common one is nobody's, and unlinked agents have an arc of their own" {
+    let h = home.model.make(home.demo.full(), home.demo.NOW)
+    let n = make(home.demo.net(1), h, .None, 1000)
+    let shed = n.nodes.filter({ x => x.machine == "m-shed" })
+    assert shed.len() == 1 && shed[0].role == .Common && shed[0].whose.contains("Tam") && shed[0].whose.contains("Rowan") && shed[0].topic.is_none()
+    let lone = n.nodes.filter({ x => x.role == .Unlinked })
+    assert lone.len() == 2 && lone.all({ x => x.mark == "~" })
+    for x in n.nodes { if x.role is .Theirs { assert x.mark == "✓" && !lone.any({ y => std.f32.abs(y.x - x.x) < 0.1 && std.f32.abs(y.y - x.y) < 0.1 }) } }
+    // Two machines of one person have one place, and are drawn side by side there.
+    for p in 0..h.people.len() { if h.people[p].id == "u-tam" { h.people[p].machines.push(home.model.Machine { id: "m-tam2", name: "Tam 2", standing: .Here }) } }
+    let two = make(home.demo.net(1), h, .None, 1000).nodes.filter({ x => x.topic == .Some(home.words.Topic.Person("u-tam")) })
+    assert two.len() == 2 && two[0].x == two[1].x && two[0].y == two[1].y && two[1].nth == 1 && two[1].of == 2
+}
+
+test "many unlinked agents take no more than their arc" {
+    let r = home.demo.full()
+    for i in 10..20 { r.contacts.push(home.wire.Contact { agent_id: "ee$i", trust_level: "known", label: .None }) }
+    let h = home.model.make(r, home.demo.NOW)
+    let lone = make(home.demo.net(1), h, .None, 1000).nodes.filter({ x => x.role == .Unlinked })
+    assert lone.len() == ARC && lone[ARC - 1].name == "${h.unlinked.len() - ARC + 1} more" && lone[ARC - 1].topic == .Some(.Unlinked)
+}
+
+test "with every seed about, no two of those with a name stand on each other" {
+    let r = home.demo.full()
+    r.contacts.push(home.wire.Contact { agent_id: "ee10", trust_level: "known", label: .None })
+    let all: Vec<Known> = []
+    for x in SEEDS { all.push(Known { machine_id: x.machine.clone() }) }
+    let n = make(Raw { status: status(3), machines: all }, home.model.make(r, home.demo.NOW), .None, 1000)
+    assert many(n.nodes, .Seed) == SEEDS.len() && many(n.nodes, .Unlinked) == ARC
+    for i in 0..n.nodes.len() { for j in 0..i {
+        let a = n.nodes[i]
+        let b = n.nodes[j]
+        // On a map 620 wide and 540 high.
+        assert std.f32.abs(a.x - b.x) * 310.0 >= 80.0 || std.f32.abs(a.y - b.y) * 270.0 >= 38.0
+    } }
+}
+
+test "one bad connection is said once, though two agents are behind it" {
+    let r = home.demo.full()
+    for i in 0..r.seen.len() { if r.seen[i].agent_id == "c3098ef1a4b7" { r.seen[i].machine_id = "m-lone" } }
+    let w = wire("m-lone", 0)
+    w.packet_loss_rate = .Some(0.2)
+    let n = make(Raw { status: status(1), wires: [w] }, home.model.make(r, home.demo.NOW), .None, 1000)
+    assert n.nodes.filter({ x => x.linked }).len() == 2 && health(n).filter({ x => x.contains("loses 20 of every 100") }).len() == 1
+}
+
+test "a machine that is both met and heard of counts once, also past those that are drawn" {
+    let raw = home.demo.net(1)
+    raw.wires = []
+    raw.machines = []
+    for i in 0..FAINT_MAX + 20 { raw.wires.push(wire("m-$i", 0)); raw.machines.push(Known { machine_id: "m-$i" }) }
+    let n = make(raw, home.demo.make(), .None, 1000)
+    assert n.strangers == FAINT_MAX + 20 && many(n.nodes, .Other) == FAINT_MAX
 }

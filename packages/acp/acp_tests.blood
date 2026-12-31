@@ -1,0 +1,315 @@
+/// Tried with a pretend agent, a few lines of shell that speak the protocol. No real one is ever started here.
+namespace acp.acp_tests
+
+const PRETEND: str = r#"#!/bin/sh
+# $1 is what it does once it is asked to work. $2 is a folder that is not its own.
+say() { printf '%s\n' "$1"; }
+ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"t$1\",$2},\"options\":[{\"optionId\":\"always\",\"name\":\"Always\",\"kind\":\"allow_always\"},{\"optionId\":\"once\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; read -r got; }
+words() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
+tool() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"title\":\"$1\"}}}"; }
+done_() { say "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"$1\"}}"; }
+yes_or_no() { case "$got" in *'"optionId":"once"'*) echo yes;; *'"optionId":"no"'*) echo no;; *) echo other;; esac; }
+[ "$1" = mute ] && exec sleep 30
+echo "Welcome to the pretend agent"
+read -r a
+[ "$1" = stay ] && {
+  say '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}}'; read -r b
+  say '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[{"id":"t","category":"thought_level","currentValue":"high","options":[{"value":"high"},{"value":"low"}]}]}}'; read -r c
+  say '{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"no"}}'; read -r d
+  case "$c$d" in *'"configId":"t","value":"low"'*session/prompt*) words one;; *) words wrong;; esac
+  say '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'; read -r e
+  case "$e" in *'"text":"again"'*'"mimeType":"image/jpeg","data":"QUJD"'*) words two;; *) words "wrong $e";; esac
+  say '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'; sleep 5; }
+say '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r b
+[ "$1" = signin ] && { say '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'; sleep 5; }
+say '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
+read -r c
+case "$1" in
+  good) words 'I will look first.'; tool 'Write the app'
+    ask 11 "\"title\":\"Write my_app.blood\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/my_app.blood\"}]"; one=$(yes_or_no)
+    ask 12 '"title":"Test it","kind":"execute","rawInput":{"command":"blood test"}'; two=$(yes_or_no)
+    ask 13 '"title":"Test it","kind":"execute","rawInput":{"command":"blood test"}'; three=$(yes_or_no)
+    ask 14 '"title":"Test it","kind":"execute","rawInput":{"command":"blood test && other"}'; four=$(yes_or_no)
+    words "It counts. "; words "$one $two $three $four"; done_ end_turn;;
+  far) ask 11 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/link/x\"}]"; one=$(yes_or_no)
+    ask 12 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/.GIT/hooks/post-commit\"}]"; two=$(yes_or_no)
+    ask 13 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/ok\"},{\"path\":\"$2/x\"}]"; three=$(yes_or_no)
+    ask 14 '"title":"Write","kind":"edit"'; four=$(yes_or_no)
+    ask 15 '"title":"Read","kind":"read","rawInput":{"path":"~/x"}'; five=$(yes_or_no)
+    ask 16 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"x\",\"cwd\":\"$2\"}"; six=$(yes_or_no)
+    ask 17 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"x\",\"what\":\"$2/x\"}"; seven=$(yes_or_no)
+    ask 18 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"ok\",\"cwd\":\"$PWD\"}"; eight=$(yes_or_no)
+    ask 19 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$PWD/.claude/settings.json\"}]"; nine=$(yes_or_no)
+    ask 20 "\"title\":\"Read\",\"kind\":\"read\",\"rawInput\":{\"path\":\"$2/.blood/toolchains/std\"}"; ten=$(yes_or_no)
+    ask 21 "\"title\":\"Write\",\"kind\":\"edit\",\"rawInput\":{\"path\":\"$2/.blood/toolchains/std\"}"; eleven=$(yes_or_no)
+    ask 22 '"title":"Write","kind":"edit","rawInput":{"path":"new/one.blood"}'; twelve=$(yes_or_no)
+    ask 23 '"title":"Write","kind":"edit","rawInput":{"path":"new/../../one"}'; thirteen=$(yes_or_no)
+    ask 24 '"title":"Read","kind":"read","rawInput":{"path":"ok","glob":"a/../../x"}'; fourteen=$(yes_or_no)
+    ask 25 '"title":"Read","kind":"read","rawInput":{"path":"file:x"}'; fifteen=$(yes_or_no)
+    words "$one $two $three $four $five $six $seven $eight $nine $ten $eleven $twelve $thirteen $fourteen $fifteen"; done_ end_turn;;
+  fence) try() { if sh -c "$1" 2> /dev/null; then echo yes; else echo no; fi; }
+    ask 11 '"title":"Do it","kind":"execute","rawInput":{"command":"anything at all"}'; one=$(yes_or_no)
+    ask 12 "\"title\":\"Write\",\"kind\":\"edit\",\"locations\":[{\"path\":\"$2/x\"}]"; two=$(yes_or_no)
+    ask 13 '"title":"Send a letter","kind":"other","rawInput":{"to":"Isla"}'; three=$(yes_or_no)
+    ask 14 '"title":"Something"'; four=$(yes_or_no)
+    words "$one $two $three $four"
+    words " $(try 'echo a > mine') $(try 'echo a > "$TMPDIR/a" && echo a > "$CLAUDE_CODE_TMPDIR/b"') $(try 'echo a > "$XDG_CACHE_HOME" || mkdir -p "$XDG_CACHE_HOME"') $(try "echo a > $2/.agent/session")"
+    words " $(try "echo a > $2/x") $(try 'echo a > ../x') $(try "echo a > $2/.agent/settings.json") $(try "mkdir $2/.agent/hooks") $(try "echo a > $2/.agent/x/CLAUDE.md") $(try 'mkdir .Claude && echo a > .Claude/settings') $(try 'mkdir .blood && echo a > .blood/a') $(try "mv $2/.agent $2/.other") $(try "cat $2/.ssh/key") $(try 'cat ../../app.json') $(try "cat $2/letter > /dev/null")"
+    words " $(try 'echo a > .goosehints') $(try 'echo a > OpenCode.json') $(try 'echo a > Agents.md') $(try 'mkdir -p b/c && mv b .git') $(try 'mkdir -p bin/.link/x .venv deps/.git && echo a > bin/.link/x/a && mv bin/.link/x/a bin/a && echo a > .gitignore')"
+    words " $(try "cd $2/.agent/antigravity-cli/bin && echo a > .agentapi.7.tmp && mv .agentapi.7.tmp agentapi") $(try "echo a > $2/.agent/antigravity-cli/bin/other") $(try "echo a > $2/.agent/antigravity-cli/bin/agentapi.sh")"
+    sh -c "echo a > $2/.agent/Settings.json; mkdir $2/.agent/Hooks" 2> /dev/null
+    printf '%s' "$TMPDIR" > temp; done_ end_turn;;
+  cut) words 'Half'; done_ max_tokens;;
+  leave) echo 'no key' >&2; exit 0;;
+  linger) sleep 30 & echo $! > "$2/pid"; tool 'Think'; wait;;
+esac
+sleep 5
+"#
+
+struct Bench { root: str, own: str, other: str, tool: str, leave: acp.work.Leave = .Owner }
+
+fn make() -> Bench needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (_, seed) = std.sys.Fs.temp_seed("/tmp")
+    let root = std.sys.Fs.resolve("/tmp")?
+    root.push("/acp-test-$seed")
+    let b = Bench { own: "$root/own", other: "$root/other", tool: "$root/pretend", root: move root }
+    std.sys.Fs.make_dir_all(b.own)?
+    std.sys.Fs.make_dir_all(b.other)?
+    std.sys.Fs.write_atomic(b.tool, std.bytes.of_str(PRETEND))?
+    b
+}
+
+struct Heard { doing: Vec<str> = [], asks: Vec<acp.talk.Asked> = [], over: Option<std.Result<str, acp.talk.Why>> = .None }
+
+fn alive(pid: u32) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid.to_u64(), 0)).is_ok() }
+
+/// Runs it, and gives each question the answer that `how` has for it.
+fn through(b: Bench, mode: str, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } { within(b, mode, move .None, how) }
+
+fn within(b: Bench, mode: str, move fence: Option<acp.fence.Fence>, how: |acp.talk.Asked| -> (bool, bool)) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let job = acp.work.Job { run: ["/bin/sh", b.tool.clone(), mode.clone(), b.other.clone()], path: "/usr/bin:/bin", cwd: b.own.clone(), prompt: "A counter, with \"quotes\"\nand lines", reads: ["${b.other}/.blood/toolchains"], fence, leave: b.leave, stays: mode == "stay", brisk: mode == "stay" }
+    let orders = std.sync.Channel.new<acp.work.Order>(8)
+    defer std.sync.Channel.release(move orders)
+    let tell = std.sync.Channel.new<acp.work.Said>(64)
+    defer std.sync.Channel.release(move tell)
+    let end = std.sync.Channel.new<std.Result<str, acp.talk.Why>>(1)
+    defer std.sync.Channel.release(move end)
+    let h = Heard {}
+    scope {
+        let t = fork { let _ = end.send(acp.work.work(job, orders, tell)); tell.close() }
+        loop {
+            match try tell.recv() {
+                .Ok(.Doing(x)) => { if mode == "linger" { let _ = orders.send(.Stop) }; h.doing.push(x) }
+                .Ok(.Word(x, sees)) => { h.doing.push("$x $sees"); let _ = orders.send(if h.doing.len() == 1 { .More { text: "again", pictures: ["QUJD"] } } else { .Enough }) }
+                .Ok(.Asks(all)) => for a in all {
+                    if h.asks.any({ x => x.n == a.n }) { continue }
+                    h.asks.push(a.clone())
+                    let (yes, again) = how(a)
+                    let _ = orders.send(.Answer { n: a.n, yes, again })
+                }
+                .Err(_) => { if (try end.recv()) is .Ok(r) { h.over = .Some(move r) }; break }
+            }
+        }
+        let _ = std.tasks.Task.join(move t)
+    }
+    h
+}
+
+test "it works, and asks only for what is not its own" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let h = through(b, "good", { a => (a.command == "blood test", true) })
+        // A file in its own folder is not asked about. A command is, once, and one that only begins like it again.
+        assert h.asks.len() == 2 && h.asks[0].command == "blood test" && h.asks[0].title == "Test it" && h.asks[1].command == "blood test && other"
+        assert h.over == .Some(.Ok("It counts. yes yes yes no"))
+        assert h.doing == ["Write the app"]
+    }
+}
+
+test "one that stays answers again, about a picture, and thinks for a short while" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        let h = through(b, "stay", { _ => (false, false) })
+        assert h.doing == ["one true", "two true"] && h.over == .Some(.Ok("two"))
+    }
+}
+
+test "a file elsewhere is always asked about" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let b = make()?
+        std.sys.Fs.make_dir_all("${b.other}/.blood/toolchains")?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        // A link out of its folder, what git would run, a second file elsewhere, and one that is not named.
+        std.sys.Fs.symlink(b.other, "${b.own}/link")?
+        let h = through(b, "far", { _ => (false, false) })
+        // Reading in its own folder and in the tools, and a new file of its own, are not asked about.
+        assert h.asks.len() == 12
+        assert h.over == .Some(.Ok("no no no no no no no yes no yes no yes no no no"))
+    }
+}
+
+@target(os: "macos")
+test "inside a fence nobody is asked about what stays here, and nothing else can be changed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        for d in ["${b.other}/.agent/x", "${b.other}/.agent/antigravity-cli/bin", "${b.other}/.ssh", "${b.root}/app/made/a/work"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key", "${b.other}/letter", "${b.root}/app/app.json"] { std.sys.Fs.write_atomic(f, std.bytes.of_str("before"))? }
+        b.own = "${b.root}/app/made/a/work"
+        let f = acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent", helper: acp.fence.is_antigravity(["/x/agy", "acp"]) }
+        let h = within(b, "fence", move .Some(f), { _ => (false, false) })
+        // What would reach somebody else, or does not say what it is, still is.
+        assert h.asks.len() == 2 && h.asks[0].title == "Send a letter" && h.asks[1].title == "Something"
+        // Its own files, passing ones and its sessions. Then what is not for it, but for the folder of Blood and a file
+        // that it may read. At last names that agents and git look for, and hidden ones that only a build needs.
+        assert h.over == .Some(.Ok("yes yes no no yes yes yes yes no no no no no no yes no no no yes no no no no yes yes no no"))
+        for x in ["${b.other}/.agent/settings.json", "${b.other}/.ssh/key"] { assert std.sys.Fs.read_text(x)? == "before" }
+        assert !(std.sys.Fs.exists("${b.other}/x")?) && !(std.sys.Fs.exists("${b.other}/.agent/Hooks")?)
+        let left: Vec<str> = []
+        for e in std.sys.Fs.list("${b.root}/app/made/a")? { left.push(e.name.clone()) }
+        assert left == ["work"]
+        // What was only for now is gone.
+        let temp = std.sys.Fs.read_text("${b.own}/temp")?
+        assert temp.contains("/mootstone-") && !(std.sys.Fs.exists(temp)?)
+    }
+}
+
+@target(os: "macos")
+test "where nobody can be asked, the rest is refused, and one that is only to speak gets no leave at all" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        for (leave, says) in [(acp.work.Leave.Nobody, "yes yes no no"), (.Never, "no no no no")] {
+            let b = make()?
+            defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+            std.sys.Fs.make_dir_all("${b.root}/app/made/a/work")?
+            b.own = "${b.root}/app/made/a/work"
+            b.leave = leave
+            let h = within(b, "fence", .Some(acp.fence.Fence { home: b.other.clone(), own: "${b.root}/app", keeps: ".agent" }), { _ => (true, true) })
+            assert h.asks.is_empty() && h.over is .Some(.Ok(x)) && x.starts_with(says)
+        }
+    }
+}
+
+@target(os: "macos")
+test "a compiler writes only where it works, and reaches nobody" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        for d in ["${b.other}/tools", "${b.root}/temp"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["${b.other}/tools/one", "${b.other}/letter"] { std.sys.Fs.write_atomic(f, std.bytes.of_str("before"))? }
+        let .Some(words) = acp.fence.shut(b.other, "${b.other}/tools", b.own, "${b.root}/temp") else { assert false; return }
+        let cmd = std.sys.command(words[0])
+        cmd.args = words[1..].to_vec()
+        for w in ["/bin/sh", "-c", "try() { if sh -c \"$$1\" 2> /dev/null > /dev/null; then echo yes; else echo no; fi; }; try 'echo a > mine'; try \"echo a > $$2/a\"; try \"cat $$1/tools/one\"; try \"cat $$1/letter\"; try \"echo a > $$1/tools/one\"; try '! (echo > /dev/tcp/127.0.0.1/9) 2>&1 | grep -q permitted'", "sh", b.other.clone(), "${b.root}/temp"] { cmd.args.push(w.clone()) }
+        cmd.cwd = b.own.clone()
+        cmd.stdout = .Capture
+        assert std.sys.Process.run_status(cmd)?.stdout.replace("\n", " ").trim() == "yes yes yes no no no"
+        assert acp.fence.shut("other", "${b.other}/tools", b.own, "${b.root}/temp") is .None
+    }
+}
+
+@target(os: "macos")
+test "without a fence that holds, it does not start" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        // The agent's own folder is around the work, so what is beside it could be changed. Then what names no folder.
+        for (home, own, keeps) in [(std.path.parent(b.root) ?? "", b.root.clone(), b.root[(std.path.parent(b.root) ?? "").len() + 1..].clone()), ("", b.root.clone(), ".agent"), (b.other.clone(), "", ".agent"), (b.other.clone(), "${b.root}/none", ".agent"), (b.other.clone(), b.other.clone(), ".agent"), (b.other.clone(), b.root.clone(), "."), (b.other.clone(), b.root.clone(), "../own")] {
+            let h = within(b, "good", move .Some(acp.fence.Fence { home: home.clone(), own: own.clone(), keeps: keeps.clone() }), { _ => (true, true) })
+            assert h.over == .Some(.Err(.NoFence)) && h.asks.is_empty() && h.doing.is_empty()
+        }
+    }
+}
+
+test "only what says that it stays here does" {
+    let t = talking()
+    for (kind, stays) in [("read", true), ("edit", true), ("execute", true), ("fetch", true), ("other", false), ("switch_mode", false), ("", false)] { assert asks(mut t, "7", "{\"toolCallId\":\"k$kind\",\"kind\":\"$kind\"}")?.stays == stays }
+    assert acp.fence.can(.MacOs, ".agent") && !acp.fence.can(.MacOs, "") && !acp.fence.can(.Linux, ".agent")
+    assert acp.fence.is_antigravity(["agy", "acp"]) && !acp.fence.is_antigravity(["gemini", "--acp"]) && !acp.fence.is_antigravity([])
+}
+
+fn talking() -> acp.talk.Talk {
+    let t = acp.talk.Talk.new("/w", "hi")
+    for l in ["{\"id\":1,\"result\":{\"protocolVersion\":1}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}"] { t.hear(std.bytes.of_str("$l\n")) }
+    let _ = t.take_out()
+    t
+}
+
+fn asks(mut t: acp.talk.Talk, id: str, call: str) -> acp.talk.Asked fails { std.NotFound } {
+    t.hear(std.bytes.of_str("{\"id\":$id,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":$call,\"options\":[{\"optionId\":\"y\",\"kind\":\"allow_once\"}]}}\n"))
+    t.asked.get(t.asked.len() - 1)?.clone()
+}
+
+test "what was said of a tool before counts when it asks" {
+    let t = talking()
+    t.hear(std.bytes.of_str("{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c\",\"title\":\"Tidy\",\"kind\":\"execute\",\"rawInput\":{\"command\":[\"rm\",\"a b\"],\"cwd\":\"/elsewhere\"}}}}\n"))
+    let a = asks(mut t, "\"q\"", "{\"toolCallId\":\"c\"}")?
+    assert a.title == "Tidy" && a.command == "rm \"a b\"" && a.at == "/elsewhere"
+    // The same words in another folder are not the same.
+    let b = asks(mut t, "8", "{\"toolCallId\":\"d\",\"rawInput\":{\"command\":[\"rm\",\"a b\"],\"cwd\":\"/w\"}}")?
+    assert a.command == b.command && a.exact != b.exact
+    // A file that is named only in the change itself, or in what the tool is given.
+    let d = asks(mut t, "9", "{\"toolCallId\":\"e\",\"kind\":\"edit\",\"content\":[{\"type\":\"diff\",\"path\":\"/w/x\"}],\"rawInput\":{\"file_path\":\"/far/y\"}}")?
+    assert d.edits && d.places.len() == 2 && d.places.contains("/w/x") && d.places.contains("/far/y")
+    // Nothing that is known is kept back.
+    let e = asks(mut t, "10", "{\"toolCallId\":\"f\",\"title\":\"Run tool\",\"rawInput\":{\"what\":\"all\"}}")?
+    assert e.command.is_empty() && e.raw.contains("all")
+    // One that says it only in its title is not taken for the same again.
+    let f = asks(mut t, "11", "{\"toolCallId\":\"g\",\"title\":\"ls -la\",\"kind\":\"execute\"}")?
+    assert f.title == "ls -la" && f.command.is_empty() && f.exact.is_empty()
+    // An empty one does not hide what is known, and files are found in lists and in what lies deeper.
+    let g = asks(mut t, "12", "{\"toolCallId\":\"d\",\"rawInput\":{}}")?
+    assert !g.command.is_empty() && g.exact == b.exact
+    let h = asks(mut t, "13", "{\"toolCallId\":\"h\",\"kind\":\"read\",\"locations\":[{\"path\":\"/w/x\"}],\"rawInput\":{\"paths\":[\"/far/y\"],\"edits\":[{\"file_path\":\"/far/z\"}]}}")?
+    assert h.places.contains("/far/y") && h.places.contains("/far/z")
+    // What is given besides the command is shown too, but not what changes nothing.
+    let i = asks(mut t, "14", "{\"toolCallId\":\"i\",\"rawInput\":{\"command\":\"npm\",\"args\":[\"publish\"]}}")?
+    assert i.command == "npm" && i.raw.contains("publish")
+    let j = asks(mut t, "15", "{\"toolCallId\":\"i\",\"rawInput\":{\"command\":\"ls\",\"description\":\"Look\",\"timeout\":5,\"cwd\":\"/w\",\"later\":false}}")?
+    assert j.command == "ls" && j.raw.is_empty()
+    let k = asks(mut t, "16", "{\"toolCallId\":\"i\",\"rawInput\":{\"command\":\"\"}}")?
+    assert k.command == "ls"
+    assert t.settle(1, true) && t.take_out().contains("\"id\":\"q\"")
+}
+
+test "why there is nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        if std.os.target() is .Windows { return }
+        let b = make()?
+        defer { let _ = try std.sys.Fs.remove_tree(b.root) }
+        assert through(b, "signin", { _ => (false, false) }).over == .Some(.Err(.SignIn))
+        assert through(b, "cut", { _ => (false, false) }).over == .Some(.Err(.Cut("max_tokens")))
+        assert through(b, "leave", { _ => (false, false) }).over == .Some(.Err(.Ended("no key\n")))
+        assert through(b, "linger", { _ => (false, false) }).over == .Some(.Err(.Stopped))
+        // What it had started is gone with it.
+        let pid = std.num.parse_u32(std.sys.Fs.read_text("${b.other}/pid")?.trim())?
+        std.sys.Clock.sleep(std.time.millis(200))
+        assert !alive(pid)
+    }
+}
+
+test "what cannot be read is passed over or ends it" {
+    let t = acp.talk.Talk.new("/w", "hi")
+    assert t.take_out().contains("\"method\":\"initialize\"")
+    t.hear(std.bytes.of_str("hello\n{\"id\":9,\"result\":{}}\n{\"id\":null,\"method\":\"x\"}\n{\"id\":1,\"res"))
+    assert t.stage is .Greeting && t.over.is_none()
+    t.hear(std.bytes.of_str("ult\":{\"protocolVersion\":1}}\n"))
+    assert t.stage is .Opening && t.take_out().contains("\"cwd\":\"/w\"")
+    // It may not ask before it was given something to do, and what this app does not offer is refused.
+    t.hear(std.bytes.of_str("{\"id\":\"q\",\"method\":\"fs/read_text_file\",\"params\":{}}\n"))
+    assert t.take_out().contains("-32601") && t.asked.is_empty()
+    t.hear(std.bytes.of_str("{\"id\":2,\"result\":{}}\n"))
+    assert t.over is .Some(.Garbled)
+}
+
+test "only starting has to be quick, and what is done is done" {
+    let min: u64 = 60_000
+    for x in [acp.talk.Stage.Greeting, .Opening] { assert !acp.work.late(x, min, 60 * min) && acp.work.late(x, 3 * min, 60 * min) }
+    assert !acp.work.late(.Working, 59 * min, 60 * min) && acp.work.late(.Working, 61 * min, 60 * min)
+    assert !acp.work.late(.Done, 7 * min, 60 * min) && !acp.work.late(.Done, 61 * min, 60 * min)
+}

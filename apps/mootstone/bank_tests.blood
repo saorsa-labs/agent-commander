@@ -1,0 +1,134 @@
+namespace mootstone.bank
+
+fn crowded() -> mootstone.shore.State {
+    let s = mootstone.shore.State { demo: true, front: true, talks: home.demo.talks() }
+    s.take(home.model.make(home.demo.crowd(26), home.demo.NOW), "20:41")
+    let size = mootstone.shore_view.loch_size(1280.0, 800.0)
+    if s.home is .Some(h) { s.bank.fit = home.place.houses(h, home.place.bank(h, size.w), 0.0, home.place.Bank {}).fit }
+    s
+}
+
+fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    mootstone.shore_view.draw(s, mut edit, mut v)
+}
+
+fn put(mut sc: ui.Scene<mootstone.shore.Msg>, mut s: mootstone.shore.State, move x: ui.Input) {
+    sc.input_with(mut s, x, { s, mut view => sketch(s, mut view) }, { mut s, move msg, move cmds => { mootstone.shore.on(mut s, move msg, mut cmds); cmds } })
+}
+
+/// Who can be seen, from the left.
+fn seen(s: mootstone.shore.State) -> Vec<str> {
+    let .Some(h) = s.home else { return [] }
+    let size = mootstone.shore_view.loch_size(1280.0, 800.0)
+    [h.people[x.at].name.clone() for x in home.place.houses(h, home.place.bank(h, size.w), 0.0, s.bank.at).all]
+}
+
+test "whoever wrote stands first, then those you share with, and nobody moves while you look" {
+    let s = crowded()
+    let first = seen(s)
+    assert first[0].starts_with("Rowan · 9f21") && first.contains("Tam") && first.len() == s.bank.fit
+    // Somebody new comes in, and everybody else keeps their place.
+    let raw = home.demo.crowd(27)
+    s.take(home.model.make(raw, home.demo.NOW), "20:42")
+    assert seen(s) == first
+}
+
+test "the bank follows two fingers and the hand, and comes to rest at a whole house" {
+    let s = crowded()
+    let sc = ui.Scene.open<mootstone.shore.Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => sketch(s, mut view) })
+    let size = mootstone.shore_view.loch_size(1280.0, 800.0)
+    let y = home.place.horizon(size.h) - 10.0
+    // Two fingers move it, also over a house.
+    put(mut sc, mut s, .Wheel { x: 98.0, y, dy: 0.0, dx: 150.0, precise: true })
+    assert s.bank.at.first > 1.0 && s.bank.moving()
+    // Down is not along.
+    let at = s.bank.at.first
+    put(mut sc, mut s, .Wheel { x: 98.0, y, dy: 90.0, dx: 4.0, precise: true })
+    assert s.bank.at.first == at
+    s.now_ms += 500
+    settle(mut s)
+    assert !s.bank.moving() && s.bank.rest == std.f32.round(at)
+    let from = s.bank.rest
+    put(mut sc, mut s, .Move { x: 400.0, y })
+    put(mut sc, mut s, .Down { x: 400.0, y })
+    put(mut sc, mut s, .Move { x: 300.0, y })
+    put(mut sc, mut s, .Move { x: 180.0, y })
+    assert s.bank.held() && s.bank.at.first > from + 1.0
+    put(mut sc, mut s, .Up { x: 180.0, y })
+    assert !s.bank.held() && !s.bank.moving() && s.bank.rest > from
+    // Nobody's page was opened by it.
+    assert s.topic is .Fae
+}
+
+test "the ends of the bank page along it, and Escape goes back to the beginning" {
+    let s = crowded()
+    let first = seen(s)
+    for _ in 0..20 { step(mut s, .Page(true)) }
+    let .Some(h) = s.home else { assert false; return }
+    assert s.bank.rest.to_u64() == h.people.len() - s.bank.fit
+    step(mut s, .Page(false))
+    assert s.bank.rest.to_u64() == h.people.len() - s.bank.fit * 2 + 1
+    let cmds = ui.Cmds.new<mootstone.shore.Msg>()
+    mootstone.shore.on(mut s, .Back, mut cmds)
+    assert s.bank.rest == 0.0 && seen(s) == first
+}
+
+test "opening somebody who lives farther along brings their house into view" {
+    let s = crowded()
+    let .Some(h) = s.home else { assert false; return }
+    let .Some(far) = h.people.find({ p => p.name == "Yarrow" }) else { assert false; return }
+    assert !seen(s).contains("Yarrow")
+    s.go_to(.Person(far.id.clone()))
+    assert seen(s).contains("Yarrow") && !s.bank.moving()
+}
+
+test "more room, or coming back to the window, does not lose your place on the bank" {
+    let s = crowded()
+    let .Some(h) = s.home else { assert false; return }
+    let n = h.people.len()
+    for _ in 0..20 { step(mut s, .Page(true)) }
+    fitted(mut s, s.bank.fit + 3)
+    assert s.bank.rest.to_u64() == n - s.bank.fit && s.bank.at.first == s.bank.rest
+    let at = s.bank.rest
+    refresh(mut s)
+    assert s.bank.rest == at
+    // With room for everybody there is nowhere to go.
+    fitted(mut s, n + 2)
+    assert s.bank.rest == 0.0
+    s.bank.at.order = []
+    refresh(mut s)
+    assert s.bank.at.order.len() == n
+}
+
+test "a house that is pulled past the end stays in the hand" {
+    let s = crowded()
+    let sc = ui.Scene.open<mootstone.shore.Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    step(mut s, .Page(true))
+    s.still = true
+    let from = s.bank.rest
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => sketch(s, mut view) })
+    let y = home.place.horizon(mootstone.shore_view.loch_size(1280.0, 800.0).h) - 10.0
+    put(mut sc, mut s, .Move { x: 98.0, y })
+    put(mut sc, mut s, .Down { x: 98.0, y })
+    for i in 1..6 {
+        put(mut sc, mut s, .Move { x: 98.0 - 60.0 * i.to_f32(), y })
+        let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut view => sketch(s, mut view) })
+        assert sc.is_dragging()
+    }
+    assert s.bank.at.first > from + 2.0
+    put(mut sc, mut s, .Up { x: -202.0, y })
+    assert !s.bank.held() && s.bank.rest > from
+}
+
+test "a boat always says for how long, whatever it is lent for" {
+    let h = home.model.make(home.demo.full(), home.demo.NOW)
+    for (may, says) in [("commands", "commands · 25d"), ("message and call", "message, call · 25d")] {
+        assert mootstone.shore_view.lasts(home.model.Share { may: may.clone(), days: 25, ..h.shares[0].clone() }) == says
+    }
+    let long = mootstone.shore_view.lasts(home.model.Share { may: "something else entirely", days: 365, ..h.shares[0].clone() })
+    assert long.ends_with(" · 365d") && std.text.char_count(long) <= 19
+}

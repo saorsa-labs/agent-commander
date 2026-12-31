@@ -1,0 +1,34 @@
+/// Reads what `gpg --detach-sign` writes, as far as releases need it: one signature over a file, made with an RSA key of
+/// 4096 bits and SHA-512. Whatever else a signature can be does not count. See RFC 4880, 5.2.
+namespace upkeep.pgp
+
+/// How many bytes the public half of such a key has.
+pub const KEY: u64 = 512
+/// No signature of ours comes near this.
+pub const MOST: u64 = 2_048
+
+/// Whether `file` is a signature over `text` by the key with the modulus `n`.
+pub fn signs(n: [u8], text: [u8], file: [u8]) -> bool {
+    // One signature and nothing after it, in the only way that gpg writes one of this size.
+    if file.len < 3 || file.len > MOST || file[0] != 0x89 || 3 + two(file, 1) != file.len { return false }
+    let p = file[3..]
+    // Version 4, over a file as it is, RSA, SHA-512.
+    if n.len != KEY || p.len < 6 || p[0] != 4 || p[1] != 0 || p[2] != 1 || p[3] != 10 { return false }
+    let said = 6 + two(p, 4)
+    if p.len < said + 2 { return false }
+    let at = said + 2 + two(p, said)
+    // The first two bytes of the digest, which only help to find the key, and then the number itself.
+    if p.len < at + 4 { return false }
+    let size = (two(p, at + 2) + 7) / 8
+    if size > KEY || p.len != at + 4 + size { return false }
+    let whole = std.bytes.Bytes.with_capacity(text.len + said + 6)
+    whole.push_bytes(text)
+    whole.push_bytes(p[0..said])
+    whole.push_bytes([4, 0xff, 0, 0, (said / 256).to_u8(), (said % 256).to_u8()])
+    let number = std.bytes.Bytes.with_capacity(KEY)
+    for _ in size..KEY { number.push_byte(0) }
+    number.push_bytes(p[(at + 4)..])
+    (try tls.rsa_pkcs1_verify(n, [1, 0, 1], .Sha512, std.crypto.sha512(whole.view_of()), number.view_of())).is_ok()
+}
+
+fn two(p: [u8], at: u64) -> u64 { p[at].to_u64() * 256 + p[at + 1].to_u64() }

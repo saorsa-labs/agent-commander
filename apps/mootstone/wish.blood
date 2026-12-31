@@ -1,0 +1,741 @@
+/// Changing how MootStone looks by pointing at it: hold two keys over a thing, and say what should be different.
+/// Sizes and order it changes by itself. For the rest one agent writes a few lines (see `mootstone.quick`), and as
+/// soon as nothing would be cut off you look at the changed MootStone, with a way back at its top.
+///
+/// Whatever asks you something here, and the way back, are not part of any look.
+namespace mootstone.wish
+
+/// What is pointed at.
+@derive(Copy, Eq, Show)
+pub enum Thing { People, Spaces, Machines, Shares, You, Fae, Together, Unlinked, Water, Page }
+
+@derive(Copy, Eq)
+pub struct Spot { pub what: Thing, pub at: ui.Rect }
+
+/// How things stand between you and whoever writes it.
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    /// You are still writing.
+    Yours
+    /// You said it, and it goes on once it is known who can do it.
+    Said
+    /// It would go to a company for the first time, since then on the screen.
+    Asks(u64)
+}
+
+/// What the window shows while a look is worn: that look, or MootStone without it as it is at this moment.
+@derive(Copy, Eq, Show)
+pub enum Without {
+    No
+    /// For as long as you press, since then.
+    Held(u64)
+    /// Until you go back.
+    Stays
+    /// You said that something is wrong. Is it gone without the look?
+    Asks
+    /// It is gone, so the look did it.
+    Look
+    /// It is not gone, so it is MootStone itself.
+    Own
+}
+
+/// The two keys.
+@derive(Copy, Eq, Show)
+pub enum Keys {
+    Up
+    /// Since then.
+    Down(u64)
+    /// They are still down, and no longer mean this.
+    Spent
+}
+
+pub struct Bubble {
+    pub on: Spot
+    pub text: str = ""
+    pub turn: Turn = .Yours
+    /// Whom the question names.
+    pub asks: str = ""
+    /// The look that has something wrong, when you say what that is.
+    pub mends: str = ""
+    /// The look that rests and is to be made once more.
+    pub again: str = ""
+}
+
+pub struct Wish {
+    pub keys: Keys = .Up
+    /// The keys are held over this, since then.
+    pub over: Option<(Spot, u64)> = .None
+    pub open: Option<Bubble> = .None
+    /// The one that is made, or that is there and not looked at yet, and where it was asked for.
+    pub id: str = ""
+    pub on: Option<Spot> = .None
+    /// Nobody here can write it.
+    pub kept: str = ""
+    /// The look that this very program wears, and whether you have just put it on.
+    pub worn: Option<mootstone.bench.Alter> = .None
+    /// What you wore before that one, when it is a friend's.
+    pub before: str = ""
+    pub fresh: bool = false
+    pub without: Without = .No
+    /// This whole program is a look, and not only what draws the loch.
+    pub whole: bool = false
+    /// The one that stopped a moment ago, so that this is MootStone without it.
+    pub fell: str = ""
+    /// The look that is being made ready to run apart, or `""`.
+    pub dressing: str = ""
+    /// A look that runs apart is ready to be started: which, whether you put it on just now, and how.
+    pub dressed: Option<(str, bool, std.Result<std.sys.Command, str>)> = .None
+    /// The window hands this on: the look to put on, or `""` for none.
+    pub wear: Option<str> = .None
+    pub trouble: str = ""
+    /// The keys you press belong into the bubble now.
+    pub write: bool = false
+    /// How big the window is, which says how the picture is looked at.
+    pub size: Option<ui.Size> = .None
+    /// What does not go with this version of MootStone, and what it does by itself now, until you answered.
+    pub rests: Vec<mootstone.lasting.Rest> = []
+    pub gone: Vec<str> = []
+    /// Why the looks could not be carried over to this version yet.
+    pub unfit: str = ""
+    /// They were just now, and are to be put on.
+    pub turned: bool = false
+    /// It was carried over, and is put on as soon as this window may go.
+    pub due: str = ""
+    /// It is taken off as soon as this window may go, because you took it off on another machine.
+    pub off: bool = false
+    /// What another machine of yours wears is ready here.
+    pub came: Option<mootstone.bench.Came> = .None
+    /// What rests has not been answered yet.
+    pub untold: bool = false
+    /// Those that are to be made once more, one after another.
+    pub anew: Vec<str> = []
+    /// Once, until it was tried: how to do this.
+    pub hint: bool = false
+    /// The models on this computer, once they were looked for, and whether they are being looked for, since when.
+    pub near: Vec<home.near.Near> = []
+    pub finds: bool = false
+    pub since: u64 = 0
+    /// Those that could not be asked since the bubble opened.
+    pub unable: Vec<str> = []
+    /// How often one was asked to read ahead, which one does it now, and whether that is not needed any more.
+    pub reads: u64 = 0
+    pub reading: Option<home.near.Near> = .None
+    /// On top of which look.
+    pub reads_on: str = ""
+    pub unread: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Press {
+    /// Opens it at once, there in a window of this size or in the middle of the loch.
+    Here(f32, f32, ui.Size)
+    Open
+    Typed(str)
+    Say
+    Close
+    /// Your answer to whether it may go to that company, and somebody else instead.
+    Yes
+    Other
+    Stop
+    /// Looks at the one that is ready, whatever is wrong with it.
+    See
+    Leave
+    /// Has it made the long way.
+    Longer
+    Again
+    /// Goes back to the look beneath, or to none.
+    PutBack
+    Wear(str)
+    /// Presses on "How it was", and lets go.
+    Hold
+    Let
+    /// The same without a pointer: it stays until it is pressed again.
+    Without
+    /// Something is wrong. It is gone without the look, or it is not.
+    Wrong
+    Gone
+    Same
+    /// Shows the look again, and leaves it on.
+    Keep
+    Mend
+    Larger
+    ByName
+    /// Has all that rest made once more, or this one, and lets them rest.
+    Refit
+    RefitOne(str)
+    Rest
+    /// Tries once more to carry them over.
+    Fit
+    /// This machine keeps looks of its own, or goes with the others again.
+    Alone(bool)
+    /// You have read where it came from.
+    Fine
+    /// The same, and it goes off here, and only here.
+    NotHere
+    /// Whoever writes a look is asked for again, by name.
+    AskFirst
+}
+
+/// How long a wish may be.
+const MOST: u64 = 600
+/// Whoever presses "How it was" for longer than this holds it, and sees the look again on letting go.
+const TAP_MS: u64 = 400
+/// How long the keys are held before it opens.
+const HOLD_MS: u64 = 300
+/// So much two clocks may differ.
+const SLACK_MS: u64 = 30
+/// So long the models on this computer are waited for.
+const FIND_MS: u64 = 6_000
+/// After so long it says how long it may take.
+pub const LONG_MS: u64 = 10_000
+
+/// Whether it can be known here that the keys are held. Elsewhere they are held while the thing is pressed.
+fn feels() -> bool { std.os.target() is .MacOs }
+
+pub fn how(speaks: bool) -> str { if feels() && speaks { "Click anything with Command and Option held to change it." } else if feels() { "Hold Command and Option over anything to change it." } else { "Press anything with Ctrl and Alt to change it." } }
+
+/// What a press with the two keys does. All others go on to what is drawn there.
+pub fn pressed(e: ui.InputEvent) -> ui.Reply<mootstone.shore.Msg> {
+    let both = e.mods.opt && !e.mods.shift && e.mods.cmd == feels() && e.mods.ctrl != feels()
+    if both && e.kind is .Down { .. } { .Send(.Do(.Wish(.Here(e.x - e.rect.x, e.y - e.rect.y, ui.Size { w: e.rect.w, h: e.rect.h })))) } else { .Pass }
+}
+
+fn lit(s: mootstone.shore.State) -> Option<Spot> { if s.wish.over is .Some((on, _)) { .Some(on) } else { .None } }
+
+/// The keys as they are now, in a window of this size. It says whether something else is to be drawn.
+pub fn feel(mut s: mootstone.shore.State, now: Option<desktop.Held>, size: ui.Size) -> bool {
+    let was = lit(s)
+    s.wish.over = over_which(mut s, now, size)
+    // Only now, while it is sure that they are still held.
+    if s.wish.over is .Some((on, since)) && s.now_ms >= since + HOLD_MS { begin(mut s, on); return true }
+    was != lit(s)
+}
+
+/// What the keys are held over, and since when.
+fn over_which(mut s: mootstone.shore.State, now: Option<desktop.Held>, size: ui.Size) -> Option<(Spot, u64)> {
+    let .Some(k) = now else { s.wish.keys = .Up; return .None }
+    // Whoever talks to Fae with these keys holds them to speak. A click with them still opens it.
+    if s.hearing.on { s.wish.keys = .Up; return .None }
+    if !(k.cmd && k.opt) { s.wish.keys = .Up; return .None }
+    if k.shift || k.ctrl { s.wish.keys = .Spent }
+    if s.wish.keys is .Up { s.wish.keys = .Down(s.now_ms) }
+    // With another key they mean something else, and after it has opened they mean nothing until they were let go.
+    if s.wish.keys is .Down(since) && k.other_ms + SLACK_MS <= s.now_ms - since { s.wish.keys = .Spent }
+    if s.wish.keys is .Spent || s.wish.open.is_some() || s.phone.large || k.x < 0.0 || k.y < 0.0 || k.x >= 1.0 || k.y >= 1.0 { return .None }
+    s.wish.size = .Some(size)
+    let on = find(s, k.x * size.w, k.y * size.h, size)
+    // It begins anew over something else.
+    if s.wish.over is .Some((was, since)) && was == on { .Some((was, since)) } else { .Some((on, s.now_ms)) }
+}
+
+// ---- What is where
+
+fn inside(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> ui.Rect { ui.Rect { x: x - w / 2.0, y, w, h } }
+
+/// What stands there, and where all of its kind begins and ends.
+pub fn find(s: mootstone.shore.State, x: f32, y: f32, window: ui.Size) -> Spot {
+    let size = mootstone.shore_view.loch_size(window.w, window.h)
+    if x >= size.w || y >= size.h { return Spot { what: .Page, at: if window.w > size.w { ui.Rect { x: size.w, y: 0.0, w: window.w - size.w, h: window.h } } else { ui.Rect { x: 0.0, y: size.h, w: window.w, h: window.h - size.h } } } }
+    let water = Spot { what: .Water, at: ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h } }
+    let .Some(h) = s.home else { return water }
+    if s.words || !(s.sight is .Loch) { return water }
+    let p = home.place.place_at(h, size.w, size.h, mootstone.bank.resting(s))
+    let fae = home.place.fae_size(size.h)
+    let mine = home.place.yours_x(size.w)
+    let all: Vec<Spot> = [Spot { what: .Fae, at: rect(mine, home.place.fae_y(size.h), 120.0, fae + 20.0) }, Spot { what: .You, at: rect(mine, home.place.yours_y(size.h), 140.0, size.h - home.place.yours_y(size.h)) }]
+    if p.post is .Some((a, b)) { all.push(Spot { what: .Unlinked, at: rect(a, b, home.place.POST_W, 84.0) }) }
+    if !p.houses.all.is_empty() { all.push(Spot { what: .People, at: ui.Rect { x: 4.0, y: p.horizon - 44.0, w: home.place.bank(h, size.w) - 8.0, h: 112.0 } }) }
+    if p.moot is .Some((a, b)) { all.push(Spot { what: .Together, at: rect(a, b, home.place.MOOT_ISLE_W, home.place.MOOT_H) }) }
+    for m in p.machines { let tall = p.tall(h.machines[m.at].agents.len()); all.push(Spot { what: .Machines, at: rect(m.x, m.y - tall, std.f32.max(home.place.CREW_W * p.seats.to_f32(), 110.0), tall) }) }
+    for x in p.spaces { all.push(Spot { what: .Spaces, at: rect(x.x, x.y, home.place.ISLE_W, home.place.ISLE_H) }) }
+    for x in p.shares { all.push(Spot { what: .Shares, at: rect(x.x, x.y, home.place.SHARE_W, home.place.SHARE_H) }) }
+    for t in all { if inside(t.at, x, y) { return t } }
+    water
+}
+
+/// What the bubble calls it.
+pub fn named(t: Thing) -> str {
+    match t {
+        .People => "the houses", .Spaces => "the islands", .Machines => "your machines", .Shares => "what is shared", .You => "your house", .Fae => "Fae", .Together => "where the Fae meet"
+        .Unlinked => "unlinked agents", .Water => "the loch", .Page => "this page"
+    }
+}
+
+/// What the agent is told of it. Nobody's name is in it.
+pub fn told(t: Thing) -> str {
+    match t {
+        .People => "the houses of people on the far bank, with their names, marks and what is known of them"
+        .Spaces => "the islands on the loch, which are shared spaces, with their names"
+        .Machines => "the owner's machines on the near shore, with their agents behind them"
+        .Shares => "the rowing boats on the water, each with a machine or an agent in it that is shared with somebody"
+        .You => "the owner's own house on the near shore"
+        .Fae => "Fae, the owner's main agent, who hovers over the owner's house"
+        .Together => "the island where the Fae of several people come together"
+        .Unlinked => "the mooring post, where agents are that nobody has claimed"
+        .Water => "the loch as a whole"
+        .Page => "the page beside the loch, with the talk"
+    }
+}
+
+// ---- Who does it
+
+/// Whether somebody can write one here: that needs the code of this version and the fence. Sizes and order need nobody.
+pub fn can(s: mootstone.shore.State) -> bool { mootstone.changing.can(s) }
+
+/// Whether this one can be set without anybody's help.
+pub fn has_ready(t: Thing) -> bool { t is .People || t is .Water }
+
+/// The least that a model has to have room for, in tokens: to read all of it and to answer once. Where it can be told how
+/// much it gets, it is given more, for its corrections: see `mootstone.near.room`.
+pub const ROOM: u64 = 56_000
+
+/// The models on this computer that can be asked for a look. One that is called like an agent is not told apart from it.
+fn near(s: mootstone.shore.State) -> Vec<home.near.Near> {
+    let known: Vec<str> = [a.by.clone() for a in s.changing.all if a.quick && a.stage is .Ready]
+    home.near.offered(s.wish.near, known, ROOM).filter({ n => !(s.tools is .Some(all) && all.any({ t => t.name == n.name })) })
+}
+
+/// Whether this one writes on this computer.
+pub fn is_near(s: mootstone.shore.State, name: str) -> bool { s.wish.near.any({ n => n.name == name }) && maker(s, name).is_empty() }
+
+/// The last two looks that it was asked for came to nothing, or the last one with these words.
+fn fails(s: mootstone.shore.State, name: str, words: str) -> bool {
+    if s.wish.unable.any({ n => n == name }) { return true }
+    let done = s.changing.all.filter({ a => a.quick && a.by == name && a.from.is_empty() && !a.bigger && (a.stage is .Ready || a.stage is .Failed || a.stage is .Refused) })
+    if done.is_empty() || done[0].stage is .Ready { return false }
+    done[0].wish == words || (done.len() > 1 && !(done[1].stage is .Ready))
+}
+
+/// Who can write it, and whom it is given to first: whom you chose, or else a model on this computer as long as no company
+/// was ever agreed to. A model here that came to nothing goes behind the others.
+pub fn writers(s: mootstone.shore.State) -> Vec<mootstone.bench.Hand> {
+    let words = if s.wish.open is .Some(b) { x0x_base.text.clean_capped(b.text, MOST) } else { "" }
+    let all: Vec<(u64, mootstone.bench.Hand)> = [(if h.name == s.kept.writer { 0 } else { 2 }, h.clone()) for h in mootstone.changing.hands(s)]
+    for n in near(s) {
+        let rank: u64 = if n.name == s.kept.writer { 0 } else if fails(s, n.name, words) { 4 } else if s.kept.trusts.is_empty() { 1 } else { 3 }
+        all.push((rank, mootstone.bench.Hand { name: n.name.clone(), run: [], keeps: "", near: .Some(n.clone()) }))
+    }
+    // Those of one rank stay in their order.
+    let out: Vec<mootstone.bench.Hand> = []
+    for r in 0u64..5 { for (rank, h) in all { if rank == r { out.push(h.clone()) } } }
+    out
+}
+
+/// Who would write it.
+pub fn writer(s: mootstone.shore.State) -> Option<mootstone.bench.Hand> { let all = writers(s); if all.is_empty() { .None } else { .Some(all[0].clone()) } }
+
+/// Why nobody here can, in one line.
+pub fn nobody(s: mootstone.shore.State) -> str {
+    if s.wish.near.find({ n => n.room > 0 && n.room < ROOM }) is .Some(n) { return "${x0x_base.text.clean_capped(n.name, 30)} is set to read too little at once for this. I have kept your wish." }
+    "It takes an agent or a model on this computer, and I found neither. I have kept your wish."
+}
+
+/// The models on this computer were looked for.
+pub fn found(mut s: mootstone.shore.State, move all: Vec<home.near.Near>) {
+    s.wish.near = move all
+    s.wish.finds = false
+    // It may only have been waking up.
+    s.wish.unable = []
+    ahead(mut s)
+    go(mut s)
+}
+
+/// The first letter is there, so a model on this computer begins to read, which is nearly all that takes long.
+fn ahead(mut s: mootstone.shore.State) {
+    let .Some(b) = s.wish.open else { return }
+    let first = writer(s)
+    let who: Option<home.near.Near> = if first is .Some(w) { w.near.clone() } else { .None }
+    let on = if s.wish.worn is .Some(a) { a.id.clone() } else { "" }
+    if s.wish.reading != who || s.wish.reads_on != on { unread(mut s) }
+    let .Some(n) = who else { return }
+    if s.wish.reading.is_some() || s.wish.unread || s.wish.finds || s.tools.is_none() || b.text.trim().is_empty() || !s.changing.now.is_empty() || (s.demo && !s.trial) { return }
+    s.wish.reads += 1
+    s.wish.reading = .Some(n.clone())
+    s.wish.reads_on = on.clone()
+    s.changing.tasks.push(.Read(n, on, s.wish.reads))
+}
+
+fn unread(mut s: mootstone.shore.State) { if s.wish.reading.is_some() { s.wish.reading = .None; s.wish.unread = true } }
+
+/// The company whose computers would read it, or `""`.
+pub fn maker(s: mootstone.shore.State, name: str) -> str {
+    if s.tools is .Some(all) { for t in all { if t.name == name { return t.maker.clone() } } }
+    ""
+}
+
+/// Whether there is somebody else to ask.
+pub fn others(s: mootstone.shore.State) -> bool { writers(s).len() > 1 }
+
+pub fn ready(s: mootstone.shore.State) -> bool { s.wish.open is .Some(b) && b.turn is .Asks(since) && mootstone.pages.ripe(s, since) }
+
+/// The one that is made, or was.
+pub fn one(s: mootstone.shore.State) -> Option<mootstone.bench.Alter> { if s.wish.id.is_empty() { .None } else { mootstone.changing.one(s, s.wish.id) } }
+
+pub fn works(s: mootstone.shore.State) -> bool { !s.wish.id.is_empty() && s.changing.now == s.wish.id }
+
+/// How many seconds the last looks of this one took here. 0 when there were none.
+pub fn usual(s: mootstone.shore.State, by: str) -> u64 {
+    let (sum, n) = (0u64, 0u64)
+    for a in s.changing.all { if a.quick && a.by == by && a.stage is .Ready && a.secs > 0 && n < 5 { sum += a.secs; n += 1 } }
+    if n == 0 { 0 } else { (sum + n / 2) / n }
+}
+
+/// How this app says a length of time that it only knows from before.
+pub fn about(secs: u64) -> str { if secs < 50 { "about ${std.num.max((secs + 5) / 10, 1) * 10} seconds" } else if secs < 90 { "about a minute" } else { "about ${(secs + 30) / 60} minutes" } }
+
+/// It moves by itself, waits for the field to get the keyboard, or waits for a moment that nobody presses for.
+pub fn lively(s: mootstone.shore.State) -> bool { s.wish.over.is_some() || s.wish.write || (s.wish.open is .Some(b) && !(b.turn is .Yours)) || works(s) || (one(s) is .Some(a) && a.stage is .Ready && a.flaw.is_empty() && s.wish.without is .No) }
+
+/// Whether MootStone without the look can be shown in this window. When all of this program is the look, it cannot.
+pub fn compares(s: mootstone.shore.State) -> bool { s.wish.worn.is_some() && !s.wish.whole }
+
+/// Nothing of yours would be lost if another window took the place of this one.
+fn free(s: mootstone.shore.State) -> bool {
+    idle(s) && s.front && s.wish.open.is_none() && s.draft.text.is_empty() && !s.card_open() && s.naming.is_none() && (s.demo || !s.talk.awake()) && s.wish.over.is_none()
+}
+
+// ---- What happens
+
+fn begin(mut s: mootstone.shore.State, on: Spot) {
+    // One that nobody could write is offered again, once somebody can.
+    let text = if writer(s).is_some() && !s.kept.wishes.is_empty() { s.keep = true; s.kept.wishes.pop() catch { _ => "" } } else { "" }
+    open(mut s, Bubble { on, text })
+}
+
+fn open(mut s: mootstone.shore.State, move b: Bubble) {
+    s.wish.over = .None
+    if !(s.wish.keys is .Up) { s.wish.keys = .Spent }
+    s.wish.trouble = ""
+    s.close_cards()
+    s.wish.open = .Some(move b)
+    s.wish.write = can(s)
+    s.wish.without = .No
+    if s.wish.hint { s.wish.hint = false; s.kept.pointed = true; s.keep = true }
+    if can(s) {
+        mootstone.changing.enter(mut s)
+        // They come and go with the programs that run them, so they are looked for each time.
+        if !(s.demo && !s.trial) && !s.wish.finds { s.wish.finds = true; s.wish.since = s.now_ms; s.jobs.push(.Near(s.kept.servers.clone())) }
+    }
+}
+
+/// Where the last one was asked for, with these words and the look that they are about.
+fn reopen(mut s: mootstone.shore.State, text: str, mends: str) {
+    let on = s.wish.on ?? middle(s)
+    s.words = false
+    open(mut s, Bubble { on, text: text.clone(), mends: mends.clone() })
+}
+
+const OFF: str = "That look is not on any more. Put it on, and what is wrong with it can be mended."
+
+/// Whether it can be asked for once more. What was wrong with a look can only be mended while that one is worn.
+pub fn again(s: mootstone.shore.State, a: mootstone.bench.Alter) -> bool { !a.mends || (s.wish.worn is .Some(w) && w.id == a.on) }
+
+/// The same words once more, where they were said.
+pub fn anew(mut s: mootstone.shore.State, a: mootstone.bench.Alter) {
+    if again(s, a) { reopen(mut s, a.wish, if a.mends { a.on } else { "" }) } else { s.notice = OFF }
+}
+
+/// Whether it has to be known first which models are here. Whoever asks an agent that they agreed to does not wait for
+/// that, and nobody waits long.
+fn waits(s: mootstone.shore.State) -> bool {
+    let asks_agent = !s.kept.trusts.is_empty() && (s.kept.writer.is_empty() || mootstone.changing.hands(s).any({ h => h.name == s.kept.writer }))
+    s.wish.finds && !asks_agent && s.now_ms < s.wish.since + FIND_MS
+}
+
+/// What was said goes on as far as it can.
+fn go(mut s: mootstone.shore.State) {
+    let .Some(b) = s.wish.open else { return }
+    if !(b.turn is .Said) || s.tools.is_none() || waits(s) { return }
+    let .Some(w) = writer(s) else {
+        // What is wrong with one look is of no use to another one later.
+        if !b.mends.is_empty() { s.wish.trouble = "Nobody here can mend it yet. You can take it off."; amend(mut s, { mut b => b.turn = .Yours }); return }
+        // It is said once, and the words are not lost.
+        s.wish.kept = b.text.clone()
+        s.wish.on = .Some(b.on)
+        s.wish.open = .None
+        s.kept.wishes.retain({ x => x != s.wish.kept })
+        s.kept.wishes.push(s.wish.kept.clone())
+        if s.kept.wishes.len() > 20 { let _ = try s.kept.wishes.remove(0) }
+        s.keep = true
+        return
+    }
+    if !maker(s, w.name).is_empty() && !s.kept.trusts.contains(w.name) { let since = s.now_ms; amend(mut s, { mut b => b.turn = .Asks(since); b.asks = w.name.clone() }); return }
+    start(mut s, w)
+}
+
+fn amend(mut s: mootstone.shore.State, how: |mut Bubble|) { if std.mem.take(mut s.wish.open) is .Some(b) { how(mut b); s.wish.open = .Some(move b) } }
+
+fn start(mut s: mootstone.shore.State, move w: mootstone.bench.Hand) {
+    if !s.changing.now.is_empty() { s.wish.trouble = ONE; amend(mut s, { mut b => b.turn = .Yours }); return }
+    // What is wrong with one look is of no use to another one, nor to MootStone without any.
+    if s.wish.open is .Some(b) && !b.mends.is_empty() && !(s.wish.worn is .Some(x) && x.id == b.mends) { s.notice = OFF; return }
+    let .Some(b) = std.mem.take(mut s.wish.open) else { return }
+    let a = mootstone.bench.Alter { id: mootstone.changing.next_id(mut s), wish: b.text.clone(), by: w.name.clone(), quick: true }
+    a.again = b.again.clone()
+    if s.wish.worn is .Some(x) { a.on = x.id.clone(); a.mends = b.mends == x.id; if a.mends { a.under = under(s, x) }; a.guest = x.guest; a.faces = x.faces.clone() }
+    if mootstone.changing.one(s, b.again) is .Some(x) { a.guest = a.guest || x.guest; if !x.faces.is_empty() { a.faces = x.faces.clone() } }
+    if s.kept.wishes.contains(b.text) { s.kept.wishes.retain({ x => x != b.text }); s.keep = true }
+    // What it has read for this one is of use now, and what another one reads is not.
+    if s.wish.reading == w.near && s.wish.reads_on == a.on { s.wish.reading = .None } else { unread(mut s) }
+    s.wish.id = a.id.clone()
+    s.wish.on = .Some(b.on)
+    mootstone.changing.started(mut s, a)
+    s.changing.tasks.push(.Look(a, w, told(b.on.what), mootstone.quick.View { crowd: if s.crowded() { 30 } else { 0 }, ..view(s) }))
+}
+
+/// A window like this one, with the few people of the invented home.
+fn view(s: mootstone.shore.State) -> mootstone.quick.View { mootstone.quick.View { w: window(s).w.to_u64(), h: window(s).h.to_u64(), dark: s.dark(), crowd: 0 } }
+
+/// Somebody was found, or the look is there and you have nothing in your hands.
+pub fn look(mut s: mootstone.shore.State) {
+    go(mut s)
+    if s.wish.open.is_none() { unread(mut s) }
+    if s.wish.off && (free(s) || !s.wish.whole) { s.wish.off = false; if s.wish.worn.is_some() { wear(mut s, "") }; return }
+    if !s.wish.due.is_empty() && free(s) { let id = s.wish.due.clone(); wear(mut s, id); return }
+    next(mut s)
+    if !works(s) && one(s) is .Some(a) && a.stage is .Ready && a.flaw.is_empty() && s.wish.without is .No && (free(s) || (a.apart && !s.wish.whole && s.wish.open.is_none())) { chosen(mut s, a.id) }
+}
+
+/// The next one of those that are to be made once more, when the one before is on and you are not at anything here.
+fn next(mut s: mootstone.shore.State) {
+    if s.wish.anew.is_empty() || !s.changing.now.is_empty() || !s.wish.id.is_empty() || s.wish.open.is_some() || !s.wish.dressing.is_empty() || s.wish.dressed.is_some() || !s.wish.due.is_empty() || !s.wish.kept.is_empty() { return }
+    let id = s.wish.anew[0].clone()
+    let _ = try s.wish.anew.remove(0)
+    if mootstone.changing.one(s, id) is .Some(a) {
+        s.wish.trouble = ""
+        mootstone.changing.enter(mut s)
+        s.wish.open = .Some(Bubble { on: middle(s), text: a.wish.clone(), turn: .Said, again: a.id.clone() })
+        go(mut s)
+    }
+}
+
+/// Whether this look lies beneath the one that is worn, which would be lost with it.
+pub fn beneath_it(s: mootstone.shore.State, id: str) -> bool {
+    // Beneath a friend's nothing lies, but what you wore before waits for its end.
+    let wait = s.wish.before.clone()
+    let at = if s.wish.worn is .Some(a) { a.below() } else { "" }
+    for _ in 0..100 {
+        if at.is_empty() { at = std.mem.take(mut wait) }
+        if at.is_empty() { return false }
+        if at == id { return true }
+        at = if mootstone.changing.one(s, at) is .Some(a) { a.below() } else { "" }
+    }
+    false
+}
+
+/// What rests, by the names you know, and what MootStone does by itself now.
+pub fn news(s: mootstone.shore.State) -> str {
+    let yours = refits(s)
+    let names: Vec<str> = [mootstone.changing.name(a) for a in s.changing.all if yours.contains(a.id)]
+    let theirs = s.changing.all.filter({ a => mootstone.guest.given(a) && s.wish.rests.any({ r => r.id == a.id }) })
+    let why = if !theirs.is_empty() && s.wish.rests.find({ r => r.id == theirs[0].id }) is .Some(r) { r.why.clone() } else { "" }
+    let out = if theirs.is_empty() { "" } else if theirs.len() == 1 { "\"${mootstone.changing.name(theirs[0])}\" is resting. $why" } else { "${theirs.len()} looks from friends are resting." }
+    "${mootstone.lasting.words(names, s.wish.gone)} $out".trim().clone()
+}
+
+fn window(s: mootstone.shore.State) -> ui.Size { s.wish.size ?? ui.Size { w: 1280.0, h: 800.0 } }
+
+/// The loch as a whole, for whoever did not point at anything.
+fn middle(s: mootstone.shore.State) -> Spot { find(s, 0.0, 0.0, window(s)) }
+
+/// The bubble goes, and a wish that you were writing in it is offered again.
+fn put_by(mut s: mootstone.shore.State) {
+    if std.mem.take(mut s.wish.open) is .Some(b) && b.mends.is_empty() && !b.text.trim().is_empty() { s.kept.wishes.push(b.text.clone()); s.keep = true }
+}
+
+/// You wanted this one, or none, so it counts on all your machines.
+fn chosen(mut s: mootstone.shore.State, id: str) { mootstone.alike.pressed(mut s); s.alike.from = ""; wear(mut s, id) }
+
+/// One that is still being made is not forgotten. What you were writing of the look that goes off now is.
+/// It is about to be put on, so it stays where it is.
+fn coming(s: mootstone.shore.State, id: str) -> bool { s.wish.due == id || s.wish.dressing == id || s.wish.wear == .Some(id.clone()) || (s.wish.dressed is .Some(d) && d.0 == id) }
+
+fn wear(mut s: mootstone.shore.State, id: str) { s.wish.due = ""; s.wish.rests.retain({ r => r.id != id }); if s.wish.open is .Some(b) && !b.mends.is_empty() { s.wish.open = .None }; s.wish.wear = .Some(id.clone()); if !works(s) { s.wish.id = "" } }
+
+/// Whether it can be put on now: this window stays, or nothing would be lost with it.
+fn may(s: mootstone.shore.State, id: str) -> bool { (!s.wish.whole && (id.is_empty() || (mootstone.changing.one(s, id) is .Some(a) && a.apart))) || idle(s) }
+
+const ONE: str = "One change at a time. The one before is still being made."
+const BUSY: str = "Something is still on its way. Try again in a moment."
+
+/// Whether it can be put on: it is whole, and made from the code of this version.
+pub fn fits(s: mootstone.shore.State, a: mootstone.bench.Alter) -> bool { a.quick && a.stage is .Ready && (!a.guest || a.apart) && s.changing.source is .Some(c) && c.at == a.at }
+
+/// The look beneath it, or `""`. You may have deleted it since.
+fn under(s: mootstone.shore.State, a: mootstone.bench.Alter) -> str { let id = a.below(); if mootstone.changing.one(s, id) is .Some(x) && fits(s, x) { id } else { "" } }
+
+/// Those that rest and that somebody here can make once more. What a friend made only that friend can.
+pub fn refits(s: mootstone.shore.State) -> Vec<str> { [r.id.clone() for r in s.wish.rests if !(mootstone.changing.one(s, r.id) is .Some(a) && mootstone.guest.given(a))] }
+
+/// What was worn before it, or `""` for no look.
+fn beneath(s: mootstone.shore.State, a: mootstone.bench.Alter) -> str { let id = if a.guest && a.below().is_empty() { s.wish.before.clone() } else { a.below() }; if mootstone.changing.one(s, id) is .Some(x) && fits(s, x) { id } else { "" } }
+
+/// Nothing is under way that would be lost with this window.
+fn idle(s: mootstone.shore.State) -> bool { s.changing.now.is_empty() && s.changing.tried.is_empty() && mootstone.about.quiet(s) }
+
+pub fn press(mut s: mootstone.shore.State, move p: Press) {
+    match move p {
+        .Here(x, y, size) => { s.wish.size = .Some(size); if s.wish.open.is_none() && !s.phone.large { let on = find(s, x, y, size); begin(mut s, on) } }
+        .Open => { s.words = false; let on = middle(s); begin(mut s, on) }
+        .Typed(x) => { if std.mem.take(mut s.wish.open) is .Some(b) { if x.len() <= MOST { b.text = x }; b.turn = .Yours; s.wish.trouble = ""; s.wish.open = .Some(move b); ahead(mut s) } }
+        .Say => {
+            let .Some(b) = s.wish.open else { return }
+            // Not while you type, because that would take the space before your next word.
+            let text = x0x_base.text.clean_capped(b.text, MOST)
+            if text.is_empty() || !(b.turn is .Yours) { return }
+            if s.demo && !s.trial { s.wish.trouble = "This home is invented, so nobody is asked."; return }
+            if !s.changing.now.is_empty() { s.wish.trouble = ONE; return }
+            s.wish.open = .Some(Bubble { on: b.on, text, turn: .Said, mends: b.mends.clone() })
+            go(mut s)
+        }
+        .Close => { s.wish.open = .None; s.wish.kept = ""; s.wish.trouble = "" }
+        .Yes => {
+            let .Some(b) = s.wish.open else { return }
+            if !ready(s) { return }
+            let .Some(w) = writer(s) else { return }
+            // Somebody else was found meanwhile, so it is asked again.
+            if w.name != b.asks { amend(mut s, { mut b => b.turn = .Said }); go(mut s); return }
+            if !s.changing.now.is_empty() { s.wish.trouble = ONE; return }
+            s.kept.trusts.push(w.name.clone())
+            s.keep = true
+            start(mut s, w)
+        }
+        .Other => {
+            let all = writers(s)
+            let .Some(b) = s.wish.open else { return }
+            if all.len() < 2 { return }
+            // The one after the first, in an order that does not change with whom you chose.
+            let names: Vec<str> = [h.name.clone() for h in all]
+            names.sort()
+            let at = names.find_index({ n => n == all[0].name }) ?? 0
+            let who = names[(at + 1) % names.len()].clone()
+            if !is_near(s, who) { s.making.other = who.clone() }
+            s.wish.unable.retain({ n => n != who })
+            s.kept.writer = who
+            s.keep = true
+            if b.turn is .Yours { ahead(mut s); return }
+            amend(mut s, { mut b => b.turn = .Said })
+            go(mut s)
+        }
+        .Stop => if works(s) { mootstone.changing.press(mut s, .Stop) }
+        .See => if one(s) is .Some(a) && a.stage is .Ready { if may(s, a.id) { chosen(mut s, a.id) } else { s.wish.trouble = BUSY } }
+        .Leave => if !s.wish.fell.is_empty() { s.wish.fell = ""; wear(mut s, "") } else if !works(s) { s.wish.id = ""; s.wish.trouble = "" }
+        .Longer => if one(s) is .Some(a) && a.bigger { s.wish.id = ""; mootstone.changing.ask(mut s, a.wish) }
+        .Again => if one(s) is .Some(a) && !works(s) { s.wish.id = ""; anew(mut s, a) }
+        .PutBack => if s.wish.worn is .Some(a) { let on = beneath(s, a); if may(s, on) { put_by(mut s); chosen(mut s, on) } else { s.notice = BUSY } }
+        .Hold => if compares(s) && s.wish.without is .No { s.wish.without = .Held(s.now_ms) }
+        .Let => if s.wish.without is .Held(since) { s.wish.without = if s.now_ms > since + TAP_MS { .No } else { .Stays } }
+        .Without => if compares(s) { s.wish.without = if s.wish.without is .No { .Stays } else { .No } }
+        .Wrong => if s.wish.worn.is_some() {
+            put_by(mut s)
+            s.wish.without = if s.wish.whole { .Look } else { .Asks }
+        }
+        .Gone => if s.wish.without is .Asks { s.wish.without = .Look }
+        .Same => if s.wish.without is .Asks { s.wish.without = .Own }
+        .Keep => s.wish.without = .No
+        .Mend => if s.wish.worn is .Some(a) { reopen(mut s, "", a.id) }
+        .Wear(id) => if mootstone.changing.one(s, id) is .Some(a) && fits(s, a) {
+            if s.demo && !s.trial { s.notice = "This home is invented, so nothing is opened." } else if may(s, id) { chosen(mut s, id) } else { s.notice = BUSY }
+        }
+        .Refit => { s.wish.anew = refits(s); answered(mut s) }
+        .RefitOne(id) => if refits(s).contains(id) && !s.wish.anew.contains(id) {
+            if !s.changing.now.is_empty() { s.notice = ONE; return }
+            s.wish.anew.push(id)
+            s.words = false
+        }
+        .Rest => answered(mut s)
+        .Fit => mootstone.changing.fit(mut s)
+        .Alone(yes) => mootstone.alike.alone(mut s, yes)
+        .Fine => { s.kept.alike.told = true; s.keep = true; s.alike.from = "" }
+        .NotHere => if s.wish.worn.is_none() || may(s, "") { mootstone.alike.alone(mut s, true); if s.wish.worn.is_some() { wear(mut s, "") } } else { s.notice = BUSY }
+        .AskFirst => { s.kept.trusts = []; s.keep = true }
+        .Larger => { s.kept.larger = !s.kept.larger; s.keep = true }
+        .ByName => { s.kept.by_name = !s.kept.by_name; mootstone.alike.pressed(mut s); mootstone.bank.line_up(mut s) }
+    }
+}
+
+fn answered(mut s: mootstone.shore.State) {
+    s.wish.untold = false
+    s.wish.gone = []
+    if !s.demo { s.jobs.push(.Change(s.changing.now.clone(), .Told)) }
+}
+
+/// A look has come to its end. One that you stopped is not spoken of again.
+pub fn ended(mut s: mootstone.shore.State, a: mootstone.bench.Alter) {
+    if a.id == s.wish.id && a.stage is .Stopped { s.wish.id = "" }
+    // You chose a model on this computer, and it came to nothing twice.
+    if a.by == s.kept.writer && is_near(s, a.by) && fails(s, a.by, "") { s.kept.writer = ""; s.keep = true }
+}
+
+/// What it says when it is not simply put on: the words, and what can be done. `longer` when agents are here for the
+/// long way.
+pub fn end(a: mootstone.bench.Alter, longer: bool) -> (str, Vec<(str, Press)>) {
+    if a.stage is .Ready {
+        if a.flaw.is_empty() { return ("\"${mootstone.changing.name(a)}\" is ready.", [("See it", .See), ("Leave it", .Leave)]) }
+        return ("I made it, but ${lower(a.flaw)} See it anyway?", [("See it", .See), ("Leave it", .Leave)])
+    }
+    if a.bigger && !longer { return ("That is more than a look. ${sentence(a.why)} Only an agent could make it, and none can here yet.", [("Leave it", .Leave)]) }
+    if a.bigger { return ("That is more than a look. ${sentence(a.why)} It can be made the long way, where every line is read before you try it.", [("Have it made", .Longer), ("Leave it", .Leave)]) }
+    ("It did not work. ${sentence(a.why)} MootStone is as it was.", [("Try again", .Again), ("Leave it", .Leave)])
+}
+
+fn sentence(x: str) -> str { let x = x.trim(); if x.is_empty() || x.ends_with(".") || x.ends_with("!") || x.ends_with("?") { x.clone() } else { "$x." } }
+
+/// In the middle of a sentence, unless it starts with a name or a quote.
+fn lower(x: str) -> str {
+    let x = sentence(x)
+    for start in ["The ", "A ", "An ", "Some ", "It ", "Two ", "One ", "Names ", "Nobody ", "There "] { if x.starts_with(start) { return "${start.lower()}${x[start.len()..]}" } }
+    x
+}
+
+/// Invented ones, for the invented home: `hint`, `over`, `open`, `off`, `asks`, `work`, `long`, `flaw`, `more`, `failed`, `kept`, `worn`, `held`,
+/// `without`, `gone`, `look`, `own`, `near`, `reads`, `blind`, `mend`, `rests`, `itself`, `fits`, `unfit` or `came`.
+pub fn pose(mut s: mootstone.shore.State, how: str, size: ui.Size) {
+    s.changing.source = .Some(mootstone.bench.Source { url: "", at: "" })
+    s.wish.size = .Some(size)
+    let on = find(s, 60.0, home.place.horizon(mootstone.shore_view.loch_size(size.w, size.h).h), size)
+    s.wish.on = .Some(on)
+    let a = mootstone.bench.Alter { id: "change-2", wish: "Make the names of my friends bigger", called: "Bigger names", by: "Gemini", quick: true }
+    match how {
+        "hint" => s.wish.hint = true
+        "over" => s.wish.over = .Some((on, s.now_ms + 60_000))
+        "open" => { s.wish.open = .Some(Bubble { on }); return }
+        "off" => { s.wish.open = .Some(Bubble { on }); a.stage = .Ready; s.wish.worn = .Some(a.clone()) }
+        "near" => {
+            s.tools = .Some([local_discovery.tools.Tool { name: "Gemini", run: ["gemini"], keeps: ".gemini", maker: "Google" }])
+            s.wish.near = [home.near.Near { door: "", id: "", name: "Osprey 30B", awake: true }]
+            s.wish.open = .Some(Bubble { on, text: "Make it winter" })
+            return
+        }
+        "reads" | "blind" => {
+            a.by = "Osprey 30B"
+            s.wish.near = [home.near.Near { door: "", id: "", name: a.by.clone(), awake: true }]
+            if how == "blind" { a.stage = .Ready; a.unseen = true; s.wish.worn = .Some(a.clone()); s.wish.fresh = true } else { s.changing.now = a.id.clone(); s.changing.from = s.now_ms.saturating_sub(LONG_MS); s.wish.id = a.id.clone() }
+        }
+        "asks" => { s.wish.open = .Some(Bubble { on, text: a.wish.clone(), turn: .Asks(s.now_ms), asks: a.by.clone() }); return }
+        "kept" => s.wish.kept = a.wish.clone()
+        "worn" | "held" | "without" | "gone" | "look" | "own" => {
+            a.stage = .Ready
+            s.wish.worn = .Some(a.clone())
+            s.wish.fresh = true
+            s.wish.without = match how { "worn" => .No, "held" => .Held(s.now_ms), "without" => .Stays, "gone" => .Asks, "look" => .Look, _ => .Own }
+        }
+        "mend" => { a.stage = .Ready; s.wish.worn = .Some(a.clone()); s.wish.open = .Some(Bubble { on, mends: a.id.clone() }) }
+        "rests" | "itself" => {
+            a.stage = .Ready
+            if how == "rests" { s.wish.rests = [mootstone.lasting.Rest { id: a.id.clone(), why: "MootStone itself was changed at the same place." }] } else { s.wish.gone = [a.called.clone()] }
+            s.wish.untold = true
+        }
+        "fits" => { a.stage = .Ready; s.changing.now = mootstone.changing.FIT; s.changing.from = s.now_ms }
+        "unfit" => { a.stage = .Ready; s.wish.unfit = "The new version could not be fetched." }
+        "came" => { a.stage = .Ready; s.wish.worn = .Some(a.clone()); s.alike.from = "Laptop" }
+        "work" | "long" => { s.changing.now = a.id.clone(); s.changing.from = if how == "work" { s.now_ms } else { s.now_ms.saturating_sub(LONG_MS) }; s.wish.id = a.id.clone() }
+        "flaw" => { a.stage = .Ready; a.flaw = "Some names run into each other."; s.wish.id = a.id.clone() }
+        "more" => { a.stage = .Failed; a.bigger = true; a.wish = "Send me a joke every morning"; a.why = "Sending something every morning needs more than drawing."; s.wish.id = a.id.clone() }
+        _ => { a.stage = .Failed; a.why = "Gemini did not answer."; s.wish.id = a.id.clone() }
+    }
+    s.changing.all = [a.clone()]
+    if how == "long" { for i in 0..3 { s.changing.all.push(mootstone.bench.Alter { id: "change-1$i", wish: "Smaller islands", by: "Gemini", quick: true, stage: .Ready, secs: 41 }) } }
+}

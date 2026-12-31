@@ -1,0 +1,217 @@
+/// A fence around an agent at work, kept by the system: whatever it starts, files change only where they may. So
+/// nobody has to be asked about each command.
+///
+/// It is not a sandbox. The agent reads most files and uses the network, both of which it needs, and it is signed in
+/// as its owner. What it may not do is change files elsewhere, read the keys and private data named below, or have other
+/// programs do either for it. An agent has one only on
+/// macOS so far. A compiler, which needs no network and nothing of yours, has one on Linux too.
+namespace acp.fence
+
+pub struct Fence {
+    /// The home folder of its owner.
+    pub home: str
+    /// The folder of this app, in which the agent sees nothing but its own work.
+    pub own: str
+    /// The name of the folder in the home where the agent has its sign-in and its sessions.
+    pub keeps: str
+    /// For one that is only asked about something it is given: in the home it reads its own things and nothing else.
+    pub narrow: bool = false
+    /// For Antigravity, which writes a small program in its own folder anew before each command that it runs.
+    pub helper: bool = false
+}
+
+/// Paths are never put in here. They are given beside it, as parameters. The last rule that fits is the one that counts.
+const RULES: str = r#"(version 1)
+(allow default)
+(define (home p) (subpath (string-append (param "HOME") p)))
+
+(deny file-write*)
+(allow file-write* (subpath "/dev") (subpath (param "WORK")) (subpath (param "TEMP")) (subpath (param "KEEPS")))
+; Blood has its locks there, wherever its other files are.
+(allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
+; What an agent obeys or runs the next time, when there may be no fence.
+(deny file-write* (regex (param "LATER")) (regex (param "BESIDE")))
+; HELPER
+(deny file-write-unlink (literal (param "KEEPS")))
+; NARROW
+(deny file-read-data (home "/.ssh") (home "/.gnupg") (home "/.aws") (home "/.azure") (home "/.kube") (home "/.netrc") (home "/.config/gh") (home "/.password-store") (home "/.cache/huggingface/token"))
+(deny file-read-data (home "/.x0x") (home "/Library/Application Support/x0x") (subpath (param "OWN")))
+(deny file-read-data (home "/Library/Messages") (home "/Library/Mail") (home "/Library/Cookies") (home "/Library/Safari") (home "/Library/Application Support/Google/Chrome") (home "/Library/Application Support/Firefox") (home "/Library/Application Support/BraveSoftware") (home "/Library/Application Support/Microsoft Edge") (home "/Library/Application Support/Arc"))
+(allow file-read-data (subpath (param "WORK")))
+
+(deny appleevent-send)
+(deny job-creation)
+(deny lsopen)
+"#
+
+/// Where agents are installed, where they look for their sign-in, and nothing else of the home.
+const NARROW: str = r#"
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (literal (param "HOME")) (subpath (param "WORK")) (subpath (param "TEMP")) (subpath (param "KEEPS")) (literal (string-append (param "KEEPS") ".json")))
+(allow file-read-data (home "/.local/bin") (home "/.local/lib") (home "/.local/share/claude") (home "/.npm-global") (home "/.nvm") (home "/.volta") (home "/.bun") (home "/.fnm") (home "/.asdf") (home "/.deno") (home "/Library/pnpm") (home "/Library/Keychains"))
+"#
+
+/// For a compiler that builds what somebody else wrote. It needs no network, no sign-in and none of your files.
+const SHUT: str = r#"(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write* (subpath "/dev") (subpath (param "WORK")) (subpath (param "TEMP")))
+(allow file-write* (regex #"^/private/tmp/blood-locks-[0-9]+(/|$)"))
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (subpath (param "TOOLS")) (subpath (param "WORK")) (subpath (param "TEMP")))
+(deny appleevent-send)
+(deny job-creation)
+(deny lsopen)
+"#
+
+/// In the agent's own folder: folders with what it runs or obeys, and files with its settings.
+const LATER_FOLDERS: str = "hooks|commands|agents|skills|plugins|policies|extensions|rules|bin"
+const LATER_FILES: str = "(settings[^/]*|mcp[^/]*|config)\\.json|config\\.toml|(agents|claude|claude\\.local|gemini|memory)\\.md"
+/// Beside the app, where an agent or git would look the next time. Not every hidden name: Blood and others build in
+/// such folders.
+const BESIDE: str = "(\\.(git|husky|pi|amp|agents?)(/|$$)|\\.(github|vscode|idea|zed|mcp|env|claude|gemini|antigravity|grok|codex|copilot|cursor|opencode|goose|windsurf|cline|roo|kilo|kiro|junie|qwen|kimi|factory|droid|trae|amazonq|openhands|devcontainer|vibe|augment|aider|continue)[^/]*(/|$$)|opencode\\.jsonc?$$|(agents|claude|claude\\.local|gemini)\\.md$$)"
+
+/// Whether an agent that has its things in this folder can be given one here.
+pub fn can(os: std.os.Os, keeps: str) -> bool { os is .MacOs && !keeps.is_empty() }
+
+/// The same pattern for capital letters too, because the disk makes no difference between them.
+fn any_case(pattern: str) -> str {
+    let out = ""
+    for i in 0..pattern.len() {
+        let c = pattern[i..i + 1]
+        if pattern.byte(i) >= 'a' && pattern.byte(i) <= 'z' { out.push("[$c${c.upper()}]") } else { out.push(c) }
+    }
+    out
+}
+
+/// A pattern for just this path.
+fn only(path: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { continue }
+        out.push(path[from..i])
+        out.push("\\")
+        from = i
+    }
+    out.push(path[from..])
+    out
+}
+
+/// Antigravity writes its helper program again before each use, with or without a fence.
+const HELPER: str = "(allow file-write* (regex (param \"ANEW\")))"
+
+/// Whether this command starts Antigravity, which needs `HELPER`.
+pub fn is_antigravity(run: Vec<str>) -> bool { !run.is_empty() && (run[0] == "agy" || run[0].ends_with("/agy")) }
+
+/// Where this folder really is, because the system goes by that and any of them can be a link.
+fn real(at: str) -> Option<str> needs { std.sys.Fs } { if !at.starts_with("/") { return .None }; match try std.sys.Fs.resolve(at) { .Ok(x) => .Some(x), .Err(_) => .None } }
+
+/// The words that go before a command to put it inside. `work` and `temp` are the folders in which it may change files.
+/// None when anything is not where it is said to be, because a rule would then hold for nothing.
+fn words(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if f.keeps.is_empty() || f.keeps == "." || f.keeps == ".." || f.keeps.contains("/") { return .None }
+    let .Some(home) = real(f.home) else { return .None }
+    let .Some(own) = real(f.own) else { return .None }
+    let .Some(work) = real(work) else { return .None }
+    let .Some(temp) = real(temp) else { return .None }
+    if home == "/" || own == "/" || !work.starts_with("$own/") { return .None }
+    // Before its first use there may be no such folder yet.
+    let keeps = real("$home/${f.keeps}") ?? "$home/${f.keeps}"
+    let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC]
+    for (name, value) in [
+        ("LATER", "^${only(keeps)}/(.*/)?${any_case("(($LATER_FOLDERS)(/|$$)|($LATER_FILES)$$)")}")
+        ("ANEW", "^${only(keeps)}/antigravity-cli/bin/(agentapi|\\.agentapi\\.[^/]*\\.tmp)$$")
+        ("BESIDE", "^${only(work)}/${any_case(BESIDE)}")
+        ("HOME", home.clone())
+        ("OWN", own.clone())
+        ("WORK", work.clone())
+        ("TEMP", temp.clone())
+        ("KEEPS", keeps.clone())
+    ] { out.push("-D"); out.push("$name=$value") }
+    out.push("-p")
+    // Before what nobody may read, because the last rule counts.
+    let rules = if f.narrow { RULES.replace("; NARROW", NARROW) } else { RULES.clone() }
+    // One that only reads runs nothing, so it needs no helper.
+    out.push(if f.helper && !f.narrow { rules.replace("; HELPER", HELPER) } else { rules })
+    .Some(out)
+}
+
+/// The words that go before a compiler. It may write only into these two folders, reads nothing else in the home but
+/// its own tools, and reaches nobody. `cc` is the C compiler that it was told to use, or `""`. One without a
+/// folder is found as always.
+pub fn shut(home: str, tools: str, work: str, temp: str, cc: str = "") -> Option<Vec<str>> needs { std.sys.Fs } {
+    // Where they really are, in this order.
+    let at: Vec<str> = []
+    for x in [home.clone(), tools.clone(), work.clone(), temp.clone()] { let .Some(x) = real(x) else { return .None }; if x == "/" { return .None }; at.push(x) }
+    if std.os.target() is .Linux {
+        let .Some(bwrap) = x0x_base.sandbox.locate_linux_bwrap() else { return .None }
+        return .Some(bound(bwrap, at[1], at[2], at[3], if cc.contains("/") { real(cc) ?? return .None } else { "" }))
+    }
+    if !(std.os.target() is .MacOs) { return .None }
+    let out: Vec<str> = [x0x_base.sandbox.MACOS_SANDBOX_EXEC, "-D", "HOME=${at[0]}", "-D", "TOOLS=${at[1]}", "-D", "WORK=${at[2]}", "-D", "TEMP=${at[3]}"]
+    out.push("-p")
+    out.push(SHUT.clone())
+    .Some(out)
+}
+
+/// The same on Linux, where only what is laid in there can be seen at all.
+fn bound(bwrap: str, tools: str, work: str, temp: str, cc: str) -> Vec<str> {
+    let out: Vec<str> = [bwrap.clone(), "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
+    // Compilers, what they link, the settings of the system, and what says which screen there is.
+    for x in ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/nix/store", "/sys", "/var/cache/fontconfig"] { out.push("--ro-bind-try"); out.push(x.clone()); out.push(x.clone()) }
+    for x in ["--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind"] { out.push(x.clone()) }
+    out.push(tools.clone())
+    out.push(tools.clone())
+    if !cc.is_empty() { out.push("--ro-bind"); out.push(cc.clone()); out.push(cc.clone()) }
+    for x in [work.clone(), temp.clone()] { out.push("--bind"); out.push(x.clone()); out.push(x.clone()) }
+    out.push("--chdir")
+    out.push(work.clone())
+    out.push("--")
+    out
+}
+
+const APART: str = "It cannot be built apart from your files here."
+
+/// Why this program, which lies among the tools, cannot be shut in here, or `""` when it can. It is found out by doing it.
+pub fn why_not_shut(program: str, home: str, tools: str, work: str, temp: str, cc: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
+    let linux = std.os.target() is .Linux
+    if linux && x0x_base.sandbox.locate_linux_bwrap().is_none() { return "Looks are built apart from your files with a program called bubblewrap. Install it, and try again." }
+    let .Some(words) = shut(home, tools, work, temp, cc) else { return APART }
+    let args = words[1..].to_vec()
+    for x in ["/bin/sh", "-c", "test -x \"$$1\"", "sh"] { args.push(x.clone()) }
+    args.push(program.clone())
+    let cmd = std.sys.Command { program: words[0].clone(), args: move args, cwd: work.clone(), env: .Some(["PATH=/usr/bin:/bin"]), stdout: .Capture, stderr: .Capture, timeout_ns: x0x_base.sandbox.PROBE_TIMEOUT_NS, raw_win_args: .None }
+    let r = try { std.sys.Process.run_status(cmd)? } catch { _ => return APART }
+    if r.status is .Code(0) { "" } else if linux { "Bubblewrap cannot keep a program apart here, so no look is built. It is too old, or Ubuntu needs a profile for it first." } else { APART }
+}
+
+/// Puts it up, and tries it first: a file in the work can be written, and one beside it neither read nor changed.
+/// None when that is not so.
+pub fn put_up(f: Fence, work: str, temp: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(out) = words(f, work, temp) else { return .None }
+    let (_, seed) = std.sys.Fs.temp_seed(work)
+    let (inside, beside) = ("$work/fence-$seed", "${std.path.parent(work) ?? ""}/fence-$seed")
+    if (try std.sys.Fs.write_atomic(beside, std.bytes.of_str("before"))) is .Err(_) { return .None }
+    defer { for x in [inside, beside] { let _ = try std.sys.Fs.remove(x) } }
+    let args = out[1..].to_vec()
+    for w in ["/bin/sh", "-c", ": > \"$$1\" && ! : >> \"$$2\" && ! cat \"$$2\"", "sh", inside.clone(), beside.clone()] { args.push(w.clone()) }
+    let cmd = std.sys.Command { program: out[0].clone(), args: move args, cwd: work.clone(), env: .Some(["PATH=/usr/bin:/bin"]), stdout: .Capture, stderr: .Capture, timeout_ns: x0x_base.sandbox.PROBE_TIMEOUT_NS, raw_win_args: .None }
+    let got = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    if got.status is std.sys.Exit.Code { code: 0u8 } { .Some(move out) } else { .None }
+}
+
+test "a pattern is for one path, and for any capitals" {
+    assert only("/Users/fern/a b(c).d") == "/Users/fern/a\\ b\\(c\\)\\.d" && only("/é/x") == "/é/x"
+    assert any_case("bin/[^/]*\\.md") == "[bB][iI][nN]/[^/]*\\.[mM][dD]"
+}
+
+test "on Linux a compiler sees the system, its tools and its two folders, and nothing of the home" {
+    let line = std.text.join(bound("/usr/bin/bwrap", "/home/fern/.blood/toolchains", "/home/fern/m/code", "/home/fern/m/temp", "/tmp/x/cc"), " ")
+    assert line.contains("--unshare-all") && !line.contains("--share-net") && !line.contains(" / ") && !line.contains(" /home ") && !line.contains(" /home/fern ") && !line.contains("/run")
+    // What is laid last lies on top.
+    assert (line.find("--ro-bind /tmp/x/cc") ?? 0) > (line.find("--tmpfs /tmp") ?? 9_999)
+    assert line.ends_with("--bind /home/fern/m/code /home/fern/m/code --bind /home/fern/m/temp /home/fern/m/temp --chdir /home/fern/m/code --") && line.split("--bind ").len() == 3
+}

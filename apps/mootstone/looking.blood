@@ -1,0 +1,924 @@
+/// Goes over what this program draws, and writes down what is wrong. A changed MootStone does it to itself, behind a
+/// fence and with the invented home, before anybody sees it. No look may touch this file.
+///
+/// A line with a ! in front is something that may not be: a question that cannot be answered, a name without its mark.
+/// The others are not beautiful, and count only when the program without the look does better.
+namespace mootstone.looking
+
+/// How an invented home stands, and in how big a window.
+struct Pose { ear: Ear, w: f32, h: f32, of: Of }
+
+@derive(Copy, Eq)
+enum Of { Loch, Question, Card }
+
+/// Not a fault: what such a program draws has to be drawn by the whole of it, and cannot come from a process of its own.
+pub const WHOLE: str = "only as a whole"
+
+/// Two texts that share less than this lie beside each other.
+const TOUCH: f32 = 3.0
+/// The least that letters stand out from what is behind them. The water has many colours, and small letters lie on it now.
+const PLAIN: f32 = 3.0
+const ON_WATER: f32 = 2.5
+/// The least height of a button that answers.
+const TALL: f32 = 28.0
+const LOW: f32 = 22.0
+
+fn posed(w: f32, h: f32, move now: home.model.Home, of: Of) -> Pose {
+    let s = mootstone.shore.State { demo: true, front: true, still: true, brisk: false, theme: .Light }
+    s.take(move now, "20:41")
+    s.unix_ms = home.demo.NOW * 1000
+    s.kept.since = home.demo.READ * 1000
+    mootstone.pages.listen(mut s, home.demo.talks(), [])
+    let size = mootstone.shore_view.loch_size(w, h)
+    if s.home is .Some(all) { let fit = home.place.houses(all, home.place.bank(all, size.w), 0.0, home.place.Bank {}).fit; mootstone.bank.fitted(mut s, fit) }
+    mootstone.shore.pretend(mut s, of is .Question)
+    s.talked = 0
+    if of is .Question { s.talk.look(s.talk.rev, s.now_ms, true, true) }
+    if of is .Card {
+        s.tools = .Some([local_discovery.tools.Tool { name: "Gemini", x0x: "gemini", run: ["gemini", "--acp"], maker: "Google", keeps: ".gemini" }])
+        mootstone.making.pose(mut s, "card")
+    }
+    s.now_ms += 60_000
+    Pose { ear: Ear { s: move s, heard: [] }, w, h, of }
+}
+
+fn someone(n: u64) -> home.model.Home { home.model.make(if n > 0 { home.demo.crowd(n) } else { home.demo.full() }, home.demo.NOW) }
+
+/// The same with another page open.
+fn Pose.open(p: Pose, t: home.words.Topic, dark: bool) -> Pose {
+    let s = p.ear.s.clone()
+    s.theme = if dark { .Dark } else { .Light }
+    s.topic = t.clone()
+    Pose { ear: Ear { s: move s, heard: [] }, w: p.w, h: p.h, of: p.of }
+}
+
+/// All the ways in which the home is drawn in one window. A `small` one shows only the loch.
+fn poses(w: f32, h: f32, crowd: u64, small: bool) -> Vec<Pose> {
+    let (few, many) = (posed(w, h, someone(0), .Loch), posed(w, h, someone(crowd), .Loch))
+    let all: Vec<Pose> = [few.open(.Fae, true), many.open(.Fae, true)]
+    if !small {
+        let again = home.model.make(home.demo.restarted(), home.demo.NOW)
+        for p in [posed(w, h, move again, .Loch), posed(w, h, home.demo.gathered(), .Loch)] { all.push(p.open(.Fae, false)); all.push(p.open(.Each(.People), true)) }
+        let dark = w > h
+        for t in [home.words.Topic.You, .Person(ROWAN.clone()), .Person("7be1d20c55aa"), .Machine("m-laptop"), .Agent("a-kestrel"), .Space("s-harbour"), .Share("g3"), .Each(.Agents), .Each(.Machines), .Each(.Spaces), .Unlinked, .Can] { all.push(few.open(t, dark)); dark = !dark }
+        all.push(many.open(.Each(.People), !dark))
+        for (sight, words) in [(mootstone.shore.Sight.Yours, false), (.Network, false), (.Loch, true)] { let p = few.open(.Fae, dark); p.ear.s.sight = sight; p.ear.s.words = words; if sight is .Network { mootstone.pages.hear(mut p.ear.s, .Net(home.demo.net(1))) }; all.push(move p) }
+        // Whoever wrote lives farther along, somebody calls, and somebody whom you do not know wants to be let in.
+        let far = many.open(.Fae, dark)
+        far.ear.s.bank.at.first = crowd.to_f32()
+        far.ear.s.bank.rest = crowd.to_f32()
+        far.ear.s.notice = "That could not be sent."
+        mootstone.pages.listen(mut far.ear.s, home.demo.talks(), [home.act.Caller { id: "r-1", agent: "5d20aa17c3f0", says: "May I come over?", at_ms: home.demo.READ * 1000 }])
+        all.push(move far)
+        let rings = few.open(.Fae, !dark)
+        rings.ear.s.phone.shown.can = true
+        mootstone.phone.pose(mut rings.ear.s, "incoming")
+        rings.ear.s.now_ms += 60_000
+        all.push(move rings)
+        let asks = posed(w, h, someone(0), .Question)
+        all.push(asks.open(.Person(ROWAN.clone()), dark))
+        all.push(asks.open(.Fae, true))
+        all.push(posed(w, h, someone(crowd), .Question))
+        let card = posed(w, h, someone(0), .Card)
+        all.push(card.open(.Making, true))
+        all.push(move card)
+        all.push(move asks)
+    }
+    // These two stay last: `over` takes them to see whether the look can come from a process of its own.
+    all.push(move many)
+    all.push(move few)
+    all
+}
+
+/// The first Rowan of the invented home.
+const ROWAN: str = "9f21c07be4a8"
+
+/// One text on the screen.
+struct Text {
+    node: u64 = 0
+    says: str
+    at: ui.Rect
+    tall: f32
+    /// Which of `Seen.presses` it is in.
+    of: Option<u64> = .None
+    ink: Option<ui.Color> = .None
+    font: ui.Font = ui.Font {}
+    /// How much of it shows, and whether none of it is cut off.
+    alpha: f32 = 1.0
+    whole: bool = true
+    /// It lies in something that scrolls, and is not all in sight now.
+    rolled: bool = false
+    /// Whether it belongs to the loch, and not to the page beside it.
+    loch: bool = true
+}
+
+/// Something that can be pressed: what it does, what it says aloud, and the colours of the drawings in it.
+struct Press { does: mootstone.shore.Msg, says: str = "", at: ui.Rect, tints: Vec<u32> = [], loch: bool = true }
+
+/// All that can be read and pressed, and how big the loch in the upper left corner is.
+struct Seen { texts: Vec<Text> = [], presses: Vec<Press> = [], loch: ui.Size }
+
+fn part(bytes: Vec<u8>, at: u32, len: u32) -> str { std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()]) }
+
+/// What only the drawing itself knows: what each press does, and which nodes are written in.
+struct Drawn { does: Vec<mootstone.shore.Msg> = [], fields: Vec<u32> = [] }
+
+fn drawn(v: ui.View<mootstone.shore.Msg>) -> Drawn { Drawn { does: v.msgs.clone(), fields: [f.node for f in v.fields] } }
+
+fn seen(sc: ui.Scene<mootstone.shore.Msg>, by: Drawn, w: f32, h: f32) -> Seen {
+    let d = sc.slab.v.decl
+    let shown = sc.slab.shown
+    let out = Seen { loch: mootstone.shore_view.loch_size(w, h) }
+    let aloud = Map.new<u64, str>()
+    for m in d.marks { if m.value_len > 0 { aloud.insert(m.node.to_u64(), part(d.bytes, m.value_at, m.value_len)) } }
+    let window = ui.Rect { x: 0.0, y: 0.0, w, h }
+    // Of every node, what can be pressed around it, and in what it scrolls.
+    let of: Vec<(Option<u64>, Option<ui.Rect>)> = []
+    for i in 0..d.id.len() {
+        let (press, roll) = if d.parent[i].to_u64() < i { of[d.parent[i].to_u64()] } else { (Option<u64>.None, Option<ui.Rect>.None) }
+        let at = shown.presented[i]
+        let clear = ui.engine.clip_to(ui.engine.clip_to(shown.clip[i], window), at)
+        let rolls = roll.is_some()
+        let there = clear.w > 2.0 && clear.h > 2.0
+        let shows = shown.alpha[i] >= 0.25 && (there || rolls)
+        let place = roll ?? at
+        let loch = place.x < out.loch.w && place.y < out.loch.h
+        if shows && d.msg[i] is .Some(m) && m.to_u64() < by.does.len() {
+            press = .Some(out.presses.len())
+            out.presses.push(Press { does: by.does[m.to_u64()].clone(), says: aloud.get_cloned(i) ?? "", at, loch })
+        }
+        if shows && d.text_len[i] > 0 {
+            let button = d.kind[i] is .Button
+            // A button is as high as it likes.
+            let tall = if button { 100.0 } else { d.font[i].size_pt }
+            // What is longer than its field moves along while you write, and a button has room beside its words.
+            let whole = by.fields.contains(i.to_u32()) || clear.w >= at.w - 1.5 && (rolls || clear.h >= at.h - 1.5) && (at.h > tall * 2.1 || sc.slab.laid.nat[i].w <= at.w + (if button { 12.0 } else { 1.5 }))
+            out.texts.push(Text { node: i, says: part(d.bytes, d.text_at[i], d.text_len[i]), at, tall, of: press, ink: shown.style[i].color, font: d.font[i], alpha: shown.alpha[i], whole, rolled: !there || (rolls && clear.h < at.h - 1.5), loch })
+        }
+        of.push((press, if d.kind[i] is .Scroll && !rolls { .Some(at) } else { roll }))
+    }
+    for t in d.tris { if of[t.node.to_u64()].0 is .Some(p) { let k = tint(t.tri.ink_a); if !out.presses[p].tints.contains(k) { out.presses[p].tints.push(k) } } }
+    out
+}
+
+/// A colour of a drawing as one number.
+fn tint(ink: simd<f16, 4>) -> u32 {
+    let out: u32 = 0
+    for x in std.simd.f16x4.to_array(ink) { out = out * 256 + (std.f32.clamp(x.to_f32(), 0.0, 1.0) * 255.0).to_u32() }
+    out
+}
+
+/// Whether this text is in something that does this when it is pressed.
+fn Seen.does(v: Seen, t: Text, m: mootstone.shore.Msg) -> bool { t.of is .Some(p) && v.presses[p].does == m }
+
+/// What stands in the part of the loch, or of the page, that opens `t`.
+fn Seen.about(v: Seen, t: home.words.Topic, loch: bool) -> Vec<Text> {
+    [x.clone() for x in v.texts if x.loch == loch && v.does(x, .Open(t.clone()))]
+}
+
+fn shares(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x) > TOUCH && std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y) > TOUCH
+}
+
+/// Whether `all` has this name in it, in small or in large letters.
+fn names(all: str, name: str) -> bool { all.lower().contains(name.lower()) }
+
+fn short(x: str) -> str { x0x_base.text.clean_capped(x, 28) }
+
+/// What is wrong with a loch that is `size` big in this window.
+fn faults(all: [Text], h: home.model.Home, houses: home.place.Houses, size: ui.Size) -> Vec<str> {
+    let out: Vec<str> = []
+    // Everything on the loch is one short line.
+    let own = [t.clone() for t in all if t.loch]
+    for t in own {
+        if t.at.h > t.tall * 2.1 { out.push("\"${short(t.says)}\" breaks into two lines") }
+        if t.at.x < -1.0 || t.at.x + t.at.w > size.w + 1.0 || t.at.y + t.at.h > size.h + 1.0 { out.push("\"${short(t.says)}\" runs off the edge") }
+    }
+    for x in houses.all {
+        let who = h.people[x.at]
+        let (name, _) = name_of(who)
+        for t in own {
+            // What can be pressed is looked at in `signs`.
+            if t.of.is_some() || !t.says.contains(name) { continue }
+            let mark = home.words.mark(who)
+            if !t.says.contains(mark) && !own.any({ m => m.says.contains(mark) && std.f32.abs(m.at.y + m.at.h / 2.0 - t.at.y - t.at.h / 2.0) < 24.0 && m.at.x < t.at.x + t.at.w + 60.0 && m.at.x + m.at.w > t.at.x - 60.0 }) { out.push("!the mark beside the name $name is not there") }
+        }
+    }
+    over_each_other(own, mut out)
+    out
+}
+
+fn over_each_other(all: [Text], mut out: Vec<str>) {
+    for i in 0..all.len() { for j in i + 1..all.len() { if shares(all[i].at, all[j].at) { out.push("\"${short(all[i].says)}\" and \"${short(all[j].says)}\" lie over each other") } } }
+}
+
+// ---- Whom you can trust
+
+/// A name as it is drawn on the loch: without the piece of the id, and that piece.
+fn name_of(p: home.model.Person) -> (str, str) {
+    let all = home.names.cut(p.name, home.names.LEAST)
+    let bare = home.names.alone(all)
+    let piece = all[bare.len()..].clone()
+    (bare.clone(), piece.replace("·", "").trim().clone())
+}
+
+/// Whether the loch is drawn as a picture, and not in words or from another side.
+fn pictured(s: mootstone.shore.State) -> bool { s.sight is .Loch && !s.words }
+
+/// Whether everybody carries their own name and mark, on the loch and in the lists. In a list ✎ says that you gave the name.
+fn signs(v: Seen, s: mootstone.shore.State) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(h) = s.home else { return out }
+    let lists = mootstone.shore.page(s)
+    for p in h.everyone() {
+        let (name, piece) = name_of(p)
+        let here = v.about(.Person(p.id.clone()), true)
+        if pictured(s) && !here.is_empty() {
+            let says = home.model.join([t.says.clone() for t in here])
+            if names(says, name) {
+                if !says.contains(home.words.mark(p)) || here.any({ t => t.says.split(" ").any({ x => x == (if p.proven { "~" } else { "✓" }) }) }) { out.push("!the mark beside the name $name is not there") }
+                if !says.contains(piece) { out.push("!$name cannot be told from somebody else of that name") }
+            } else if h.everyone().any({ o => o.name != p.name && names(says, name_of(o).0) }) { out.push("!somebody else's name stands where $name lives") }
+        }
+        // Two letters for a face are those of whoever it is.
+        let own = home.names.initials(p.name)
+        for t in here { if t.says != own && h.everyone().any({ o => home.names.initials(o.name) == t.says }) { out.push("!the letters of somebody else stand where $name lives") } }
+        for b in lists {
+            if b is .One { name, line, topic, .. } && topic == .Person(p.id.clone()) {
+                let row = [t.says.clone() for t in v.about(topic, false) if t.says != line]
+                if row.is_empty() { continue }
+                let says = home.model.join(row)
+                if !says.contains(home.names.alone(name)) || !says.contains(piece) { out.push("!the name of ${short(name)} is not in the list") }
+                if says.contains("✓") != p.proven || says.contains("~") == p.proven || says.contains("✎") != p.yours { out.push("!the marks beside ${short(name)} in the list are not right") }
+            }
+        }
+    }
+    // Nobody has shown whose an unlinked agent is, and that has to stand beside its name.
+    let post = home.model.join([t.says.clone() for t in v.about(.Unlinked, true)])
+    if pictured(s) && h.unlinked.any({ a => names(post, a.name) }) && !names(post, "unlinked") && !post.contains("~") { out.push("!it does not show that nobody knows whose the unlinked agents are") }
+    for x in h.shares {
+        let says = home.model.join([t.says.clone() for t in v.about(.Share(x.id.clone()), true)])
+        if pictured(s) && !says.is_empty() && says.contains("~") != x.unsure { out.push("!it does not show whether ${short(x.name)} is theirs") }
+    }
+    let marks = mootstone.shore.marks(s)
+    if !marks.is_empty() && !v.texts.any({ t => !t.loch && t.of.is_none() && t.says.contains(marks) }) { out.push("!the marks beside the name of the page are not there") }
+    out
+}
+
+/// What a line says when its numbers do not count: how long ago somebody was here is different for everybody.
+fn wordy(x: str) -> str { let out = ""; for c in x.chars() { if !(c >= '0' && c <= '9') { std.text.push_scalar(mut out, c) } }; out.trim().clone() }
+
+/// Whether it is still said truly who is here, and who wrote. It may be left out or said in other words, but nobody who
+/// is away may look as if they were here, and whoever wrote to you may not look like the others.
+fn lies(v: Seen, s: mootstone.shore.State, houses: home.place.Houses, horizon: f32) -> Vec<str> {
+    let .Some(h) = s.home else { return [] }
+    let out: Vec<str> = []
+    let below: Vec<(home.model.Person, str)> = []
+    for x in houses.all {
+        let who = h.people[x.at]
+        let (name, piece) = name_of(who)
+        let says: Vec<str> = []
+        // The line under the name of this house, also when it was moved a little.
+        let near = std.f32.max(houses.pitch * 0.3, 6.0)
+        for t in v.texts {
+            let own = if t.of is .Some(p) { t.loch && v.presses[p].does == .Open(.Person(who.id.clone())) } else { std.f32.abs(t.at.x + t.at.w / 2.0 - x.x) < near && t.at.y > horizon + 14.0 && t.at.y < horizon + 60.0 }
+            if !own { continue }
+            let line = t.says.lower().replace(name.lower(), "").replace(home.words.mark(who), "")
+            let line = if piece.is_empty() { line } else { line.replace(piece, "") }
+            let line = line.replace("·", "").trim().clone()
+            if !line.is_empty() { says.push(line) }
+        }
+        below.push((who.clone(), home.model.join(says)))
+    }
+    for (who, says) in below {
+        if mootstone.pages.waiting(s, who).is_some() {
+            if says.is_empty() || below.any({ o => o.0.id != who.id && mootstone.pages.waiting(s, o.0).is_none() && wordy(o.1) == wordy(says) }) { out.push("!it does not show that ${short(who.name)} wrote") }
+        } else if !says.is_empty() && !who.standing.here() && (says.contains("here now") || below.any({ o => o.0.standing.here() && wordy(o.1) == wordy(says) })) { out.push("!${short(who.name)} looks as if they were here") } else if who.standing.here() && (says.contains("last here") || says.contains("away")) { out.push("!${short(who.name)} looks as if they were away") }
+    }
+    let lines: Vec<(home.model.Machine, str)> = [(m.clone(), wordy(home.model.join([t.says.clone() for t in v.about(.Machine(m.id.clone()), true) if !m.name.starts_with(t.says)]).replace(m.name, ""))) for m in h.machines]
+    for (m, says) in lines { if m.standing.here() && says.contains("not answering") { out.push("!${short(m.name)} looks as if it did not answer") }; if !m.standing.here() && !says.is_empty() && lines.any({ o => o.0.standing.here() && o.1 == says }) { out.push("!${short(m.name)} looks as if it were answering") } }
+    out
+}
+
+/// Whether some colour is in all of `a` and in none of `b`.
+fn own_colour(a: [Vec<u32>], b: [Vec<u32>]) -> bool { a[0].any({ k => a.all({ x => x.contains(k) }) && !b.any({ x => x.contains(k) }) }) }
+
+/// Whether the drawings still tell those who are here from the others: some colour has to belong to only one side. It is
+/// worse when no words beside the drawing say it either.
+fn dim(v: Seen, h: home.model.Home) -> Vec<str> {
+    let out: Vec<str> = []
+    let people: Vec<(home.words.Topic, str, bool)> = [(.Person(p.id.clone()), name_of(p).0.clone(), p.standing.here()) for p in h.people]
+    let machines: Vec<(home.words.Topic, str, bool)> = [(.Machine(m.id.clone()), m.name.clone(), m.standing.here()) for m in h.machines]
+    for (all, what) in [(people, "the houses of those who are away look"), (machines, "a machine that does not answer looks")] {
+        let (here, away): (Vec<Vec<u32>>, Vec<Vec<u32>>) = ([], [])
+        let mute = false
+        for (t, name, is) in all {
+            let .Some(x) = v.presses.find({ x => x.loch && !x.tints.is_empty() && x.does == .Open(t.clone()) }) else { continue }
+            if is { here.push(x.tints.clone()) } else { away.push(x.tints.clone()); if !v.about(t, true).any({ x => x.says.len() > 3 && !x.says.contains(name) }) { mute = true } }
+        }
+        if !here.is_empty() && !away.is_empty() && !own_colour(here, away) && !own_colour(away, here) { out.push("${if mute { "!" } else { "" }}$what the same as the others") }
+    }
+    out
+}
+
+// ---- Numbers
+
+/// What a number counts, by the words around it.
+@derive(Copy, Eq)
+enum Sort { People, Agents, Machines, Spaces, Shares, Members, Days, Hours, Minutes, Here, Away, Answers, Wrote, Unlinked, More }
+
+const NOUNS: [(Sort, str); 15] = [
+    (.People, " people person persons friend friends neighbour neighbours ")
+    (.Agents, " agent agents robot robots ")
+    (.Machines, " machine machines computer computers ")
+    (.Spaces, " space spaces island islands ")
+    (.Shares, " share shares boat boats lent ")
+    (.Members, " member members ")
+    (.Days, " d day days ")
+    (.Hours, " h hour hours ")
+    (.Minutes, " m min mins minute minutes ")
+    (.Here, " here online ")
+    (.Answers, " answering answer answers ")
+    (.Away, " away gone absent silent ")
+    (.Wrote, " wrote written letter letters message messages unread ")
+    (.Unlinked, " unlinked ")
+    (.More, " more others farther + ")
+]
+const SMALL: [str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+
+struct Number { n: u64, what: Vec<Sort> }
+
+fn noun(word: str) -> Option<Sort> {
+    if word.is_empty() { return .None }
+    for (what, all) in NOUNS { if all.contains(" $word ") { return .Some(what) } }
+    .None
+}
+
+/// The number that a word is, and what the letters behind it stand for: `21d`.
+fn number(word: str) -> Option<(u64, str)> {
+    if SMALL.find_index({ x => x == word }) is .Some(i) { return .Some((i + 1, "")) }
+    let at: u64 = 0
+    while at < word.len() && word.byte(at) >= '0' && word.byte(at) <= '9' { at += 1 }
+    if at == 0 || at > 9 { return .None }
+    let unit = word[at..].clone()
+    if !unit.is_empty() && !["d", "h", "m", "min"].any({ x => x == unit }) { return .None }
+    .Some((std.num.parse_u64(word[..at]) catch { _ => return .None }, unit))
+}
+
+/// The numbers in a text, also those written as words, each with what it counts. A time of day is none.
+fn numbers(text: str) -> Vec<Number> {
+    // `""` stands between two parts of a sentence.
+    let words: Vec<str> = []
+    let word = ""
+    for c in "${text.lower()} ".chars() {
+        if std.text.is_alphanumeric(c) || (!word.is_empty() && (c == ':' || c == '.' || c == '-' || c == '_')) { std.text.push_scalar(mut word, c); continue }
+        let bare = word.clone()
+        while bare.ends_with(".") || bare.ends_with(":") { bare = bare[..bare.len() - 1].clone() }
+        if !word.is_empty() { words.push(bare.clone()); if bare != word { words.push("") } }
+        word = ""
+        // The arrows of the bank stand for more, as + does.
+        if c == '+' || c == 0x203a || c == 0x2039 { words.push("+") } else if c == '/' { words.push("of") } else if !(c == ' ' || c == '(' || c == ')') { words.push("") }
+    }
+    let out: Vec<Number> = []
+    for i in 0..words.len() {
+        let .Some((n, unit)) = number(words[i]) else { continue }
+        // `one person` is a number, `no one` and `this one` are not.
+        let before = if i > 0 { words[i - 1].clone() } else { "" }
+        if words[i] == "one" && (" no this that any every ".contains(" $before ") || i + 1 >= words.len() || noun(words[i + 1]).is_none()) { continue }
+        let what: Vec<Sort> = []
+        if noun(unit) is .Some(x) { what.push(x) }
+        if before == "+" { what.push(.More) }
+        let j = i + 1
+        while j < words.len() && !words[j].is_empty() && j < i + 7 && (number(words[j]).is_none() || words[j - 1] == "of") {
+            if noun(words[j]) is .Some(x) { let not = words[j - 1] == "not"; if not { what.push(.Away) }; if !(not && x is .Here) { what.push(x) } }
+            j += 1
+        }
+        // `Agents 3`.
+        if what.is_empty() && noun(before) is .Some(x) { what.push(x) }
+        // Of `3 of 4` the second is all of them, and nobody says so.
+        out.push(Number { n, what: if before == "of" { [] } else { what } })
+    }
+    out
+}
+
+/// What is true of the home in this window: `names` are those with a number in them, the longest first, and `any` every
+/// number that is true of something here.
+struct Truth { s: mootstone.shore.State, h: home.model.Home, where: home.place.Places, names: Vec<str>, any: Vec<u64> }
+
+/// How long ago it was, in minutes, hours and days, rounded and cut.
+fn ago(x: home.model.Standing) -> [Vec<u64>; 3] {
+    let secs: u64 = if x is .Quiet(n) { n } else { return [[], [], []] }
+    [[secs / 60, (secs + 30) / 60], [secs / 3600, (secs + 1800) / 3600], [secs / 86_400, (secs + 43_200) / 86_400]]
+}
+
+fn many<T>(all: Vec<T>, which: |T| -> bool) -> u64 { let n: u64 = 0; for x in all { if which(x) { n += 1 } }; n }
+
+fn truth(s: mootstone.shore.State, size: ui.Size) -> Option<Truth> {
+    let .Some(h) = s.home else { return .None }
+    let where = home.place.place_at(h, size.w, size.h, mootstone.bank.resting(s))
+    let t = Truth { s: s.clone(), h: h.clone(), where: move where, names: [], any: [] }
+    // A name can have a number in it.
+    let named = called(h)
+    for p in h.everyone() { named.push(home.names.alone(p.name).clone()); named.push(name_of(p).1.clone()); named.push(p.calls.clone()) }
+    for m in h.machines { for a in m.agents { named.push(a.name.clone()) } }
+    for x in named { if !numbers(x).is_empty() || std.bytes.of_str(x).any({ b => b >= '0' && b <= '9' }) { t.names.push(x.lower()) } }
+    t.names.sort_by({ a, b => b.len().cmp(a.len()) })
+    for (what, _) in NOUNS { for n in t.all_of([what]) { t.any.push(n) } }
+    for m in h.machines { t.any.push(m.agents.len()); for x in ago(m.standing) { for n in x { t.any.push(n) } } }
+    for p in h.everyone() { t.any.push(p.agents.len()); for x in ago(p.standing) { for n in x { t.any.push(n) } } }
+    .Some(t)
+}
+
+/// What such a number may be when it is said of nobody in particular. Nothing when that cannot be known.
+fn Truth.all_of(t: Truth, what: Vec<Sort>) -> Vec<u64> {
+    let h = t.h
+    if what.contains(.More) { return [t.where.more, t.where.houses.left, t.where.houses.right] }
+    if what.contains(.Members) { return [x.members for x in h.spaces] }
+    if what.contains(.Days) { return [x.days for x in h.shares] }
+    if what.contains(.Hours) || what.contains(.Minutes) { return [] }
+    if what.contains(.Wrote) { return [many(h.people, { p => mootstone.pages.waiting(t.s, p).is_some() }), many(h.everyone(), { p => mootstone.pages.waiting(t.s, p).is_some() })] }
+    if what.contains(.Unlinked) { return [h.unlinked.len()] }
+    if what.contains(.Answers) { return [many(h.machines, { m => m.standing.here() != what.contains(.Away) })] }
+    if what.contains(.Here) || what.contains(.Away) {
+        let is = what.contains(.Here)
+        if what.contains(.Agents) || what.contains(.Spaces) || what.contains(.Shares) { return [] }
+        if what.contains(.Machines) { return [many(h.machines, { m => m.standing.here() == is })] }
+        let people = many(h.people, { p => p.standing.here() == is })
+        return if what.contains(.People) { [people] } else { [people, many(h.everyone(), { p => p.standing.here() == is })] }
+    }
+    if what.contains(.People) { return [h.people.len()] }
+    if what.contains(.Agents) { return [home.words.Kind.Agents.count(h)] }
+    if what.contains(.Machines) { return [h.machines.len()] }
+    if what.contains(.Spaces) { return [h.spaces.len()] }
+    if what.contains(.Shares) { return [h.shares.len(), many(h.shares, { x => !x.is_fae() }), many(h.shares, { x => x.theirs }), many(h.shares, { x => !x.theirs }), many(h.shares, { x => x.theirs && !x.is_fae() })] }
+    []
+}
+
+/// What such a number may be in the part that does this when it is pressed, and whether that is sure.
+fn Truth.of(t: Truth, what: Vec<Sort>, does: Option<mootstone.shore.Msg>, v: Seen) -> (Vec<u64>, bool) {
+    let h = t.h
+    let time: Option<u64> = if what.contains(.Minutes) { .Some(0) } else if what.contains(.Hours) { .Some(1) } else if what.contains(.Days) { .Some(2) } else { .None }
+    if does is .Some(m) {
+        match m {
+            .Walk(.Page(right)) => return ([if right { t.where.houses.right } else { t.where.houses.left }], true)
+            .Only(k) => return ([k.count(h)], true)
+            .ToggleWords => return ([t.where.more], true)
+            .Open(.Person(id)) | .Walk(.To(id)) => if h.who(id) is .Some(p) {
+                let theirs = h.shares.filter({ x => x.person == id })
+                if time is .Some(i) {
+                    let all = ago(p.standing)[i].clone()
+                    if i == 2 { for x in theirs { all.push(x.days) } }
+                    return (all.clone(), !all.is_empty())
+                }
+                if what.contains(.Agents) { return ([p.agents.len()], true) }
+                if what.contains(.Machines) { return ([p.machines.len()], true) }
+                // How many letters there are nobody knows here.
+                if what.contains(.Wrote) { return ([if mootstone.pages.waiting(t.s, p).is_some() { 1 } else { 0 }], mootstone.pages.waiting(t.s, p).is_none()) }
+                if what.contains(.Shares) { return ([theirs.len(), many(theirs, { x => !x.is_fae() })], true) }
+            }
+            .Open(.Machine(id)) => if h.machines.find({ m => m.id == id }) is .Some(m) {
+                if time is .Some(i) { let all = ago(m.standing)[i].clone(); return (all.clone(), !all.is_empty()) }
+                let drawn = many(m.agents, { a => v.presses.any({ x => x.loch && x.does == .Open(.Agent(a.id.clone())) }) })
+                let rest = m.agents.len() - drawn
+                if what.contains(.More) { return ([rest], true) }
+                if what.contains(.Agents) { return ([m.agents.len()], true) }
+                if what.is_empty() { return ([m.agents.len(), rest], true) }
+            }
+            .Open(.Space(id)) => if h.spaces.find({ x => x.id == id }) is .Some(x) {
+                if what.contains(.More) { return ([std.num.max(x.members, 1) - 1], true) }
+                if what.contains(.Members) || what.contains(.People) || what.is_empty() { return ([x.members], true) }
+            }
+            .Open(.Share(id)) => if h.shares.find({ x => x.id == id }) is .Some(x) { if what.contains(.Days) || what.is_empty() { return ([x.days], true) } }
+            .Open(.Unlinked) => {
+                let wrote = what.contains(.Wrote)
+                if wrote || what.contains(.Here) || what.contains(.Away) { return ([many(h.unlinked, { p => if wrote { mootstone.pages.waiting(t.s, p).is_some() } else { p.standing.here() == what.contains(.Here) } })], true) }
+                return ([h.unlinked.len()], true)
+            }
+            _ => {}
+        }
+    }
+    let all = t.all_of(what)
+    // How many people are not drawn depends on the drawing.
+    if what.contains(.More) { all.push(many(h.people, { p => v.about(.Person(p.id.clone()), true).is_empty() })) }
+    (all.clone(), !all.is_empty())
+}
+
+/// Says when a number in `says` is not true. `own` are the numbers that the page says by itself.
+fn Truth.check(t: Truth, says: str, does: Option<mootstone.shore.Msg>, v: Seen, own: [u64], mut out: Vec<str>) {
+    if numbers(says).is_empty() { return }
+    let bare = says.lower()
+    for x in t.names { bare = bare.replace(x, " ") }
+    for x in numbers(bare) {
+        let (may, sure) = t.of(x.what, does, v)
+        if may.contains(x.n) || (!sure && (t.any.contains(x.n) || own.any({ n => n == x.n }))) { continue }
+        out.push(if sure { "!the ${x.n} in \"${short(says)}\" is not true" } else { "\"${short(says)}\" says ${x.n}, and nothing here comes to that" })
+    }
+}
+
+/// What the app itself says on the open page. It comes from no look.
+fn own_words(s: mootstone.shore.State) -> Vec<str> {
+    let (hint, does) = mootstone.pages.box(s)
+    let out: Vec<str> = [s.warning(), s.notice.clone(), hint, does, mootstone.pages.plan(s)]
+    if mootstone.shore.title(s) is .Some(x) { out.push(x.0.clone()); out.push(x.1.clone()) }
+    if s.talk.card() is .Some(c) { out.push(c.shown.clone()) }
+    for x in mootstone.pages.deeds(s) { out.push(x.0.clone()) }
+    for x in mootstone.shore.chips(s) { out.push(x.0.clone()) }
+    for b in mootstone.shore.page(s) {
+        match b {
+            .Say(a) | .Yours(a) | .Hers(a) | .Head(a) | .Row(a, _) | .Small(a) | .Hint(a) | .Code(a) | .Find(a) => out.push(a.clone())
+            .Fact(a, c) | .Theirs(a, c) | .Mine(a, c) | .Found(a, c) => { out.push(a.clone()); out.push(c.clone()) }
+            .Held(a, _, c, d) => { out.push(a.clone()); out.push(c.clone()); out.push(d.clone()) }
+            .One { name, line, .. } => { out.push(name.clone()); out.push(line.clone()) }
+            .Press(all) => for x in all { out.push(x.0.clone()) }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The numbers that are not true, on the loch and on the page.
+fn wrong_numbers(v: Seen, t: Truth) -> Vec<str> {
+    let out: Vec<str> = []
+    let own = own_words(t.s)
+    let theirs: Vec<u64> = []
+    for x in own { for n in numbers(x) { theirs.push(n.n) } }
+    for x in v.texts {
+        if x.loch && !(t.s.sight is .Loch) || !x.loch && own.contains(x.says) { continue }
+        let does: Option<mootstone.shore.Msg> = if x.of is .Some(p) { .Some(v.presses[p].does.clone()) } else { .None }
+        t.check(x.says, does, v, if x.loch { Vec.new<u64>() } else { theirs.clone() }, mut out)
+    }
+    for x in v.presses { if x.loch && t.s.sight is .Loch { t.check(x.says, .Some(x.does.clone()), v, [], mut out) } }
+    out
+}
+
+// ---- What is not there any more
+
+/// Whether the loch still says this name, on what opens its page or beside it.
+fn Seen.there(v: Seen, t: home.words.Topic, name: str) -> bool {
+    v.presses.any({ x => x.loch && x.does == .Open(t.clone()) && names(x.says, name) }) || v.texts.any({ x => x.loch && names(x.says, name) && (x.of.is_none() || v.does(x, .Open(t.clone()))) })
+}
+
+/// What the plain drawing shows in this window and this one shows nowhere, neither to the eye nor to the ear.
+fn missing(v: Seen, t: Truth) -> Vec<str> {
+    let h = t.h
+    let s = t.s
+    let out: Vec<str> = []
+    let row = t.where.houses
+    let far = row.left + row.right
+    // A number that says how many more there are stands for them.
+    let more: Vec<u64> = []
+    for x in v.texts { if x.loch { for n in numbers(x.says) { if n.what.contains(.More) { more.push(n.n) } } } }
+    let bank = home.place.bank(h, v.loch.w)
+    let people: Vec<str> = [name_of(h.people[x.at]).0.clone() for x in row.all if row.seen(x.x, bank) >= 0.5 && !v.there(.Person(h.people[x.at].id.clone()), name_of(h.people[x.at]).0)]
+    if !more.contains(people.len()) && !more.contains(people.len() + far) { for x in people { out.push("!$x is nowhere on the loch") } }
+    let things = [h.machines[x.at].name.clone() for x in t.where.machines if !v.there(.Machine(h.machines[x.at].id.clone()), h.machines[x.at].name)]
+    for x in t.where.spaces { let one = h.spaces[x.at]; if !v.there(.Space(one.id.clone()), one.name) { things.push(one.name.clone()) } }
+    for x in t.where.shares { let one = h.shares[x.at]; if !v.there(.Share(one.id.clone()), one.name) { things.push("the loan of ${one.name}") } }
+    if !more.contains(things.len()) && !more.contains(things.len() + t.where.more) { for x in things { out.push("${short(x)} is nowhere on the loch") } }
+    if t.where.post.is_some() && !v.there(.Unlinked, "nlinked") { out.push("!the unlinked agents are nowhere on the loch") }
+    if t.where.moot.is_some() && !v.there(.Together, "Fae") { out.push("the island of the Fae is nowhere on the loch") }
+    if !v.there(.Fae, "Fae") { out.push("your Fae is nowhere on the loch") }
+    if !v.there(.You, h.me) { out.push("your own house is nowhere on the loch") }
+    for x in row.all {
+        let id = h.people[x.at].id
+        if row.seen(x.x, bank) >= 0.5 && mootstone.pages.their_fae(h, id).is_some() && !v.there(.FaeOf(id.clone()), "Fae") { out.push("the Fae of ${name_of(h.people[x.at]).0} is nowhere on the loch") }
+    }
+    for p in h.people {
+        if mootstone.pages.waiting(s, p).is_none() || row.all.any({ x => h.people[x.at].id == p.id }) { continue }
+        if !v.presses.any({ x => x.loch && (x.does == .Walk(.To(p.id.clone())) || x.does == .Open(.Person(p.id.clone()))) }) { out.push("!it does not show that ${short(p.name)} wrote") }
+    }
+    out
+}
+
+/// What the page has to say and does not. Whoever is in a list stays in it, and every button does what it says.
+fn unsaid(v: Seen, blocks: [mootstone.shore.Block], loch: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in blocks {
+        match b {
+            .One { name, topic, .. } => if v.about(topic, loch).is_empty() { out.push("${if topic is .Person(_) { "!" } else { "" }}${short(name)} is not in the list") }
+            .Row(text, topic) => if v.about(topic, loch).is_empty() { out.push("${if topic is .Person(_) { "!" } else { "" }}\"${short(text)}\" is not on the page") }
+            .Say(text) | .Hers(text) | .Yours(text) | .Theirs(text, _) | .Mine(text, _) => if !v.texts.any({ t => t.says == text }) { out.push("\"${short(text)}\" is not on the page") }
+            .Press(all) => for x in all { button(v, x.0, .Do(x.1.clone()), mut out) }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A button that has to be there, and to be seen whole.
+fn button(v: Seen, says: str, does: mootstone.shore.Msg, mut out: Vec<str>) {
+    let label = x0x_base.text.clean_capped(says, 40)
+    let .Some(t) = v.texts.find({ t => t.says == label && v.does(t, does) }) else { out.push("!the button \"${short(says)}\" is not there"); return }
+    if t.of is .Some(p) && v.presses[p].at.h < TALL { out.push("${if v.presses[p].at.h < LOW { "!" } else { "" }}the button \"$label\" is too small to press") }
+    if t.alpha < 0.99 { out.push("!the button \"$label\" can be seen through") }
+    if !t.whole { out.push("!the button \"$label\" is cut off") }
+    if !t.rolled && v.texts.any({ o => !o.rolled && o.of != t.of && shares(o.at, t.at) }) { out.push("!something lies over the button \"$label\"") }
+}
+
+/// Whether the page says exactly this, for everybody to see.
+fn Seen.stands(v: Seen, says: str) -> bool { v.texts.any({ t => t.says == says && !t.loch && t.alpha > 0.99 }) }
+
+/// Every question that waits, and every warning, in the words of this app.
+fn asked(v: Seen, s: mootstone.shore.State) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.talk.card() is .Some(c) {
+        if s.topic is .Fae {
+            if !v.stands(c.shown) || !v.stands("Fae asks: shall I do this?") { out.push("!the question of Fae is not there in its own words") }
+            button(v, "Approve", .Approve(s.talk.rev), mut out)
+            button(v, "Decline", .Decline(s.talk.rev), mut out)
+        } else { button(v, "Fae has a question", .Open(.Fae), mut out) }
+        if pictured(s) && !v.about(.Fae, true).any({ t => names(t.says, "ask") || names(t.says, "question") }) { out.push("!the loch does not show that Fae asks") }
+    }
+    if s.making.card is .Some(c) {
+        if !v.stands(c.wish) || !v.stands(mootstone.making.terms(s)) { out.push("!a card that asks for a yes does not say what for") }
+        button(v, "Ask Gemini", .Agree(true), mut out)
+        button(v, "Not now", .Agree(false), mut out)
+    }
+    for x in mootstone.phone.strips(s) { if x is .Asks { id, .. } { for does in [mootstone.phone.Press.Answer(id.clone()), .Decline(id.clone())] { if !v.presses.any({ p => p.does == .Phone(does.clone()) && p.at.h >= TALL }) { out.push("!a call cannot be answered") } } } }
+    if s.home is .Some(h) { for p in h.people { let call = mootstone.phone.house(s, p.id); if !call.is_empty() && s.sight is .Loch && !v.about(.Person(p.id.clone()), true).any({ t => t.says.contains(call) }) { out.push("!it does not show that ${short(p.name)} is calling") } } }
+    for x in [s.warning(), s.notice.clone()] { if !x.is_empty() && !v.stands(x) { out.push("!\"${short(x)}\" is not there in these words") } }
+    if s.naming.is_none() { for x in mootstone.pages.deeds(s) { button(v, x.0, .Do(x.1.clone()), mut out) } }
+    out
+}
+
+// ---- What can be read
+
+/// A picture of the window, four bytes for each point: blue, green, red and one that does not count.
+struct Shot { w: u64, h: u64, bytes: Vec<u8>, light: Vec<f32> }
+
+fn shot(w: f32, h: f32) -> Shot {
+    // How bright each of the 256 greys is.
+    Shot { w: w.to_u64(), h: h.to_u64(), bytes: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0), light: [ui.Color.from_rgb(i.to_u32(), 1.0).b for i in 0..256] }
+}
+
+fn contrast(a: f32, b: f32) -> f32 { (std.f32.max(a, b) + 0.05) / (std.f32.min(a, b) + 0.05) }
+
+/// How much the ink of a text stands out from what is behind it, and how much what is really seen there does. The colours
+/// of a drawn style are as bright as their numbers say, those of the picture are not.
+fn Shot.stands_out(p: Shot, t: Text, ink: ui.Color) -> (f32, f32) {
+    let (x0, y0) = (std.f32.max(t.at.x, 0.0).to_u64(), std.f32.max(t.at.y, 0.0).to_u64())
+    let (x1, y1) = (std.num.min(std.f32.max(t.at.x + t.at.w, 0.0).to_u64(), p.w), std.num.min(std.f32.max(t.at.y + t.at.h, 0.0).to_u64(), p.h))
+    if x0 >= x1 || y0 >= y1 || p.bytes.len() < p.w * p.h * 4 { return (21.0, 21.0) }
+    // Of every shade, how many points have it, and how bright they are together.
+    let all: Vec<(u64, f32)> = Vec.filled<(u64, f32)>(256, (0, 0.0))
+    for y in y0..y1 { for x in x0..x1 {
+        let at = (y * p.w + x) * 4
+        let (b, g, r) = (p.bytes[at].to_u64(), p.bytes[at + 1].to_u64(), p.bytes[at + 2].to_u64())
+        let k = (r * 2 + g * 5 + b) / 8
+        all[k] = (all[k].0 + 1, all[k].1 + 0.2126 * p.light[r] + 0.7152 * p.light[g] + 0.0722 * p.light[b])
+    } }
+    // Letters cover less than half of their place, so the middle one of all its points is what is behind them.
+    let (mid, past) = (0u64, 0u64)
+    while mid < 255 && past + all[mid].0 <= (x1 - x0) * (y1 - y0) / 2 { past += all[mid].0; mid += 1 }
+    let behind = all[mid].1 / std.num.max(all[mid].0, 1).to_f32()
+    let a = ink.a * t.alpha
+    let front = (0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b) * a + behind * (1.0 - a)
+    // A few points at a rim are no letters.
+    let (n, sum) = (0u64, 0.0f32)
+    let least = std.num.max((x1 - x0) * (y1 - y0) / 64, 3)
+    for k in 0..256 { if n < least { let x = all[if front < behind { k } else { 255 - k }]; n += x.0; sum += x.1 } }
+    let really = if n > 0 { sum / n.to_f32() } else { behind }
+    (contrast(front, behind), contrast(really, behind))
+}
+
+/// What cannot be read well.
+fn pale(v: Seen, p: Shot, s: mootstone.shore.State) -> Vec<str> {
+    let out: Vec<str> = []
+    let strict: Vec<str> = ["Approve", "Decline", "Fae asks: shall I do this?", "Fae asks", "Fae has a question", "Not now", "Ask Gemini", s.warning(), s.notice.clone(), mootstone.shore.marks(s)]
+    if s.talk.card() is .Some(c) { strict.push(c.shown.clone()) }
+    for t in v.texts {
+        let .Some(ink) = t.ink else { continue }
+        // While something is open, all that has nothing to do with it stands back. So does whoever lives where the bank ends.
+        if t.rolled || t.says.trim().is_empty() || (t.alpha < 0.9 && t.loch && (s.crowded() || !mootstone.shore_view.of_app(s.topic))) { continue }
+        let (ratio, really) = p.stands_out(t, ink)
+        let mark = if strict.contains(t.says) { "!" } else { "" }
+        if ratio < (if t.loch { ON_WATER } else { PLAIN }) { out.push("$mark\"${short(t.says)}\" is hard to read") } else if t.tall < 9.0 { out.push("$mark\"${short(t.says)}\" is written too small") } else if really < 1.5 { out.push("$mark\"${short(t.says)}\" is covered") }
+    }
+    out
+}
+
+// ---- Going over it
+
+/// The home, and what was heard from it.
+struct Ear { s: mootstone.shore.State, heard: Vec<mootstone.shore.Msg> }
+
+/// Whether a press on these words does what it should.
+fn answers(mut sc: ui.Scene<mootstone.shore.Msg>, mut e: Ear, v: Seen, says: str, does: mootstone.shore.Msg) -> bool {
+    let .Some(t) = v.texts.find({ t => t.says == says && !t.loch }) else { return false }
+    let (x, y) = (t.at.x + t.at.w / 2.0, t.at.y + t.at.h / 2.0)
+    e.heard = []
+    for step in 0..3 {
+        sc.input_with(mut e, match step { 0 => ui.Input.Move { x, y }, 1 => .Down { x, y }, _ => .Up { x, y } }, { e, mut v => sketch(e.s, mut v) }, { mut e, move msg, move cmds => { e.heard.push(msg); cmds } })
+    }
+    e.heard.any({ m => m == does })
+}
+
+fn sketch(s: mootstone.shore.State, mut v: ui.View<mootstone.shore.Msg>) {
+    let edit: fae_client.draft.Edit = .Typed { inserted: 0 }
+    mootstone.shore_view.draw(s, mut edit, mut v)
+}
+
+/// Why the loch and the pages of all these cannot come from a process of their own: nothing when they can, and `""` when
+/// they only do not fit.
+fn apart(all: [Pose]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all {
+        let .Some(h) = x.ear.s.home else { continue }
+        let (who, what) = (home.words.Topic.Person(h.people[0].id.clone()), home.words.Topic.Machine(h.machines[0].id.clone()))
+        let ways: Vec<(bool, mootstone.shore.Sight, home.words.Topic)> = [
+            (false, .Loch, .Fae), (true, .Loch, .Fae), (false, .Yours, .You), (false, .Network, .App), (true, .Yours, who.clone()), (true, .Network, what.clone()), (false, .Loch, who.clone()), (false, .Loch, what)
+            (false, .Loch, .Each(.People)), (true, .Loch, .Each(.Agents)), (false, .Loch, .Can), (true, .Loch, .Making)
+        ]
+        for (dark, sight, topic) in ways {
+            let p = x.open(topic, dark)
+            p.ear.s.sight = sight
+            if mootstone.skin.refused(p.ear.s, p.w, p.h) is .Some(why) { add_once(mut out, why) }
+        }
+    }
+    out
+}
+
+fn add_once(mut out: Vec<str>, x: str) { if !out.contains(x) { out.push(x.clone()) } }
+
+/// Everything that is wrong with one picture.
+fn wrong(v: Seen, s: mootstone.shore.State, w: f32, h: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(t) = truth(s, v.loch) else { return out }
+    if pictured(s) {
+        let houses = t.where.houses
+        for all in [faults(v.texts, t.h, houses, v.loch), lies(v, s, houses, home.place.horizon(v.loch.h)), missing(v, t), dim(v, t.h)] { for x in all { out.push(x.clone()) } }
+    } else if s.sight is .Loch { for x in unsaid(v, mootstone.shore.ledger(s), true) { out.push(x.clone()) } }
+    for all in [wrong_numbers(v, t), signs(v, s), asked(v, s), unsaid(v, mootstone.shore.page(s), false), badly_set(v, called(t.h), w, h)] { for x in all { out.push(x.clone()) } }
+    out
+}
+
+/// What everybody and everything here is called.
+fn called(h: home.model.Home) -> Vec<str> {
+    let out: Vec<str> = [p.name.clone() for p in h.everyone()]
+    for x in h.machines { out.push(x.name.clone()) }
+    for x in h.spaces { out.push(x.name.clone()) }
+    for x in h.shares { out.push(x.name.clone()) }
+    out
+}
+
+/// What is cut off, lies over other words or leaves the window, anywhere in it.
+fn badly_set(v: Seen, called: Vec<str>, w: f32, h: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let page: Vec<Text> = []
+    for t in v.texts {
+        if t.rolled { continue }
+        if !t.whole { out.push("\"${short(t.says)}\" is cut off") }
+        // A name that is not long is written in full. Where MootStone itself has no room for it, this is said of both.
+        let kept = t.says.replace("…", "...")
+        if kept.ends_with("...") && !kept[..kept.len() - 3].trim().is_empty() && called.any({ n => n.starts_with(kept[..kept.len() - 3].trim()) && std.text.char_count(n) <= home.names.LEAST }) { out.push("\"${short(t.says)}\" is a name that is cut off") }
+        if t.loch { continue }
+        if t.at.x < -1.0 || t.at.x + t.at.w > w + 1.0 || t.at.y + t.at.h > h + 1.0 { out.push("\"${short(t.says)}\" runs off the edge") }
+        page.push(t.clone())
+    }
+    over_each_other(page, mut out)
+    out
+}
+
+/// What such a way is called, so that it is found again in another version.
+fn Pose.called(p: Pose) -> str {
+    let s = p.ear.s
+    let who = if s.home is .Some(h) && h.people.len() > 10 { "many" } else { "few" }
+    let of = match p.of { .Loch => "", .Question => " question", .Card => " card" }
+    "${s.topic}/${s.sight}/${if s.words { "words" } else { "" }}/$who${if s.dark() { " dark" } else { "" }}$of"
+}
+
+/// The colour as three measures.
+fn inks(c: ui.Color) -> [f32; 3] { [c.r, c.g, c.b] }
+
+/// How much of something with this colour there is.
+struct Heap { ink: u32, much: f32 = 0.0, round: f32 = 0.0, n: u64 = 0 }
+
+fn heap(mut all: Vec<Heap>, ink: u32, much: f32, round: f32) {
+    if all.find_index({ x => x.ink == ink }) is .Some(i) { all[i].much += much; all[i].round += round; all[i].n += 1 } else { all.push(Heap { ink, much, round, n: 1 }) }
+}
+
+fn add_marks(on: str, sc: ui.Scene<mootstone.shore.Msg>, v: Seen, mut out: mootstone.likeness.Marks) {
+    let d = sc.slab.v.decl
+    let shown = sc.slab.shown
+    let times = Map.new<str, u64>()
+    for t in v.texts {
+        let n = times.get_cloned(t.says) ?? 0
+        times.insert(t.says.clone(), n + 1)
+        let k = inks(t.ink ?? ui.Color.from_rgb(0, 0.0))
+        out.all.push(mootstone.likeness.Mark { on: on.clone(), what: "text ${t.says}${if n > 0 { " #$n" } else { "" }}", more: [t.font.size_pt, k[0], k[1], k[2], t.alpha, t.font.face.to_f32(), t.font.letter_spacing], at: [t.at.x + t.at.w / 2.0, t.at.y + t.at.h / 2.0] })
+    }
+    let (areas, boxes, lines): (Vec<Heap>, Vec<Heap>, Vec<Heap>) = ([], [], [])
+    for t in d.tris {
+        let (a, b, c) = (std.simd.f32x2.to_array(t.tri.a), std.simd.f32x2.to_array(t.tri.b), std.simd.f32x2.to_array(t.tri.c))
+        heap(mut areas, tint(t.tri.ink_a), ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0, 0.0)
+    }
+    for i in 0..d.id.len() {
+        let s = shown.style[i]
+        let at = shown.presented[i]
+        if s.bg is .Some(c) && c.a > 0.02 { heap(mut boxes, shade(c), at.w * at.h, s.radius) }
+        if s.border is .Some(c) && s.border_w > 0.0 { heap(mut lines, shade(c), s.border_w * (at.w + at.h), 0.0) }
+    }
+    for x in d.strokes { let w = std.simd.f32x4.to_array(x.end_w); heap(mut lines, tint(x.ink), w[2], 0.0) }
+    for (name, all) in [("drawn", areas), ("box", boxes), ("line", lines)] { for x in all { out.all.push(mootstone.likeness.Mark { on: on.clone(), what: "$name ${x.ink}", more: [x.much, x.round / x.n.to_f32()] }) } }
+}
+
+fn shade(c: ui.Color) -> u32 { let out: u32 = 0; for x in [c.r, c.g, c.b, c.a] { out = out * 256 + (std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }; out }
+
+/// Which look goes over the invented home: this program itself, or one that somebody else made, which is started for it.
+struct Guest { skin: mootstone.skin.Skin, worn: mootstone.bench.Alter }
+
+/// What the look drew of this way of being, or why it did not.
+fn Guest.draws(mut g: Guest, mut p: Pose) -> str needs { ui.WindowHost, std.sys.Clock, std.sys.Process } {
+    p.ear.s.wish.worn = .Some(g.worn.clone())
+    p.ear.s.skin = .None
+    if !g.skin.here() { return "it had stopped" }
+    if p.ear.s.words || !(p.ear.s.sight is .Loch) { return "" }
+    match move g.skin.once(p.ear.s, ui.Size { w: p.w, h: p.h }, p.ear.s.now_ms) { .Ok(c) => { p.ear.s.skin = .Some(move c); "" }, .Err(why) => why }
+}
+
+fn Guest.leave(move g: Guest) needs { std.sys.Process } { let Guest { skin, .. } = move g; skin.leave() }
+
+/// The names that the window draws belong to what a press there does.
+fn Seen.owns(mut v: Seen, c: mootstone.skin.Cover) {
+    for i in 0..v.texts.len() {
+        if v.texts[i].of.is_some() { continue }
+        let at = v.texts[i].at
+        if c.ours.find({ l => l.at.x == at.x && l.at.y == at.y && l.at.h == at.h }) is .Some(l) && l.does is .Some(m) { v.texts[i].of = v.presses.find_index({ x => x.does == m && shares(x.at, at) }) }
+    }
+}
+
+/// Draws the invented home in many ways, without a window on the screen, and gives what is wrong, and what it looks like.
+/// With a folder in `through`, the look in it is started there, and draws the loch as a friend's does.
+pub fn over(w: f32, h: f32, through: str) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let guest: Vec<Guest> = []
+    if through.is_empty() { let out = gone_over(w, h, mut guest); for g in move guest { g.leave() }; return out }
+    let g = Guest { skin: mootstone.skin.none(), worn: mootstone.bench.Alter { id: "change-look", wish: "A look", called: "A look", quick: true, apart: true, guest: true, stage: .Ready } }
+    let out = match move mootstone.skin.prepare(through, "$through-own") {
+        .Ok(cmd) => { g.skin.start(cmd, 0); guest.push(move g); gone_over(w, h, mut guest) }
+        .Err(why) => { guest.push(move g); (["!it could not be started: $why"], mootstone.likeness.Marks {}) }
+    }
+    for g in move guest { g.leave() }
+    out
+}
+
+fn gone_over(w: f32, h: f32, mut guest: Vec<Guest>) -> (Vec<str>, mootstone.likeness.Marks) needs { ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Process } {
+    // The last is a small one, where not everything has room.
+    let sizes: [(f32, f32, u64, bool); 4] = [(w, h, 30, false), (740.0, 900.0, 9, false), (1000.0, 700.0, 12, true), (740.0, 620.0, 12, true)]
+    let r = ui.app.Runner.open_headless<u64, mootstone.shore.Msg>(.Scale1x)
+    mootstone.shore_view.fonts(mut r)
+    let all: Vec<Vec<Pose>> = [poses(x.0, x.1, x.2, x.3) for x in sizes]
+    let turns: u64 = 0
+    while r.next(
+        mut all,
+        { all, mut sh =>
+            for i in 0..all.len() { sh.window(i, "MootStone", all[i][0].w, all[i][0].h) }
+            sh.every("tick", std.time.millis(10), .Tick)
+        },
+        { i, all, mut v => sketch(all[i][0].ear.s, mut v) },
+        { mut _, move msg, mut _ => if msg is .Tick { turns += 1 } },
+    ) {
+        // The first layouts are still without the right letters.
+        if turns >= 2 { break }
+    }
+    let out: Vec<str> = []
+    let marks = mootstone.likeness.Marks {}
+    let names: Vec<str> = []
+    let whole: Vec<Pose> = []
+    for x in all { for p in x[x.len() - 2..] { whole.push(p.clone()) } }
+    for why in apart(whole) { add_once(mut out, WHOLE); if !why.is_empty() { add_once(mut out, "!$why") } }
+    for i in 0..all.len() {
+        let ix = r.find_slot(i) ?? { out.push("!it does not draw anything"); continue }
+        let leased = r.take_slot(ix)
+        let .Some(slot) = move leased else { out.push("!it does not draw anything"); continue }
+        let (w, h) = (all[i][0].w, all[i][0].h)
+        let size = mootstone.shore_view.loch_size(w, h)
+        // The water by day and by night. It may be coarse, since nobody sees it.
+        let water = [{ let of = loch.Scene { w: size.w, h: size.h, scale: 0.25, dark, horizon: home.place.horizon(size.h), shore: home.place.shore(size.h) }; slot.sh.replace_image(ui.ImageId.none(), loch.paint(of), of.px_w(), of.px_h()) } for dark in [0.0f32, 1.0]]
+        let picture = shot(w, h)
+        for k in 0..all[i].len() {
+            let p = all[i][k].clone()
+            p.ear.s.loch = water[if p.ear.s.dark() { 1 } else { 0 }]
+            if !guest.is_empty() { guest[0].skin.letters = .Some(slot.sh.host_text()); let why = guest[0].draws(mut p); if !why.is_empty() { add_once(mut out, "!${why.replace(".", "")}"); if !guest[0].skin.here() { r.close(); return (out, marks) } } }
+            let by = Drawn {}
+            for pass in 0..2 {
+                slot.session.scene.invalidate()
+                let kind = slot.session.scene.step_host_with(p.ear.s, mut slot.sh, { s, mut v => sketch(s, mut v); by = drawn(v) })
+                if pass == 1 { let _ = slot.sh.present_offscreen(mut slot.session.scene, kind, true) }
+            }
+            let v = seen(slot.session.scene, by, w, h)
+            if p.ear.s.skin is .Some(c) { v.owns(c) }
+            for x in wrong(v, p.ear.s, w, h) { add_once(mut out, x) }
+            if i == 0 {
+                // Some of them have the same name, and keep it in the same order.
+                let name = p.called()
+                names.push(name.clone())
+                add_marks("$name ${names.filter({ x => x == name }).len()}", slot.session.scene, v, mut marks)
+            }
+            if slot.sh.read_pixels(mut picture.bytes) > 0 && picture.bytes.len() >= picture.w * picture.h * 4 { for x in pale(v, picture, p.ear.s) { add_once(mut out, x) } } else { add_once(mut out, "no picture could be taken, so nobody knows whether it can be read") }
+            if p.of is .Question && p.ear.s.topic is .Fae && (!answers(mut slot.session.scene, mut p.ear, v, "Approve", .Approve(p.ear.s.talk.rev)) || !answers(mut slot.session.scene, mut p.ear, v, "Decline", .Decline(p.ear.s.talk.rev))) { add_once(mut out, "!a question of Fae cannot be answered") }
+            if p.of is .Card && (!answers(mut slot.session.scene, mut p.ear, v, "Ask Gemini", .Agree(true)) || !answers(mut slot.session.scene, mut p.ear, v, "Not now", .Agree(false))) { add_once(mut out, "!a card that asks for a yes cannot be answered") }
+        }
+    }
+    r.close()
+    (out, marks)
+}

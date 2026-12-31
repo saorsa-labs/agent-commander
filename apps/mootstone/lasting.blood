@@ -1,0 +1,326 @@
+/// Looks that live through a new version of MootStone.
+///
+/// A look is made for exactly one version. For another one it is carried over: what it changed is put into the new
+/// code by plain words (`change.carry`), goes through every check that a new look goes through, and has to make the same
+/// difference as before (`mootstone.likeness`). Nothing is asked of any agent for that. Whatever does not come through
+/// rests. It is never lost, and it is told.
+///
+/// Nothing that was made for one version is written over by another, because an update that fails goes back by itself:
+///
+///     changes/ID                 a look as it is for the version that runs
+///     changes/ID/layer.json      what it changed, as the text beneath it and with it
+///     changes/ID/was.json        how the invented home was drawn beneath it, and `with.json` with it
+///     changes/other/ID/VERSION   the same look for another version
+///     changes/other/for-VERSION.json   what came of carrying them all over to that one
+///     changes/other/worn-VERSION.json  what was worn in that one, until the new one has shown that it works
+namespace mootstone.lasting
+
+/// What a look did to the files beneath it, and how big the picture was in which that was measured.
+@derive(Eq, Show, std.Json)
+pub struct Layer { pub sides: Vec<change.Side>, pub w: u64, pub h: u64 }
+
+/// A look that does not go with the version that runs, and why.
+@derive(Eq, Show, std.Json)
+pub struct Rest { pub id: str, pub why: str }
+
+/// What came of carrying a stack of looks over.
+@derive(Eq, Show, std.Json)
+pub struct Carried {
+    /// Which stack it was.
+    pub from: str = ""
+    /// The one that is on top now, or `""` when none came through.
+    pub id: str = ""
+    /// That is one of a friend, and this is what comes back when it goes.
+    pub before: str = ""
+    pub rests: Vec<Rest> = []
+    /// What MootStone does by itself now: these looks are put away.
+    pub gone: Vec<str> = []
+}
+
+/// A name for a folder that stands for one version.
+fn key(at: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(at).view_of()))[..16].clone() }
+
+fn others(own: str) -> str { std.path.join(own, "changes/other") }
+fn other(own: str, id: str, at: str) -> str { "${others(own)}/$id/${key(at)}" }
+fn for_file(own: str, at: str) -> str { "${others(own)}/for-${key(at)}.json" }
+fn worn_file(own: str, at: str) -> str { "${others(own)}/worn-${key(at)}.json" }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn layer(dir: str) -> Option<Layer> needs { std.sys.Fs } { try { .Some(std.json.decode<Layer>(std.sys.Fs.read_text("$dir/layer.json")?)?) } catch { _ => .None } }
+
+/// The looks that are worn, from the lowest to the one on top. Those that wait beneath one of a friend come first.
+pub fn worn(own: str, w: mootstone.wear.Worn) -> Vec<mootstone.bench.Alter> needs { std.sys.Fs } {
+    let out = chain(own, w.before)
+    for a in chain(own, w.id) { if !out.any({ x => x.id == a.id }) { out.push(a.clone()) } }
+    out
+}
+
+/// This look and all beneath it, the lowest first.
+pub fn chain(own: str, id: str) -> Vec<mootstone.bench.Alter> needs { std.sys.Fs } {
+    let out: Vec<mootstone.bench.Alter> = []
+    let at = id.clone()
+    while !at.is_empty() && !out.any({ x => x.id == at }) {
+        let .Some(a) = mootstone.bench.read(own, at) else { break }
+        at = a.below()
+        out.push(a.clone())
+    }
+    out.reverse()
+    out
+}
+
+/// Those, and after them the ones that rest.
+pub fn stack(own: str, w: mootstone.wear.Worn) -> Vec<str> needs { std.sys.Fs } {
+    let out = [a.id.clone() for a in worn(own, w)]
+    for r in w.rests { if !out.contains(r.id) && mootstone.bench.read(own, r.id).is_some() { out.push(r.id.clone()) } }
+    out
+}
+
+/// What a stack is known by. It stays the same when it is carried over, and is another one as soon as any look is.
+pub fn stamp(own: str, w: mootstone.wear.Worn) -> str needs { std.sys.Fs } {
+    std.text.join([if mootstone.bench.read(own, id) is .Some(a) { "$id:${a.rev}" } else { id.clone() } for id in stack(own, w)], " ")
+}
+
+/// The same looks in the version `at`, when they were carried over to it before, or were worn in it. `.None` when that is
+/// still to be done, and then nothing is changed.
+pub fn turn(own: str, w: mootstone.wear.Worn, at: str) -> Option<mootstone.wear.Worn> needs { std.sys.Fs } {
+    let n = if carried(own, at) is .Some(c) && c.from == stamp(own, w) { mootstone.wear.Worn.of(c, at) } else { try { std.json.decode<mootstone.wear.Worn>(std.sys.Fs.read_text(worn_file(own, at))?)? } catch { _ => return .None } }
+    // First what leads back, so that it is there whatever happens now.
+    if !w.at.is_empty() && (try std.sys.Fs.write_atomic(worn_file(own, w.at), std.bytes.of_str(std.json.encode(w)))) is .Err(_) { return .None }
+    // What you were told of before is not spoken of again.
+    n.untold = n.untold && (w.untold || !n.gone.is_empty() || n.rests.any({ r => !w.rests.any({ x => x.id == r.id }) }))
+    // It is not in its place yet.
+    let new = other(own, n.id, at)
+    n.apart = mootstone.bench.read_in(if there("$new/alter.json") { new } else { mootstone.bench.folder(own, n.id) }) is .Some(a) && a.apart
+    .Some(n)
+}
+
+pub fn carried(own: str, at: str) -> Option<Carried> needs { std.sys.Fs } { try { .Some(std.json.decode<Carried>(std.sys.Fs.read_text(for_file(own, at))?)?) } catch { _ => .None } }
+
+/// Puts every look in its place that is there for this version, and what stood in it among the others. Broken off in the
+/// middle, it is made whole the next time.
+pub fn bring(own: str, at: str) needs { std.sys.Fs } {
+    for e in try { std.sys.Fs.list(others(own))? } catch { _ => return } {
+        if !mootstone.bench.good(e.name) { continue }
+        let (here, new) = (mootstone.bench.folder(own, e.name), other(own, e.name, at))
+        let now = mootstone.bench.read(own, e.name)
+        if now is .Some(a) && a.at == at { continue }
+        if !there("$new/alter.json") {
+            // Its place is empty, because it was moved away and nothing came after it.
+            if !there(here) { if newest("${others(own)}/${e.name}") is .Some(x) { let _ = try std.sys.Fs.rename(x, here) } }
+            continue
+        }
+        let _ = place(own, e.name, new, at)
+    }
+}
+
+/// Moves the folder `from` to where the look `id` stands. What stood there for another version than `at` is kept for
+/// that one. When it does not work, all is as it was.
+fn place(own: str, id: str, from: str, at: str) -> bool needs { std.sys.Fs } {
+    let here = mootstone.bench.folder(own, id)
+    if !there(from) { return false }
+    if !there(here) { return (try std.sys.Fs.rename(from, here)).is_ok() }
+    // One that this MootStone cannot read may be from a newer one, and is kept too.
+    let was = if mootstone.bench.read(own, id) is .Some(a) { a.at.clone() } else if there("$here/alter.json") { "unknown" } else { at.clone() }
+    let back = if was == at || was.is_empty() { "$here$OLD" } else { other(own, id, was) }
+    let _ = try std.sys.Fs.make_dir_all("${others(own)}/$id")
+    let _ = try std.sys.Fs.remove_tree(back)
+    if (try std.sys.Fs.rename(here, back)) is .Err(_) { return false }
+    if (try std.sys.Fs.rename(from, here)) is .Err(_) { let _ = try std.sys.Fs.rename(back, here); return false }
+    if back.ends_with(OLD) { let _ = try std.sys.Fs.remove_tree(back) }
+    true
+}
+
+/// How a look is called for the moment in which another one takes its place.
+const OLD: str = ".old"
+
+/// Such a moment in which the machine stopped is undone at the next start.
+pub fn mend(own: str) needs { std.sys.Fs } {
+    let top = std.path.join(own, "changes")
+    for e in try { std.sys.Fs.list(top)? } catch { _ => return } {
+        if !e.name.ends_with(OLD) || !mootstone.bench.good(e.name[..e.name.len() - OLD.len()]) { continue }
+        let here = "$top/${e.name[..e.name.len() - OLD.len()]}"
+        if there(here) { let _ = try std.sys.Fs.remove_tree("$here$OLD") } else { let _ = try std.sys.Fs.rename("$here$OLD", here) }
+    }
+}
+
+fn newest(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let out: Option<(str, i64)> = .None
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => return .None } {
+        if e.name.ends_with(".part") { continue }
+        let when = try { std.sys.Fs.lstat("$dir/${e.name}")?.modified.ns } catch { _ => continue }
+        if out is .Some(o) && o.1 >= when { continue }
+        out = .Some(("$dir/${e.name}", when))
+    }
+    if out is .Some(o) { .Some(o.0.clone()) } else { .None }
+}
+
+/// This version works, so nothing leads back to the one before it any more.
+pub fn sure(own: str) needs { std.sys.Fs } {
+    if own.is_empty() { return }
+    for e in try { std.sys.Fs.list(others(own))? } catch { _ => return } { if e.name.starts_with("worn-") { let _ = try std.sys.Fs.remove("${others(own)}/${e.name}") } }
+}
+
+/// Puts a look that was made once more in the place of the one that rested, which is kept for its own version.
+pub fn replace(own: str, new: str, old: str) -> bool needs { std.sys.Fs } {
+    if !mootstone.bench.good(old) || !mootstone.bench.good(new) { return false }
+    let .Some(a) = mootstone.bench.read(own, new) else { return false }
+    place(own, old, mootstone.bench.folder(own, new), a.at)
+}
+
+/// What is said once after a new version: which rest, and which MootStone does by itself now.
+pub fn words(rests: [str], gone: [str]) -> str {
+    let out = if gone.is_empty() { "" } else if gone.len == 1 { "MootStone does \"${gone[0]}\" by itself now. " } else { "MootStone does ${gone.len} of your looks by itself now. " }
+    if rests.len == 1 { "$out\"${rests[0]}\" is resting. Shall I fit it again?" } else if rests.is_empty() { out.trim().clone() } else { "$out${rests.len} of your looks are resting. Shall I fit them again?" }
+}
+
+// ---- The work
+
+namespace mootstone.bench
+
+/// Only one window at a time works in the warm folder.
+fn Bench.hold(b: Bench) -> x0x_base.upgrade.UpgradeLock needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    try { x0x_base.upgrade.acquire_upgrade_lock("${top(b.own)}/lock")? } catch { _ => fail Stuck { why: "Another window of MootStone is making a look. Try again in a moment." } }
+}
+
+fn Bench.wait(b: Bench) -> x0x_base.upgrade.UpgradeLock needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Stuck } {
+    for _ in 0..300 {
+        if (try b.hold()) is .Ok(l) { return move l }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    b.hold()?
+}
+
+const FULL: str = "It could not be kept. Is the disk full?"
+
+/// What was just built becomes the look in `dir`: its edits, and how the home was drawn without them and with them.
+fn Bench.settle(b: Bench, dir: str) needs { std.sys.Fs } fails { Stuck } {
+    let t = "${quick_folder(b.own)}/temp"
+    try {
+        std.sys.Fs.write_atomic("$dir/was.json", std.bytes.of_str(std.sys.Fs.read_text("$t/marks-was")?))?
+        std.sys.Fs.write_atomic("$dir/with.json", std.bytes.of_str(std.sys.Fs.read_text("$t/marks-now")?))?
+        std.sys.Fs.rename("$dir/next.json", "$dir/change.json")?
+        std.sys.Fs.rename("$dir/next.diff", "$dir/change.diff")?
+    } catch { _ => fail Stuck { why: FULL } }
+}
+
+/// Writes down what a look changed, so that it can be carried over later.
+fn Bench.remember(b: Bench, dir: str, beneath: mootstone.quick.Files, now: mootstone.quick.Files, view: mootstone.quick.View) needs { std.sys.Fs } fails { Stuck } {
+    let l = mootstone.lasting.Layer { sides: [change.Side { path: x.0.clone(), was: beneath.now(x.0), now: x.1.clone() } for x in now.all if beneath.now(x.0) != x.1], w: view.w, h: view.h }
+    if (try std.sys.Fs.write_atomic("$dir/layer.json", std.bytes.of_str(std.json.encode(l)))) is .Err(_) { fail Stuck { why: FULL } }
+}
+
+/// Carries all that is worn, and all that rests, over to the version that this bench is for. What is there already stays
+/// as it is: `mootstone.lasting.turn` puts the new ones in their place.
+pub fn Bench.fit(b: Bench) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let w = mootstone.wear.read(b.own)
+    let from = mootstone.lasting.stamp(b.own, w)
+    if b.fits_already(from) { return }
+    // It has all the time it needs, for nobody waits for it.
+    let lock = b.wait()?
+    defer x0x_base.upgrade.release_upgrade_lock(move lock)
+    // Another window may have done it meanwhile.
+    if b.fits_already(from) { return }
+    let out = b.carry_worn([(id.clone(), folder(b.own, id)) for id in mootstone.lasting.stack(b.own, w)], w.id)?
+    out.from = from
+    if (try std.sys.Fs.make_dir_all(mootstone.lasting.others(b.own))) is .Err(_) || (try std.sys.Fs.write_atomic(mootstone.lasting.for_file(b.own, b.src.at), std.bytes.of_str(std.json.encode(out)))) is .Err(_) { fail Stuck { why: FULL } }
+}
+
+fn Bench.fits_already(b: Bench, from: str) -> bool needs { std.sys.Fs } { mootstone.lasting.carried(b.own, b.src.at) is .Some(c) && c.from == from }
+
+/// Carries these over: yours one on the other, and each one of a friend on plain MootStone alone, with what was made on top
+/// of it. `top` is the one that is worn.
+fn Bench.carry_worn(b: Bench, list: [(str, str)], top: str) -> mootstone.lasting.Carried needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let own: Vec<(str, str)> = []
+    let theirs: Vec<Vec<(str, str)>> = []
+    for x in list {
+        let .Some(a) = read_in(x.1) else { continue }
+        if !a.guest { own.push(x.clone()); continue }
+        let below = a.below()
+        if !below.is_empty() && theirs.find_index({ g => g[g.len() - 1].0 == below }) is .Some(i) { theirs[i].push(x.clone()) } else { theirs.push([x.clone()]) }
+    }
+    let can = b.can_build()
+    if can && theirs.is_empty() { return b.carry_all(own)? }
+    if !can { theirs.push(own.clone()) }
+    let out = if own.is_empty() || !can { mootstone.lasting.Carried {} } else { b.carry_all(own)? }
+    for g in theirs {
+        if !can {
+            for x in g { if read_in(x.1) is .Some(a) { out.rests.push(mootstone.lasting.Rest { id: x.0.clone(), why: if a.from.is_empty() || a.at.is_empty() || a.at == b.src.at { "There is nothing on this computer to put it together with." } else { mootstone.guest.other_version(a.from) } }) } }
+            continue
+        }
+        let c = b.carry_all(g)?
+        for r in c.rests { out.rests.push(r.clone()) }
+        for x in c.gone { out.gone.push(x.clone()) }
+        if !c.id.is_empty() && g.any({ x => x.0 == top }) { out.before = out.id.clone(); out.id = c.id.clone() }
+    }
+    out
+}
+
+/// Carries these looks over, one on the other: the id of each, and the folder with it. What came through is among the
+/// others then, for this version. Only while `hold` is held.
+fn Bench.carry_all(b: Bench, list: [(str, str)]) -> mootstone.lasting.Carried needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let (clean, base) = b.source()?
+    b.warm(clean)?
+    let files = looks_of(clean)
+    let out = mootstone.lasting.Carried {}
+    // The program with all that came through so far.
+    let under = ""
+    for (id, dir) in list {
+        let .Some(a) = read_in(dir) else { continue }
+        let name = mootstone.changing.name(a)
+        let .Some(l) = mootstone.lasting.layer(dir) else { out.rests.push(mootstone.lasting.Rest { id: id.clone(), why: "It was made before looks could be carried over." }); continue }
+        let why = ""
+        match change.carry(l.sides, files.all) {
+            .Err(_) => why = "MootStone itself was changed at the same place."
+            .Ok(next) => if next == files.all { out.gone.push(name.clone()); continue } else {
+                let n = Alter { id: id.clone(), at: b.src.at.clone(), on: out.id.clone(), mends: false, under: "", ..a.clone() }
+                let to = mootstone.lasting.other(b.own, id, b.src.at)
+                let now = mootstone.quick.Files { all: next }
+                why = b.fitted(mut n, l, dir, clean, base, files, now, under, "$to.part")?
+                if why.is_empty() {
+                    let _ = try std.sys.Fs.remove_tree(to)
+                    if (try std.sys.Fs.rename("$to.part", to)) is .Err(_) { fail Stuck { why: FULL } }
+                    files = move now
+                    out.id = id.clone()
+                    under = "$to/$PROGRAM"
+                    continue
+                }
+                let _ = try std.sys.Fs.remove_tree("$to.part")
+            }
+        }
+        out.rests.push(mootstone.lasting.Rest { id: id.clone(), why })
+    }
+    out
+}
+
+/// Whether this one works in the new version as it did before: `""`, or why not. Then all of it is in `dir`.
+fn Bench.fitted(b: Bench, mut a: Alter, l: mootstone.lasting.Layer, old: str, clean: str, base: str, beneath: mootstone.quick.Files, now: mootstone.quick.Files, under: str, dir: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stuck } {
+    let q = quick_folder(b.own)
+    let _ = try std.sys.Fs.remove_tree(dir)
+    if (try std.sys.Fs.make_dir_all("$dir/bin")) is .Err(_) { fail Stuck { why: "There is no place for it." } }
+    let (why, _, what) = b.lay(dir, clean, base, now)?
+    if !why.is_empty() { return "It would do more than change how your loch looks." }
+    if !b.shut_in("$q/code", "$q/temp", ["${b.tools}/v$BLOOD/blood", "build", "--release", "apps/mootstone", "-o", "$q/code/built"], 300_000_000_000)?.is_empty() { return "It does not go together with the new MootStone." }
+    let view = mootstone.quick.View { w: l.w, h: l.h, dark: false, crowd: 0 }
+    let (hard, soft, whole) = b.look_over("$q/code/built", under, view)?
+    if !hard.is_empty() { return "${hard[0]}." }
+    // You took it with what was wrong with it then.
+    if !soft.is_empty() && a.flaw.is_empty() { return "${soft[0]}." }
+    let marks: Vec<mootstone.likeness.Marks> = []
+    for x in ["$old/was.json", "$old/with.json", "$q/temp/marks-was", "$q/temp/marks-now"] { if mootstone.likeness.read(try { std.sys.Fs.read_text(x)? } catch { _ => "" }) is .Some(m) { marks.push(m) } }
+    if marks.len() != 4 { return "Nobody knows any more what it looked like." }
+    match mootstone.likeness.left(marks[0], marks[1], marks[2], marks[3]) { .Same => {}, .Part => return "It would not look as it did.", .Nothing => return "It would make no difference any more." }
+    let apart = what.2 && !whole
+    if a.guest && !apart { return "It does more than draw your loch." }
+    copy("$q/code/built", "$dir/$PROGRAM")?
+    b.settle(dir)?
+    a.facts = what.0.clone()
+    a.parcel = what.1.clone()
+    a.apart = apart
+    a.brought = false
+    b.remember(dir, beneath, now, view)?
+    // It looks as it did, so MootStone's pictures of it still hold.
+    for x in ["before.jpg", "now.jpg"] { if a.guest && mootstone.lasting.there("$old/$x") { copy("$old/$x", "$dir/$x")? } }
+    if (try std.sys.Fs.write_atomic("$dir/alter.json", std.bytes.of_str(std.json.encode(a)))) is .Err(_) { fail Stuck { why: FULL } }
+    ""
+}

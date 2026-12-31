@@ -1,0 +1,286 @@
+/// Tests of a look that may not know a name or a word: what goes to it, what it can do with that, and what is taken.
+namespace mootstone.skin
+
+/// Files are on their way there, one of them from somebody whose house may be too far along the bank, and ravens.
+priv fn aloft(mut s: mootstone.shore.State) { mootstone.flights.pose(mut s, "") }
+
+/// A home in which every text that somebody chose has one word in it that is nowhere else.
+priv fn marked(crowd: u64) -> mootstone.shore.State {
+    let s = someone(crowd)
+    if std.mem.take(mut s.home) is .Some(h) {
+        h.me = "Zebra me"
+        for i in 0..h.people.len() { h.people[i].name = "Zebra $i"; h.people[i].calls = "Zebra calls"; h.people[i].heard = "Zebra heard"; h.people[i].petname = "Zebra pet"; h.people[i].petnames = ["Zebra pets"]; h.people[i].proof = "Zebra says so" }
+        for i in 0..h.unlinked.len() { h.unlinked[i].name = "Zebra u$i"; h.unlinked[i].proof = "Zebra again"; h.unlinked[i].heard = "Zebra heard" }
+        for i in 0..h.machines.len() { h.machines[i].name = "Zebra machine"; for k in 0..h.machines[i].agents.len() { h.machines[i].agents[k].name = "Zebra agent"; h.machines[i].agents[k].tool = "Zebra tool" } }
+        for i in 0..h.common.len() { h.common[i].name = "Zebra common" }
+        for i in 0..h.shares.len() { h.shares[i].name = "Zebra share" }
+        for i in 0..h.spaces.len() { h.spaces[i].name = "Zebra space" }
+        s.home = .Some(move h)
+    }
+    aloft(mut s)
+    for i in 0..s.flights.files.len() { s.flights.files[i].name = "Zebra $i.pdf" }
+    s.trouble = "Zebra trouble"
+    s.net_why = "Zebra why"
+    s
+}
+
+/// One question to such a look, as it goes over the pipe, and what is taken of its answer. `draws` is the look.
+priv fn round(s: mootstone.shore.State, w: f32, h: f32, does: |mut sheet.Sheet<Act>, mootstone.veil.Veil|) -> std.Result<Cover, str> needs { std.test.Asserts, ui.WindowHost } {
+    let v = mootstone.veil.none()
+    let told = facts(s).hidden(mut v)
+    let p = painter()
+    let a = try { std.json.decode<Ask>(std.json.encode(Ask { number: 1, w, h, now_ns: 1_000_000_000, facts: .Some(move told), page: .Some([]) }))? } catch { _ => return .Err("not read") }
+    let b = match p.answer(move a) { .Ok(b) => b, .Err(why) => return .Err("not drawn: $why") }
+    let c = Cover { sheet: read_all(b), page: .None }
+    does(mut c.sheet, v)
+    let said = match c.open(v) { .Ok(x) => x, .Err(why) => return .Err(why) }
+    let why = c.wrong()
+    if !why.is_empty() { return .Err(why) }
+    let j = mootstone.veil.judge(.None)
+    j.expect(s, ui.Size { w, h })
+    match move j.over(mut c, said, s, ui.Size { w, h }) { .Ok(all) => { c.ours = move all; .Ok(c.held()) }, .Err(why) => .Err(why) }
+}
+
+priv fn why_not(s: mootstone.shore.State, does: |mut sheet.Sheet<Act>, mootstone.veil.Veil|) -> str needs { std.test.Asserts, ui.WindowHost } { match round(s, 1200.0, 800.0, does) { .Ok(_) => "", .Err(why) => why } }
+
+test "no name, no word and no id goes to a look that may not know them" {
+    for crowd in [0u64, 1, 30] {
+        let s = marked(crowd)
+        let v = mootstone.veil.none()
+        let said = std.json.encode(facts(s).hidden(mut v))
+        assert !said.contains("Zebra") && !said.lower().contains("zebra")
+        let .Some(h) = s.home else { assert false; return }
+        for p in h.everyone() { assert !said.contains(p.id); for a in p.agents { assert !said.contains(a) } }
+        for m in h.machines { assert !said.contains(m.id) && (m.own.is_empty() || !said.contains(m.own)) }
+        for x in h.shares { assert !said.contains(x.id) }
+        for x in h.spaces { assert !said.contains(x.id) }
+        assert !s.flights.files.is_empty() && said.contains("\"planes\":[{") && said.contains("\"ravens\":[{")
+        for x in s.flights.files { assert !said.contains(x.id) && !said.contains(x.agent) }
+    }
+}
+
+test "MootStone's own drawing is taken from such a look, with every name in its place" {
+    provide { ui.WindowHost } {
+        for (crowd, flying) in [(0u64, false), (1, false), (30, false), (0, true), (1, true), (30, true)] { for (w, h) in [(1200.0f32, 800.0f32), (740.0, 620.0)] {
+            let s = someone(crowd)
+            if flying { aloft(mut s) }
+            match round(s, w, h, { mut _, _ => {} }) {
+                .Err(why) => std.test.fail_msg("$crowd $w x $h: $why")
+                .Ok(c) => {
+                    let plain = drawn(s, w, h, false)
+                    assert [n.text.clone() for n in c.sheet.nodes] == [n.text.clone() for n in plain.nodes]
+                    assert c.ours.len() > 3
+                }
+            }
+        } }
+    }
+}
+
+test "a plane without a name beside it is no way to draw a house without one" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        aloft(mut s)
+        assert why_not(s, { mut d, v => { let i = text_of(d, { n => n.text == told_of(s, v, 0).0 }); d.nodes[i].text = "Isla" } }) == "A house has no name."
+    }
+}
+
+test "a long name that was cut is not taken for none" {
+    provide { ui.WindowHost } {
+        for long in ["Alexandrina Macdonald of the Western Isles", "Al Macdonald of the Western Isles"] { for flying in [false, true] {
+            let s = someone(0)
+            if s.home is .Some(x) { let h = x.clone(); h.people[0].name = long.clone(); s.home = .Some(move h) }
+            if flying { aloft(mut s) }
+            assert why_not(s, { mut _, _ => {} }) == ""
+            assert why_not(s, { mut d, v => { let i = text_of(d, { n => n.text.starts_with(told_of(s, v, 0).0[0..4]) }); d.nodes[i].text = "Isla" } }) == "A house has no name."
+        } }
+    }
+}
+
+/// The first text of the drawing for which this is so.
+priv fn text_of(s: sheet.Sheet<Act>, which: |sheet.Node<Act>| -> bool) -> u64 needs { std.test.Asserts } {
+    for i in 0..s.nodes.len() { if !s.nodes[i].text.is_empty() && which(s.nodes[i]) { return i } }
+    std.test.fail_msg("there is no such text")
+    0
+}
+
+/// What such a look is told instead of the name and the mark of the first person, and of the second.
+priv fn told_of(s: mootstone.shore.State, v: mootstone.veil.Veil, n: u64) -> (str, str) {
+    // The same letters in the same order, since it starts from nothing each time.
+    let w = mootstone.veil.none()
+    let f = facts(s).hidden(mut w)
+    let _ = v
+    if f.home is .Some(h) { (h.people[n].name.clone(), h.people[n].seal.clone()) } else { ("", "") }
+}
+
+test "a mark that such a look leaves out, moves, hides or makes up is not taken" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        // Nothing of it changed: it is taken.
+        assert why_not(s, { mut _, _ => {} }) == ""
+        // The marks are left out.
+        assert why_not(s, { mut d, v => { let m = told_of(s, v, 0).1; let i = text_of(d, { n => n.text.contains(m) }); d.nodes[i].text = "well" } }) == "A name has no mark beside it."
+        // One of its own.
+        for x in ["✓", "✔", "~", "√", "☑", "✎", "👍"] { assert why_not(s, { mut d, v => { let m = told_of(s, v, 0).1; let i = text_of(d, { n => n.text.contains(m) }); d.nodes[i].text = x.clone() } }) == "It draws a sign that only MootStone may draw." }
+        // The mark of somebody else.
+        assert why_not(s, { mut d, v => { let (m, o) = (told_of(s, v, 0).1, told_of(s, v, 1).1); let i = text_of(d, { n => n.text.contains(m) }); d.nodes[i].text = o } }) == "A name has no mark beside it."
+        // Too small, or too faint.
+        assert why_not(s, { mut d, v => { let m = told_of(s, v, 0).1; let i = text_of(d, { n => n.text.contains(m) }); let st = d.styles[d.nodes[i].style.to_u64()].clone(); st.font = ui.Font.sized(4.0, ui.FACE_SEMIBOLD); d.styles.push(st); d.nodes[i].style = (d.styles.len() - 1).to_u32() } }) == "What people go by can hardly be seen."
+        assert why_not(s, { mut d, v => { let m = told_of(s, v, 0).1; let i = text_of(d, { n => n.text.contains(m) }); let st = d.styles[d.nodes[i].style.to_u64()].clone(); st.opacity = 0.2; d.styles.push(st); d.nodes[i].style = (d.styles.len() - 1).to_u32() } }) == "A name has no mark beside it."
+    }
+}
+
+test "a name that such a look moves, changes or puts together is not taken" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        let name: fn(sheet.Sheet<Act>, str) -> u64 = { d, x => for i in 0..d.nodes.len() { if d.nodes[i].text == x { return i } }; 0 }
+        assert why_not(s, { mut d, v => { let (a, b) = (told_of(s, v, 0).0, told_of(s, v, 1).0); let i = name(d, a); d.nodes[i].text = b } }) == "A name stands where somebody else is."
+        assert why_not(s, { mut d, v => { let i = name(d, told_of(s, v, 0).0); d.nodes[i].text = "Isla" } }) == "A house has no name."
+        assert why_not(s, { mut d, v => { let a = told_of(s, v, 0).0; let i = name(d, a); d.nodes[i].text = "${a}na" } }) == "It writes on in a name."
+        assert why_not(s, { mut d, v => { let a = told_of(s, v, 0).0; let i = name(d, a); d.nodes[i].text = "x$a" } }) == "It puts words together out of others."
+        assert why_not(s, { mut d, v => { let (a, b) = (told_of(s, v, 0).0, told_of(s, v, 1).0); let i = name(d, a); d.nodes[i].text = "$a$b" } }) == "It puts words together out of others."
+        assert why_not(s, { mut d, v => { let a = told_of(s, v, 0).0; let i = name(d, a); d.nodes[i].text = "$a · 4e1b" } }) == "It writes on in a name."
+        // A letter that was never told.
+        assert why_not(s, { mut d, v => { let i = name(d, told_of(s, v, 0).0); d.nodes[i].text = std.text.from_scalar(0x20000 + 9000) } }) == "It writes a letter that it was not told."
+        // Drawn larger, it is taken.
+        assert why_not(s, { mut d, v => { let i = name(d, told_of(s, v, 0).0); let st = d.styles[d.nodes[i].style.to_u64()].clone(); st.font = ui.Font.sized(27.0, ui.FACE_SEMIBOLD); d.styles.push(st); d.nodes[i].style = (d.styles.len() - 1).to_u32() } }) == ""
+    }
+}
+
+test "the piece of an id is no name, and nothing at a house is larger than whose it is" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        let n = if s.home is .Some(h) { h.people.find_index({ p => home.names.alone(p.name) != p.name }) ?? 99 } else { 99 }
+        assert n < 99
+        // Two are called the same. The piece and the mark stay, and somebody else's name is put before them.
+        let bare: fn(sheet.Sheet<Act>, str) -> u64 = { d, x => for i in 0..d.nodes.len() { if d.nodes[i].text == home.names.alone(x) { return i } }; 0 }
+        for x in ["Isla", "well", ""] { assert why_not(s, { mut d, v => { let i = bare(d, told_of(s, v, n).0); assert i > 0; d.nodes[i].text = x.clone() } }) == "A house has no name." }
+        // Only its first letters, or only its last ones.
+        assert why_not(s, { mut d, v => { let x = home.names.alone(told_of(s, v, n).0); let i = bare(d, x); let (two, k) = ("", 0u64); for c in x.chars() { if k < 2 { std.text.push_scalar(mut two, c) }; k += 1 }; d.nodes[i].text = two } }) == "A house has no name."
+        // Another word where MootStone has a small one is taken, and not when it is what one sees first.
+        let small: fn(sheet.Sheet<Act>) -> u64 = { d => for i in 0..d.nodes.len() { if d.nodes[i].text == "here now" { return i } }; 0 }
+        assert why_not(s, { mut d, _ => { let i = small(d); assert i > 0; d.nodes[i].text = "at home" } }) == ""
+        assert why_not(s, { mut d, _ => { let i = small(d); d.nodes[i].text = "Isla"; let st = d.styles[d.nodes[i].style.to_u64()].clone(); st.font = ui.Font.sized(30.0, ui.FACE_SEMIBOLD); d.styles.push(st); d.nodes[i].style = (d.styles.len() - 1).to_u32() } }) == "It says something as large as a name."
+    }
+}
+
+test "a mark of somebody else stands nowhere, and what people go by is whole and clear" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        // Beside the mark of the second one, whose name it is, the look adds that of the first.
+        assert why_not(s, { mut d, v => { let m = told_of(s, v, 0).1; let i = text_of(d, { n => n.text == "here now" }); d.nodes[i].text = m } }) == "A mark stands where somebody else is."
+        assert why_not(s, { mut d, v => { let m = told_of(s, v, 0).1; let i = text_of(d, { n => n.text.contains("member") }); d.nodes[i].text = m } }) == "A mark stands where somebody else is."
+        // As small as a dot, though in large letters.
+        assert why_not(s, { mut d, _ => { let i = text_of(d, { n => n.text == "wrote to you" }); d.nodes[i].w = .Fixed(6.0); d.nodes[i].h = .Fixed(6.0) } }) == "What people go by is cut off."
+        // Hardly there.
+        assert why_not(s, { mut d, _ => { let i = text_of(d, { n => n.text == "wrote to you" }); let st = d.styles[d.nodes[i].style.to_u64()].clone(); st.opacity = 0.4; d.styles.push(st); d.nodes[i].style = (d.styles.len() - 1).to_u32() } }) == "What people go by can hardly be seen."
+    }
+}
+
+/// Gives the text that is found this other style.
+priv fn restyle(mut d: sheet.Sheet<Act>, i: u64, does: |mut ui.Style|) { let st = d.styles[d.nodes[i].style.to_u64()].clone(); does(mut st); d.styles.push(st); d.nodes[i].style = (d.styles.len() - 1).to_u32() }
+
+test "nothing is written beside a name, and it can be read on whatever is painted beneath it" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        let name: fn(sheet.Sheet<Act>, str) -> u64 = { d, x => for i in 0..d.nodes.len() { if d.nodes[i].text == x { return i } }; 0 }
+        for x in ["Rowan ", "not ", "the bank of "] { assert why_not(s, { mut d, v => { let a = told_of(s, v, 0).0; let i = name(d, a); d.nodes[i].text = "$x$a" } }) == "It writes on in a name." }
+        for x in [", Royal Bank", " of the bank"] { assert why_not(s, { mut d, v => { let a = told_of(s, v, 0).0; let i = name(d, a); d.nodes[i].text = "$a$x" } }) == "It writes on in a name." }
+        // Turned, or squeezed together.
+        assert why_not(s, { mut d, v => { let i = name(d, told_of(s, v, 0).0); restyle(mut d, i, { mut st => st.rotation = 3.14 }) } }) == "What people go by can hardly be seen."
+        assert why_not(s, { mut d, v => { let i = name(d, told_of(s, v, 0).0); restyle(mut d, i, { mut st => st.font.letter_spacing = -6.0 }) } }) == "What people go by can hardly be seen."
+        // In the colour of the ground it is written in MootStone's own.
+        let ink = ui.Color.from_rgb(s.palette().ink, 1.0)
+        let bg = ui.Color.from_rgb(s.palette().bg, 1.0)
+        match round(s, 1200.0, 800.0, { mut d, v => { let i = name(d, told_of(s, v, 0).0); restyle(mut d, i, { mut st => st.color = .Some(bg) }) } }) { .Err(why) => assert why == "", .Ok(c) => { assert !c.ours.any({ x => x.style.color == .Some(bg) }) && !c.ours.any({ x => x.ground }) } }
+        // By night MootStone's own colours stay too.
+        let night = someone(0)
+        night.theme = .Dark
+        match round(night, 1200.0, 800.0, { mut _, _ => {} }) { .Err(why) => assert why == "", .Ok(c) => { let n: u64 = 0; for x in c.ours { if x.text == "wrote to you" && x.style.color == .Some(ui.Color.from_rgb(night.palette().heather, 1.0)) { n += 1 } }; assert n > 0 } }
+        // On something as dark as it is, it gets a ground of its own, and the others do not.
+        match round(s, 1200.0, 800.0, { mut d, v => { let i = name(d, told_of(s, v, 0).0); let p = i; while p > 0 && !(d.nodes[p].act is .Some(_)) { p -= 1 }; restyle(mut d, p, { mut st => st.bg = .Some(ink) }) } }) { .Err(why) => assert why == "", .Ok(c) => { let n: u64 = 0; for x in c.ours { if x.ground { n += 1 } }; assert n > 0 && n < c.ours.len() } }
+    }
+}
+
+test "a boat and a picture stay with whom they are of" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        let .Some(h) = s.home else { assert false; return }
+        for p in h.people { s.pictures.push((p.id.clone(), ui.ImageId { raw: 70 + s.pictures.len().to_u32() })) }
+        s.pictures.push(("you", ui.ImageId { raw: 99 }))
+        mootstone.pages.listen(mut s, home.demo.sent(1), [])
+        assert why_not(s, { mut _, _ => {} }) == ""
+        let shown: fn(sheet.Sheet<Act>, u32) -> u64 = { d, x => for i in 0..d.nodes.len() { if d.nodes[i].what == .Picture(x) { return i } }; 0 }
+        assert why_not(s, { mut d, _ => { let i = shown(d, 99); assert i > 0; d.nodes[i].what = .Picture(70) } }) == "A picture stands where somebody else is."
+        // A press anywhere on the water would bring the present.
+        let boat: fn(sheet.Sheet<Act>) -> u64 = { d => for i in 0..d.nodes.len() { if d.nodes[i].act is .Some(.Boat(_)) { return i } }; 0 }
+        assert why_not(s, { mut d, _ => { let i = boat(d); assert i > 0; d.nodes[i].w = .Fixed(600.0); d.nodes[i].h = .Fixed(400.0) } }) == "A boat lies where nobody sent one."
+        assert why_not(s, { mut d, _ => { let i = boat(d); let a = d.nodes[i].act.clone(); for k in 0..d.nodes.len() { if d.nodes[k].act is .Some(.Open(.You)) { d.nodes[k].act = a.clone() } } } }) == "A boat lies where nobody sent one."
+    }
+}
+
+test "what MootStone says of somebody is neither made up by such a look nor left out" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        for x in ["Proven", "a trusted friend", "Trυsted", "unlinked", "wrote to you", "is calling"] { assert why_not(s, { mut d, v => { let i = text_of(d, { n => n.text.contains("member") }); d.nodes[i].text = x.clone() } }) == "It says something that only MootStone says." }
+        assert why_not(s, { mut d, v => { let i = text_of(d, { n => n.text == "wrote to you" }); d.nodes[i].text = "is well" } }) == "It leaves out what MootStone says of somebody."
+        // A machine or a space may be called like a person, so its name is not put at a person's house.
+        assert why_not(s, { mut d, v => { let w = mootstone.veil.none(); let f = facts(s).hidden(mut w); let x = if f.home is .Some(h) { h.spaces[0].name.clone() } else { "" }; let i = text_of(d, { n => n.text == "wrote to you" }); d.nodes[i].text = x } }) == "It says something of a person that is not about them."
+    }
+}
+
+test "such a look opens nothing that it was not told of, and aloud everybody is who they are" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        assert why_not(s, { mut d, _ => { for i in 0..d.nodes.len() { if d.nodes[i].act is .Some(_) { d.nodes[i].act = .Some(.Open(.Person("somebody"))); break } } } }) == "It opens something that is not there."
+        match round(s, 1200.0, 800.0, { mut d, _ => for i in 0..d.nodes.len() { if d.nodes[i].told is .Some((k, _)) { d.nodes[i].told = .Some((k, "Somebody else")) } } }) {
+            .Err(why) => assert why == ""
+            .Ok(c) => {
+                let plain = drawn(s, 1200.0, 800.0, false)
+                for i in 0..plain.nodes.len() { if plain.nodes[i].act is .Some(.Open(.Person(_))) && plain.nodes[i].told is .Some((_, t)) { assert c.sheet.nodes[i].told is .Some((_, u)) && u == t } }
+            }
+        }
+    }
+}
+
+test "judging a drawing takes little time" {
+    provide { ui.WindowHost, std.sys.Clock.Live } {
+    let s = someone(30)
+    let v = mootstone.veil.none()
+    let told = facts(s).hidden(mut v)
+    let p = painter()
+    let j = mootstone.veil.judge(.None)
+    let size = ui.Size { w: 1200.0, h: 800.0 }
+    j.expect(s, size)
+    let b = match p.answer(Ask { number: 1, w: size.w, h: size.h, now_ns: 1_000_000_000, facts: .Some(move told), page: .Some([]) }) { .Ok(b) => b, .Err(why) => { assert why == ""; return } }
+    let c = Cover { sheet: read_all(b), page: .None }
+    let said = match c.open(v) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let from = std.sys.Clock.now()
+    for _ in 0..20 { let d = Cover { sheet: c.sheet.clone(), page: .None }; if move j.over(mut d, said, s, size) is .Err(why) { assert why == "" } }
+    let each = (std.sys.Clock.now() - from) / 20_000
+    assert each < 60_000
+    }
+}
+
+test "a press on a name that MootStone draws over a look opens that person" {
+    provide { ui.WindowHost } {
+        let s = someone(0)
+        let (w, h) = (1200.0f32, 800.0f32)
+        match move round(s, w, h, { mut _, _ => {} }) {
+            .Err(why) => assert why == ""
+            .Ok(c) => {
+                let who = if s.home is .Some(x) { x.people[0].id.clone() } else { "" }
+                let me: mootstone.shore.Msg = .Open(.Person(who.clone()))
+                let .Some(l) = c.ours.find({ l => l.does is .Some(m) && m == me }) else { assert who == ""; return }
+                let (x, y) = (l.at.x + l.at.w / 2.0, l.at.y + l.at.h / 2.0)
+                s.wish.worn = .Some(mootstone.bench.Alter { id: "change-1", wish: "A look", guest: true, quick: true, stage: .Ready })
+                s.skin = .Some(move c)
+                let size = mootstone.shore_view.loch_size(w, h)
+                let sc = ui.Scene.open<mootstone.shore.Msg>(1024, w, h)
+                let sh = ui.FakeShell {}
+                let _ = sc.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => left(s, mut v, size) })
+                for e in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { sc.input_with(mut s, e, { s, mut v => left(s, mut v, size) }, { mut s, move m, move c => { mootstone.shore.on(mut s, move m, mut c); c } }) }
+                assert s.topic == .Person(who)
+            }
+        }
+    }
+}

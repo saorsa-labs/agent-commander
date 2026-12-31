@@ -1,0 +1,67 @@
+/// Tests of looking for machines and agents with one press.
+namespace mootstone.shore
+
+fn found() -> State {
+    let s = State { front: true, unix_ms: home.demo.NOW * 1000, now_ms: 10_000 }
+    s.take(home.demo.make(), "20:41")
+    s
+}
+
+test "looking for machines opens their list, asks x0x once, and works while Fae sleeps" {
+    let s = found()
+    assert !s.talk.awake()
+    press(mut s, .Search(.Machines))
+    assert s.topic == .Each(.Machines) && s.kind is .Machines && s.sight is .Network
+    assert s.jobs.len() == 1 && s.jobs[0] is .Net && says(page(s), "Looking.")
+    mootstone.pages.hear(mut s, .NoNet("x0x is not answering."))
+    assert says(page(s), "The network could not be read. x0x is not answering.")
+    mootstone.pages.hear(mut s, .Net(home.demo.net(2)))
+    assert !says(page(s), "Looking.") && says(page(s), "nameless until somebody shares") && says(page(s), "Of people you know")
+}
+
+test "the plain list of machines says nothing of the network until you look" {
+    let s = found()
+    press(mut s, .Only(.Machines))
+    assert s.jobs.is_empty() && !says(page(s), "Looking.") && !says(page(s), "Of people you know")
+}
+
+test "looking for agents lists the tools here that are not agents yet" {
+    let s = found()
+    press(mut s, .Search(.Agents))
+    assert s.topic == .Each(.Agents) && s.jobs.len() == 1 && s.jobs[0] is .Tools
+    assert !says(page(s), "Also on this computer")
+    mootstone.pages.hear(mut s, .Tools([]))
+    assert says(page(s), "No AI tools were found in the usual folders")
+    let .Some(h) = s.home else { assert false; return }
+    let mine = h.machines[0].agents[0].tool.lower()
+    mootstone.pages.hear(mut s, .Tools([local_discovery.tools.Tool { name: "Mine", x0x: mine.clone() }]))
+    assert !mine.is_empty() && !says(page(s), "Mine") && says(page(s), "is one of your agents")
+    mootstone.pages.hear(mut s, .Tools([local_discovery.tools.Tool { name: "Goose" }]))
+    assert says(page(s), "Also on this computer") && says(page(s), "Goose")
+    press(mut s, .Seek("zebra"))
+    assert !says(page(s), "Goose")
+}
+
+test "the invented home asks nobody" {
+    let s = found()
+    s.demo = true
+    press(mut s, .Search(.Machines))
+    press(mut s, .Search(.Agents))
+    assert s.jobs.is_empty() && s.topic == .Each(.Agents)
+}
+
+test "a machine that several people use is listed, and opens nobody's page" {
+    let s = found()
+    let .Some(h) = s.home else { assert false; return }
+    h.common.push(home.model.Common { id: "m-shared", name: "Bothy", others: 0, owners: [h.people[0].id.clone(), h.people[1].id.clone()] })
+    s.home = .Some(h)
+    press(mut s, .Search(.Machines))
+    assert page(s).any({ b => b is .Found(name, line) && name == "Bothy" && line.starts_with("used by ") })
+}
+
+test "looking twice before x0x answers asks once" {
+    let s = found()
+    press(mut s, .Search(.Machines))
+    press(mut s, .Search(.Machines))
+    assert s.jobs.len() == 1
+}

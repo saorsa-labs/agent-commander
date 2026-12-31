@@ -1,0 +1,45 @@
+/// Only for tests: puts `fixtures/panel-probe`, or one of the examples, in a folder of its own and starts it. The app calls none of this.
+namespace ext_host.bench
+
+/// The program of the tests: built before them, or built here.
+fn probe(root: str, name: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    for at in ["dist/fixtures/$name.probe", "../../dist/fixtures/$name.probe"] { if std.sys.Fs.exists(at) ?? false { return std.sys.Fs.resolve(at) ?? at.clone() } }
+    let from = if std.sys.Fs.exists(source) ?? false { "." } else { "../.." }
+    let out = std.path.join(root, "$name.probe")
+    let cmd = std.sys.command("blood")
+    cmd.args = ["build", source.clone(), "-o", out.clone()]
+    cmd.cwd = from
+    let _ = try std.sys.Process.run_status(cmd)
+    out
+}
+
+pub fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// A folder with the program in it, and one to keep its files in.
+pub struct Bench { pub root: str, pub dir: str, pub keep: str }
+
+pub fn make(mode: str) -> Bench needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let (_, seed) = std.sys.Fs.temp_seed("apart")
+    let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mootstone-apart-$mode-$seed")
+    let (dir, keep) = (std.path.join(root, "panel"), std.path.join(root, "keep"))
+    std.sys.Fs.make_dir_all(std.path.join(dir, "bin"))?
+    std.sys.Fs.make_dir_all(keep)?
+    let bytes = std.sys.Fs.read(if mode == "tally" || mode == "watch" { probe(root, mode, "examples/$mode") } else { probe(root, "panel", "fixtures/panel-probe") })?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(std.path.join(dir, ext_host.PROGRAM)), std.sys.OpenHow.CreateNew, 0x01EDu32)?
+    let done = try std.sys.Fs.write_all(fd, bytes.view_of())
+    std.sys.Fs.close(move fd)?
+    done?
+    Bench { root, dir, keep }
+}
+
+/// How far it has come, when it is told to go on for ever. `""` when it never began to.
+pub fn beat(b: Bench) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(std.path.join(std.path.join(b.keep, ext_host.own_name(std.sys.Fs.resolve(b.dir) ?? "")), "beat")) ?? ""
+}
+
+/// Starts it, told to behave in this way.
+pub fn begin(b: Bench, mode: str) -> ext_host.Apart needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = match ext_host.prepare(std.os.target(), b.dir, b.keep) { .Ok(c) => c, .Err(why) => return ext_host.never(why) }
+    std.sys.write_text(std.path.join(std.path.join(b.keep, ext_host.own_name(std.sys.Fs.resolve(b.dir)?)), "mode"), mode)?
+    ext_host.start(cmd, now())
+}
