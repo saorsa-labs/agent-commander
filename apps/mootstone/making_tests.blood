@@ -59,6 +59,88 @@ test "the card says what holds it back, and the agent hears it too" {
     assert mootstone.making.terms(s).contains("It can do what you can")
 }
 
+fn model(name: str, at: str = "") -> mootstone.smith.Helper { mootstone.smith.Helper { name: if at.is_empty() { name.clone() } else { "$name on $at" }, mind: home.minds.Mind { id: name.clone(), name: name.clone(), place: if at.is_empty() { .Here("http://127.0.0.1:8080") } else { .Mine("m-${at.lower()}") } }, at: at.clone() } }
+
+fn makers(s: State) -> str { std.text.join([x.0.name.clone() for x in mootstone.making.makers(s)], ", ") }
+
+test "a model of yours comes after the agents until it has made an app well" {
+    let s = bench()
+    let laptop = if s.home is .Some(h) { h.machines[1].id.clone() } else { "" }
+    mootstone.making.helped(mut s, laptop, [model("Heron", "Laptop")])
+    mootstone.making.helped(mut s, "", [model("Osprey"), model("Plain")])
+    // The model Plain is called like an agent, so only the agent is there.
+    assert makers(s) == "Newer, Plain, Osprey, Heron on Laptop"
+    s.making.apps = [mootstone.workshop.App { id: "app-3", wishes: ["b"], by: "Osprey", went: .Badly }, mootstone.workshop.App { id: "app-2", wishes: ["a"], by: "Heron on Laptop", went: .Well }]
+    assert makers(s) == "Heron on Laptop, Newer, Plain, Osprey"
+    // What an agent made fetches its parts from the network, so no model can go on with it.
+    s.making.apps = [mootstone.workshop.App { id: "app-1", wishes: ["a"], by: "Plain", went: .Well, ready: true }]
+    s.go_to(.Made("app-1"))
+    assert makers(s) == "Plain, Newer"
+    s.making.apps[0].kit = true
+    assert makers(s) == "Plain, Newer, Osprey, Heron on Laptop"
+    // It is gone when its machine says so. A change of MootStone itself is never offered to one.
+    mootstone.making.helped(mut s, laptop, [])
+    assert makers(s) == "Plain, Newer, Osprey" && !mootstone.changing.hands(s).any({ h => h.name == "Osprey" })
+}
+
+test "the card says where a model of yours is, and what it can reach" {
+    if !mootstone.making.can() { return }
+    let s = bench()
+    s.tools = .Some([])
+    press(mut s, .Open(.Making))
+    mootstone.making.helped(mut s, "m-laptop", [model("Heron", "Laptop")])
+    wish(mut s, "A tally of boats")
+    let said = mootstone.making.terms(s)
+    assert said.contains("and the app itself, go to that model on Laptop, a machine of yours, through x0x, and MootStone sends them nowhere else") && said.contains("neither read nor change your other files") && !said.contains("use the internet without asking")
+    yes(mut s)
+    assert s.making.orders.len() == 1 && s.making.orders[0].helper is .Some(m) && m.at == "Laptop" && s.making.orders[0].run.is_empty()
+    // The next change goes on with it, without another card.
+    let a = s.making.orders[0].app.clone()
+    a.went = .Well
+    a.ready = true
+    a.kit = true
+    s.making.orders = []
+    mootstone.making.over(mut s, a.clone())
+    s.go_to(.Made(a.id.clone()))
+    wish(mut s, "And birds")
+    assert !s.card_open() && s.making.orders.len() == 1 && s.making.orders[0].helper.is_some()
+}
+
+/// How many places are to be asked for models. All that was to be done is forgotten.
+fn sought(mut s: State) -> u64 { let all = std.mem.take(mut s.jobs); all.filter({ j => j is .Helpers(_) }).len() }
+
+test "models are looked for on this computer and on your machines that are here, once a minute" {
+    if !mootstone.making.can() { return }
+    let s = bench()
+    s.tools = .Some([])
+    let here: Vec<str> = if s.home is .Some(h) { [m.id.clone() for m in h.machines if !m.this && !m.own.is_empty() && m.standing.here()] } else { [] }
+    assert !here.is_empty()
+    press(mut s, .Open(.Making))
+    assert sought(mut s) == here.len() + 1
+    // You asked before anybody was found, so it goes on by itself as soon as there is one.
+    wish(mut s, "A tally of boats")
+    mootstone.making.soon(mut s)
+    assert !s.card_open() && s.making.waits
+    mootstone.pages.hear(mut s, .Helpers("", [model("Osprey")]))
+    assert s.card_open() && mootstone.making.asked(s) == "Osprey"
+    for id in here { mootstone.pages.hear(mut s, .Helpers(id.clone(), [])) }
+    s.go_to(.Fae)
+    s.go_to(.Making)
+    mootstone.making.enter(mut s)
+    assert sought(mut s) == 0
+    s.now_ms += 60_000
+    mootstone.making.enter(mut s)
+    assert sought(mut s) == here.len() + 1
+    mootstone.making.helped(mut s, "m-laptop", [model("Heron", "Laptop")])
+    assert makers(s) == "Osprey, Heron on Laptop"
+    s.making.sought = 0
+    // Without a link it is no machine of yours that x0x can vouch for, and what was found there is no longer offered.
+    s.now_ms += 60_000
+    if std.mem.take(mut s.home) is .Some(h) { h.link = .Quiet; s.home = .Some(move h) }
+    mootstone.making.enter(mut s)
+    assert sought(mut s) == 1 && makers(s) == "Osprey"
+}
+
 test "nothing goes to anybody before you say so" {
     if !mootstone.making.can() { return }
     let s = bench()
@@ -320,7 +402,7 @@ sleep 5
 "#
 
 test "it is made in a folder of its own, kept, found again and deleted" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig {}) } {
         if std.os.target() is .Windows { return }
         let (_, seed) = std.sys.Fs.temp_seed("/tmp")
         let own = "${std.sys.Fs.resolve("/tmp")?}/making-test-$seed"
@@ -339,11 +421,22 @@ test "it is made in a folder of its own, kept, found again and deleted" {
         for (id, mode) in [("app-1", "made"), ("app-2", "none"), ("app-1", "made")] { let _ = orders.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: id.clone(), wishes: ["A tally of boats"], by: "Pretend" }, run: ["/bin/sh", "$own/pretend", mode.clone()] }) }
         let over: Vec<mootstone.workshop.App> = []
         scope {
-            let t = fork { mootstone.workshop.run(own, around, orders, answers, tell, made) }
+            let t = fork { mootstone.workshop.run("", own, around, orders, answers, tell, made) }
             while over.len() < 3 { match try made.recv() { .Ok(a) => over.push(a), .Err(_) => break } }
             std.tasks.Task.cancel(move t)
         }
-        // The last was to be a new one with the id of another, and is refused.
+        // The last was to be a new one with the id of another, and is refused. The one that came to nothing can be tried again.
+        let again = std.sync.Channel.new<mootstone.workshop.Order>(4)
+        let _ = again.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: "app-3", wishes: ["Birds"], by: "Pretend" }, run: ["/bin/sh", "$own/pretend", "none"] })
+        let _ = again.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: "app-3", wishes: ["Birds"], by: "Pretend" }, run: ["/bin/sh", "$own/pretend", "made"] })
+        scope {
+            let t = fork { mootstone.workshop.run("", own, around, again, answers, tell, made) }
+            assert (try made.recv()) is .Ok(a) && a.went is .Badly && !a.ready
+            assert (try made.recv()) is .Ok(a) && a.went is .Well && a.ready
+            std.tasks.Task.cancel(move t)
+        }
+        std.sync.Channel.release(move again)
+        let _ = mootstone.workshop.chore(own, .Drop("app-3"))
         assert over.len() == 3 && over[0].went is .Well && over[0].ready && over[1].went is .Badly && over[2].went is .Badly
         let got = mootstone.workshop.chore(own, .Look)
         let .Apps(all) = got else { assert false; return }
@@ -359,7 +452,7 @@ test "it is made in a folder of its own, kept, found again and deleted" {
             let two = std.sync.Channel.new<mootstone.workshop.Order>(4)
             let _ = two.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: "app-1", wishes: ["A tally of boats", "And birds"], by: "Pretend" }, run: ["/bin/sh", "$own/pretend", mode.clone()] })
             scope {
-                let t = fork { mootstone.workshop.run(own, around, two, answers, tell, made) }
+                let t = fork { mootstone.workshop.run("", own, around, two, answers, tell, made) }
                 match try made.recv() { .Ok(a) => { assert (a.went is .Well) == back && a.ready && a.back == back }, .Err(_) => { assert false } }
                 std.tasks.Task.cancel(move t)
             }

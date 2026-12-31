@@ -37,6 +37,8 @@ pub struct Told { pub machine: str, pub word: Word }
 pub enum Trouble {
     /// x0x opens no ways from this machine to others yet.
     NoWays
+    /// The other machine does not answer x0x, or x0x has not heard of it.
+    Away
     /// x0x did not do it. Why, in plain words.
     X0x(str)
 }
@@ -44,6 +46,7 @@ pub enum Trouble {
 pub fn Trouble.say(t: Trouble) -> str {
     match t {
         .NoWays => "x0x does not connect this machine with others yet."
+        .Away => "It does not answer."
         .X0x(why) => why.clone()
     }
 }
@@ -79,23 +82,40 @@ pub fn elsewhere(d: home.wire.Door, machines: [home.model.Machine]) -> Vec<Told>
     out
 }
 
+/// The same for one of them.
+pub fn at(d: home.wire.Door, m: home.model.Machine) -> Word needs { http.Client, std.tasks.Tasks } fails { Trouble } {
+    for t in elsewhere(d, [m.clone()])? { return t.word.clone() }
+    .Quiet
+}
+
 /// Opens a way there, asks, and closes it again whatever came of it.
 priv fn one(d: home.wire.Door, agent: str) -> std.Result<Word, Trouble> needs { http.Client } {
-    let wish = Way { local_addr: "127.0.0.1:0", peer_agent: agent.clone(), target_host: "127.0.0.1", target_port: DOOR, ephemeral: true }
-    let back = match tell(d, http.ClientRequest.post("${d.base}/forwards").with_json(wish)) { .Ok(x) => x, .Err(t) => return .Err(.X0x(t.say())) }
-    match back.status {
-        200 | 201 => {}
-        401 | 403 => return .Err(.X0x(home.wire.Trouble.Refused.say()))
-        409 => return .Err(.NoWays)
-        // It says so of one machine that it has not heard of. The others may be there.
-        _ => return .Ok(.Quiet)
-    }
-    let at = try { back.json<Opened>()?.local_addr } catch { _ => "" }
-    if !x0x_base.daemon.is_loopback_base("http://$at") { return .Err(.X0x("x0x opened a way and did not say where.")) }
-    let word = names("http://$at")
-    let _ = tell(d, http.ClientRequest.delete("${d.base}/forwards/$at"))
+    // The others may be there.
+    let base = match try reach(d, agent) { .Ok(x) => x, .Err(.Away) => return .Ok(.Quiet), .Err(t) => return .Err(t) }
+    let word = names(base)
+    leave(d, base)
     .Ok(word)
 }
+
+/// Opens a way to the models of the machine with this agent, and gives the address that leads there. Whoever opens one
+/// closes it with `leave`.
+pub fn reach(d: home.wire.Door, agent: str) -> str needs { http.Client } fails { Trouble } {
+    let wish = Way { local_addr: "127.0.0.1:0", peer_agent: agent.clone(), target_host: "127.0.0.1", target_port: DOOR, ephemeral: true }
+    let back = match tell(d, http.ClientRequest.post("${d.base}/forwards").with_json(wish)) { .Ok(x) => x, .Err(t) => fail Trouble.X0x(t.say()) }
+    match back.status {
+        200 | 201 => {}
+        401 | 403 => fail Trouble.X0x(home.wire.Trouble.Refused.say())
+        409 => fail Trouble.NoWays
+        // It says so of a machine that it has not heard of.
+        _ => fail Trouble.Away
+    }
+    let at = try { back.json<Opened>()?.local_addr } catch { _ => "" }
+    if !x0x_base.daemon.is_loopback_base("http://$at") { fail Trouble.X0x("x0x opened a way and did not say where.") }
+    "http://$at"
+}
+
+/// Closes a way that `reach` opened.
+pub fn leave(d: home.wire.Door, base: str) needs { http.Client } { let _ = tell(d, http.ClientRequest.delete("${d.base}/forwards/${base["http://".len()..]}")) }
 
 priv fn tell(d: home.wire.Door, move r: http.ClientRequest) -> std.Result<http.ClientResponse, home.wire.Trouble> needs { http.Client } {
     let signed = try { (move r).with_bearer(d.key)?.with_timeout(short(10_000)) } catch { _ => return .Err(.Refused) }

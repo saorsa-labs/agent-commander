@@ -40,6 +40,8 @@ pub struct App {
     /// What it had standing on Fae's page last, and since when.
     pub line: str = ""
     pub line_at: u64 = 0
+    /// It was made from what this app carries, so a model on one of your machines can go on with it.
+    pub kit: bool = false
 }
 
 /// All that an app can have besides its page: to know which of your own machines are here, and a line on Fae's page.
@@ -86,6 +88,8 @@ pub struct Order {
     pub run: Vec<str>
     /// The folder in the home where the program keeps its own things, when a fence goes around everything else.
     pub keeps: str = ""
+    /// A model on one of your machines does it instead.
+    pub helper: Option<mootstone.smith.Helper> = .None
 }
 
 /// Where Blood is written about, for the agent.
@@ -200,6 +204,17 @@ fn copy(from: str, to: str) needs { std.sys.Fs, std.sys.Process } {
     if !((try std.sys.Process.run_status(cmd)) is .Ok(r) && r.status is .Code(0)) { let _ = try std.sys.Fs.remove_tree(to) }
 }
 
+/// Puts this work in the place of what lies in `dir`, which stays as it is when that does not go well.
+fn swap(work: str, dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let (new, gone) = ("$dir.new", "$dir.gone")
+    for x in [new.clone(), gone.clone()] { let _ = try std.sys.Fs.remove_tree(x) }
+    copy(work, new)
+    if !(std.sys.Fs.exists(new) ?? false) || (try std.sys.Fs.rename(dir, gone)).is_err() { let _ = try std.sys.Fs.remove_tree(new); return false }
+    if (try std.sys.Fs.rename(new, dir)).is_err() { let _ = try std.sys.Fs.rename(gone, dir); let _ = try std.sys.Fs.remove_tree(new); return false }
+    let _ = try std.sys.Fs.remove_tree(gone)
+    true
+}
+
 /// Puts the work back as it was before the last change.
 fn take_back(own: str, id: str) needs { std.sys.Fs } {
     if !good(id) || !stands(before(own, id)) { return }
@@ -265,6 +280,7 @@ fn all(own: str) -> Vec<App> needs { std.sys.Fs } {
 fn settle(own: str, mut a: App) needs { std.sys.Fs } {
     a.ready = stands(stage(own, a.id)) || (a.went is .Well && put_up(own, a.id))
     a.back = stands(before(own, a.id)) && a.went is .Well
+    a.kit = mootstone.smith.ours(folder(own, a.id))
     // What a friend gave you is a program that nobody here built, so it gets nothing besides its page.
     a.needs = if a.from.is_empty() { needs(stage(own, a.id)) } else { [] }
     a.stamp = match try std.sys.Fs.stat("${stage(own, a.id)}/${ext_host.PROGRAM}") { .Ok(st) => st.modified.ns.to_u64(), .Err(_) => 0 }
@@ -293,33 +309,23 @@ pub fn chore(own: str, c: Chore, path: str = "") -> Done needs { std.sys.Fs, std
 }
 
 /// Has things made, one after another, until the channel closes. `made` gets each of them when it is over, well or not.
-pub fn run(own: str, around: mootstone.desk.Around, orders: std.sync.Channel<Order>, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>, made: std.sync.Channel<App>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn run(dir: str, own: str, around: mootstone.desk.Around, orders: std.sync.Channel<Order>, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>, made: std.sync.Channel<App>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         let o = try { orders.recv()? } catch { _ => return }
-        let _ = made.send(make(own, around, o, answers, tell))
+        let _ = made.send(make(dir, own, around, o, answers, tell))
     }
 }
 
-fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn make(x0x: str, own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>) -> App needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let a = o.app.clone()
     let dir = folder(own, a.id)
     if !begun(own, a) { a.went = .Badly; a.said = mootstone.making.say(.WontStart, a.by); return a }
-    let blood = "${around.homes.home}/.blood/toolchains"
-    let skill = "$blood/v$TOOLCHAIN/share/skill/SKILL.md"
-    let path = local_discovery.tools.path(std.os.target(), around.path, around.homes.home, around.homes.appdata)
-    let fenced = !o.keeps.is_empty()
-    let r = acp.work.work(acp.work.Job {
-        run: o.run.clone()
-        path
-        cwd: dir.clone()
-        prompt: brief(a, dir, if std.sys.Fs.exists(skill) ?? false { skill } else { BLOOD }, fenced)
-        reads: [blood]
-        fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone(), helper: acp.fence.is_antigravity(o.run) }) } else { .None }
-    }, answers, tell)
+    let (went, said): (Went, str) = if o.helper is .Some(m) {
+        match mootstone.smith.work(try { .Some(home.wire.find(x0x)?) } catch { _ => .None }, around, a, m, dir, answers, tell) { .Ok(x) => (.Well, mootstone.making.plain(x, 4_000)), .Err(why) => if why.is_empty() { (.Stopped, mootstone.making.say(.Stopped, a.by)) } else { (.Badly, why.clone()) } }
+    } else { agent(own, around, o, dir, answers, tell) }
     // Only what was finished takes the place of what was there.
-    let up = r.is_ok() && put_up(own, a.id)
-    a.went = match r { .Ok(_) => if up { .Well } else { .Badly }, .Err(.Stopped) => .Stopped, .Err(_) => .Badly }
-    a.said = match r { .Ok(said) => mootstone.making.plain(said, 4_000), .Err(why) => mootstone.making.say(why, a.by) }
+    a.went = if went is .Well && !put_up(own, a.id) { .Badly } else { went }
+    a.said = said
     settle(own, mut a)
     // It went on while it was being changed.
     if read(own, a.id) is .Some(x) { a.called = x.called.clone(); a.named = x.named; a.chosen = x.chosen; a.line = x.line.clone(); a.line_at = x.line_at }
@@ -329,12 +335,30 @@ fn make(own: str, around: mootstone.desk.Around, o: Order, answers: std.sync.Cha
     a
 }
 
+/// A coding agent does it. How that went, and what was said.
+fn agent(own: str, around: mootstone.desk.Around, o: Order, dir: str, answers: std.sync.Channel<acp.work.Order>, tell: std.sync.Channel<acp.work.Said>) -> (Went, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let blood = "${around.homes.home}/.blood/toolchains"
+    let skill = "$blood/v$TOOLCHAIN/share/skill/SKILL.md"
+    let path = local_discovery.tools.path(std.os.target(), around.path, around.homes.home, around.homes.appdata)
+    let fenced = !o.keeps.is_empty()
+    let r = acp.work.work(acp.work.Job {
+        run: o.run.clone()
+        path
+        cwd: dir.clone()
+        prompt: brief(o.app, dir, if std.sys.Fs.exists(skill) ?? false { skill } else { BLOOD }, fenced)
+        reads: [blood]
+        fence: if fenced { .Some(acp.fence.Fence { home: around.homes.home.clone(), own: own.clone(), keeps: o.keeps.clone(), helper: acp.fence.is_antigravity(o.run) }) } else { .None }
+    }, answers, tell)
+    match r { .Ok(said) => (.Well, mootstone.making.plain(said, 4_000)), .Err(why) => (if why is .Stopped { .Stopped } else { .Badly }, mootstone.making.say(why, o.app.by)) }
+}
+
 /// Makes its folder and writes down what it is to be.
 fn begun(own: str, a: App) -> bool needs { std.sys.Fs, std.sys.Process } {
     if own.is_empty() || !good(a.id) || a.wishes.is_empty() { return false }
     let _ = try std.sys.Fs.create_dir_mode(own, 0o700)
-    // A new one never takes the folder of another.
-    if a.wishes.len() == 1 && (std.sys.Fs.exists("${made(own)}/${a.id}") ?? true) { return false }
+    // A new one never takes the folder of another. The same one may be tried again when it came to nothing.
+    let again = read(own, a.id) is .Some(x) && x.wishes == a.wishes && !(x.went is .Well)
+    if a.wishes.len() == 1 && !again && (std.sys.Fs.exists("${made(own)}/${a.id}") ?? true) { return false }
     if (try std.sys.Fs.make_dir_all(folder(own, a.id))) is .Err(_) { return false }
     if a.wishes.len() > 1 { remember(own, a.id) }
     keep(own, a)

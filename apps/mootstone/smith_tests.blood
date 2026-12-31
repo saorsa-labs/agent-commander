@@ -1,0 +1,63 @@
+/// Tests of a model on one of your own machines that makes a small app. No real one is ever asked here.
+namespace mootstone.smith
+
+fn tried(name: str) -> str needs { std.sys.Env } { std.sys.Env.var("MOOTSTONE_TRY_$name") ?? "" }
+
+test "a folder with a link in it is not taken" {
+    provide { std.sys.Host } {
+        if std.os.target() is .Windows { return }
+        let t = std.r#test.TempDir.with_prefix("smith")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("${t.path()}/a/b")?
+        std.sys.write_text("${t.path()}/a/b/c", "x")?
+        assert solid(t.path(), 0)
+        std.sys.Fs.symlink("/etc", "${t.path()}/a/b/d")?
+        assert !solid(t.path(), 0)
+    }
+}
+
+/// Only `scripts/try-app.py` says where. Without it nothing is done.
+test "a model on this computer makes an app and changes it" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let (home, door) = (tried("HOME"), tried("DOOR"))
+        if home.is_empty() { return }
+        let around = mootstone.desk.Around { homes: x0x_base.places.Homes { home: home.clone(), ..x0x_base.places.homes() }, path: "/usr/bin:/bin", env: [] }
+        let m = Helper { name: "Osprey", mind: home.minds.Mind { id: tried("MODEL"), name: "Osprey", place: .Here(door.clone()) } }
+        let orders = std.sync.Channel.new<mootstone.workshop.Order>(4)
+        defer std.sync.Channel.release(move orders)
+        let answers = std.sync.Channel.new<acp.work.Order>(4)
+        defer std.sync.Channel.release(move answers)
+        let tell = std.sync.Channel.new<acp.work.Said>(64)
+        defer std.sync.Channel.release(move tell)
+        let made = std.sync.Channel.new<mootstone.workshop.App>(4)
+        defer std.sync.Channel.release(move made)
+        let from = std.sys.Clock.now()
+        let told = ""
+        let wishes: Vec<str> = []
+        let good = true
+        scope {
+            let t = fork { mootstone.workshop.run("", "$home/own", around, orders, answers, tell, made) }
+            for w in tried("WISHES").split("|") {
+                wishes.push(w.clone())
+                let _ = orders.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: "app-1", wishes: wishes.clone(), by: "Osprey" }, run: [], helper: .Some(m.clone()) })
+                let .Ok(a) = try made.recv() else { good = false; break }
+                while tell.try_recv() is .Ok(x) { if x is .Doing(what) { told.push("  $what\n") } }
+                told.push("${(std.sys.Clock.now() - from) / 1_000_000_000} s $w: ${a.went}, ready ${a.ready}, kit ${a.kit}, back ${a.back}. ${a.said}\n")
+                good = good && a.went is .Well && a.ready && a.kit && a.back == (wishes.len() > 1)
+            }
+            std.tasks.Task.cancel(move t)
+        }
+        // Now on another machine, over a way of x0x, and MootStone is closed in the middle of it.
+        let away = Helper { name: "Heron on Laptop", mind: home.minds.Mind { id: tried("MODEL"), name: "Heron", place: .Mine("m") }, at: "Laptop", agent: "a1b2c3d4" }
+        if mootstone.lasting.there("$home/x0x") {
+            scope {
+                let t = fork { mootstone.workshop.run("$home/x0x", "$home/own", around, orders, answers, tell, made) }
+                let _ = orders.send(mootstone.workshop.Order { app: mootstone.workshop.App { id: "app-2", wishes: ["A tally of boats"], by: "Heron" }, run: [], helper: .Some(away) })
+                good = good && (try tell.recv()) is .Ok(.Doing(_))
+                std.tasks.Task.cancel(move t)
+            }
+        }
+        std.sys.write_text("$home/told", told)?
+        assert good
+    }
+}

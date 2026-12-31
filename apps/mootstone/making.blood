@@ -29,6 +29,11 @@ pub struct Making {
     pub waits: bool = false
     /// The name of the agent that you chose instead.
     pub other: str = ""
+    /// The models on your own machines that could do it, by the id of the machine, and `""` for this one.
+    pub helpers: Vec<(str, Vec<mootstone.smith.Helper>)> = []
+    /// How many places have not answered yet, and when they were asked.
+    pub sought: u64 = 0
+    pub sought_ms: Option<u64> = .None
     pub now: Option<Now> = .None
     /// It is ready, and you have not looked at it yet.
     pub news: str = ""
@@ -65,6 +70,13 @@ pub enum Press {
     Choose(str)
     Again
 }
+
+/// How long what was found out about models counts, and how many places are asked.
+const AGAIN_MS: u64 = 60_000
+const MOST_ASKED: u64 = 9
+
+/// Why somebody is asked first. `makers` looks for it too.
+const WELL: str = "made an app for you before"
 
 const MOST_GIST: u64 = 260
 const MOST_SHOWN: u64 = 6_000
@@ -115,7 +127,7 @@ pub fn hands(s: mootstone.shore.State) -> Vec<(local_discovery.tools.Tool, str)>
         if t.run.is_empty() { continue }
         let last = s.making.apps.find({ a => a.by == t.name && (a.went is .Well || a.went is .Badly) })
         let linked = !t.x0x.is_empty() && s.home is .Some(h) && h.machines.any({ m => m.this && m.agents.any({ a => a.tool.lower() == t.x0x }) })
-        let (rank, why): (u64, str) = if last is .Some(a) && a.went is .Well { (0u64, "made an app for you before") } else if last.is_some() { (4, "could not do it the last time") } else if linked { (1, "is one of your agents already") } else if t.run.len() > 1 { (2, "was updated last of those that can be asked directly") } else { (3, "is on this computer") }
+        let (rank, why): (u64, str) = if last is .Some(a) && a.went is .Well { (0u64, WELL) } else if last.is_some() { (4, "could not do it the last time") } else if linked { (1, "is one of your agents already") } else if t.run.len() > 1 { (2, "was updated last of those that can be asked directly") } else { (3, "is on this computer") }
         all.push((rank, t.clone(), why.clone()))
     }
     all.sort_by({ a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { b.1.at.cmp(a.1.at) } })
@@ -125,9 +137,52 @@ pub fn hands(s: mootstone.shore.State) -> Vec<(local_discovery.tools.Tool, str)>
     out
 }
 
+/// Whether its machine is still yours and here.
+fn stands_by(s: mootstone.shore.State, m: mootstone.smith.Helper) -> bool {
+    let .Mine(id) = m.mind.place else { return true }
+    s.home is .Some(h) && h.link is .Told && h.machines.any({ x => x.id == id && x.standing.here() })
+}
+
+/// The model of that name on one of your machines.
+fn helper(s: mootstone.shore.State, name: str) -> Option<mootstone.smith.Helper> {
+    // An agent of that name counts, because you could not tell them apart.
+    if s.tools is .Some(all) && all.any({ t => t.name == name }) { return .None }
+    for (_, all) in s.making.helpers { for m in all { if m.name == name && stands_by(s, m) { return .Some(m.clone()) } } }
+    .None
+}
+
+/// All who can be asked for an app, whom Fae would ask first, and why. A model on one of your machines comes after the
+/// agents, which are right more often, until it has made an app well. It works without a network, so it can only go on
+/// with what was made that way.
+pub fn makers(s: mootstone.shore.State) -> Vec<(local_discovery.tools.Tool, str)> {
+    let out = hands(s)
+    let id = if s.making.card is .Some(c) { c.id.clone() } else { here(s) }
+    if s.tools.is_none() || app(s, id) is .Some(a) && a.ready && !a.kit { return out }
+    let well: Vec<(local_discovery.tools.Tool, str)> = []
+    let badly: Vec<(local_discovery.tools.Tool, str)> = []
+    let seen: Vec<str> = []
+    for (_, all) in s.making.helpers {
+        for m in all {
+            if helper(s, m.name) is .None || seen.contains(m.name) { continue }
+            seen.push(m.name.clone())
+            let last = s.making.apps.find({ a => a.by == m.name && (a.went is .Well || a.went is .Badly) })
+            let t = local_discovery.tools.Tool { name: m.name.clone() }
+            match last {
+                .Some(a) => if a.went is .Well { well.push((t, WELL)) } else { badly.push((t, "could not do it the last time")) }
+                .None => out.push((t, "is a model on ${if m.mind.place is .Here(_) { "this computer" } else { "a machine of yours" }}"))
+            }
+        }
+    }
+    // Behind the agents that did well too.
+    let at = out.find_index({ x => x.1 != WELL }) ?? out.len()
+    for x in well { let _ = try out.insert(at, x.clone()); at += 1 }
+    for x in badly { out.push(x.clone()) }
+    out
+}
+
 /// Who would be asked now, and why: whom you chose, or else whom Fae would.
 pub fn chosen(s: mootstone.shore.State) -> Option<(local_discovery.tools.Tool, str)> {
-    let all = hands(s)
+    let all = makers(s)
     if all.is_empty() { return .None }
     if all.find({ x => x.0.name == s.making.other }) is .Some(x) { if x.0.name != all[0].0.name { return .Some((x.0.clone(), "")) } }
     .Some(all[0].clone())
@@ -150,8 +205,12 @@ pub fn asked(s: mootstone.shore.State) -> str { if chosen(s) is .Some((t, _)) { 
 /// What the card says besides your own words.
 pub fn terms(s: mootstone.shore.State) -> str {
     let .Some((t, why)) = chosen(s) else { return "There is nobody here to ask." }
+    let first = if why.is_empty() { "You chose ${t.name}." } else { "Fae would ask ${t.name}, because it $why." }
+    if helper(s, t.name) is .Some(m) {
+        return "$first These words, and the app itself, go to ${if m.mind.place is .Here(_) { "that model on this computer" } else { "that model on ${m.at}, a machine of yours, through x0x" }}, and MootStone sends them nowhere else. It works in a folder of its own without the internet, and can neither read nor change your other files. It can take much longer than a coding agent, and may not get there."
+    }
     let to = if t.maker.is_empty() { "whoever runs the model set up in it" } else { t.maker }
-    "${if why.is_empty() { "You chose ${t.name}." } else { "Fae would ask ${t.name}, because it $why." }} These words go to $to, and so does what ${t.name} reads while it works on this computer. ${if fenced(t) { "It can read most of your files and use the internet without asking you, but cannot change your files outside this app's folder." } else { "It can do what you can, and its settings say when it asks you." }}"
+    "$first These words go to $to, and so does what ${t.name} reads while it works on this computer. ${if fenced(t) { "It can read most of your files and use the internet without asking you, but cannot change your files outside this app's folder." } else { "It can do what you can, and its settings say when it asks you." }}"
 }
 
 /// Whether the system keeps it away from your other files. Then it does not have to ask you about each step.
@@ -237,17 +296,34 @@ pub fn enter(mut s: mootstone.shore.State) {
     if s.demo { return }
     if s.tools.is_none() && !s.jobs.any({ j => j is .Tools }) { s.jobs.push(.Tools) }
     if !s.making.read { s.making.read = true; s.jobs.push(.App(.Look)) }
+    // Models come and go with the programs that run them, but a machine that is away need not be asked each time.
+    if s.making.sought > 0 || (s.making.sought_ms is .Some(at) && s.now_ms < at + AGAIN_MS) { return }
+    // Before it is known whose this machine is, the others are not asked, and that does not count.
+    s.making.sought_ms = if s.home is .Some(h) && h.link is .Told { .Some(s.now_ms) } else { .None }
+    let all: Vec<mootstone.smith.Where> = [.Here(s.kept.servers.clone())]
+    if s.home is .Some(h) && h.link is .Told { for m in h.machines { if !m.this && !m.own.is_empty() && m.standing.here() && all.len() < MOST_ASKED { all.push(.There(m.clone())) } } }
+    s.making.sought = all.len()
+    for w in move all { s.jobs.push(.Helpers(move w)) }
+}
+
+/// The models of one machine were looked for.
+pub fn helped(mut s: mootstone.shore.State, from: str, move all: Vec<mootstone.smith.Helper>) {
+    s.making.sought = s.making.sought.saturating_sub(1)
+    s.making.helpers.retain({ x => x.0 != from })
+    // Those on this computer come first.
+    if from.is_empty() { let _ = try s.making.helpers.insert(0, (from.clone(), move all)) } else { s.making.helpers.push((from.clone(), move all)) }
+    if s.making.waits { soon(mut s) }
 }
 
 /// Asks for what is in the box, or does so as soon as it is known who is here to be asked.
 pub fn soon(mut s: mootstone.shore.State) {
-    s.making.waits = s.tools.is_none()
+    s.making.waits = s.tools.is_none() || (chosen(s).is_none() && s.making.sought > 0)
     if !s.making.waits && s.topic is .Making && s.making.card.is_none() && !s.draft.text.trim().is_empty() { mootstone.pages.go(mut s) }
 }
 
 /// Opens the card for what is in the box.
 pub fn ask(mut s: mootstone.shore.State, wish: str) {
-    if chosen(s).is_none() { s.notice = "Still looking for somebody to ask. Try again in a moment."; return }
+    if chosen(s).is_none() { s.notice = if s.tools.is_none() || s.making.sought > 0 { "Still looking for somebody to ask. Try again in a moment." } else { "There is nobody here to ask yet." }; return }
     s.close_cards()
     let id = here(s)
     // The button named the agent, which works on this app already, so nothing new would stand on the card.
@@ -260,7 +336,7 @@ pub fn ask(mut s: mootstone.shore.State, wish: str) {
 pub fn goes_on(s: mootstone.shore.State) -> Option<local_discovery.tools.Tool> {
     let .Some(a) = app(s, here(s)) else { return .None }
     let .Some((t, _)) = chosen(s) else { return .None }
-    if t.name == a.by && a.went is .Well && fenced(t) && s.making.now.is_none() { .Some(t) } else { .None }
+    if t.name == a.by && a.went is .Well && (fenced(t) || helper(s, t.name).is_some()) && s.making.now.is_none() { .Some(t) } else { .None }
 }
 
 pub fn ready(s: mootstone.shore.State) -> bool { s.making.now.is_none() && s.making.card is .Some(c) && mootstone.pages.ripe(s, c.since) && chosen(s).is_some() }
@@ -295,7 +371,8 @@ fn begin(mut s: mootstone.shore.State, id: str, wish: str, tool: local_discovery
     let id = a.id.clone()
     s.making.apps.retain({ x => x.id != id })
     let _ = try s.making.apps.insert(0, a.clone())
-    s.making.orders.push(mootstone.workshop.Order { app: move a, run: tool.run.clone(), keeps: if fenced(tool) { tool.keeps.clone() } else { "" } })
+    let helper = helper(s, tool.name)
+    s.making.orders.push(mootstone.workshop.Order { app: move a, helper, run: tool.run.clone(), keeps: if fenced(tool) { tool.keeps.clone() } else { "" } })
     s.go_to(.Made(id))
 }
 
@@ -428,10 +505,10 @@ pub fn pill(s: mootstone.shore.State) -> (str, home.words.Topic) {
 
 pub fn list(s: mootstone.shore.State, mut out: Vec<mootstone.shore.Block>) {
     if !can() { out.push(.Say("Such apps need a sandbox, and there is none for this system yet.")); return }
-    if s.tools.is_some() && chosen(s).is_none() {
-        out.push(.Say("A small app is written by a coding agent, and none that can be asked was found on this computer. Gemini, Grok, OpenCode or Goose would do, or Claude Code with its helper for other apps."))
+    if s.tools.is_some() && chosen(s).is_none() && s.making.sought == 0 {
+        out.push(.Say("A small app is written by a coding agent, and none that can be asked was found on this computer. Gemini, Grok, OpenCode or Goose would do, or Claude Code with its helper for other apps.${if std.os.target() is .MacOs { " A model that runs on this computer or on another machine of yours can do it too, with Blood installed." } else { "" }}"))
     } else {
-        out.push(.Say("Say what you would like, in your own words. Fae picks an agent on this computer to make it, and you see whom before anything is sent."))
+        out.push(.Say("Say what you would like, in your own words. Fae picks who makes it, and you see whom before anything is sent."))
         if s.making.read && s.making.apps.is_empty() { out.push(.Hint("A game, a list, a note book, a timer. Try: tic tac toe, me against the computer.")) }
     }
     for a in s.making.apps {
@@ -453,7 +530,7 @@ pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block
         if w.stopping { out.push(.Hint("Stopping.")); return }
         if w.asks.is_empty() {
             out.push(.Say("${w.by} is ${if a.wishes.len() > 1 { "changing" } else { "making" }} it. It opens here when it is done."))
-            out.push(.Hint("${stage(w.doing)}${since(s.now_ms.saturating_sub(w.from))}. Most take three to ten minutes."))
+            out.push(.Hint("${stage(w.doing)}${since(s.now_ms.saturating_sub(w.from))}. ${if helper(s, w.by).is_some() { "A model of your own can take an hour." } else { "Most take three to ten minutes." }}"))
         } else { question(w, mut out) }
         let all: Vec<(str, mootstone.shore.Deed)> = []
         if a.ready && w.asks.is_empty() { all.push(("Use it as it is", .Making(.Open(a.id.clone())))) }
@@ -471,8 +548,9 @@ pub fn one(s: mootstone.shore.State, id: str, mut out: Vec<mootstone.shore.Block
     if a.ready { all.push(("Open it", .Making(.Open(a.id.clone())))) }
     if a.went is .Badly || a.went is .Stopped {
         // Somebody else first, for the same thing would most likely happen again.
-        for (t, _) in hands(s) { if t.name != a.by { all.push(("Ask ${t.name} instead", .Making(.Instead(a.id.clone(), t.name.clone())))); break } }
-        if hands(s).any({ x => x.0.name == a.by }) { all.push(("Ask ${a.by} again", .Making(.Instead(a.id.clone(), a.by.clone())))) }
+        let all_makers = makers(s)
+        for (t, _) in all_makers { if t.name != a.by { all.push(("Ask ${t.name} instead", .Making(.Instead(a.id.clone(), t.name.clone())))); break } }
+        if all_makers.any({ x => x.0.name == a.by }) { all.push(("Ask ${a.by} again", .Making(.Instead(a.id.clone(), a.by.clone())))) }
     }
     if first.trim() != said.trim() { all.push((if s.making.more { "Less" } else { "More" }, .Making(.More))) }
     if a.went is .Well && mootstone.handing.can(s, a) { all.push(("Share it", .Handing(.Share(a.id.clone())))) }
@@ -537,8 +615,9 @@ fn question(w: Now, mut out: Vec<mootstone.shore.Block>) {
 pub fn pose(mut s: mootstone.shore.State, how: str) {
     s.making.apps = [mootstone.workshop.App { id: "app-2", wishes: ["A tally of the birds I see from the window"], by: "Gemini", went: .Well, said: "Your bird tally is ready. Press a bird to count it. It remembers the numbers until you start again.", ready: true }]
     if how == "watch" || how == "rests" { mootstone.watch.pose(mut s, how); s.go_to(.Fae); return }
-    if how == "list" || how == "card" { s.go_to(.Making) }
-    if how == "card" { s.draft.edit("Who brings what to the picnic on Sunday", .Pasted); let w = s.draft.text.clone(); ask(mut s, w) }
+    if how == "list" || how == "card" || how == "own" { s.go_to(.Making) }
+    if how == "own" { let id = if s.home is .Some(h) { h.machines[1].id.clone() } else { "" }; helped(mut s, id, [mootstone.smith.Helper { name: "Osprey 30B on Laptop", mind: home.minds.Mind { id: "osprey", name: "Osprey 30B", place: .Mine(id.clone()) }, at: "Laptop" }]); s.making.other = "Osprey 30B on Laptop" }
+    if how == "card" || how == "own" { s.draft.edit("Who brings what to the picnic on Sunday", .Pasted); let w = s.draft.text.clone(); ask(mut s, w) }
     if how == "work" { s.making.now = .Some(Now { id: "app-2", by: "Gemini", doing: "Writing the tally" }) }
     if how == "asks" { s.making.now = .Some(Now { id: "app-2", by: "Gemini", asks: [acp.talk.Asked.invented("Test the tally", "blood test")] }) }
     if how == "work" || how == "asks" || how == "done" { s.go_to(.Made("app-2")) }

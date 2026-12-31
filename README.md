@@ -79,6 +79,8 @@ x0x says who is a member of a space, and that is all this shows. What the Fae sa
 
 Press *Make an app*, or tell Fae "make me an app that ...", and say what it should do. Fae picks a coding agent that is already on this computer, says why, and lets you choose another. Nothing is sent before you agree. The agent writes the app in [Blood](https://github.com/anomalyco/blood), unless you name another language. On a Mac, macOS keeps Claude Code, Gemini, Antigravity and Grok inside a fence meanwhile, so you are not asked about files, commands and the internet. You are asked when one of them wants to use something else that you have connected to it, such as your mail. The app opens on a page inside MootStone, in the sandbox: it has no network, and keeps its own things in one folder. Write what should change, and it is changed.
 
+On a Mac with Blood, a model that runs on this computer can make it too, and so can one on another machine of yours that lets your machines use its models. Fae puts them behind the coding agents until one has made an app well. Such a model works in a folder of its own without network, cannot read or change your other files, and gets everything it needs from MootStone, so it never has to ask. It is only done when the app builds and its tests pass. Such a model can only change apps that were made this way.
+
 *Share it* gives the app to somebody you know: its program and its source, but never what you keep in it or the words you asked with. They see its name and what it does, and nothing comes to them before they press *Keep it*. It goes over x0x from your machine to theirs, runs in their sandbox, and never starts by itself. It has to be the same kind of computer, and what you were given cannot be changed or given on yet.
 
 The fence is not a sandbox. The agent can change files only in the app's folder, in a passing one, and in its own folder for its sessions, but there not its settings or what it would run later. It reads most other files, uses the internet, and is signed in as you, also with what the keychain gives it. Among the things that it cannot read are SSH and x0x keys, the data of MootStone, and that of the usual browsers. Other agents, and all of them on Linux, work as you do: their own settings say when they ask first, and you answer that here. MootStone then says yes by itself to changes in the app's folder, to reading that or the Blood tools, and to a command that you allowed each time.
@@ -146,6 +148,14 @@ Your machines can run commands for each other once each of them is linked. Open 
 
 A step in a terminal is a short script. You see every line of it before it is opened, and it takes itself away when it starts. *Unlink* ends commands between that machine and your others at once. It does not shut out a machine that you lost: `x0x owner lose-device` does.
 
+### Using a model on your other machines
+
+![This machine's page, where your other machines can use its models](docs/pictures/own.png)
+
+A model that runs on one of your machines can serve the others too. On the page of the machine that it runs on, under *Models*, press *Let them*. Nobody but your own linked machines gets in, the models stay where they are, and it goes on while MootStone is closed. *Stop* ends it at once.
+
+The page of that machine, on your others, then names the models it has. This version only shows them: nothing in MootStone uses them yet.
+
 ### Lending a model to a friend
 
 ![Lending a model to somebody](docs/pictures/lend.png)
@@ -210,7 +220,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 - `packages/gauge` — How good, how fast and how easily tricked a language model is: 120 invented tasks, marked by rules, and when one model is clearly better than another
 - `apps/measure_model` — The same on the command line, for a model at an address on this computer, also one that you borrow: `measure_model --at http://127.0.0.1:8080 --save old.json`, and for another `--than old.json`. Nothing of yours is sent
 - `apps/find_models` — Lists the models you can use: on this machine, on your others, and lent to you. Another machine of yours answers once `x0x-lend home on` was said there. Only names are asked for, and no model is loaded.
-- [`hands`](https://github.com/saorsa-labs/hands) — Lets a language model work in one folder: read, write, edit and run commands, inside a fence without network. It has a repository of its own and is built in from there, at the commit that `apps/mootstone/package.blood` names. No page of the app starts it yet.
+- [`hands`](https://github.com/saorsa-labs/hands) — Lets a language model work in one folder: read, write, edit and run commands, inside a fence without network. It has a repository of its own and is built in from there, at the commit that `apps/mootstone/package.blood` names. A model on one of your own machines makes small apps with it.
 - `packages/ext_wire` and `packages/ext_host` — Another program can fill a page of the app from a process of its own: `mootstone --panel DIR` starts `DIR/bin/panel` in the sandbox of the system and speaks with it only over a pipe. The first holds the framing, the messages of `fae_ext_v1` and every rule about who may say what and when, with no access to anything; the second starts, reads and ends the program. The app draws the page, names the folder it came from, and puts it away while anything waits for your yes. Windows has no sandbox for it yet, so nothing is started there. `fixtures/panel-probe` is such a program, and can be told to crash, hang, flood and lie.
 - `packages/parcel` — One file that carries a small app to a friend: its source and its program. What comes in is checked, all of it, before anything is written. `x0x_base.files` offers, lists, takes and refuses files over x0x.
 - `packages/sheet` — What one side of the window looks like, as bytes that another process may send: which parts there are, their styles, strokes and words, and which of a few known things a press on them means. Reading it refuses whatever is too much, not finite, not nested, or could cover something else.
