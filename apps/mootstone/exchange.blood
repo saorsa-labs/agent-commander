@@ -201,7 +201,7 @@ pub const UNSEEN: u64 = 3
 /// Runs until `Quit` was asked for and nobody is left in a call. `orders` and `shown` are the window's ends, and
 /// `knock` is one end of a pair of sockets: a byte there wakes the window. Without one it is -1. Pictures wait in
 /// `album` for the window.
-pub fn run(dir: str, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, album: std.sync.Shared<std.sync.Mutex<Album>>, knock: i32 = -1) needs { Box, Eyes, picture_box.Native, http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn run(dir: str, orders: std.sync.Channel<Order>, shown: std.sync.Channel<Shown>, album: std.sync.Shared<std.sync.Mutex<Album>>, knock: i32 = -1) needs { Box, Eyes, picture_box.Native, http.Client, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     // In Blood 0 is no limit, so `send` never waits for whoever receives.
     let h = Hub {
         switch: std.sync.Shared.new_mutex<Switch>(Switch {})
@@ -437,7 +437,7 @@ fn run_errands(dir: str, h: Hub, from: std.sync.Channel<Errand>, tell: std.sync.
 }
 
 /// Listens to what x0x tells of calls, as long as it is one that can carry sound.
-fn listen(dir: str, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+fn listen(dir: str, tell: std.sync.Channel<Order>) needs { http.Client, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let could = false
     loop {
         let at = door(dir)
@@ -471,7 +471,7 @@ fn listen(dir: str, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.
 }
 
 /// Holds the socket for the sound.
-fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let open: Option<(u64, calls.line.Line)> = .None
     let (told, due) = (0u64, 0u64)
     loop {
@@ -537,7 +537,7 @@ fn carry(dir: str, h: Hub, tell: std.sync.Channel<Order>) needs { http.Client, s
     shut(move open)
 }
 
-fn shut(move at: Option<(u64, calls.line.Line)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } { if (move at) is .Some((_, l)) { l.close() } }
+fn shut(move at: Option<(u64, calls.line.Line)>) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } { if (move at) is .Some((_, l)) { l.close() } }
 
 /// This much is kept waiting for the speaker.
 const AHEAD_MS: u64 = 40

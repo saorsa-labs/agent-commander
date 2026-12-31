@@ -4,7 +4,7 @@
 
 *A meeting place where intelligence connects.*
 
-A moot was an old meeting where people gathered, often at a stone, to talk things through and decide together. MootStone is that place for you, your machines, your agents, and the people you trust. It is a desktop app for [`x0x`](https://github.com/saorsa-labs/x0x), the agent network, with no server in the middle, written in [Blood](https://github.com/anomalyco/blood) (`0.0.26`). More about the name and the family of products is at [mootstone.com](https://mootstone.com).
+A moot was an old meeting where people gathered, often at a stone, to talk things through and decide together. MootStone is that place for you, your machines, your agents, and the people you trust. It is a desktop app for [`x0x`](https://github.com/saorsa-labs/x0x), the agent network, with no server in the middle, written in [Blood](https://github.com/anomalyco/blood) (`0.0.28`). More about the name and the family of products is at [mootstone.com](https://mootstone.com).
 
 Some of its ideas come from [`CopilotKit/OpenBot`](https://github.com/CopilotKit/OpenBot) (MIT), rebuilt to be **100% `x0x`-compliant**: no central servers, no PostgreSQL, no S3, no Docker supervisor requirement, and no third-party license gate.
 
@@ -21,7 +21,7 @@ Some of its ideas come from [`CopilotKit/OpenBot`](https://github.com/CopilotKit
 | **Agent discovery & enrolment** | Manual AG-UI endpoint registration | Auto-discovers local CLIs/harnesses (`claude`, `gemini`, `grok`, `agy`, `pi`, `omp`, `codex`, `droid`, `amp`, custom TOML profiles) and registers them with `x0xd` |
 | **Multi-machine & local LLMs** | Cloud providers / Ollama | Provider-agnostic: any local OpenAI-compatible server or `x0x-compute` peer (e.g. Ollama, LM Studio, `llama-server`, vLLM, MLX, `omlx`) mapped to roles |
 | **Self-configuration via agent** | `update_my_settings`, `manage_approval_rules` | Agent-configurable via typed tools; **every safety-relaxing change requires an explicit owner Stage confirmation card** |
-| **Language & runtime** | TypeScript / React / Tauri | Native [Blood](https://github.com/anomalyco/blood) `0.0.26` (zero `unsafe`, explicit capability sets, native GPU UI) |
+| **Language & runtime** | TypeScript / React / Tauri | Native [Blood](https://github.com/anomalyco/blood) `0.0.28` (zero `unsafe`, explicit capability sets, native GPU UI) |
 
 ## Relationship to Existing `saorsa-labs` Projects
 
@@ -33,15 +33,15 @@ Some of its ideas come from [`CopilotKit/OpenBot`](https://github.com/CopilotKit
 
 ## Documentation
 
-- [`docs/architecture.md`](docs/architecture.md) — Deep dive: OpenBot template mapping, SOTA 2026 protocol stack, local harness discovery & `x0x` registration, Fae relationship analysis, local model roles, agent self-configuration, `x0x` compliance checklist, and Blood `0.0.26` notes.
+- [`docs/architecture.md`](docs/architecture.md) — Deep dive: OpenBot template mapping, SOTA 2026 protocol stack, local harness discovery & `x0x` registration, Fae relationship analysis, local model roles, agent self-configuration, `x0x` compliance checklist, and Blood `0.0.28` notes.
 - [`docs/roadmap.md`](docs/roadmap.md) — Phased implementation plan (`M0`–`M5`).
 
-## Quickstart (Blood `0.0.26`)
+## Quickstart (Blood `0.0.28`)
 
-Targets **Blood `0.0.26`** (latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood), published 2026-12-28) and **`x0x` `>= 0.67.1`**.
+Targets **Blood `0.0.28`** (latest release from [`anomalyco/blood`](https://github.com/anomalyco/blood)) and **`x0x` `>= 0.67.1`**.
 
 ```bash
-blood toolchain install 0.0.26
+blood toolchain install 0.0.28
 blood check && blood test
 blood build apps/mootstone -o build/mootstone
 ./build/mootstone
@@ -194,7 +194,7 @@ Both sides need an owner, and x0x's setting for ways between machines, which Moo
 
 **Workspace layout:**
 - `apps/mootstone` — the desktop app. `shore.blood` is what the home screen knows and does, `pages.blood` what each page says and its buttons do, `desk.blood` the work that x0x is asked for, and the files with `view` in their name draw it. `--classic` opens the earlier seven-view screen (`model.blood`, `view.blood`).
-- `apps/fae_cli` — Blood `0.0.26` headless Fae CLI (`--jsonl` stdio server speaking `fae-io-v1`, `caps: [.Stdio]`). Currently mock-only until full security parity (scanner disguises, vetted Ed25519, persistent audit/replay, CSPRNG `ask_id`, `fae_vault`) lands; Rust `fae-cli` remains the default via `FAE_BIN` until then.
+- `apps/fae_cli` — Blood `0.0.28` headless Fae CLI (`--jsonl` stdio server speaking `fae-io-v1`, `caps: [.Stdio]`). Currently mock-only until full security parity (scanner disguises, vetted Ed25519, persistent audit/replay, CSPRNG `ask_id`, `fae_vault`) lands; Rust `fae-cli` remains the default via `FAE_BIN` until then.
 - `packages/fae_io_v1`, `fae_membrane`, `fae_gate`, `fae_inference`, `fae_butler`, `fae_ext_v1`, `fae_x0x`, `fae_x0x_http`, `fae_inference_sidecar`, `fae_hex` — Blood-native Fae core, zero-cap security kernel (`caps: []`), closed 6-route loopback `x0xd` HTTP client (`caps: [.Net]`), `llama-server` / future `llama.blood` sidecar boundary, `fae_ext_v1` self-rewriting extension staging/rollback contract, and `anomalyco/hex` STT hotkey contract (`Option`/`Alt` global, `Control+Option`/`Ctrl+Alt` direct to Fae as `Via::Speech`).
 - `packages/home` — reads your own `x0xd` and turns its answers into machines, agents, people, shares and spaces, with the sentences about them (`wire`, `model`, `words`), messages and commands (`act`, `letters`), sharing (`deed`) and the network (`net`). No drawing.
 - `packages/calls`, `packages/voice_box` and `packages/picture_box` — the calls: what x0x is asked and what follows from it, the microphone, speaker and Opus, and H.264 made and shown by macOS itself. In the app, `exchange.blood` carries a call out, `eyes.blood` its pictures, `phone.blood` says what a press does, and `phone_view.blood` draws it.

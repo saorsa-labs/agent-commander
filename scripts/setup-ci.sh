@@ -3,7 +3,7 @@
 # Every download has a checksum here. A new version changes this file, workspace.blood and the scripts that name it.
 set -euo pipefail
 
-BLOOD_VERSION=0.0.26
+BLOOD_VERSION=0.0.28
 WGPU_VERSION=29.0.1.1
 
 cd "$(dirname "$0")/.."
@@ -15,19 +15,19 @@ WGPU_SHA256=""
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)
         PLATFORM=macos-arm64
-        BLOOD_SHA256=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+        BLOOD_SHA256=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
     Linux-aarch64)
         PLATFORM=linux-arm64
-        BLOOD_SHA256=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+        BLOOD_SHA256=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
         WGPU_SHA256=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
     Linux-x86_64)
         PLATFORM=linux-x86_64
-        BLOOD_SHA256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+        BLOOD_SHA256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
         WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
     MINGW*-x86_64 | MSYS*-x86_64)
         PLATFORM=windows-x86_64
         EXT=zip
-        BLOOD_SHA256=99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb ;;
+        BLOOD_SHA256=096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b ;;
     *) echo "::error::no Blood for this runner"; exit 1 ;;
 esac
 

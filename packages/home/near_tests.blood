@@ -74,7 +74,7 @@ test "only this computer is asked" {
 }
 
 test "servers say which models they have, each in its own way" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
         let got = with_desk([("/v1/models", 200, LLAMA), ("/props", 200, "{\"default_generation_settings\":{\"n_ctx\":65536,\"params\":{}},\"total_slots\":1}")], false, { at, _ => one(at) })?
         assert got.len() == 1 && got[0].name == "Osprey-30B-Q4" && got[0].awake && got[0].room == 65_536 && got[0].kind == .Common
         // LM Studio names everything that lies on the disk, and in a place of its own what is in memory.
@@ -110,7 +110,7 @@ test "what is in memory is offered, or what came last, and what wrote here befor
 }
 
 test "an answer is put together from its pieces, in both ways of speaking" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
         let talk = [Line { yours: true, text: "Say \"hello\"." }, Line { yours: false, text: "Hello" }, Line { yours: true, text: "Louder" }]
         let says = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"HEL\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"LO \u{1f426}\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":40}}\n\ndata: [DONE]\n\n"
         let (said, body) = with_desk([("/v1/chat/completions", 200, says)], false, { at, d => (try ask(Near { door: at.clone(), id: "osprey", name: "Osprey" }, talk, 100, 50_000), std.sync.Shared.with_mutex(d, { mut d => d.saw[0].1.clone() })) })?
@@ -125,7 +125,7 @@ test "an answer is put together from its pieces, in both ways of speaking" {
 }
 
 test "what goes wrong there is told apart" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
         let long = [Line { yours: true, text: "word ".repeat(2_000) }]
         let done = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"WHY\"}],\"usage\":{\"prompt_tokens\":READ}}\n\ndata: [DONE]\n\n"
         let all: [(u16, str, Trouble); 7] = [
@@ -146,7 +146,7 @@ test "what goes wrong there is told apart" {
 }
 
 test "a question that nobody waits for any more is taken back, so that the model stops" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
         let left = with_desk([], true, { at, d =>
             scope {
                 let asks = fork { try ask(Near { door: at.clone(), id: "o", name: "O" }, [Line { yours: true, text: "Hello" }], 100, 1) }

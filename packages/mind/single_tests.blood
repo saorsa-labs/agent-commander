@@ -141,7 +141,7 @@ fn times(path: str, secs: i64) needs { std.sys.Fs } {
 fn changed(path: str) -> i64 needs { std.sys.Fs } { try { std.sys.Fs.lstat(path)?.modified.ns } catch { _ => -1 } }
 
 test "it is fetched whole, put in its place, and not fetched twice" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Onward, .Well], { f, own, host =>
             let bad: Vec<str> = []
             let at = std.path.join(own, "speech.bin")
@@ -161,7 +161,7 @@ test "it is fetched whole, put in its place, and not fetched twice" {
 }
 
 test "it goes on where it was broken off, also in a later run" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Breaks(70_000), .Breaks(30_000), .Well], { f, own, host =>
             let bad: Vec<str> = []
             let at = std.path.join(own, "speech.bin")
@@ -183,7 +183,7 @@ test "it goes on where it was broken off, also in a later run" {
 }
 
 test "a server that sends everything again is right too" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Breaks(70_000), .Deaf], { f, own, host =>
             let bad: Vec<str> = []
             let at = std.path.join(own, "speech.bin")
@@ -197,7 +197,7 @@ test "a server that sends everything again is right too" {
 }
 
 test "wrong bytes are never put in place, and it gives up" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Lies], { f, own, host =>
             let bad: Vec<str> = []
             let at = std.path.join(own, "speech.bin")
@@ -228,7 +228,7 @@ test "wrong bytes are never put in place, and it gives up" {
 }
 
 test "nobody is sent on to a plain address" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Elsewhere, .Well], { f, own, host =>
             let bad: Vec<str> = []
             miss(mut bad, "go(f, own) == .Err(.Unreachable)", go(f, own) == .Err(.Unreachable))
@@ -249,7 +249,7 @@ test "nobody is sent on to a plain address" {
 }
 
 test "only one of two fetches it" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Well], { f, own, host =>
             let bad: Vec<str> = []
             let second: Option<std.Result<str, mind.fetch.Failed>> = .None
@@ -273,7 +273,7 @@ test "only one of two fetches it" {
 // Windows makes links of another kind, and nothing there fetches with this yet.
 @target(os: "macos", os: "linux")
 test "a link is not followed, neither where it is written nor where it is found" {
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, http.Client.Reactor(NET) } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.DnsLookup, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, tls.Disabled, http.Client.Reactor(NET) } {
         let wrong_at = with_host([.Well], { f, own, host =>
             let bad: Vec<str> = []
             let at = std.path.join(own, "speech.bin")

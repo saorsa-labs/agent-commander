@@ -36,7 +36,7 @@ const CALM: u64 = 20
 const NAP: u64 = 900
 
 /// Runs until it is cancelled. `tell` is given how things stand whenever that changes.
-pub fn run(h: upkeep.renewal.Home, by_itself: bool, asks: std.sync.Channel<Ask>, tell: std.sync.Channel<Standing>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+pub fn run(h: upkeep.renewal.Home, by_itself: bool, asks: std.sync.Channel<Ask>, tell: std.sync.Channel<Standing>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.tasks.Tasks } {
     let demand = if !(h.os is .MacOs) { "" } else { match try upkeep.seal.demand(h.unit.live_path) { .Ok(d) => d, .Err(e) => { let _ = tell.send(.Fixed(e.why.clone())); return } } }
     let on = by_itself
     let first = upkeep.renewal.memo(h.dir)
@@ -71,7 +71,7 @@ pub fn run(h: upkeep.renewal.Home, by_itself: bool, asks: std.sync.Channel<Ask>,
 fn unix() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
 
 /// Looks once, and fetches what it finds. `later` is what a failure ends with.
-fn once(h: upkeep.renewal.Home, demand: str, asked: bool, later: str, tell: std.sync.Channel<Standing>) -> Standing needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+fn once(h: upkeep.renewal.Home, demand: str, asked: bool, later: str, tell: std.sync.Channel<Standing>) -> Standing needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.tasks.Tasks } {
     let _ = tell.send(.Looking)
     let m = upkeep.renewal.memo(h.dir)
     // Written down first: a machine without a network does not ask again and again.
