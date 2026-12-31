@@ -31,6 +31,8 @@ pub enum Job {
     /// Asks a lender what an offer is.
     See(u64, str)
     Model(u64, home.lend.Ask)
+    /// Asks one of your other machines which models it has.
+    Minds(home.model.Machine)
     /// Changes names of yours.
     Rename(u64, home.act.Selves)
     /// Gives a person, or an unlinked agent, a name in x0x too: the id and the name.
@@ -73,6 +75,8 @@ pub enum News {
     Opened
     Lent(home.lend.Book)
     Told(u64, std.Result<home.lend.Terms, str>)
+    /// Which machine, and what came of asking it.
+    Minds(str, std.Result<home.minds.Word, home.minds.Trouble>)
     Net(home.net.Raw)
     NoNet(str)
     Tools(Vec<local_discovery.tools.Tool>)
@@ -132,10 +136,10 @@ pub struct Slip {
 
 pub fn Slip.open(s: Slip) -> bool { s.stage is .Going || s.stage is .Running(_) }
 
-/// Which of the six hands does a job. A command, a lender, an open file window or a file on its way to a friend must
-/// not hold up a message. Whoever offered a file may be away, and that must not hold up one on its way to a friend.
+/// Which of the seven hands does a job. A command, a lender, an open file window or a file on its way to a friend must
+/// not hold up a message. Whoever offered a file may be away, and a machine asleep: that must not hold up one on its way to a friend.
 /// Pictures are kept and taken away by one hand, in the order you asked, because a new one takes the old one's file.
-pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Reveal(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Alike(_) | .Carry(_) => 4, .Files(_) => 5, _ => 0 } }
+pub fn Job.hand(j: Job) -> u64 { match j { .Run(_, _, _) | .Look(_, _) | .Stop(_, _, _) | .Net => 1, .Face(_, _) | .Forget(_) | .Visit(_) | .Reveal(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) => 2, .Lent(_, _) | .See(_, _) | .Model(_, _) => 3, .Alike(_) | .Carry(_) => 4, .Files(_) => 5, .Minds(_) => 6, _ => 0 } }
 
 /// What a job may need to know of this app's surroundings.
 pub struct Around {
@@ -181,7 +185,9 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
             .Model(n, a) => .Came(n, home.lend.act(t, a))
             .Lent(before, _) => {
                 let b = home.lend.read(t)
-                if before && b.here && !b.runs { if home.lend.runs(t) is .Ok(_) { b = home.lend.read(t) } } else if before && b.runs && b.loans.is_empty() { home.lend.rest(t) }
+                if before && b.here && !b.runs { if home.lend.runs(t) is .Ok(_) { b = home.lend.read(t) } }
+                // Also when it was only started to find out.
+                if before && b.runs && b.loans.is_empty() && b.own is .Some(x) && !x.on { home.lend.rest(t) }
                 .Lent(b)
             }
             _ => .Kept(0, "")
@@ -206,6 +212,7 @@ pub fn work(dir: str, own: str, around: Around, move job: Job) -> News needs { s
         .CallOwner(n, id, name) => .Came(n, home.act.call_owner(d, id, name))
         .CallAgent(n, id, name) => .Came(n, home.act.call_agent(d, id, name))
         .Plan(_) | .Open(_) => .NoPlan("")
+        .Minds(m) => .Minds(m.id.clone(), try home.minds.at(d, m))
         .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
         .Face(_, _) => .NoFace("")
         .Forget(_) | .Visit(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Files(_) | .Reveal(_) => .Kept(0, "")
@@ -223,6 +230,7 @@ priv fn undone(move job: Job, why: str) -> News {
         .Plan(_) | .Open(_) => .NoPlan(why.clone())
         .Net => .NoNet(why.clone())
         .Face(_, _) => .NoFace(why.clone())
+        .Minds(m) => .Minds(m.id.clone(), .Err(.X0x(why.clone())))
         .Forget(_) | .Visit(_) | .Tools | .Near(_) | .App(_) | .Change(_, _) | .Carry(_) | .Alike(_) | .Files(_) | .Reveal(_) | .Lent(_, _) | .See(_, _) | .Model(_, _) => .Kept(0, "")
     }
 }
@@ -258,7 +266,7 @@ pub struct Kept {
     pub talks: bool = false
     pub no_talk: bool = false
     pub spoke: bool = false
-    /// You lend a model, so the program for that has to run.
+    /// You lend a model, or your own machines may use those here, so the program for that has to run.
     pub lends: bool = false
     /// Addresses of model servers on this machine that you gave.
     pub servers: Vec<str> = []

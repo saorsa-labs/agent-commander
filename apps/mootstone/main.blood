@@ -687,6 +687,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         defer std.sync.Channel.release(move desk4)
         let desk5 = std.sync.Channel.new<mootstone.desk.Job>(8)
         defer std.sync.Channel.release(move desk5)
+        let desk6 = std.sync.Channel.new<mootstone.desk.Job>(4)
+        defer std.sync.Channel.release(move desk6)
         // The newest list of files that x0x told of by itself. Whoever puts it there never waits for the window.
         let tidings = std.sync.Shared.new_mutex<Option<mootstone.files.Seen>>(.None)
         defer std.sync.Shared.release_mutex(move tidings)
@@ -802,6 +804,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let hand3 = fork { hand(opts.dir, own, around, desk3, news) }
             let hand4 = fork { hand(opts.dir, own, around, desk4, news) }
             let hand5 = fork { hand(opts.dir, own, around, desk5, news) }
+            let hand6 = fork { hand(opts.dir, own, around, desk6, news) }
             let harker = fork { if !opts.demo {
                 // The client above waits for the end of an answer. What x0x tells of files has none.
                 provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { mootstone.files.watch(opts.dir, tidings, knocks) }
@@ -930,6 +933,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                         // The map is read again and again only while it is looked at.
                         if (s.sight is .Network || (s.searched_net && s.topic == .Each(.Machines))) && s.now_ms >= looked + 3000 && !opts.demo && !s.jobs.any({ j => j is .Net }) { looked = s.now_ms; s.jobs.push(.Net) }
                         if mootstone.lends.due(s) { mootstone.lends.read(mut s) }
+                        mootstone.minds.look(mut s)
                         mootstone.handing.go_on(mut s)
                         mootstone.guest.go_on(mut s)
                         mootstone.alike.go_on(mut s)
@@ -1079,7 +1083,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     if opts.demo && !(trial && (j is .Tools || j is .Near(_) || j is .Change(_, _))) { continue }
                     let which = j.hand()
                     // A desk that is full takes it a moment later. Nothing you pressed is dropped.
-                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), 5 => desk5.try_send(move j), _ => desk0.try_send(move j) }
+                    let sent = match which { 1 => desk1.try_send(move j), 2 => desk2.try_send(move j), 3 => desk3.try_send(move j), 4 => desk4.try_send(move j), 5 => desk5.try_send(move j), 6 => desk6.try_send(move j), _ => desk0.try_send(move j) }
                     match move sent { .Err(.Full { item }) => s.jobs.push(move item), _ => {} }
                 }
                 for o in move std.mem.take(mut s.making.orders) { let _ = orders_made.send(move o) }
@@ -1222,6 +1226,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.Task.cancel(move hand3)
             std.tasks.Task.cancel(move hand4)
             std.tasks.Task.cancel(move hand5)
+            std.tasks.Task.cancel(move hand6)
             std.tasks.Task.cancel(move harker)
         }
         // The window has closed. An approval pressed just before may still wait here, and an approved message may
